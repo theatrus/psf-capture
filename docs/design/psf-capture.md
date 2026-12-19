@@ -1,7 +1,8 @@
 # PSF Capture: design record and delivery plan
 
-Draft 4, 2026-12-18. Nothing in this record is built yet. **Decisions** came
-from the project owner. Items marked **Proposed** are this record's
+Draft 5, 2026-12-18. Of this record, only the guider has code: its
+first parts are in the tomoshibi repository. Nothing else is built yet.
+**Decisions** came from the project owner. Items marked **Proposed** are this record's
 recommendations and are listed again under [Open questions](#open-questions).
 
 ## Purpose
@@ -166,11 +167,10 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 |---|---|
 | `capture-types` | Rig state, commands, events and operation schemas. Derives the console's TypeScript types with `ts-rs` behind a `ts` feature, checked by a drift test as PSF Guard does. |
 | `capture-device` | Device-class traits, capabilities, the result model, desired state and the per-device supervisor. |
-| `capture-driver-sim` | Simulated devices with fault injection and a synthetic sky, and the synthetic guide frames and mount model that the guider's tests use. |
+| `capture-driver-sim` | Simulated devices with fault injection and a synthetic sky. Its guide camera draws frames with tomoshibi's synthetic crate. |
 | `capture-driver-regain` | Adapter from regain's sessions, accessory workers and mount drivers to the device traits. |
 | `capture-driver-alpaca` | Alpaca client devices and discovery. |
 | `capture-driver-ascom` | The Windows COM host and its client. |
-| `capture-guide` | The guider: a Rust port of PHD2's guiding engine. It opens no device and reads no clock; frames, pulse results and the time are inputs. |
 | `capture-guider-phd2` | A client of PHD2's event server, for comparison nights. |
 | `capture-astro` | Time, Earth orientation, coordinate transforms, refraction, twilight and horizons, at pointing accuracy. |
 | `capture-ops` | The operations engine, claims, the built-in operations and routines. |
@@ -185,6 +185,10 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 
 Shared code:
 
+- **tomoshibi**, the guider, from its own repository
+  (`theatrus/tomoshibi`, decided): a Rust port of PHD2's guiding
+  engine. It opens no device and reads no clock; frames, pulse results
+  and the time are inputs. See [Guiding](#guiding).
 - **Seiza** crates at the versions PSF Guard uses, written once under
   `[workspace.dependencies]`, with a test that compares the lockfiles.
 - **Director** crates from the PSF Guard repository:
@@ -778,7 +782,7 @@ dialog's calculator.
 
 **How it runs.**
 
-- **`capture-guide` is pure.** A guide frame, the time and the result of
+- **tomoshibi is pure.** A guide frame, the time and the result of
   the last pulses go in; star measurements, a decision and the next
   pulses come out. It opens no device and reads no clock, as the
   Director core does not. That is what lets a recording replay through
@@ -832,7 +836,7 @@ PSF Capture's rules require it, and the crate lists each difference:
 - A lost star raises an event and the policy decides. PHD2 reports the
   loss and keeps looping.
 
-**Testing on synthetics, in parallel (decided).** `capture-guide` takes
+**Testing on synthetics, in parallel (decided).** tomoshibi takes
 frames and time as inputs, so it runs with no camera, mount or daemon.
 The port and its tests therefore start at once and run beside the rest
 of the work. PHD2's own tests cover one algorithm, so the port brings
@@ -846,7 +850,7 @@ its own. Synthetic data comes first because its answer is known.
 2. **A synthetic mount.** PHD2's simulator models periodic error,
    drift, Dec backlash and stiction, seeing and cloud, but it runs in
    real time and is not repeatable. Its model is rewritten with a seed,
-   on virtual time, in `capture-driver-sim`. Calibration must recover
+   on virtual time, in tomoshibi's synthetic crate. Calibration must recover
    the camera angle and the rates the model was given. Closed-loop
    guiding must hold a stated RMS against a stated disturbance, and
    dither must settle within a stated time.
@@ -882,7 +886,10 @@ data and the sky show that:
    alternating blocks. The comparison is RMS in arcseconds from each
    log and star shape in the science frames, which PSF Guard measures.
 
-**Order of work.** The guider is a track of its own beside the phases:
+**Order of work.** The guider is a track of its own beside the phases.
+It has begun: tomoshibi holds the star measurement, five of the six
+plain algorithms and synthetic frames, with tests. None of it has been
+compared with PHD2's own output yet.
 
 - With Phase 0: the crate, the synthetic frames and mount, star finding
   and star choice, the six plain algorithms, and the guide-log reader.
@@ -895,12 +902,13 @@ data and the sky show that:
   PEC depends on nothing else and has its own tests, so it can start
   earlier if a rig needs it.
 
-**Licence and name.** `capture-guide` carries PHD2's licence text and
+**Licence and name.** tomoshibi carries PHD2's licence text and
 copyright notices, and each ported module names the PHD2 file it came
 from and the upstream commit. The licence's third clause forbids using
 the holders' or contributors' names to promote a derived product
 without written permission. The guider is therefore not named after
 PHD2, and the documentation states its origin plainly: ported from PHD2.
+The repository is under the BSD 3-Clause licence, as PHD2 is.
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.
@@ -1304,7 +1312,7 @@ Each phase ends with something a person can use, and an exit test.
 - regain: network links, the mount motion model and the shared mount
   crate, with a design record in regain's own repository.
 - The guider, which starts here and runs beside every later phase:
-  `capture-guide`, the synthetic guide frames and mount, star finding
+  tomoshibi, the synthetic guide frames and mount, star finding
   and star choice, the six plain algorithms, and a reader for PHD2
   guide logs. It needs no device and no daemon.
 - Spikes, each with a written result:
@@ -1494,7 +1502,7 @@ tested on synthetic data in parallel with the rest of the work.
    regain's hub has that shape, but it has no telescope class and is
    still in acceptance.
 8. **Autofocus and guiding code.** Curve fitting in a Seiza crate under
-   MPL-2.0, or in PSF Capture? The guide star finder in `capture-guide`
+   MPL-2.0, or in PSF Capture? The guide star finder in tomoshibi
    beside the rest of the port (recommended), or in `seiza-stars` with
    Seiza's other detectors?
 9. **Standalone use.** Ad hoc runs only, or a local planner too?
