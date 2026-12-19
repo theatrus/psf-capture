@@ -1,0 +1,1465 @@
+# PSF Capture: design record and delivery plan
+
+Draft 3, 2026-12-18. Nothing in this record is built yet. **Decisions** came
+from the project owner. Items marked **Proposed** are this record's
+recommendations and are listed again under [Open questions](#open-questions).
+
+## Purpose
+
+PSF Capture runs a telescope. It is a daemon that owns a rig's equipment,
+takes the frames PSF Guard plans, and keeps the rig safe when a device, a
+driver, the network or the daemon itself fails. On a rig it replaces
+N.I.N.A. and the Director plugin. PSF Guard stays the planner, catalog and
+grader, and PSF Studio stays the editor.
+
+- **Headless.** The daemon runs as a service with no window. The console is
+  a client: closing it, or losing the connection, changes nothing on the rig.
+- **Fault tolerant.** Vendor code runs in supervised processes, every
+  action is journaled, nothing waits without a deadline, and a restart
+  resumes from recorded state.
+- **Managed.** PSF Capture runs PSF Guard's Director programs natively, with
+  the same shared planning core the N.I.N.A. plugin uses.
+- **Operable by hand.** Every device and every operation can be run from the
+  console, with the same code automation uses, so a person can test and
+  validate the machinery without building a sequence.
+- **Built on Seiza and regain.** Seiza supplies solving, star measurement and
+  file formats. regain supplies native drivers, mounts included. ASCOM
+  COM drivers are the fallback on Windows, and Alpaca reaches devices
+  that speak it and devices on another computer.
+- **Complete without plugins.** The features people add to N.I.N.A. with
+  plugins, autofocus of Hocus Focus's class above all, are first-party
+  parts of PSF Capture. So is guiding, which a N.I.N.A. rig gets from
+  PHD2 running beside it.
+
+PSF Capture does not plan projects, frame targets, grade frames or process
+pictures. PSF Guard and PSF Studio do that, and PSF Capture links to them.
+
+## Decisions
+
+| Subject | Decision |
+|---|---|
+| Role | The capture companion to PSF Guard: full telescope operation, not a viewer. |
+| Shell | Headless daemon with a control panel that can be remote. |
+| Reliability | Fault tolerance is a product requirement, not a later hardening pass. |
+| Language | A Rust stack. |
+| Image science | Use Seiza. Where a Seiza API does not fit, fix it in Seiza. |
+| Native drivers | Integrate PulsarFab's regain driver set. |
+| Platforms | Windows, Linux and macOS. |
+| Standard drivers | Alpaca everywhere. ASCOM COM drivers on Windows. |
+| Acquisition | The capture operations of the Director N.I.N.A. plugin, fully managed. |
+| Manual control | Manual control and overrides to test and validate machinery, without the fragility of N.I.N.A. sequences. |
+| Plugins | Inline the key N.I.N.A. plugins, Hocus Focus and its like. Seiza's star code exists but is not tuned for autofocus; tuning it is part of this work. |
+| Mounts | regain gains native drivers for ZWO, iOptron, Sky-Watcher and 10Micron mounts. GSServer is the reference to read for Sky-Watcher. |
+| Driver order | regain's native drivers first. ASCOM COM drivers on Windows are the fallback. An Alpaca bridge is the fallback for a device on another computer. A rig that needs Windows for a direct connection runs PSF Capture on Windows. |
+| Reaching a rig | PSF Guard's Live panel can tunnel in to each rig. |
+| Authority | Control and safety stay local to the rig. |
+| Guiding | Guiding of PHD2's class is essential. The owner asked whether PHD2 can be ported; [Guiding](#guiding) finds that it can and proposes the port. |
+
+## Design principles
+
+These follow from the decisions and settle most later choices.
+
+1. **The daemon is the only authority over equipment.** The console, MCP
+   clients and PSF Guard send commands. All work runs in the daemon.
+2. **One code path.** A manual action and an automated one run the same
+   operation. Anything automation can do, a person can start, watch and
+   stop.
+3. **Journal before acting.** Every operation records its intent before a
+   side effect and its outcome after. An outcome is success, failure or
+   **uncertain**. Uncertain work is never counted as done and never
+   replayed blindly. regain and the Director ledger already work this way.
+4. **Nothing waits forever.** Every device call and every step has a
+   deadline taken from measured timings, and a missed deadline has a
+   defined response.
+5. **Vendor code runs out of process.** An SDK or COM driver that hangs or
+   crashes is killed and restarted without taking the daemon down.
+   AutoPierCam found that a ZWO SDK call can spin forever whatever timeout
+   it is given.
+6. **Desired state is reconciled.** The daemon keeps what each device
+   should be (connected, cooled to -10 °C, tracking) and re-applies it
+   after a reconnect, then reads it back.
+7. **Safety is local and independent.** Safety never waits for the planner,
+   the network or the console. A required source that goes stale counts as
+   unsafe.
+8. **Save the frame first.** A frame is on disk and recorded before any
+   analysis, preview or upload starts.
+9. **Explain every decision.** A wait, a skip or a switch shows its reason
+   and the limit that caused it. The console never shows a bare "Working".
+10. **Everything has a simulator.** Each device class has a simulator with
+    fault injection, and a whole night can run in accelerated time in CI.
+
+## How PSF Capture fits with the other products
+
+| Product | Owns | Relation to PSF Capture |
+|---|---|---|
+| PSF Guard | Projects, plans, framing, rig profiles, allocation, the catalog, grading, stacks and the fleet view (**Rigs › Live**). | PSF Capture pairs with it as a Director client: it pulls a program, checks in captures, reports status and uploads frames. |
+| Director shared core | Which goal to shoot next and why. | Linked as a Rust crate. No sidecar and no FFI. |
+| Director N.I.N.A. plugin | Running a program through N.I.N.A. | Stays supported for N.I.N.A. rigs. PSF Capture is a second execution backend for the same contract. |
+| PSF Guard Sync plugin | Moving Target Scheduler rows and images for N.I.N.A. rigs. | Not used on a PSF Capture rig. PSF Capture delivers its own frames and status. |
+| Seiza | Plate solving, star measurement, FITS and XISF, stretching, stacking. | Consumed as published crates at the versions PSF Guard uses. |
+| regain | Vendor drivers, each device in a supervised worker process. | The native device backend, embedded as a library. It gains mount drivers as part of this work. |
+| nina-field-kit | Safety, cloud and focus add-ons for N.I.N.A. rigs, and a design for mount recovery. | Its rules and defaults become built-in parts of PSF Capture, and its fault suite is the model for the tests. |
+| PHD2 | Guiding, beside N.I.N.A. | The source of PSF Capture's guider, which is a Rust port of PHD2's guiding engine. PHD2 itself stays usable as a comparison and fallback guider, driven over its event server. |
+| PSF Studio | Editing a picture. | Unchanged. The console can link a frame or stack to it. |
+
+The Director design record keeps the shared core independent "so another
+backend can implement the contract later". PSF Capture is that backend.
+
+## Architecture
+
+### Processes
+
+```text
+   browsers, phones        PSF Guard                MCP clients
+          │                (program, check-in,           │
+          │ HTTPS + WS      status, uploads, tunnel)     │
+          ▼                     ▲                        ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│ psf-capture daemon, one per rig                                      │
+│                                                                      │
+│  API and console assets      session executor (Director shared core) │
+│  operations engine           safety supervisor                       │
+│  rig state and event bus     journal (SQLite) and image store        │
+│  guider (ported from PHD2)                                           │
+└───┬───────────────┬────────────────┬───────────────┬─────────────┬───┘
+    │ pipes         │ pipes          │ HTTP          │ JSON-RPC    │ pipes
+┌───▼────────┐ ┌────▼────────┐ ┌─────▼──────┐ ┌──────▼─────┐ ┌─────▼─────┐
+│ regain     │ │ ASCOM COM   │ │ Alpaca     │ │ PHD2       │ │ analysis  │
+│ workers    │ │ host        │ │ devices    │ │ optional,  │ │ worker    │
+│ vendor SDK │ │ Windows     │ │ any OS     │ │ comparison │ │ Seiza     │
+└────────────┘ └─────────────┘ └────────────┘ └────────────┘ └───────────┘
+
+   watchdog: a small separate process that runs the rig's emergency
+   routine when the daemon stays down
+```
+
+- **Daemon.** One per rig. The operating system's service manager starts
+  and restarts it (a Windows service, a systemd unit, a launchd job). It
+  holds no state that is not also in the journal. A Windows rig with COM
+  drivers starts it at sign-in instead; see
+  [ASCOM COM drivers](#ascom-com-drivers).
+- **Driver processes.** Vendor SDKs and COM drivers never load into the
+  daemon. regain already runs one worker process per device and replaces a
+  worker that hangs. The ASCOM COM host follows the same rule on Windows.
+  These processes end with the daemon, so a daemon restart opens fresh
+  device sessions and re-applies desired state.
+- **Alpaca devices** are reached over HTTP from the daemon. A device that
+  stops answering times out; no vendor code is loaded.
+- **Analysis worker.** Star measurement, solving and previews run in a
+  worker process, so a large frame or a solver fault cannot stall or kill
+  the capture loop. The boundary is a trait, and tests run it in process.
+- **Watchdog.** See [Safety](#safety).
+
+All of these are one executable with subcommands (`psf-capture run`,
+`psf-capture host ascom`, `psf-capture worker`, `psf-capture watchdog`), so
+an installation has one version of everything.
+
+### Workspace layout
+
+One Cargo workspace, Rust 2024, on the toolchain PSF Guard pins. Crates are
+layered so that a lower one cannot import a higher one: devices know
+nothing of operations, operations nothing of the session, and nothing
+below the server knows about HTTP. PSF Guard had to move its modules below
+the server into a crate after the fact; PSF Capture starts with the layers.
+
+| Crate | Holds |
+|---|---|
+| `capture-types` | Rig state, commands, events and operation schemas. Derives the console's TypeScript types with `ts-rs` behind a `ts` feature, checked by a drift test as PSF Guard does. |
+| `capture-device` | Device-class traits, capabilities, the result model, desired state and the per-device supervisor. |
+| `capture-driver-sim` | Simulated devices with fault injection and a synthetic sky. |
+| `capture-driver-regain` | Adapter from regain's sessions, accessory workers and mount drivers to the device traits. |
+| `capture-driver-alpaca` | Alpaca client devices and discovery. |
+| `capture-driver-ascom` | The Windows COM host and its client. |
+| `capture-guide` | The guider: a Rust port of PHD2's guiding engine. It opens no device and reads no clock; frames, pulse results and the time are inputs. |
+| `capture-guider-phd2` | A client of PHD2's event server, for comparison nights and as the fallback guider. |
+| `capture-astro` | Time, Earth orientation, coordinate transforms, refraction, twilight and horizons, at pointing accuracy. |
+| `capture-ops` | The operations engine, claims, the built-in operations and routines. |
+| `capture-focus` | The autofocus sweep and its reports. |
+| `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
+| `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
+| `capture-session` | The session executor on the Director shared core and ledger, the Director client, and ad hoc runs. |
+| `capture-store` | The journal and configuration. |
+| `capture-server` | The Axum API, the WebSocket, MCP, the embedded console and the tunnel client. |
+| `psf-capture` | The executable and its subcommands. |
+| `console/` | The React console. |
+
+Shared code:
+
+- **Seiza** crates at the versions PSF Guard uses, written once under
+  `[workspace.dependencies]`, with a test that compares the lockfiles.
+- **Director** crates from the PSF Guard repository:
+  `psf-guard-director-core` (pure: no I/O, clock or hardware) and
+  `psf-guard-director-ledger` (the durable execution store), plus
+  `psf-guard-api` for the response envelope and errors. They are
+  `publish = false` today. **Proposed:** a git dependency pinned to a PSF
+  Guard revision, moved to published crates once the contract settles.
+- **regain** crates from crates.io, pinned exactly, as AutoPierCam pins
+  them.
+- **Astronomy.** Seiza has WCS but no pointing-grade transforms, and PSF
+  Guard's ephemeris is documented as not for pointing. `capture-astro`
+  builds on `sofars`, which the Director core already uses, and reuses the
+  core's visibility, night and Moon code where it applies. It fetches and
+  caches Earth-orientation data itself; the plugin reads that from N.I.N.A.
+  today. regain's mount drivers need some of the same math, so
+  **(Proposed)** the shared part sits in a regain crate that both use;
+  see [Mount drivers in regain](#mount-drivers-in-regain).
+
+### Devices and drivers
+
+Device classes: camera, mount, focuser, filter wheel, rotator, dome or
+roof, safety monitor, weather, switch and power, cover and flat panel. A
+rig can have two cameras, one imaging and one guiding. The guider is a
+part of the daemon and not a device; see [Guiding](#guiding).
+
+regain deliberately has no universal device trait; it shares code between
+vendors instead. PSF Capture's traits therefore live in PSF Capture and
+describe what operations need, not the union of every driver. Each trait is
+small and capability-based: a camera reports whether it can cool, bin,
+subframe or abort, and the console and the operations read that report.
+Vendor controls that fit no trait, such as a ZWO camera's USB traffic
+setting, pass through as named properties on the device panel.
+
+Every device call returns one of five results, and callers handle each:
+
+| Result | Meaning | What the caller may do |
+|---|---|---|
+| Done | The device confirmed it. | Continue. |
+| Rejected | The device refused; nothing changed. | Fix the request. |
+| Failed | The device reported an error. | Retry within the budget. |
+| Lost | The device or its process is gone. | Wait for the supervisor to reconnect. |
+| Uncertain | The command was sent; the result is unknown. | Read the device's state back. Never resend blindly. |
+
+| Backend | Platforms | Devices | How |
+|---|---|---|---|
+| regain | Windows, Linux, macOS; x64 and ARM64 | ZWO cameras through the SDK or Direct USB, QHY600M (Windows), ZWO EFW, EAF and CAA, QHYCFW3, Pegasus FocusCube3 and Falcon, Deep Sky Dad flat panel, Wanderer ETA; ZWO, iOptron, Sky-Watcher and 10Micron mounts as their drivers arrive | Embed `regain-core`, as AutoPierCam does. regain keeps its worker process per device and its recovery ladder. |
+| ASCOM COM | Windows | Any installed COM driver | `psf-capture host ascom`, a supervised process per driver. See [ASCOM COM drivers](#ascom-com-drivers). |
+| Alpaca | All | Devices that speak Alpaca themselves, such as PulsarFab's Wi-Fi devices, and devices on another computer behind a bridge such as ASCOM Remote | The `ascom-alpaca` crate's client in the daemon. A device is found by discovery or by a typed address, because discovery is lossy. See [Alpaca](#alpaca). |
+| Simulators | All | Every class | In process, with fault injection. |
+| PHD2 (comparison and fallback) | All | Guiding | PHD2's event server. PHD2 opens the guide camera and the mount itself, so it needs its own way to a device that a regain driver owns; see [Guiding](#guiding). The built-in guider is not a backend: it uses the cameras and mounts in the rows above. |
+| INDI (later, by demand) | Linux, macOS | Devices with no other route | An INDI client. |
+
+The order is decided. A device uses its regain driver when one exists. On
+Windows, an ASCOM COM driver is the fallback. An Alpaca bridge is the
+fallback for a device attached to another computer. A device that speaks
+Alpaca itself is not a fallback; Alpaca is its native route. A rig whose
+devices need Windows for a direct connection runs PSF Capture on Windows.
+
+regain had no mount drivers when this record began. It gains them for
+four families; see [Mount drivers in regain](#mount-drivers-in-regain).
+
+Control and safety stay local (decided). The daemon runs on the computer
+the rig's devices connect to. Every control loop and every safety
+response runs there, and none waits for PSF Guard, the tunnel or the
+console. A device behind a bridge on another computer is the one part of
+a rig that depends on a second computer and the network between them.
+**Proposed:** the console marks such a device, and `psf-capture doctor`
+warns when a mount, a roof or a safety source is reached that way.
+
+The per-device supervisor applies regain's rules to every backend:
+
+- One owner task per device is the only code that commands it.
+- Desired and acknowledged settings are kept apart. After a reconnect the
+  supervisor restores the desired settings and reads them back.
+- A cancel never spends retry budget. An uncertain write is never replayed.
+- An uncertain motion command blocks further motion on that device until
+  its state has been read back. A connected flag is not proof that the
+  device answers, and a success reply is not proof that it moved.
+- The driver layer does not retake a long exposure. regain retakes only
+  exposures of 30 s or less by default; above that the session decides,
+  because a retake spends the program's attempt budget.
+- A device that exhausts its budget is marked failed, reconnects in the
+  background at a bounded rate, and blocks only the operations that claim
+  it.
+
+Frames arrive as 16-bit little-endian pixels with the driver's timing
+estimate. regain hands a frame over in process without a copy. The COM
+host sends raw pixels over its pipe, not a COM array. Alpaca uses
+ImageBytes.
+
+#### Alpaca
+
+- **Crate.** `ascom-alpaca` covers all ten device types as client and
+  server, on tokio, with the axum and reqwest versions PSF Guard uses. It
+  is still a 1.0 beta (beta.10, January 2026), and fixes for macOS and
+  ImageBytes are on its main branch only, so pin a revision.
+- **Images.** Require ImageBytes. Alpaca's JSON image transfer takes tens
+  of seconds for a 24 MP frame. The crate holds an image as 32-bit
+  integers, about 244 MB for a 61 MP frame, where the sensor data is
+  16-bit. The Phase 0 spike measures this and decides whether to change
+  the crate or read ImageBytes directly.
+- **No blind retries.** Alpaca's transaction IDs are for logs, not for
+  repeating a request safely, and the specification forbids retries
+  between modules. A PUT with no answer is uncertain: read the state back.
+- **Old and new devices.** Platform 7 devices connect asynchronously and
+  report a `DeviceState` whose fields are all optional. Older devices
+  need the `Connected` property. The adapter handles both.
+- **Reading replies.** nina-field-kit audited this against live devices.
+  Accept a reply that omits `ErrorNumber` and `ErrorMessage`, as the
+  ASCOM library does; one observatory's safety endpoint omits them. Never
+  accept a value that arrives beside an explicit error. Invalid chunk
+  framing and invalid UTF-8 are faults, not transient errors.
+
+#### ASCOM COM drivers
+
+ASCOM COM is the fallback on Windows for a device regain does not drive
+(decided). PSF Capture loads the driver itself, on the rig's own computer.
+
+- **The host.** `psf-capture host ascom` loads one driver per process,
+  with an apartment thread that owns the driver and pumps its messages.
+  Calls reach that thread over a channel, and pixels return over a pipe.
+  A 32-bit build of the host loads 32-bit in-process drivers. A driver
+  that hangs is killed alone. No maintained Rust crate calls ASCOM COM
+  drivers, so this code is ours. AstraLite, another Rust capture program,
+  calls COM the same way. nina-field-kit calls ASCOM safety drivers in
+  process and records the limit of that: a timeout bounds the caller,
+  not the COM call, and a hung driver blocks its own replacement. A
+  process per driver removes the limit.
+- **Bridges are for another computer.** ASCOM Remote ships with ASCOM
+  Platform 7 and presents installed COM drivers as Alpaca devices, in 32
+  or 64 bit, with ImageBytes. It is the remote fallback: a device on a
+  second computer is reached through a bridge there. A bridge on the
+  rig's own computer also works, because it is only an Alpaca device, and
+  it is how bench work can start before the host is finished.
+
+COM drivers shape how PSF Capture is installed on Windows.
+Many drivers are programs with windows of their own, and their setup
+dialogs are modal. Started from a service, they run where nobody can see
+or dismiss them. On a Windows rig with COM drivers, PSF Capture therefore
+starts at sign-in in the user's session, as N.I.N.A. does. The service
+installation is for rigs with only regain and Alpaca devices.
+
+#### Mount drivers in regain
+
+regain gains native drivers for four mount families (decided): ZWO AM
+mounts, iOptron, Sky-Watcher and 10Micron. The work is in the regain
+repository. PSF Capture is its first user, and regain's N.I.N.A. plugin
+and Alpaca server can use the same drivers. A rig with one of these
+mounts then needs no GSServer, EQMOD or vendor ASCOM driver, and can run
+on Linux and macOS.
+
+The four differ most in how much of the mount's thinking the driver does.
+
+| Family | Link | Protocol source | What the driver does |
+|---|---|---|---|
+| ZWO AM3, AM5, AM5N, AM7 | USB serial at 9600 baud. Wi-Fi through the hand controller, TCP port 4030. | ZWO's "Mount Serial Communication Protocol" V2.1 (2026). It was not found on ZWO's site; the INDIGO project's repository carries it. It names the AM3 and AM5. The AM7 is assumed to share it. | A thin driver. The mount points, tracks, flips and enforces its limits. |
+| iOptron | Serial at 9600 or 115200 baud. Wi-Fi on TCP port 8899. Ethernet on some models. | Four RS-232 command documents on iOptron's site, which say the commands may be used to write your own programs: V1.4 (2013), V2.5, V3.10 (2021) and a special mode for alt-azimuth mounts. | A thin driver in three dialects, chosen by model code and firmware date. The mount points, tracks and can flip by itself. |
+| Sky-Watcher | Serial at 9600 baud through the hand-controller port, or 115200 on a mount's own USB port. Wi-Fi, UDP port 11880. | Sky-Watcher's "Motor Controller Command Set". GSServer shows the behaviour. | The whole mount computer. The motor controller knows only axis steps. |
+| 10Micron | TCP ports 3490 and 3492; RS-232. | "Mount Command Protocol" 2.15.1 (2017), read from a mirror. 10Micron serves its documents only after sign-in. A 3.1 version exists and was not seen. | A thin driver over the most capable mount: its own pointing model, refraction, dual-axis tracking and limits. The driver adds model building. |
+
+Neither ZWO's nor iOptron's documents state the coordinate epoch. Each
+driver's bench checklist settles it against plate solves.
+
+**What regain needs before any mount.** regain was built for cameras and
+accessories, and mounts strain four of its parts.
+
+- **Network links.** regain's transport crate has serial links only. The
+  mounts need TCP (ZWO, iOptron, 10Micron) and UDP (Sky-Watcher Wi-Fi),
+  under the same deadline and frame-size rules.
+- **A motion model for a device that never stops.** A regain accessory
+  has one target, one deadline and a moving flag. A mount tracks, slews,
+  guides, parks and homes, and a guide pulse runs while it tracks.
+- **Time, site and coordinates.** regain has none. Sky-Watcher needs
+  sidereal time, and 10Micron needs J2000 converted to apparent
+  coordinates. **Proposed:** one small shared crate, `regain-mount`,
+  holds the angle, site and time types, that math on `sofars`, and the
+  `:…#` framing three of the four use. `capture-astro` uses the same
+  crate, so the daemon and a driver cannot disagree about where the
+  mount points. regain keeps its rule of no universal device trait: the
+  mount trait stays in `capture-device`. By regain's vendor rule the ZWO
+  driver is a module in `regain-zwo`, and the others are new crates:
+  `regain-ioptron`, `regain-skywatcher` and `regain-10micron`.
+- **What a lost session means.** An accessory worker halts its device
+  when its parent goes away. A mount with limits of its own can keep
+  tracking; a Sky-Watcher cannot. **Proposed:** every mount worker stops
+  slews and pulses when its parent goes away, and a Sky-Watcher worker
+  also stops tracking. Each driver also has a stand-alone stop (open the
+  link, stop both axes, exit) that PSF Capture's watchdog runs when the
+  daemon is down, because regain kills a worker with its parent.
+
+**Rules every mount driver follows.** Most come from nina-field-kit's
+design notes. They were written after a night, 2026-09-13, when an ASI
+Mount's serial port closed during guiding and the vendor driver
+reconnected by itself. The mount then reported tracking off at
+declination +90° for 39 minutes, and after homing reported at home and
+slewing together for over an hour.
+
+- One owner. A driver never opens a second connection on a serial link.
+- Position trust is a state: trusted or suspect. It becomes suspect after
+  a reconnect the driver did not ask for, a power loss, state that
+  contradicts itself (at home and slewing, parked and tracking), or a
+  motion command that timed out.
+- A suspect mount is not synced, and is not parked from a position that
+  is only believed. Park is not a substitute for finding home.
+- Recovery goes to the planned target, never to coordinates the mount
+  reported.
+- Mount health is healthy, unhealthy or unknown, from three samples a
+  second apart. Unknown is not treated as either of the others.
+- A sync comes only from a solve, within a bound. **Center** corrects by
+  an offset slew by default and syncs only where the mount's settings
+  allow it.
+- A command that returns nothing is confirmed by reading the state back.
+  Each of the four protocols has such commands, stop and guide pulses
+  among them.
+- The driver enforces a limit wherever the mount does not.
+
+The mount trait reports what a mount can do, and operations read it: own
+limits, own pointing model, find home, force a pier side, pulse guiding,
+custom tracking rates, stall reporting, power on and off.
+
+**ZWO AM.**
+
+- Set time and site first, or the mount refuses a goto. The time zone's
+  sign is inverted and longitude is positive to the west.
+- The status flags report a stalled RA or Dec motor and low voltage.
+  Neither open-source driver reads them; this one does.
+- A guide pulse is at most 3,000 ms, has one rate for both axes, acts
+  only while the mount tracks, and does not show in the status, so the
+  driver times it.
+- Each sync adds an alignment point that only a clear command removes.
+- Firmware 1.8.8 changed where the default park position is. The driver
+  reads the park state and never assumes where park is.
+- A change between equatorial and alt-azimuth mode needs a restart.
+
+**iOptron.**
+
+- Three dialects with different units: V3.10 for the CEM120, CEM70,
+  GEM28, CEM26, and the GEM45 and CEM40 from firmware 210101; V2.5 for
+  the iEQ30 Pro, CEM25, earlier CEM40, and the CEM60 and iEQ45 Pro
+  before firmware 171001; V1.4 for the iEQ45, iEQ30, ZEQ25 and SmartEQ.
+  V3.10 does not name the HAE, HEM or HAZ mounts; the open-source
+  drivers map their model codes to it. **Proposed:** V3 first, V2.5
+  next, V1.4 only if a rig needs it.
+- The mount can flip by itself. The driver sets it to stop at its
+  meridian limit, so a flip happens only as PSF Capture's operation.
+- A parked mount unparks at its next power-on, so park is not trusted
+  across a power cycle. Some firmware goes on reporting a slew after it
+  has parked; INDI's driver infers park from stillness.
+- The protocol reports no stall or fault. A stall shows only as a
+  position that stops changing, or in a solve.
+- On mounts with encoders, one setting discards RA guide pulses. The
+  driver reads it and reports it.
+
+**Sky-Watcher.**
+
+- The driver computes everything: steps to angles from the counts the
+  mount reports, hour angle, declination and pier side from the two axes,
+  right ascension from sidereal time, tracking as a step period, a goto
+  as a fast slew and then precision passes, guide pulses as a changed RA
+  rate and short Dec moves, park and home as stored axis positions,
+  every limit, and the flip.
+- There are two command sets, the newer one on recent firmware, with
+  exceptions by model. GSServer's table lists 73 models.
+- The mount has no limits of its own, and GSServer's manual says that by
+  default its limits "will not stop the mount". In this driver a limit
+  always stops the axis.
+- The mount loses its position when it loses power, and a mount moved by
+  hand while off is not detected. After power-on the position is suspect
+  until home sensors, where fitted, or a solve confirm it.
+- GSServer's issues record the hazards. A step period of zero ran RA at
+  full speed while the driver reported idle. A mode command sent to a
+  moving axis is refused. A reply names no axis, so a late reply can be
+  taken for another's. The driver refuses a period below the minimum,
+  confirms the axis state after each rate change, and discards a reply
+  that arrives after its deadline.
+- It is the largest of the four. GSServer's protocol layer is about
+  3,600 lines of code and its mount logic about 10,700.
+- First: equatorial mounts, both command sets, tracking, goto, guide
+  pulses, park, home, limits, pier side, the flip and restoring position
+  at connect. Later: alt-azimuth mode, PEC, auto-home, an alignment
+  model, encoders and the camera trigger port.
+- **Licence.** GSServer is GPL version 3 or later, and regain is
+  Apache-2.0. Code translated from GSServer could not ship under regain's
+  licence, so nothing is ported. The driver is written from Sky-Watcher's
+  command set, and GSServer is read for behaviour, model quirks and
+  hazards. regain already works this way with vendor code: it inspects
+  and does not copy.
+
+**10Micron.**
+
+- Precision is set after every connect, because it belongs to the
+  connection and starts low. One poll command returns position, pier
+  side, time and status.
+- Replies come in three classes: nothing, one bare character, or text
+  ending in `#`. The goto command answers a bare `0` on success and text
+  on failure.
+- The mount takes apparent coordinates of date and applies refraction
+  itself. The driver converts from J2000 and supplies pressure and
+  temperature from the rig's weather source.
+- A plain sync shifts the whole pointing model. The driver never syncs a
+  mount that holds a model.
+- The mount switches on by Wake-on-LAN and off by a command, so
+  **Start up** and **Shut down** can power it.
+- The mount needs current Earth-orientation data and reports when its
+  copy expires. Protocol 2.15.1 has no command to load it; 10Micron's
+  updater program is reported to do that. The console warns before the
+  expiry.
+- Up to ten clients can connect to each port, so the link cannot enforce
+  one owner. The driver watches for motion it did not command.
+- Firmware differences need a table: a pier-side query reversed in the
+  southern hemisphere on older firmware, and a tracking-rate reply that
+  differs from the document on 3.1.16.
+- **Model building** is a commissioning run. It starts a new alignment,
+  adds each point (the mount's coordinates and pier side, the solved
+  coordinates, the sidereal time), finishes, and reads back the model's
+  RMS error, polar error and each point's error. It can drop the worst
+  points and saves the model by name. MountWizzard4 limits a model to
+  100 points. This replaces the N.I.N.A. 10Micron plugin and
+  MountWizzard4's model builder on a PSF Capture rig.
+
+**Guiding through a native mount.** PSF Capture's own guider sends its
+pulses through the mount's driver, inside the daemon, so guiding needs
+no second program on the mount's link; see [Guiding](#guiding). A
+program outside the daemon is another matter. A native driver holds the
+mount's serial link, so PHD2 or a planetarium cannot open the mount
+itself. regain's Alpaca server publishes cameras, focusers, filter
+wheels, rotators and covers today, and no telescope. **Proposed:** it
+gains the Telescope type, with pulse guiding, so that an outside program
+reaches the mount there, on the rig's own computer. This is no longer
+on the path to guiding. It serves comparison nights with PHD2 on a
+regain mount, and other programs. On Windows PHD2 reaches Alpaca through
+the ASCOM Platform. PHD2's master branch also has its own Alpaca client
+for mounts and cameras on every platform, labelled experimental.
+
+**Order (Proposed),** following the order the owner listed the mounts:
+
+1. The shared ground above, with wire-level simulators that follow
+   nina-field-kit's fault server.
+2. ZWO AM. It is the thinnest, it goes in an existing crate, and it is
+   the mount the field failure came from.
+3. iOptron V3, then V2.5.
+4. Sky-Watcher, equatorial. It starts beside the others because it is
+   the longest.
+5. 10Micron, then its model building.
+
+**Acceptance** follows regain's practice of evidence per device.
+Simulator tests run in CI. A trace is recorded from the real mount. A
+bench checklist covers connect, slew, track, guide pulses measured
+against solves, park, home, a pulled cable, a power cycle and a second
+program on the link. Then nights on the sky. A driver is experimental
+until its checklist has evidence.
+
+### Rig state, events and the journal
+
+- **Rig state** is one versioned tree: each device's observed and desired
+  state, the running operations, the session, safety, and the latest frame.
+  Every change raises the version and is published on an event bus.
+  Clients receive a snapshot, then changes.
+- **The journal** is a SQLite database in WAL mode beside the rig's
+  configuration. It holds operations and their steps, captures and their
+  files, autofocus runs, commissioning results, safety transitions and a
+  bounded event history. It is the record a restart reads and the record
+  the console's history pages show. The Director ledger stays its own
+  file, owned by the ledger crate.
+- **Configuration** is a TOML file per rig: devices and their backends,
+  optics, site, limits, policies and file naming. The console edits it
+  through the API; a change is validated, written atomically and takes
+  effect at a stated point, not silently mid-operation.
+- **Time** is an explicit input to scheduling and to simulation, as it is
+  in the Director shared core. The daemon checks the system clock against
+  a second source before it allows automation, because a wrong clock
+  breaks pointing, meridian timing and twilight.
+
+### Operations
+
+An operation is the unit of work: **Slew**, **Center**, **Autofocus**,
+**Expose**, **Dither**, **Meridian flip**, **Park**. Manual actions, the
+session executor, routines and the safety supervisor all start operations,
+and nothing else moves equipment.
+
+Each operation has:
+
+- **Parameters** with a typed schema. The console builds its form from the
+  schema, and the API and MCP validate against it. PSF Studio and PSF
+  Guard already share one control schema this way.
+- **Claims**: the devices it needs, exclusively or for reading. Two
+  operations that claim the same device exclusively do not run together.
+- **Preconditions**: what must hold before it starts, such as mount
+  unparked, safe, camera idle. A refused operation says which one failed.
+- **Steps**, each with a deadline, progress, and a cancel path.
+- **A plan**: the steps, claims and expected duration, available without
+  running anything. This is the console's dry run.
+- **An outcome**: success, failure or uncertain, with the measurements it
+  produced (a focus curve, a centering error in arcseconds, a settle time).
+  Measured durations feed PSF Guard's per-rig step times.
+
+Who started an operation sets its priority: safety, then the operator, then
+the session. An operator action that needs a device the session holds
+either waits for the next boundary or interrupts, and the console asks
+which.
+
+First operations, by phase (see [Delivery phases](#delivery-phases)):
+
+| Operation | Claims | Phase |
+|---|---|---|
+| Connect, Disconnect, Apply desired state | the device | 1 |
+| Expose, Loop, Abort exposure | camera | 1 |
+| Cool, Warm | camera | 1 |
+| Move focuser, Change filter, Rotate | focuser, wheel, rotator | 1 |
+| Slew, Jog, Stop, Park, Unpark, Home, Set tracking | mount | 1 |
+| Guide pulse, by hand | mount | 1 |
+| Solve frame | none (reads a frame) | 1 |
+| Center (solve, correct, repeat; with rotation) | mount, camera, rotator | 2 |
+| Autofocus | focuser, camera, wheel | 2 |
+| Calibrate guider | guide camera, mount | 2 |
+| Start guiding, Stop guiding, Dither and settle | guide camera, mount (pulses only) | 2 |
+| Meridian flip | mount, camera, guide camera | 2 |
+| Start up, Shut down | all | 2 |
+| Take flats (panel or sky), Take darks | camera, wheel, cover | 3 |
+| Open roof, Close roof, Follow dome | dome | 4 |
+| Polar alignment | mount, camera | 5 |
+
+### Safety
+
+The safety supervisor is a task of its own with the highest priority. It
+does not go through the session or the planner.
+
+- **Sources.** Safety monitor devices, weather limits, Sun altitude,
+  altitude, horizon and meridian limits, roof state, power state, free disk
+  space, clock agreement, and the presence of every device the rig marks as
+  required.
+- **Safe is evidence with an age.** These rules and defaults come from
+  nina-field-kit's safety monitor, which was built to ride out a
+  communication fault without ever treating an unsafe reading as one:
+  - Every enabled source is required. There is no quorum.
+  - Start-up, no sources, a disconnect, a settings change and a resume
+    from sleep are unsafe, and they clear the history.
+  - A source is polled every 30 s with a 1 s timeout. Safe evidence older
+    than 90 s is unsafe. The age runs from the start of the last request
+    that returned safe, and a timer of its own checks it, so it expires
+    while a driver call hangs. A configuration whose poll interval plus
+    timeout reaches the age limit is refused.
+  - One valid unsafe reading withdraws safe at once and is never retried.
+    A failed request is retried within a bound: three attempts a cycle,
+    three failed cycles. A permanent fault withdraws safe at once: a
+    malformed reply, a refused sign-in, a certificate error.
+  - Returning to safe is slower: three safe readings in a row, then a
+    10 s hold. One failed attempt restarts the count.
+  - A reply that arrives after its request timed out is discarded, and
+    no second request overlaps a hung one.
+  - A source shared with other clients, such as an observatory's safety
+    endpoint, is never sent a disconnect.
+- **Responses** are a short fixed ladder: **Hold** (finish the exposure,
+  start nothing new), **Stop** (abort the exposure, stop guiding and
+  tracking), **Park**, **Close**, **Shut down**. The rig's configuration
+  maps each source to a response. Returning to safe resumes work only
+  after a set dwell time.
+- **Roof and mount order.** A rig states whether the roof clears the
+  telescope in any position. If it does not, closing waits for a confirmed
+  park. The Director plugin only reads the enclosure today and never
+  commands it; PSF Capture is the local authority, so it does. A mount
+  whose position is suspect cannot give a confirmed park. **Proposed:**
+  it finds home first where it can. Where it cannot, the routine stops
+  the mount, closes only if the roof clears the telescope, and alerts.
+- **Overrides** are per source, time-limited, logged, shown in a banner on
+  every page, and never survive a restart. A rig with no safety source
+  needs an explicit attended-operation choice each night, as Director
+  requires today.
+- **Watchdog.** A separate small process holds the rig's emergency routine
+  (park, confirm, close). The daemon renews a lease with it. If the lease
+  lapses and the daemon does not come back within the configured time, the
+  watchdog runs the routine through the simplest path to each device. A
+  hardware watchdog on a PulsarFab power controller can back this later.
+
+### Imaging pipeline
+
+```text
+driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA-256
+                                                     │
+                         ┌───────────────────────────┼───────────────────┐
+                         ▼                           ▼                   ▼
+                analysis worker              preview and tiles      upload queue
+                stars, HFR, background,      for the console        to PSF Guard
+                optional solve
+```
+
+- **Formats.** FITS by default, through Seiza's writer. XISF by choice
+  once Seiza can write 16-bit integer XISF; its writer is 32-bit float
+  only today. Files are written to a temporary name, synced and renamed,
+  as AutoPierCam does.
+- **Headers.** The keywords N.I.N.A. writes, so PSF Guard's importer and
+  other tools read the frames unchanged, plus Director's `PGCAPID`,
+  `PGCALID`, `PGGRMS` and `PGHFR`. PSF Capture also writes `PGBAND` from
+  the rig's filter settings; PSF Guard reads it and the plugin does not
+  write it.
+- **Analysis** never blocks the next exposure. Star count, HFR, background
+  and noise arrive in rig state when ready and feed the autofocus and
+  quality policies. Guiding RMS for the exposure comes from the guider's
+  own events.
+- **Solving** uses Seiza: a hinted solve first, then blind. Seiza's
+  published timings are about 0.1 s for a hinted solve and under 0.2 s
+  blind on 2 to 61 MP frames, so PSF Capture can afford to confirm
+  pointing with pixels where the plugin compares mount coordinates.
+- **Previews.** A stretched, debayered preview and a tile pyramid for
+  zoom. The console can also ask for raw pixels of a region. Seiza has
+  the stretch and debayer; the tiling is new.
+- **Uploads** to PSF Guard run from a durable queue with retry and a
+  bandwidth limit. An outage never blocks capture.
+- **Disk.** Each exposure checks a free-space floor first. Retention of
+  uploaded frames is a rig setting; nothing is deleted by default.
+
+### Guiding
+
+Guiding is essential (decided), and the owner asked whether PHD2 can be
+ported. It can. **Proposed:** PSF Capture's guider is a Rust port of
+PHD2's guiding engine. It is part of the daemon, and it is proven
+against PHD2 on recorded data before it guides a night alone.
+
+**What was read.** PHD2's source from `OpenPHDGuiding/phd2`: master at
+commit 9174a18 of 2026-11-16, version 2.6.14dev1. Nothing was built or
+run.
+
+- **Licence.** BSD 3-Clause, in `LICENSE.txt` and in the header of each
+  source file. The holders named are the Open PHD Guiding development
+  team, Craig Stark, Bret McKee, Andy Galasso, Bruce Waddington, Ken
+  Self, and the Max Planck Society for predictive PEC. The licence
+  allows changed copies in source and binary form when its notices stay
+  with them. GSServer's code may only be read; PHD2's may be ported.
+- **Size.** 108,173 lines of C++ in `src/`. Camera drivers are 22,478
+  of them and mount drivers 6,504, and windows and dialogs are most of
+  the rest. The guiding core is 22,368 lines in 44 files. Predictive
+  PEC is 4,047 more, with 1,666 lines of tests.
+- **Shape.** The core is not a library. The guider class is a window,
+  each algorithm's file holds its settings dialog, and the parts reach
+  each other through global objects. About half of the core is
+  algorithm, by the reader's estimate. A port is therefore a rewrite
+  from a close reading and not a translation file by file, and calling
+  PHD2's own code from Rust is not practical. Predictive PEC is the
+  exception: its library has no window code and needs only Eigen.
+- **Tests.** Only predictive PEC has automated tests: 44 cases with
+  recorded data. Nothing tests star finding, calibration, the other
+  algorithms, backlash compensation or dither.
+- **Upstream.** PHD2's README asks for an issue before any pull request
+  and says the maintainers are "no longer accepting PRs from all Github
+  users".
+
+**Three ways to guide.**
+
+| Way | What it gives | What it costs |
+|---|---|---|
+| Drive PHD2 over its event server, as draft 2 planned | Proven guiding from the first night. | PHD2 is a desktop program with a window. It opens the guide camera and the mount with its own drivers, so it cannot use a device that regain owns without a bridge. Its state, its calibration and its failures sit outside the journal and the supervisor. |
+| Change PHD2: a build with no window and a regain back-end | PHD2's code as it is. | A C++ and wxWidgets build on three operating systems, a fork to carry, and still a second program. The README's rule makes it unlikely that upstream would take the change. |
+| Port the engine (proposed) | One program. The guider uses regain's camera and mount drivers, follows the same supervisor, claims, safety and journal, needs no window, and runs on virtual time in tests. | The port, and the proof that it guides as well as PHD2. |
+
+**What is ported.** Line counts are PHD2's and include the window code
+in each file.
+
+| Part | PHD2 source | Phase |
+|---|---|---|
+| Star finding and measurement, and the automatic choice of guide stars | `star.cpp` 1,154; `image_math.cpp` 1,397 | 1 |
+| The simulator's model of a mount and a sky | `gear_simulator.cpp` 2,482 | 1 |
+| The guide loop, the lock position, the lost-star and star-mass checks, and multi-star guiding | `guider.cpp` 1,957; `guider_multistar.cpp` 1,515 | 2 |
+| The transform from camera to mount axes, calibration, and reuse of a calibration at another declination, pier side or rotator angle | `mount.cpp` 1,956; `scope.cpp` 2,412 | 2 |
+| Hysteresis, ResistSwitch, Lowpass, Lowpass2, Z-filter and Identity | seven files, 2,172 | 0 to 1 |
+| Declination backlash compensation | `backlash_comp.cpp` 1,293 | 2 |
+| Dither and settle | `phdcontrol.cpp` 583; part of `myframe.cpp` | 2 |
+| Guiding statistics and the guide log | `guiding_stats.cpp` 693; `guidinglog.cpp` 742 | 2 |
+| Darks and the defect map | part of `image_math.cpp`; `Refine_DefMap.cpp` 532 | 2 |
+| Predictive PEC, with its tests | 4,047, and 1,666 of tests | 3 |
+| Guiding Assistant | `guiding_assistant.cpp` 2,068 | 3 |
+
+With the smaller files around these, that is about 33,000 of PHD2's
+108,000 lines to read. Not ported:
+
+- the windows, dialogs and profile wizard, which the console replaces;
+- camera and mount drivers, which regain, ASCOM and Alpaca replace;
+- the event server and the log uploader;
+- the drift, static and polar-drift alignment tools. PSF Capture's polar
+  alignment works from plate solves;
+- adaptive optics and comet tracking, which wait for demand;
+- the few files under other licences, none of them on the guiding path:
+  an INDI window under LGPL 2.1 or later, a JSON parser under MIT and a
+  window control under the wxWidgets licence.
+
+Some of PHD2's behaviour lives in its dialogs and must come across with
+the engine. The profile wizard turns multi-star guiding on and sets the
+minimum move from the image scale. Calibration step size comes from a
+dialog's calculator.
+
+**How it runs.**
+
+- **`capture-guide` is pure.** A guide frame, the time and the result of
+  the last pulses go in; star measurements, a decision and the next
+  pulses come out. It opens no device and reads no clock, as the
+  Director core does not. That is what lets a recording replay through
+  it.
+- **The guide camera** is a second camera on the rig with the guiding
+  role, on the same drivers and supervisor as the imaging camera.
+- **Pulses** go to the mount's one owner task as commands with
+  deadlines. **Start guiding** claims the guide camera and a guide claim
+  on the mount, which allows pulses and nothing else. A slew takes the
+  whole mount and stops guiding first. The owner refuses pulses while
+  the mount slews, is parked or is suspect, and guiding stops with that
+  reason.
+- **The loop** keeps PHD2's order: expose, find the star, compute, pulse
+  RA, pulse Dec, expose. A pulse whose result is uncertain is recorded;
+  the next frame shows what the mount did.
+- **Guide frames** are not science frames, so the save-first rule does
+  not apply. The newest frames stay in memory, and they are written to
+  disk when the star is lost, a calibration fails or the operator asks.
+- **Records.** Each frame's offsets, pulses, star mass, SNR and HFD go
+  to the console's guiding topic. Calibrations and their checks,
+  dithers with settle times, and RMS per exposure go to the journal,
+  and RMS goes into `PGGRMS`.
+- **The guide log** is written in PHD2's format, so the log viewers
+  people use for PHD2 open it unchanged.
+- **Settings** keep PHD2's names, units and defaults, so the numbers
+  from a rig's PHD2 profile carry over: RA on Hysteresis (minimum move
+  0.2 px, hysteresis 0.1, aggression 0.7), Dec on ResistSwitch, pulses
+  capped at 2,500 ms, a 15 px search region, and calibration in 750 ms
+  steps over 25 px.
+- **After a daemon restart** guiding starts fresh. It selects a star,
+  reuses the stored calibration and settles before the session exposes.
+- **A rig with no guide camera** can still dither, by a small mount
+  offset. A 10Micron rig may run that way.
+
+**Same first, then better.** The port reproduces PHD2 before it
+improves on it, as autofocus matches Hocus Focus first. That includes
+behaviour that looks odd: the algorithms run while output is off, and
+they are never told that a pulse was capped. The port differs where
+PSF Capture's rules require it, and the crate lists each difference:
+
+- Time is an input. PHD2 reads the wall clock for the 45 s star-mass
+  window, the settle timers, a 20 s stale-star rule and predictive PEC.
+- Dither offsets come from a seeded generator, not C's `rand()`.
+- A change of binning clears the calibration. PHD2 rescales it with an
+  integer division that only sometimes has that effect.
+- Calibration checks are recorded with the calibration: fewer than 4
+  steps, axes more than 12.5° from square, a ratio of RA to Dec rate
+  more than 0.20 from the cosine of the declination, and a Dec rate
+  more than 20% from the last calibration's. PHD2 only warns. A rig
+  setting decides whether a warning blocks an unattended start.
+- A lost star raises an event and the policy decides. PHD2 reports the
+  loss and keeps looping.
+
+**Proving the port.** PHD2's own tests cover one algorithm, so the proof
+is recorded data.
+
+1. **Control replay from guide logs.** Each row of a PHD2 guide log has
+   the star's offset on the camera, the RA and Dec distances given to
+   the algorithms, what the algorithms returned and the pulses sent. The
+   header has the calibration and every setting of the six plain
+   algorithms. The port must return the same pulses from the same rows,
+   within the log's rounding. The log lacks the backlash limits and
+   some predictive PEC settings, and it cannot test star finding.
+2. **Star replay from frames.** A small recorder reads PHD2's event
+   server on rigs that run N.I.N.A. and PHD2 today. It saves guide
+   frames with `save_image` and keeps each `GuideStep` event, which
+   carries the star's offset, mass, SNR and HFD. The recorder moves
+   nothing. The port must find the same star at the same place in the
+   same frames.
+3. **Predictive PEC's tests** come across with their recorded data.
+4. **The simulator on virtual time.** PHD2's simulator models periodic
+   error, drift, Dec backlash and stiction, seeing and cloud, but it
+   runs in real time and is not repeatable. Its model moves into
+   `capture-driver-sim` with a seed, so calibration and closed-loop
+   guiding run in CI.
+5. **On the sky.** The same rig and target, with PHD2 and the port in
+   alternating blocks. The comparison is RMS in arcseconds from each
+   log and star shape in the science frames, which PSF Guard measures.
+
+**Licence and name.** `capture-guide` carries PHD2's licence text and
+copyright notices, and each ported module names the PHD2 file it came
+from and the upstream commit. The licence's third clause forbids using
+the holders' or contributors' names to promote a derived product
+without written permission. The guider is therefore not named after
+PHD2, and the documentation states its origin plainly: ported from PHD2.
+
+**PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
+client of PHD2's event server, stays in the plan. It serves the sky
+comparison in step 5, and it is the fallback guider until the port has
+passed. It works today where PHD2 can open the devices itself, such as
+a Windows rig with an ASCOM mount. PHD2's master has an Alpaca client
+for mounts and cameras on every platform, labelled experimental. With
+the Telescope type that
+[Mount drivers in regain](#mount-drivers-in-regain) proposes for
+regain's Alpaca server, PHD2 could reach a regain mount the same way.
+
+**What regain needs.** Nothing new for the four mount families: each
+driver already plans pulse guiding. A mount with only an ST4 port is
+guided through the guide camera. regain's ZWO camera driver reports
+that port and sends no pulses on it, so that is new work, by demand.
+
+### Managed acquisition
+
+PSF Capture runs a Director program with the crates PSF Guard already has.
+
+| Piece | Today | In PSF Capture |
+|---|---|---|
+| `psf-guard-director-core` | Decides Acquire, Continue, Wait, Check in, Stop or Complete, each with a reason. Issues preparation as data: Unpark, Center (with rotation), Before target, Dither, Switch filter, Set readout mode. Holds the night's recovery state machine, dispatch checks, visibility and Moon rules. | Linked directly. Each issued preparation maps to one PSF Capture operation, and the operation's outcome maps to the core's Succeeded, Failed or Uncertain. |
+| `psf-guard-director-ledger` | The durable execution store: reservations, capture receipts, preparation records, the per-rig night store. | Linked directly. It is the record of what the program has spent. |
+| `psf-guard-director-runtime`, `director-ffi` | The sidecar and its named-pipe protocol for the C# plugin; a test fixture. | Not used. There is no process boundary to cross. |
+| HTTP wire types | Private structs inside the PSF Guard server. | **PSF Guard work:** move them to a crate both programs build. |
+| Status report | Opaque JSON whose fields the C# reporter defines. | **PSF Guard work:** a typed report, carrying what the Sync plugin adds today (activity, filter, exposure, counts, last frame, dither, autofocus and flip times). |
+| Execution mode | `native_imaging_v1`, `native_single_target_v1`. | **PSF Guard work:** a new mode for PSF Capture, so the server can tell the backends apart. |
+
+The loop:
+
+```text
+pair ─► report equipment ─► request workload ─► open the ledger
+at each boundary:
+  read rig state ─► ask the core
+    Acquire:   run the preparation the core issues, report each completion
+               ─► dispatch check ─► reserve the capture ─► Expose ─► save
+               ─► record the receipt
+    Wait:      show the reason; park if the policy says so
+    Check in:  deliver receipts; take a program revision at this boundary
+    Stop, Complete: release the workload, quiescent and parked
+after an interruption: verify camera idle, mount stopped, guider stopped,
+  then reconcile
+```
+
+What the plugin leaves to N.I.N.A., and PSF Capture must therefore own:
+
+- connecting, cooling, warming and disconnecting (in N.I.N.A.'s outer
+  sequence today; **Start up** and **Shut down** here);
+- centering and rotation, with a pixel solve to confirm;
+- autofocus and its triggers (the plugin uses target start, filter change,
+  30 minutes and 5 °C);
+- guiding, dither and settle;
+- the meridian flip;
+- park, unpark, park during waits and the abort policy;
+- the safety watchdog and enclosure clearance;
+- panel flats and darks;
+- the site, horizon and Earth-orientation data.
+
+Rules carried over unchanged: after slow preparation, re-read the rig and
+ask the core again before exposing; a hook or routine that takes time
+reports its duration; no failure turns into permission to acquire; with
+PSF Guard unreachable, work continues only inside the cached program's
+limits.
+
+An **ad hoc run** ("20 × 300 s of H-alpha here, now") is a small local
+program given to the same executor with a local ledger. It needs no PSF
+Guard. **Proposed:** that is the whole of standalone use; planning stays
+in PSF Guard.
+
+PSF Guard sends a rig no hardware commands today, by design. That stays.
+The console is the control surface, and PSF Guard links to it.
+
+### Policies, hooks and routines
+
+**Proposed: PSF Capture has no sequence editor.** A N.I.N.A. sequence is a
+user-built program, and most of its fragility comes from that: order,
+nesting and triggers that the tool cannot check. PSF Capture splits the
+same needs three ways.
+
+- **The session** decides what to shoot. It is goal-driven: the Director
+  shared core chooses the next exposure from the program and the rig's
+  actual state, and re-decides at every boundary.
+- **Policies** decide when supporting work happens: autofocus on filter
+  change, temperature change, elapsed time or HFR drift; dither cadence;
+  recenter on drift; flip timing; what to do when guiding or solving
+  fails. A policy is settings on the rig, with inheritance from PSF
+  Guard's project and rig scopes where Director already defines it.
+- **Routines** are the escape hatch. A routine is a named, ordered list of
+  operations with parameters: no loops and no conditions. Routines attach
+  to hooks: session start and end, the seven Target Scheduler-style
+  boundaries Director already uses (**Before Wait**, **After Wait**,
+  **Before New Target**, **After Each Exposure**, **After New Target**,
+  **After Each Target**, **After Target Complete**), and the unsafe and
+  safe transitions. A routine can also be run by hand.
+
+One owner per duty: the console shows whether autofocus, dither, flip and
+shutdown come from a default policy, a rig setting or a routine, and
+refuses a configuration that would do one twice. A routine cannot take
+science frames outside the session's budget.
+
+The quality hold for cloud starts from nina-field-kit's cloud guard,
+whose logic is already separate from N.I.N.A. and takes its clock as an
+input:
+
+- **Reference.** The median of three star counts for the same target,
+  filter, exposure and camera settings. It rises slowly toward better
+  frames and never follows a decline.
+- **Trips.** Three frames in a row under half the reference; three
+  frames with no stars; the guide star lost for 30 s, or three times in
+  300 s, not counting dithers and settling; two failed solves.
+- **Hold.** Finish the frame, stop guiding, park. After 300 s the rig may
+  try again, which is permission to try and not evidence of a clear sky.
+  One bad frame in the trial holds again. Two frames in a row at 80% of
+  the reference end the hold.
+- **Budget.** One hour of holding in a night. When it is spent, imaging
+  ends and the end-of-night routine still runs.
+- **Resume.** Gates first: safe, roof open, the target above 20° and the
+  horizon. Then unpark, center on the planned coordinates, restore the
+  filter and restart guiding. A failed resume parks again, and clean-up
+  never unparks.
+
+### API and remote access
+
+- **HTTP API** under `/api/v1`, with PSF Guard's response envelope and
+  error type. A command carries an ID its sender made, so a retry is safe.
+- **WebSocket.** A client subscribes to topics (devices, operations,
+  session, safety, frames, guiding, log) and receives a snapshot, then
+  versioned changes. A reconnect resumes from its version. PSF Guard's
+  pages poll, at 15 s for live rig status; a rig console needs a guiding
+  graph and an exposure countdown, so this transport is new.
+- **Frames.** A preview of the newest frame, tiles for zoom, and raw
+  regions, as binary over HTTP. A capture's images never change, so they
+  cache by capture ID.
+- **Accounts** follow PSF Guard's model: trusted loopback with no
+  accounts, accounts with roles, API tokens, pairing codes. PSF Capture
+  adds a role split: **view**, **operate** (command equipment) and
+  **configure** (devices, limits, safety). A safety override needs an
+  interactive session, never a token.
+- **MCP** at `/api/mcp`, as in PSF Guard: each tool calls back through the
+  same router, so roles apply to an agent too. Read tools first; control
+  tools need the operate role.
+- **Command line.** `psf-capture status`, `devices`, `op run`, `doctor`
+  talk to the local daemon over the same API.
+- **Reaching a rig.** On the local network, open the daemon's address.
+  From elsewhere, PSF Guard's Live panel tunnels to the rig (decided). The
+  daemon keeps an outbound connection to its paired PSF Guard. PSF Guard
+  signs the operator in and forwards HTTP and the WebSocket for that rig
+  over it. The observatory opens no inbound port. PSF Guard carries the
+  operator's commands and originates none, so its rule that it sends no
+  hardware commands holds. The rig stays operable on its own network when
+  PSF Guard is unreachable.
+
+## Fault tolerance
+
+| Failure | How it is detected | Response |
+|---|---|---|
+| A vendor SDK or COM driver hangs or crashes | Worker heartbeat; per-call deadline | Kill and replace the process, reopen the device, restore desired state and read it back. Retry the step if it is safe to repeat; otherwise mark it uncertain. |
+| USB or network device disconnects | Device lost; failed call | Hold operations that claim it. Reconnect with backoff, restore desired state, resume. regain can also reset the USB device after repeated failures. |
+| An exposure never returns | Deadline of exposure time plus the measured readout time | Abort and recover the device. regain rereads a frame the camera still holds. A lost long exposure goes back to the session. |
+| A frame arrives short or corrupt | Size, dimensions and checksum checks | Discard and retake. Nothing is saved as a light. |
+| The daemon crashes | The service manager | Restart, read the journal, and classify the operation that was running: an exposure in flight is uncertain. Open fresh device sessions and restore desired state. The watchdog covers the time the daemon is down. |
+| The computer reboots or loses power | Start-up finds an unclean journal | Reconnect devices. The mount's pointing is not trusted until it is homed or a solve confirms it. Cooling resumes on its ramp. Automation resumes only when the rig's start-up routine passes. |
+| PSF Guard is unreachable | Failed requests | Keep working inside the cached program's limits. Queue check-ins and uploads. Start nothing new after the authorization expires. |
+| The disk is full or slow | Free-space floor before each exposure; write deadline | Hold and alert. |
+| A plate solve fails | Solver result | Retry with a longer exposure, then a blind solve, then skip the target as the policy says. A lone failure does not stop the night. |
+| The guide star is lost, or the guide camera stops | The guider's result for each frame; the camera's supervisor | Stop or keep the exposure per policy, pick a new star, restart guiding, and after the set attempts continue unguided, switch target or park. The guide frames around the loss are saved as evidence. |
+| Autofocus gives a poor curve | Fit quality limits | Return to the previous position, retry once within a bounded range, then continue with a flag or hold, per policy. |
+| The mount stops tracking, stalls in a slew or disagrees with the solve | Polling; slew deadline; solved position | Stop motion, then recenter on the planned target, not on the coordinates the mount reports. Repeated failure parks the mount and alerts. |
+| The mount's position is suspect: it reconnected by itself, lost power, or reports state that contradicts itself | Checks after every reconnect (at home and slewing; parked and tracking); a motion command that timed out | Block motion. Do not sync, and do not park from a position that is only believed. Find home where the mount can, then solve and recenter on the planned target. If that fails, stop and alert. |
+| A mount driver's process dies while a mount with no limits of its own tracks | Worker heartbeat; the watchdog's lease | Replace the worker, which reads the axes and then resumes or stops. If the daemon is down, the watchdog runs the driver's stand-alone stop. |
+| A meridian flip fails | Pier side and solve after the flip | Block exposures, retry, then park. |
+| The clock is wrong | Comparison with a second time source | Refuse automation and say why. |
+| Clouds or an obstruction | Star count and background from analysis; weather sources | A quality hold: wait, switch or park as the policy says. |
+| The console disconnects | (not a failure) | Nothing changes on the rig. |
+
+Three rules sit behind the table. A retry has a budget, and exhausting it
+moves to the next response, never to an endless loop. A recovered
+operation is evidence of what happened, not permission to repeat it. And
+every row above is a test: the simulators can inject each failure.
+
+## Manual control, overrides and commissioning
+
+The console is first a bench tool. A person setting up or debugging a rig
+needs to drive each part directly and see exactly what it reported.
+
+- **Device panels.** Each device has a panel with every capability its
+  driver reports: connect and disconnect, each setting, each action. An
+  inspector shows the raw properties, the driver and worker versions,
+  recent calls with their timings, and errors as the driver gave them.
+- **Run any operation.** The Operations page lists every operation. Its
+  form comes from the operation's schema. **Dry run** shows the plan and
+  which preconditions pass. **Step mode** pauses before each step and
+  waits for the operator.
+- **Automation hold.** One switch stops the session from starting anything
+  new. Work in progress finishes or is stopped, as the operator chooses.
+  Manual operations run while the hold is on. When it comes off, the
+  session re-reads the rig's state before it decides anything.
+- **Stop.** A control on every page aborts exposures and stops all motion.
+
+Overrides are explicit, visible and temporary:
+
+| Override | Effect | Ends |
+|---|---|---|
+| Pause at next boundary | The session finishes the current exposure, then waits. | When resumed. |
+| Skip target | The session asks the core for other work. | After one decision. |
+| Run now (autofocus, recenter, dither, flip) | Starts the operation at the next boundary, whatever the policy says. | After it runs. |
+| Suspend a policy | Turns one policy off, such as autofocus on temperature. | After a set time or at the end of the night. |
+| Take a device | The operator holds one device; the session continues if it does not need it. | When released or after a set time. |
+| Safety override | Ignores one safety source. | After a set time; never survives a restart. |
+
+**Commissioning** turns "does this rig work" into runs with recorded
+results. Each is an operation, so it is journaled and repeatable.
+
+| Run | What it measures or proves |
+|---|---|
+| Device check | Each device connects, reports and obeys one harmless command. |
+| Timing | Slew and settle time, filter change time, readout and download time, focuser speed. These become the rig's step times in PSF Guard's forecasts. |
+| Focuser backlash and step size | Backlash in steps, the compensation to use, and a recommended autofocus step. |
+| Filter offsets | Focus offset for each filter against a reference. |
+| Pointing | Solve at a grid of positions: sync error, cone and polar error estimates. |
+| Flip rehearsal | A meridian flip forced now, with recenter and guider recovery. |
+| Mount drill | Pull the mount's cable, then cycle its power. Motion is blocked, the position is marked suspect, and recovery returns to the planned target. |
+| Pointing model (10Micron) | Builds and saves a model in the mount from solves across the sky, and records its RMS and polar error. |
+| Guider | Calibration with its checks, then a dither and settle with measured settle time. |
+| Guiding assistant | With corrections off, the star's fast motion, the drift in each axis and the Dec backlash, and from them recommended settings. Ported from PHD2's Guiding Assistant. |
+| Safety drill | Trip each safety source and confirm the response, without waiting for weather. |
+| Emergency routine | Stop the daemon and confirm the watchdog parks and closes. |
+| Simulated night | Tonight's program on simulated devices, in accelerated time. |
+
+## Built-in features that replace N.I.N.A. plugins
+
+PSF Capture has no plugin interface in its first releases. Each feature
+below is a first-party module, tested with the rest.
+
+| N.I.N.A. feature or plugin | In PSF Capture | Phase |
+|---|---|---|
+| Hocus Focus: star detection and autofocus | [Autofocus](#autofocus) and frame analysis | 2 |
+| Hocus Focus: detection optimizer, step-size and exposure recommenders | Commissioning runs | 2 |
+| Hocus Focus: Aberration Inspector, tilt wizard, motorized tilt adapters | Aberration inspector on Seiza's tilt analysis plus a per-star focus surface; tilt adapters through regain, which already drives the Wanderer ETA | 5 |
+| PHD2, which a N.I.N.A. rig runs beside it for guiding | The built-in guider, ported from PHD2; see [Guiding](#guiding) | 1 to 3 |
+| regain's N.I.N.A. plugin: capture recovery, mount recovery | Native: the device supervisor | 1 |
+| Plate solvers; Seiza's N.I.N.A. solver plugin | Seiza in the analysis worker | 1 |
+| Autofocus triggers | Autofocus policy | 2 |
+| Meridian flip trigger and its variants | Meridian flip operation and policy; the core supplies the transit exclusion | 2 |
+| nina-field-kit: safety monitor, cloud guard, autofocus above an HFR limit, temperature compensation, autofocus reference, mount health check, equipment snapshot, sky and twilight flats at the night's rotations | Safety supervisor, the quality hold, autofocus policy, mount health and recovery, the journal, Take flats | 2 to 4 |
+| nina-field-kit's planned mount actions, designed but not built: Ensure tracking, Rehome, Recover mount and target, reconnect and verify | Native in the mount supervisor; see [Mount drivers in regain](#mount-drivers-in-regain) | 1 to 2 |
+| Target Scheduler | PSF Guard's plans and the Director session | 3 |
+| Framing assistant and sky atlas | PSF Guard's Framing view; the console has slew-to and a pointing view | 3 |
+| Flat Wizard; SkyFlats; nina-field-kit's flats at the rotations the night used | Take flats, by panel or sky, per filter and rotation, with a slew to the sky's flattest point; Take darks | 3 |
+| Sequencer add-ons and templates | Policies, hooks and routines | 3 |
+| PSF Guard Sync plugin | Not needed: native upload and status | 3 |
+| Advanced API and phone front ends | The API, the console's phone layout, MCP | 1 to 4 |
+| Ground Station and other alert plugins; Chatstronomy | PSF Guard's alerts; Chatstronomy through the API | 4 |
+| Night Summary, session history viewers, upload plugins | PSF Guard's catalog and night records; the upload queue | 3 |
+| Connector, Shutdown PC, smart-plug and power plugins | Start up and Shut down; switch devices | 2 to 4 |
+| GSServer, EQMOD and the vendors' ASCOM mount drivers, which a N.I.N.A. rig runs beside it | regain's mount drivers | 1 to 2 |
+| 10Micron model builder plugin; MountWizzard4's model building | Pointing model run for 10Micron | 4 |
+| Dome following | Follow dome | 4 |
+| Three Point Polar Alignment | Polar alignment operation | 5 |
+| Livestack | Seiza's `LiveStacker` | 5 |
+| Multi-camera synchronization | Coordinated dither across rigs | 5 |
+
+### Autofocus
+
+Seiza already holds the Hocus Focus star detector (versions 3 and 4), a
+N.I.N.A.-parity detector, Gaussian and Moffat fits, and tilt analysis.
+PSF Guard uses them to grade in-focus frames. Nothing in Rust yet fits a
+focus curve or drives a focuser. The goal is to match Hocus Focus on the
+same frames first, then on the same rig.
+
+1. **A replay corpus before any engine.** Collect autofocus runs from real
+   rigs: the frames, focuser positions, temperatures and the position
+   Hocus Focus chose. Define the autofocus report format (JSON plus
+   frames); it is also what PSF Capture stores for every run. A replay
+   tool measures the frames, fits the curve and compares the result. The
+   Hocus Focus fork's headless test app already evaluates golden sets and
+   is the reference.
+2. **Tune measurement in Seiza.** The gaps, each fixed in `seiza-stars`:
+   - defocused and donut stars: the detector says it has no defocus
+     options, and the fork's defocus-aware design is not ported;
+   - a per-frame spread of HFR, which curve weighting needs;
+   - pooling several frames per focus point;
+   - a subframe path and timing targets for autofocus-sized frames;
+   - presets for defocused frames; today's presets were tuned on in-focus
+     frames for grading, and one turns off the blur that large defocus
+     needs.
+3. **Curve fitting.** Trend lines, parabola, and the hyperbola models with
+   the fork's hybrid selection, outlier rejection, robust weights, the
+   uncertainty of the vertex, and the acceptance gates (R², reduced χ²,
+   leave-one-out stability). This is generic math with no device code.
+   **Proposed:** it lives in a Seiza crate so PSF Guard can show and
+   replay a run.
+4. **The sweep** in `capture-focus`: step size from the driver or the
+   recommender; a blind start that walks until both sides of focus are
+   covered; approach from one direction; backlash compensation, which
+   N.I.N.A. did for the plugin and PSF Capture must own; limit detection;
+   a bounded search (the fork limits a retry to one span beyond the
+   sampled range, after a real runaway); validation of the final HFR
+   against the start; restore on failure. The next point is exposed while
+   the last is measured.
+5. **Policy.** Triggers, filter offsets and temperature. Three pieces
+   carry over from nina-field-kit:
+   - an absolute HFR ceiling, checked before each light frame, that runs
+     autofocus once and fails, not loops, when the fitted HFR is still
+     above it;
+   - temperature compensation after each frame, in signed steps per
+     degree, skipped while the focuser is busy, the rig is unsafe or the
+     focuser compensates by itself;
+   - a saved autofocus reference (position, temperature, filter) that
+     moves the focuser to the predicted position before the next night's
+     first run.
+6. **A simulator** that renders star fields with defocus and aberrations,
+   as the fork's camera simulator does, so the engine runs in CI.
+7. **Acceptance.** Replay parity on the corpus, then nights on a rig
+   beside Hocus Focus.
+
+Hocus Focus is MPL-2.0. Code ported from it keeps that licence file by
+file, so ported fits sit in a crate of their own, as PSF Guard keeps
+`ts-planner` apart.
+
+## The console
+
+### Recommendation
+
+**Proposed: a web console, served by the daemon, built with PSF Guard's
+frontend stack.** React, TypeScript, Vite, the same theme tokens, tests
+with vitest and Playwright.
+
+| Option | For | Against |
+|---|---|---|
+| Web console served by the daemon (recommended) | Opens on a phone at the telescope, a laptop at home or the rig's own screen with nothing to install. Reuses PSF Guard's theme, image zoom, sky canvas, account model, generated types and browser tests. The rig serves the pages, so they match the daemon. | Needs a push transport and frame delivery that PSF Guard's pages do not have. |
+| Native GPUI application, as PSF Studio | The fastest local canvas, HDR and colour management. | No browser, phone or remote path. Needs the Zed fork and separate surface work per platform; SDR only on Linux. Studio's own record found that rendering speed did not decide native against web: HDR, colour management and brush latency did, and an operations panel needs none of them. |
+| Grow PSF Guard's Live panel into the console | One application. | Ties rig control to PSF Guard's releases and uptime. A rig must be operable with PSF Guard unreachable. |
+
+Setup work happens at the telescope: polar alignment, focusing,
+collimation, checking a flip. A phone in the hand is the device for that,
+and only a web console reaches it.
+
+Other capture systems show what to avoid. Where a remote view was added
+to a desktop program, state lives in the window, the fallback is a remote
+desktop, and a modal dialog can stall a night. The systems built headless
+first, INDIGO's server with its web panel and Skotiq's Rust core with a
+browser dashboard, serve a web interface from the process that owns the
+equipment.
+
+### How the three interfaces relate
+
+- **PSF Guard › Rigs › Live** stays the fleet view: every rig, what it is
+  doing, tonight's plan. On a PSF Capture rig it tunnels in to that rig
+  (decided). What it shows through the tunnel depends on the console
+  decision: a web console opens there as it is, because the tunnel
+  forwards the rig's own pages and WebSocket. A native console could not
+  open that way, and Live would need control pages of its own.
+- **The PSF Capture console** is one rig, with full control.
+- **PSF Studio** edits pictures and is not part of operations. The console
+  can hand it a frame.
+
+To keep the first two looking like one product, **(Proposed)** move the
+shared pieces of PSF Guard's frontend into an npm package both consume:
+the theme tokens, the image viewer and zoom hook, the pixel readout and
+the WebGL sky canvas. PSF Guard already consumes one such package for
+solver overlays.
+
+A desktop shell is optional and late. The daemon is a service, so a
+browser tab is enough; a Tauri tray application, as PSF Guard has, can add
+notifications and a shortcut on the rig's computer.
+
+### Pages
+
+| Page | Shows and does |
+|---|---|
+| Overview | What the rig is doing and why, what is next, safety, the newest frame, HFR and guiding trends. |
+| Devices | Connection, each device's panel and inspector, worker health. |
+| Image | Expose and loop; the frame with stretch, zoom, star overlay and statistics; recent frames. |
+| Mount | Pointing on a sky view, slew and center, jog, park, limits, pier side, time to the meridian, and whether the position is trusted or suspect. |
+| Focus | Focuser moves with live HFR, autofocus runs and curves, filter offsets, the aberration inspector. |
+| Guiding | Guider state, the graph in arcseconds and pixels, the star's image and profile, calibration and its checks, dither, pulses by hand, and the settings under PHD2's names. |
+| Session | Pairing, the program, each decision and its reason, hooks and policies, pause, skip and stop. |
+| Operations | Run any operation; dry run and step mode; the journal with outcomes. |
+| Commissioning | The guided runs and their recorded results. |
+| Safety | Sources and their ages, responses, overrides, the emergency routine. |
+| Settings | Devices, optics, site, limits, policies, routines, files, accounts. |
+
+Every page carries the safety banner, the automation hold and **Stop**.
+Layouts are designed for a phone first, then widened.
+
+## Delivery phases
+
+Each phase ends with something a person can use, and an exit test.
+
+### Phase 0: foundations and spikes
+
+- The workspace, CI on Windows, Linux (x64 and ARM64) and macOS, and a
+  contributor guide that adopts PSF Guard's writing and change rules.
+- `capture-types`, `capture-device` and simulators for camera, mount,
+  focuser and filter wheel.
+- A daemon skeleton: rig state, event bus, journal, API, WebSocket, and a
+  console shell that shows live device state.
+- regain: network links, the mount motion model and the shared mount
+  crate, with a design record in regain's own repository.
+- Spikes, each with a written result:
+  1. regain: take a frame and move a focuser through embedded
+     `regain-core`, on Windows and Linux.
+  2. Alpaca: drive the ASCOM simulators with `ascom-alpaca` on all three
+     operating systems; time a 60 MP ImageBytes frame and measure its
+     memory.
+  3. ASCOM COM: a prototype of the host calls a COM simulator, in 32 and
+     64 bit, and survives a forced hang. Reach the same simulator on a
+     second computer through ASCOM Remote, as the remote fallback.
+  4. Director: the core and ledger run a canned program on the simulated
+     rig, offline.
+  5. Console: the WebSocket store and PSF Guard's image viewer show a
+     simulated frame on a phone.
+  6. Mount: a ZWO AM driver in regain connects, sets time, slews and
+     parks, against a wire-level simulator and then one real mount.
+  7. Guider: a reader for PHD2 guide logs and ports of Hysteresis and
+     ResistSwitch, PHD2's defaults for RA and Dec. Replaying logs from
+     the owner's rigs gives PHD2's pulses within the log's rounding.
+     The recorder for guide frames runs on one rig for a night.
+
+Exit: one executable on three operating systems shows live simulated
+devices in a browser, and open questions 1 to 7 are answered.
+
+### Phase 1: the bench console
+
+- Every backend, device panels and the inspector, the supervisor with
+  desired state.
+- Expose, loop, cool and abort; FITS files with headers; the newest frame
+  with stretch, zoom, star overlay and statistics.
+- Solve a frame. Move the focuser with live HFR. Change filter. Slew, jog
+  and park.
+- regain's ZWO AM and iOptron mount drivers, with mount health and the
+  trusted and suspect states.
+- The guide camera on the bench: loop, PHD2's star finding and star
+  choice with the star's profile, and guide pulses by hand. The plain
+  guide algorithms pass log replay. The simulated guide camera carries
+  PHD2's model of periodic error, drift, backlash and seeing.
+- The operations engine with claims, the journal, dry run, step mode and
+  **Stop**. Accounts and roles.
+
+Exit: on a real rig, a person does an evening's manual work from a phone
+and a laptop. A real mount slews, tracks and parks through a regain
+driver, with no ASCOM driver installed. Killing a regain worker or the
+COM host during an exposure recovers without restarting the daemon.
+Restarting the daemon leaves every device as configured.
+
+### Phase 2: operations and safety
+
+- Center with rotation, Autofocus, Meridian flip, Start up and Shut
+  down, and the policies that trigger them.
+- The guider: calibration and its reuse, the guide loop with multi-star
+  guiding, backlash compensation, dither and settle, darks and the
+  defect map, the guide log in PHD2's format, and the Guiding page. The
+  PHD2 client, for comparison nights and as the fallback.
+- The safety supervisor, commissioning runs, and recovery after a daemon
+  restart.
+- The fault-injection suite covers every row of the fault table.
+- Seiza: the autofocus measurement work.
+- regain: the Sky-Watcher driver for equatorial mounts, the 10Micron
+  driver, and the Telescope type in its Alpaca server so PHD2 can reach
+  a native mount on comparison nights. Recovery of a suspect mount to
+  the planned target. A Sky-Watcher rig is for attended use until the
+  watchdog exists in Phase 4, because that mount has no limits of its
+  own.
+
+Exit: simulated nights with injected faults end safe, with a consistent
+journal. Autofocus matches Hocus Focus on the replay corpus. On the sky,
+autofocus, centering and a flip succeed. The mount drill passes on each
+mount family that has a real mount to test. The guider matches PHD2 on
+the log and frame corpora. On the sky, in alternating blocks on one rig
+and target, its RMS is no worse than PHD2's by a margin set from that
+rig's own PHD2 logs.
+
+### Phase 3: managed acquisition
+
+- PSF Guard: the shared wire-types crate, the new execution mode, the
+  typed status report, and the tunnel from **Rigs › Live** to a rig.
+- The session executor and Director client: pairing, equipment reports,
+  program, workloads, receipts, check-in, status and uploads; offline
+  work; reconcile.
+- Hooks and routines, ad hoc runs, flats and darks.
+- The guider: predictive PEC with its tests, and the guiding assistant.
+
+Exit: the Director plugin's 13-scenario host matrix passes against PSF
+Capture on simulators. PSF Guard's Live view shows a PSF Capture rig with
+no N.I.N.A. plugin. One unattended night on the sky produces frames that
+PSF Guard grades and counts.
+
+### Phase 4: observatory and remote
+
+- Roof and dome, weather, power switches.
+- The watchdog and emergency routine, with each mount driver's
+  stand-alone stop.
+- The 10Micron pointing model run.
+- Service installers for Windows, systemd and launchd, start at sign-in
+  for Windows rigs with COM drivers, and updates.
+- Alerts, MCP, disk retention.
+
+Exit: a 72-hour accelerated soak with random faults leaves no stuck
+operation and no leaked claim. A remote rig runs a week unattended,
+including a forced daemon kill and a power-cycle drill.
+
+### Phase 5: extras, in order of demand
+
+Aberration inspector and tilt, polar alignment, live stacking,
+coordination across rigs, an INDI client, planetary capture on
+AutoPierCam's ground, and the tray shell. For mounts: Sky-Watcher
+alt-azimuth mode, PEC and auto-home, and iOptron's oldest dialect. For
+the guider: adaptive optics, comet tracking, and ST4 pulses through a
+guide camera.
+
+Phases 2 and 3 can overlap: the session executor can be built against
+simulators while the real operations mature.
+
+## Testing
+
+- **State machines under virtual time.** Operations, the supervisor, the
+  safety ladder and the session run on a clock the test controls.
+- **Simulators with a synthetic sky.** The simulated camera renders stars
+  from Seiza's catalogs at the simulated mount's pointing, with a
+  focus-dependent PSF, drift and cloud, so solving, autofocus and
+  centering run on real pixels in CI.
+- **Fault injection.** Each row of the fault table is a scenario. regain's
+  workers already simulate faults. nina-field-kit's Alpaca fault suite is
+  the model, and is ported: a raw TCP server that can send broken framing
+  (delays, drips, stalls, truncation, resets, bad chunks, bad JSON),
+  driven by scenario files. Its tests run in three layers, and PSF
+  Capture's do too: state machines on a fake clock, real sockets with
+  fast timings, and real-time runs with default timings plus a soak. Each
+  run keeps its scenario, both sides' logs and the result as evidence.
+  The mount protocol simulators follow the same pattern over serial and
+  TCP.
+- **Director.** The core's golden decision fixtures; the plugin's host
+  matrix run against PSF Capture; PSF Guard's Director browser tests
+  against a simulated PSF Capture rig.
+- **Autofocus replay** on the corpus, in CI.
+- **Guider replay**, in CI: PHD2 guide logs through the algorithms,
+  recorded guide frames through star finding, predictive PEC's own
+  cases, and closed-loop guiding on the simulator in virtual time.
+- **Console.** vitest, and Playwright against a simulated daemon, in
+  Chromium and WebKit.
+- **Hardware.** A bench checklist per backend with evidence files, as
+  regain keeps them, and acceptance nights on the sky.
+- **Soak.** Accelerated nights with random faults.
+
+## Open questions
+
+Draft 2 settled three of draft 1's questions: mounts get regain drivers,
+ASCOM COM is the direct fallback on Windows with Alpaca bridges for
+another computer, and PSF Guard's Live panel tunnels to each rig. Draft
+3 makes guiding essential and plans the guider as a port of PHD2.
+
+1. **Console.** Is a web console, served by the daemon and sharing a
+   package with PSF Guard, the direction? (Recommended. The tunnel
+   carries a web console as it is.)
+2. **No sequence editor.** Do policies, hooks and routines cover what you
+   use sequences for? (Recommended.)
+3. **Shared crates.** Git dependency on PSF Guard pinned by revision
+   (recommended to start), published crates, or PSF Capture as a second
+   workspace inside PSF Guard's repository, as Studio is?
+4. **Guiding.** The guider as a Rust port of PHD2's engine, proven by
+   replay and then on the sky? (Recommended; it is how this record reads
+   the owner's question.) Keep a small PHD2 client for comparison nights
+   and as the fallback until the port has passed? (Recommended.) Which
+   rigs can supply PHD2 guide logs and a night of recorded guide frames
+   for the corpus? Does any rig use adaptive optics, or a mount with
+   only an ST4 port?
+5. **Mount order and hardware.** ZWO AM, iOptron, Sky-Watcher, then
+   10Micron, with iOptron's V3 dialect first (recommended)? Which of the
+   four can sit on a bench for acceptance, and which iOptron generations
+   do the rigs use? Can you supply 10Micron's current command document,
+   which is behind its sign-in?
+6. **GSServer.** It is GPL version 3 or later and regain is Apache-2.0.
+   Write the Sky-Watcher driver from Sky-Watcher's command set, reading
+   GSServer for behaviour only? (Recommended.)
+7. **Device ownership.** Embed `regain-core` in the daemon (recommended
+   first), or run devices in a hub host that outlives a daemon restart?
+   regain's hub has that shape, but it has no telescope class and is
+   still in acceptance.
+8. **Autofocus and guiding code.** Curve fitting in a Seiza crate under
+   MPL-2.0, or in PSF Capture? The guide star finder in `capture-guide`
+   beside the rest of the port (recommended), or in `seiza-stars` with
+   Seiza's other detectors?
+9. **Standalone use.** Ad hoc runs only, or a local planner too?
+10. **Remote paths.** Through the tunnel, does PSF Guard's sign-in carry
+    a role that the rig maps to view, operate or configure
+    (recommended), or is control limited to the rig's own accounts?
+    Should `doctor` warn when a mount, a roof or a safety source sits
+    behind a bridge on another computer? (Recommended.)
+11. **Roof.** PSF Capture commands the roof; the Director plugin never
+    does. Agreed? Under an unsafe sky, should a suspect mount find home
+    and then park, as proposed?
+12. **Licence and targets.** Apache-2.0 as PSF Guard? Is ARM64 Linux a
+    first-class target?
+13. **Mounts in regain.** A shared `regain-mount` crate that
+    `capture-astro` also uses? A mount worker that stops slews and
+    pulses when its parent goes away, and a Sky-Watcher worker that also
+    stops tracking? A stand-alone stop in each driver for the watchdog?
+    (All recommended.)
