@@ -1,6 +1,6 @@
 # PSF Capture: design record and delivery plan
 
-Draft 3, 2026-12-18. Nothing in this record is built yet. **Decisions** came
+Draft 4, 2026-12-18. Nothing in this record is built yet. **Decisions** came
 from the project owner. Items marked **Proposed** are this record's
 recommendations and are listed again under [Open questions](#open-questions).
 
@@ -53,7 +53,7 @@ pictures. PSF Guard and PSF Studio do that, and PSF Capture links to them.
 | Driver order | regain's native drivers first. ASCOM COM drivers on Windows are the fallback. An Alpaca bridge is the fallback for a device on another computer. A rig that needs Windows for a direct connection runs PSF Capture on Windows. |
 | Reaching a rig | PSF Guard's Live panel can tunnel in to each rig. |
 | Authority | Control and safety stay local to the rig. |
-| Guiding | Guiding of PHD2's class is essential. The owner asked whether PHD2 can be ported; [Guiding](#guiding) finds that it can and proposes the port. |
+| Guiding | Guiding of PHD2's class is essential. The guider is a Rust port of PHD2's core, and the port is a hard requirement. It is tested on synthetic data in parallel with the rest of the work. |
 
 ## Design principles
 
@@ -99,7 +99,7 @@ These follow from the decisions and settle most later choices.
 | Seiza | Plate solving, star measurement, FITS and XISF, stretching, stacking. | Consumed as published crates at the versions PSF Guard uses. |
 | regain | Vendor drivers, each device in a supervised worker process. | The native device backend, embedded as a library. It gains mount drivers as part of this work. |
 | nina-field-kit | Safety, cloud and focus add-ons for N.I.N.A. rigs, and a design for mount recovery. | Its rules and defaults become built-in parts of PSF Capture, and its fault suite is the model for the tests. |
-| PHD2 | Guiding, beside N.I.N.A. | The source of PSF Capture's guider, which is a Rust port of PHD2's guiding engine. PHD2 itself stays usable as a comparison and fallback guider, driven over its event server. |
+| PHD2 | Guiding, beside N.I.N.A. | The source of PSF Capture's guider, which is a Rust port of PHD2's guiding engine. PHD2 itself stays usable as a comparison guider, driven over its event server. |
 | PSF Studio | Editing a picture. | Unchanged. The console can link a frame or stack to it. |
 
 The Director design record keeps the shared core independent "so another
@@ -166,12 +166,12 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 |---|---|
 | `capture-types` | Rig state, commands, events and operation schemas. Derives the console's TypeScript types with `ts-rs` behind a `ts` feature, checked by a drift test as PSF Guard does. |
 | `capture-device` | Device-class traits, capabilities, the result model, desired state and the per-device supervisor. |
-| `capture-driver-sim` | Simulated devices with fault injection and a synthetic sky. |
+| `capture-driver-sim` | Simulated devices with fault injection and a synthetic sky, and the synthetic guide frames and mount model that the guider's tests use. |
 | `capture-driver-regain` | Adapter from regain's sessions, accessory workers and mount drivers to the device traits. |
 | `capture-driver-alpaca` | Alpaca client devices and discovery. |
 | `capture-driver-ascom` | The Windows COM host and its client. |
 | `capture-guide` | The guider: a Rust port of PHD2's guiding engine. It opens no device and reads no clock; frames, pulse results and the time are inputs. |
-| `capture-guider-phd2` | A client of PHD2's event server, for comparison nights and as the fallback guider. |
+| `capture-guider-phd2` | A client of PHD2's event server, for comparison nights. |
 | `capture-astro` | Time, Earth orientation, coordinate transforms, refraction, twilight and horizons, at pointing accuracy. |
 | `capture-ops` | The operations engine, claims, the built-in operations and routines. |
 | `capture-focus` | The autofocus sweep and its reports. |
@@ -235,7 +235,7 @@ Every device call returns one of five results, and callers handle each:
 | ASCOM COM | Windows | Any installed COM driver | `psf-capture host ascom`, a supervised process per driver. See [ASCOM COM drivers](#ascom-com-drivers). |
 | Alpaca | All | Devices that speak Alpaca themselves, such as PulsarFab's Wi-Fi devices, and devices on another computer behind a bridge such as ASCOM Remote | The `ascom-alpaca` crate's client in the daemon. A device is found by discovery or by a typed address, because discovery is lossy. See [Alpaca](#alpaca). |
 | Simulators | All | Every class | In process, with fault injection. |
-| PHD2 (comparison and fallback) | All | Guiding | PHD2's event server. PHD2 opens the guide camera and the mount itself, so it needs its own way to a device that a regain driver owns; see [Guiding](#guiding). The built-in guider is not a backend: it uses the cameras and mounts in the rows above. |
+| PHD2 (comparison) | All | Guiding | PHD2's event server. PHD2 opens the guide camera and the mount itself, so it needs its own way to a device that a regain driver owns; see [Guiding](#guiding). The built-in guider is not a backend: it uses the cameras and mounts in the rows above. |
 | INDI (later, by demand) | Linux, macOS | Devices with no other route | An INDI client. |
 
 The order is decided. A device uses its regain driver when one exists. On
@@ -699,10 +699,11 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
 
 ### Guiding
 
-Guiding is essential (decided), and the owner asked whether PHD2 can be
-ported. It can. **Proposed:** PSF Capture's guider is a Rust port of
-PHD2's guiding engine. It is part of the daemon, and it is proven
-against PHD2 on recorded data before it guides a night alone.
+Guiding is essential, and PSF Capture's guider is a Rust port of PHD2's
+guiding core (decided). The port is a hard requirement of the product.
+It is built and tested on synthetic data in parallel with the rest of
+the work (decided), so it waits for no rig, no driver and no daemon.
+Recorded data from rigs and nights on the sky then confirm it.
 
 **What was read.** PHD2's source from `OpenPHDGuiding/phd2`: master at
 commit 9174a18 of 2026-11-16, version 2.6.14dev1. Nothing was built or
@@ -738,21 +739,21 @@ run.
 |---|---|---|
 | Drive PHD2 over its event server, as draft 2 planned | Proven guiding from the first night. | PHD2 is a desktop program with a window. It opens the guide camera and the mount with its own drivers, so it cannot use a device that regain owns without a bridge. Its state, its calibration and its failures sit outside the journal and the supervisor. |
 | Change PHD2: a build with no window and a regain back-end | PHD2's code as it is. | A C++ and wxWidgets build on three operating systems, a fork to carry, and still a second program. The README's rule makes it unlikely that upstream would take the change. |
-| Port the engine (proposed) | One program. The guider uses regain's camera and mount drivers, follows the same supervisor, claims, safety and journal, needs no window, and runs on virtual time in tests. | The port, and the proof that it guides as well as PHD2. |
+| Port the engine (decided) | One program. The guider uses regain's camera and mount drivers, follows the same supervisor, claims, safety and journal, needs no window, and runs on virtual time in tests. | The port, and the proof that it guides as well as PHD2. |
 
 **What is ported.** Line counts are PHD2's and include the window code
 in each file.
 
 | Part | PHD2 source | Phase |
 |---|---|---|
-| Star finding and measurement, and the automatic choice of guide stars | `star.cpp` 1,154; `image_math.cpp` 1,397 | 1 |
-| The simulator's model of a mount and a sky | `gear_simulator.cpp` 2,482 | 1 |
-| The guide loop, the lock position, the lost-star and star-mass checks, and multi-star guiding | `guider.cpp` 1,957; `guider_multistar.cpp` 1,515 | 2 |
-| The transform from camera to mount axes, calibration, and reuse of a calibration at another declination, pier side or rotator angle | `mount.cpp` 1,956; `scope.cpp` 2,412 | 2 |
-| Hysteresis, ResistSwitch, Lowpass, Lowpass2, Z-filter and Identity | seven files, 2,172 | 0 to 1 |
-| Declination backlash compensation | `backlash_comp.cpp` 1,293 | 2 |
-| Dither and settle | `phdcontrol.cpp` 583; part of `myframe.cpp` | 2 |
-| Guiding statistics and the guide log | `guiding_stats.cpp` 693; `guidinglog.cpp` 742 | 2 |
+| Star finding and measurement, and the automatic choice of guide stars | `star.cpp` 1,154; `image_math.cpp` 1,397 | 0 |
+| The simulator's model of a mount and a sky | `gear_simulator.cpp` 2,482 | 0 |
+| Hysteresis, ResistSwitch, Lowpass, Lowpass2, Z-filter and Identity | seven files, 2,172 | 0 |
+| The guide loop, the lock position, the lost-star and star-mass checks, and multi-star guiding | `guider.cpp` 1,957; `guider_multistar.cpp` 1,515 | 1 |
+| The transform from camera to mount axes, calibration, and reuse of a calibration at another declination, pier side or rotator angle | `mount.cpp` 1,956; `scope.cpp` 2,412 | 1 |
+| Declination backlash compensation | `backlash_comp.cpp` 1,293 | 1 |
+| Dither and settle | `phdcontrol.cpp` 583; part of `myframe.cpp` | 1 |
+| Guiding statistics and the guide log | `guiding_stats.cpp` 693; `guidinglog.cpp` 742 | 1 |
 | Darks and the defect map | part of `image_math.cpp`; `Refine_DefMap.cpp` 532 | 2 |
 | Predictive PEC, with its tests | 4,047, and 1,666 of tests | 3 |
 | Guiding Assistant | `guiding_assistant.cpp` 2,068 | 3 |
@@ -831,31 +832,68 @@ PSF Capture's rules require it, and the crate lists each difference:
 - A lost star raises an event and the policy decides. PHD2 reports the
   loss and keeps looping.
 
-**Proving the port.** PHD2's own tests cover one algorithm, so the proof
-is recorded data.
+**Testing on synthetics, in parallel (decided).** `capture-guide` takes
+frames and time as inputs, so it runs with no camera, mount or daemon.
+The port and its tests therefore start at once and run beside the rest
+of the work. PHD2's own tests cover one algorithm, so the port brings
+its own. Synthetic data comes first because its answer is known.
 
-1. **Control replay from guide logs.** Each row of a PHD2 guide log has
+1. **Synthetic frames.** A renderer draws guide frames with stars at
+   known sub-pixel positions, with read and shot noise, hot pixels,
+   saturation, changing seeing, cloud and binning. Star finding is
+   tested against the true positions, and each rejection rule against
+   a star built to trip it.
+2. **A synthetic mount.** PHD2's simulator models periodic error,
+   drift, Dec backlash and stiction, seeing and cloud, but it runs in
+   real time and is not repeatable. Its model is rewritten with a seed,
+   on virtual time, in `capture-driver-sim`. Calibration must recover
+   the camera angle and the rates the model was given. Closed-loop
+   guiding must hold a stated RMS against a stated disturbance, and
+   dither must settle within a stated time.
+3. **PHD2 on the same synthetics.** PHD2's simulator camera can take a
+   folder of FITS files as its image stream, by a profile setting. PHD2
+   on a desk, with no telescope, then measures the same synthetic
+   frames, and its `GuideStep` events are the reference for star
+   finding. PHD2 guiding its own simulated mount gives a reference RMS
+   for the closed loop, though not a repeatable one. This record read
+   the code for both and ran neither.
+4. **Predictive PEC's tests** come across with their recorded data.
+
+Synthetics show that the port is correct and stable. They do not show
+that it behaves as PHD2 does on real stars and a real mount. Recorded
+data and the sky show that:
+
+5. **Control replay from guide logs.** Each row of a PHD2 guide log has
    the star's offset on the camera, the RA and Dec distances given to
    the algorithms, what the algorithms returned and the pulses sent. The
    header has the calibration and every setting of the six plain
    algorithms. The port must return the same pulses from the same rows,
-   within the log's rounding. The log lacks the backlash limits and
-   some predictive PEC settings, and it cannot test star finding.
-2. **Star replay from frames.** A small recorder reads PHD2's event
+   within the log's rounding. Rigs that run PHD2 already have these
+   logs, so this needs no new hardware either. The log lacks the
+   backlash limits and some predictive PEC settings, and it cannot test
+   star finding.
+6. **Star replay from frames.** A small recorder reads PHD2's event
    server on rigs that run N.I.N.A. and PHD2 today. It saves guide
    frames with `save_image` and keeps each `GuideStep` event, which
    carries the star's offset, mass, SNR and HFD. The recorder moves
    nothing. The port must find the same star at the same place in the
    same frames.
-3. **Predictive PEC's tests** come across with their recorded data.
-4. **The simulator on virtual time.** PHD2's simulator models periodic
-   error, drift, Dec backlash and stiction, seeing and cloud, but it
-   runs in real time and is not repeatable. Its model moves into
-   `capture-driver-sim` with a seed, so calibration and closed-loop
-   guiding run in CI.
-5. **On the sky.** The same rig and target, with PHD2 and the port in
+7. **On the sky.** The same rig and target, with PHD2 and the port in
    alternating blocks. The comparison is RMS in arcseconds from each
    log and star shape in the science frames, which PSF Guard measures.
+
+**Order of work.** The guider is a track of its own beside the phases:
+
+- With Phase 0: the crate, the synthetic frames and mount, star finding
+  and star choice, the six plain algorithms, and the guide-log reader.
+- With Phase 1: the transform, calibration and its reuse, the guide
+  loop with multi-star guiding, backlash compensation, dither and
+  settle, and the guide log, all in CI on the synthetic mount.
+- With Phase 2: the guider meets real equipment, and the sky comparison
+  runs.
+- With Phase 3: predictive PEC and the Guiding Assistant. Predictive
+  PEC depends on nothing else and has its own tests, so it can start
+  earlier if a rig needs it.
 
 **Licence and name.** `capture-guide` carries PHD2's licence text and
 copyright notices, and each ported module names the PHD2 file it came
@@ -865,10 +903,11 @@ without written permission. The guider is therefore not named after
 PHD2, and the documentation states its origin plainly: ported from PHD2.
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
-client of PHD2's event server, stays in the plan. It serves the sky
-comparison in step 5, and it is the fallback guider until the port has
-passed. It works today where PHD2 can open the devices itself, such as
-a Windows rig with an ASCOM mount. PHD2's master has an Alpaca client
+client of PHD2's event server, stays in the plan as a comparison tool.
+It serves the sky comparison in step 7. With the port a hard
+requirement, the plan no longer leans on PHD2 as a fallback guider. The
+client works where PHD2 can open the devices itself, such as a Windows
+rig with an ASCOM mount. PHD2's master has an Alpaca client
 for mounts and cameras on every platform, labelled experimental. With
 the Telescope type that
 [Mount drivers in regain](#mount-drivers-in-regain) proposes for
@@ -1103,7 +1142,7 @@ below is a first-party module, tested with the rest.
 | Hocus Focus: star detection and autofocus | [Autofocus](#autofocus) and frame analysis | 2 |
 | Hocus Focus: detection optimizer, step-size and exposure recommenders | Commissioning runs | 2 |
 | Hocus Focus: Aberration Inspector, tilt wizard, motorized tilt adapters | Aberration inspector on Seiza's tilt analysis plus a per-star focus surface; tilt adapters through regain, which already drives the Wanderer ETA | 5 |
-| PHD2, which a N.I.N.A. rig runs beside it for guiding | The built-in guider, ported from PHD2; see [Guiding](#guiding) | 1 to 3 |
+| PHD2, which a N.I.N.A. rig runs beside it for guiding | The built-in guider, ported from PHD2; see [Guiding](#guiding) | 0 to 3 |
 | regain's N.I.N.A. plugin: capture recovery, mount recovery | Native: the device supervisor | 1 |
 | Plate solvers; Seiza's N.I.N.A. solver plugin | Seiza in the analysis worker | 1 |
 | Autofocus triggers | Autofocus policy | 2 |
@@ -1264,6 +1303,10 @@ Each phase ends with something a person can use, and an exit test.
   console shell that shows live device state.
 - regain: network links, the mount motion model and the shared mount
   crate, with a design record in regain's own repository.
+- The guider, which starts here and runs beside every later phase:
+  `capture-guide`, the synthetic guide frames and mount, star finding
+  and star choice, the six plain algorithms, and a reader for PHD2
+  guide logs. It needs no device and no daemon.
 - Spikes, each with a written result:
   1. regain: take a frame and move a focuser through embedded
      `regain-core`, on Windows and Linux.
@@ -1279,13 +1322,15 @@ Each phase ends with something a person can use, and an exit test.
      simulated frame on a phone.
   6. Mount: a ZWO AM driver in regain connects, sets time, slews and
      parks, against a wire-level simulator and then one real mount.
-  7. Guider: a reader for PHD2 guide logs and ports of Hysteresis and
-     ResistSwitch, PHD2's defaults for RA and Dec. Replaying logs from
-     the owner's rigs gives PHD2's pulses within the log's rounding.
-     The recorder for guide frames runs on one rig for a night.
+  7. Guider: PHD2 on a desk reads a folder of synthetic frames through
+     its simulator camera, and its measurements are recorded. The
+     recorder for guide frames runs on one rig for a night.
 
 Exit: one executable on three operating systems shows live simulated
-devices in a browser, and open questions 1 to 7 are answered.
+devices in a browser, and open questions 1 to 7 are answered. The
+guider finds synthetic stars within a stated error of their true
+positions, and Hysteresis and ResistSwitch return PHD2's pulses from a
+rig's guide log within the log's rounding.
 
 ### Phase 1: the bench console
 
@@ -1297,10 +1342,11 @@ devices in a browser, and open questions 1 to 7 are answered.
   and park.
 - regain's ZWO AM and iOptron mount drivers, with mount health and the
   trusted and suspect states.
-- The guide camera on the bench: loop, PHD2's star finding and star
-  choice with the star's profile, and guide pulses by hand. The plain
-  guide algorithms pass log replay. The simulated guide camera carries
-  PHD2's model of periodic error, drift, backlash and seeing.
+- The guider's core, complete on synthetics: the transform, calibration
+  and its reuse, the guide loop with multi-star guiding, backlash
+  compensation, dither and settle, and the guide log in PHD2's format.
+- The guide camera on the bench: loop, the chosen star with its
+  profile, and guide pulses by hand.
 - The operations engine with claims, the journal, dry run, step mode and
   **Stop**. Accounts and roles.
 
@@ -1308,16 +1354,17 @@ Exit: on a real rig, a person does an evening's manual work from a phone
 and a laptop. A real mount slews, tracks and parks through a regain
 driver, with no ASCOM driver installed. Killing a regain worker or the
 COM host during an exposure recovers without restarting the daemon.
-Restarting the daemon leaves every device as configured.
+Restarting the daemon leaves every device as configured. In CI, on the
+synthetic mount, the guider calibrates, guides, dithers and settles
+within stated limits.
 
 ### Phase 2: operations and safety
 
 - Center with rotation, Autofocus, Meridian flip, Start up and Shut
   down, and the policies that trigger them.
-- The guider: calibration and its reuse, the guide loop with multi-star
-  guiding, backlash compensation, dither and settle, darks and the
-  defect map, the guide log in PHD2's format, and the Guiding page. The
-  PHD2 client, for comparison nights and as the fallback.
+- The guider on real equipment: the guide camera, pulses through the
+  mount drivers, darks and the defect map, recovery after a flip, and
+  the Guiding page. The PHD2 client, for comparison nights.
 - The safety supervisor, commissioning runs, and recovery after a daemon
   restart.
 - The fault-injection suite covers every row of the fault table.
@@ -1400,9 +1447,11 @@ simulators while the real operations mature.
   matrix run against PSF Capture; PSF Guard's Director browser tests
   against a simulated PSF Capture rig.
 - **Autofocus replay** on the corpus, in CI.
-- **Guider replay**, in CI: PHD2 guide logs through the algorithms,
-  recorded guide frames through star finding, predictive PEC's own
-  cases, and closed-loop guiding on the simulator in virtual time.
+- **Guider**, in CI. On synthetics: frames with known star positions
+  through star finding, and calibration, closed-loop guiding and dither
+  on the synthetic mount in virtual time. On recordings: PHD2 guide
+  logs through the algorithms, recorded guide frames through star
+  finding, and predictive PEC's own cases.
 - **Console.** vitest, and Playwright against a simulated daemon, in
   Chromium and WebKit.
 - **Hardware.** A bench checklist per backend with evidence files, as
@@ -1414,7 +1463,9 @@ simulators while the real operations mature.
 Draft 2 settled three of draft 1's questions: mounts get regain drivers,
 ASCOM COM is the direct fallback on Windows with Alpaca bridges for
 another computer, and PSF Guard's Live panel tunnels to each rig. Draft
-3 makes guiding essential and plans the guider as a port of PHD2.
+3 made guiding essential and proposed the guider as a port of PHD2.
+Draft 4 records the owner's decision: the port is a hard requirement,
+tested on synthetic data in parallel with the rest of the work.
 
 1. **Console.** Is a web console, served by the daemon and sharing a
    package with PSF Guard, the direction? (Recommended. The tunnel
@@ -1424,13 +1475,12 @@ another computer, and PSF Guard's Live panel tunnels to each rig. Draft
 3. **Shared crates.** Git dependency on PSF Guard pinned by revision
    (recommended to start), published crates, or PSF Capture as a second
    workspace inside PSF Guard's repository, as Studio is?
-4. **Guiding.** The guider as a Rust port of PHD2's engine, proven by
-   replay and then on the sky? (Recommended; it is how this record reads
-   the owner's question.) Keep a small PHD2 client for comparison nights
-   and as the fallback until the port has passed? (Recommended.) Which
-   rigs can supply PHD2 guide logs and a night of recorded guide frames
-   for the corpus? Does any rig use adaptive optics, or a mount with
-   only an ST4 port?
+4. **Guiding.** Decided: the guider is a Rust port of PHD2's core, a
+   hard requirement, tested on synthetics in parallel. Still open: keep
+   a small PHD2 client for comparison nights? (Recommended.) Which rigs
+   can supply PHD2 guide logs and a night of recorded guide frames for
+   the corpus? Does any rig use adaptive optics, or a mount with only an
+   ST4 port? Should predictive PEC move ahead of Phase 3?
 5. **Mount order and hardware.** ZWO AM, iOptron, Sky-Watcher, then
    10Micron, with iOptron's V3 dialect first (recommended)? Which of the
    four can sit on a bench for acceptance, and which iOptron generations
