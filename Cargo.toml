@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/capture-types",
+    "crates/capture-device",
+    "crates/capture-driver-sim",
+    "crates/capture-driver-regain",
+    "crates/capture-server",
+    "crates/psf-capture",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/theatrus/psf-capture"
+publish = false
+
+[workspace.dependencies]
+capture-types = { path = "crates/capture-types" }
+capture-device = { path = "crates/capture-device" }
+capture-driver-sim = { path = "crates/capture-driver-sim" }
+capture-driver-regain = { path = "crates/capture-driver-regain" }
+capture-server = { path = "crates/capture-server" }
+
+# regain v0.6.3.0, pinned to one revision for every crate, as AutoPierCam pins it.
+regain-mount = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-ioptron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+
+# tomoshibi, the guider (a Rust port of PHD2's core). Only its pure crates:
+# they open no device and read no clock.
+tomoshibi = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
+tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
+
+anyhow = "1"
+axum = { version = "0.8", features = ["macros"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

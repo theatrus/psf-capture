@@ -1,0 +1,22 @@
+[package]
+name = "capture-driver-regain"
+description = "PSF Capture's adapter from regain's native mount drivers to its device trait"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+capture-device.workspace = true
+capture-types.workspace = true
+anyhow.workspace = true
+regain-mount.workspace = true
+regain-ioptron.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "capture-driver-sim"
+description = "PSF Capture's simulated devices: a guide camera that draws stars with tomoshibi's synthetic frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+capture-device.workspace = true
+capture-types.workspace = true
+tomoshibi.workspace = true
+tomoshibi-synth.workspace = true
+
+[lints]
+workspace = true

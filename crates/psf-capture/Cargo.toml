@@ -1,0 +1,27 @@
+[package]
+name = "psf-capture"
+description = "PSF Capture: a headless daemon that runs a telescope rig"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+capture-device.workspace = true
+capture-driver-regain.workspace = true
+capture-driver-sim.workspace = true
+capture-server.workspace = true
+capture-types.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
