@@ -610,7 +610,7 @@ First operations, by phase (see [Delivery phases](#delivery-phases)):
 | Start up, Shut down | all | 2 |
 | Take flats (panel or sky), Take darks | camera, wheel, cover | 3 |
 | Open roof, Close roof, Follow dome | dome | 4 |
-| Polar alignment | mount, camera | 5 |
+| Three-point polar alignment | mount, camera | 2 |
 
 ### Safety
 
@@ -1140,6 +1140,27 @@ results. Each is an operation, so it is journaled and repeatable.
 | Emergency routine | Stop the daemon and confirm the watchdog parks and closes. |
 | Simulated night | Tonight's program on simulated devices, in accelerated time. |
 
+### Setup routines
+
+Some work is a person at the mount with a phone, turning knobs while the
+daemon measures. These routines are operations like any other (journaled,
+with claims, a plan and a Stop), but they are built around a live readout
+and an operator who finishes them, not a measurement that ends on its own.
+
+- **Three-point polar alignment.** The routine solves a frame, rotates
+  the RA axis by a set angle and solves again, twice, then fits the axis
+  the three solves turned around. It shows the altitude and azimuth error
+  and which way to turn each knob. While the operator adjusts, it keeps
+  exposing and solving, and the error updates on every frame. It works
+  from plate solves alone, so it needs no view of the pole, and it runs
+  on any mount that can slew in RA, by a regain driver, ASCOM or Alpaca.
+  It records the error before and after. The N.I.N.A. plugin of the same
+  name is the model.
+- **Others of its kind**, as they are needed: focusing by hand with a live
+  HFR or Bahtinov readout, framing and rotation by hand with the solved
+  position against the plan, and balance checks from the mount's motor
+  current where the mount reports it.
+
 ## Built-in features that replace N.I.N.A. plugins
 
 PSF Capture has no plugin interface in its first releases. Each feature
@@ -1169,7 +1190,7 @@ below is a first-party module, tested with the rest.
 | GSServer, EQMOD and the vendors' ASCOM mount drivers, which a N.I.N.A. rig runs beside it | regain's mount drivers | 1 to 2 |
 | 10Micron model builder plugin; MountWizzard4's model building | Pointing model run for 10Micron | 4 |
 | Dome following | Follow dome | 4 |
-| Three Point Polar Alignment | Polar alignment operation | 5 |
+| Three Point Polar Alignment | Three-point polar alignment, a setup routine | 2 |
 | Livestack | Seiza's `LiveStacker` | 5 |
 | Multi-camera synchronization | Coordinated dither across rigs | 5 |
 
@@ -1370,6 +1391,8 @@ within stated limits.
 
 - Center with rotation, Autofocus, Meridian flip, Start up and Shut
   down, and the policies that trigger them.
+- The setup routines, three-point polar alignment first; see
+  [Setup routines](#setup-routines).
 - The guider on real equipment: the guide camera, pulses through the
   mount drivers, darks and the defect map, recovery after a flip, and
   the Guiding page. The PHD2 client, for comparison nights.
@@ -1423,7 +1446,7 @@ including a forced daemon kill and a power-cycle drill.
 
 ### Phase 5: extras, in order of demand
 
-Aberration inspector and tilt, polar alignment, live stacking,
+Aberration inspector and tilt, live stacking,
 coordination across rigs, an INDI client, planetary capture on
 AutoPierCam's ground, and the tray shell. For mounts: Sky-Watcher
 alt-azimuth mode, PEC and auto-home, and iOptron's oldest dialect. For
