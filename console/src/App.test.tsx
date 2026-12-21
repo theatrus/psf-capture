@@ -153,6 +153,49 @@ describe('the console', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('keeps Stop and the other pages when one page crashes', async () => {
+    // React reports each crash on the console
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = stubFetch([]);
+    open('/image', [camera(frame(1, { stars: undefined }))]);
+    expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
+
+    // the next state may be one the page can show
+    send({ type: 'device', device: camera(frame(2)) });
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByText('#2, 2 s')).toBeInTheDocument();
+
+    send({ type: 'device', device: camera(frame(3, { stars: undefined })) });
+    expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
+    await userEvent.click(screen.getByRole('link', { name: 'Journal' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps Stop when the whole console crashes', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = stubFetch(['mount']);
+    const store = new RigStore();
+    const broken = Object.defineProperty({ ...store.getState() }, 'link', {
+      get: () => {
+        throw new Error('no link');
+      },
+    });
+    store.getState = () => broken;
+    render(
+      <RigContext value={store}>
+        <MemoryRouter>
+          <App />
+        </MemoryRouter>
+      </RigContext>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('no link');
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
+    expect(screen.getByText('Stopped: mount')).toBeInTheDocument();
+  });
+
   it('asks for a name and password, then shows the rig, and signs out', async () => {
     const ada: Session = { accounts: true, name: 'ada', role: 'operate' };
     const refused = { success: false, data: null, error: 'The name or the password is wrong', code: 'wrong_password' };

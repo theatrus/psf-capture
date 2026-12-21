@@ -1555,6 +1555,10 @@ daemon served loopback only at the time;
   mount, focuser and camera at once, and reports success only when all of
   them confirmed it. It halted a simulated slew partway, 46 ms after the
   request.
+- **A crash keeps Stop.** React takes the whole console off the screen
+  when any part throws while drawing. A page that crashes now leaves the
+  header and the other pages working. If what surrounds the pages
+  crashes, Stop stays on its own.
 - **Another site's page cannot command the rig.** Loopback does not stop
   a browser on the same computer, so the daemon refuses a command the
   browser marks as sent for another site.

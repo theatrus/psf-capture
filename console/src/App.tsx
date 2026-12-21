@@ -1,5 +1,7 @@
 import { Camera, Cpu, ScrollText } from 'lucide-react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import Crashed from './components/Crashed';
+import ErrorBoundary from './components/ErrorBoundary';
 import StopButton from './components/StopButton';
 import { useMayOperate, useRig } from './hooks/useRig';
 import DevicesPage from './pages/DevicesPage';
@@ -16,7 +18,7 @@ const PAGES = [
 
 const LINK = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting' };
 
-export default function App() {
+function Console() {
   const { link, loaded, session } = useRig();
   const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
@@ -60,13 +62,41 @@ export default function App() {
       {/* A page of its own each time, so one opens at its top wherever the
           last was scrolled to. */}
       <main key={page} className="app-main">
-        <Routes>
-          <Route path="/devices" element={<DevicesPage />} />
-          <Route path="/image/:camera?" element={<ImagePage />} />
-          <Route path="/journal" element={<JournalPage />} />
-          <Route path="*" element={<Navigate to="/devices" replace />} />
-        </Routes>
+        <ErrorBoundary
+          fallback={(error, retry) => (
+            <Crashed what="This page" error={error} action="Try again" onAction={retry} />
+          )}
+        >
+          <Routes>
+            <Route path="/devices" element={<DevicesPage />} />
+            <Route path="/image/:camera?" element={<ImagePage />} />
+            <Route path="/journal" element={<JournalPage />} />
+            <Route path="*" element={<Navigate to="/devices" replace />} />
+          </Routes>
+        </ErrorBoundary>
       </main>
     </div>
+  );
+}
+
+/** The console, or Stop alone if what surrounds the pages crashes too. That
+ *  Stop needs nothing from the rest, and the daemon checks who sends it. */
+export default function App() {
+  return (
+    <ErrorBoundary
+      fallback={(error) => (
+        <div className="app">
+          <header className="app-header">
+            <h1>PSF Capture</h1>
+            <StopButton />
+          </header>
+          <main className="app-main">
+            <Crashed what="The console" error={error} action="Reload" onAction={() => window.location.reload()} />
+          </main>
+        </div>
+      )}
+    >
+      <Console />
+    </ErrorBoundary>
   );
 }
