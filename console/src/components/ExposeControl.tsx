@@ -1,19 +1,24 @@
 import { useState } from 'react';
-import type { DeviceSummary } from '../api/types';
+import type { DeviceSummary, ImageType } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
+import { words } from '../format';
 import AbortControl from './AbortControl';
 import CommandError from './CommandError';
+
+const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 
 export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
   const { busy, failure, send } = useCommand(camera);
   const [seconds, setSeconds] = useState('2');
+  const [type, setType] = useState<ImageType>('light');
+  const [save, setSave] = useState(true);
   const value = Number(seconds);
   return (
     <form
       className="controls"
       onSubmit={(event) => {
         event.preventDefault();
-        void send({ command: 'expose', seconds: value });
+        void send({ command: 'expose', seconds: value, image_type: type, save });
       }}
     >
       <div className="row">
@@ -26,6 +31,20 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
             value={seconds}
             onChange={(event) => setSeconds(event.target.value)}
           />
+        </label>
+        <label>
+          Type
+          <select value={type} onChange={(event) => setType(event.target.value as ImageType)}>
+            {TYPES.map((t) => (
+              <option key={t} value={t}>
+                {words(t)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={save} onChange={(event) => setSave(event.target.checked)} />
+          Save
         </label>
         <button type="submit" className="primary" disabled={busy || !(value > 0)}>
           {busy ? 'Exposing' : 'Expose'}

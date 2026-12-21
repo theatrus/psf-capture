@@ -1,0 +1,24 @@
+[package]
+name = "capture-imaging"
+description = "PSF Capture's image folder: each frame as a FITS file, with its header, written whole or not at all"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+capture-device.workspace = true
+capture-types.workspace = true
+chrono.workspace = true
+fs4.workspace = true
+seiza-fits.workspace = true
+sha2.workspace = true
+sofars.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

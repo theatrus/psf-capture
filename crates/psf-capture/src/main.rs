@@ -1,9 +1,10 @@
 //! `psf-capture`: the daemon and its subcommands.
 
 use anyhow::{Context, Result, bail};
-use capture_device::{BacklashConfig, Compensated, OwnerConfig, Rig};
+use capture_device::{BacklashConfig, Compensated, Images, OwnerConfig, Rig};
 use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
+use capture_imaging::ImageFolder;
 use capture_server::AppState;
 use capture_server::access::{Access, reach};
 use capture_server::accounts::{self, Account, Accounts};
@@ -34,28 +35,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Runs the daemon.
-    Run {
-        /// The address to serve the console and API on. Use 0.0.0.0:7340 for
-        /// every device on your network, such as a phone; that needs an
-        /// account first. See `psf-capture users add`.
-        #[arg(long, default_value = DEFAULT_LISTEN)]
-        listen: SocketAddr,
-        /// Adds simulated devices: regain's simulated iOptron mount, a
-        /// guide camera, and a main camera, focuser and filter wheel. The
-        /// focuser's drive has backlash, and the main camera's stars blur
-        /// with its focus.
-        #[arg(long)]
-        simulate: bool,
-        /// Where the daemon keeps its journal and accounts. Defaults to a psf-capture
-        /// folder in the user's local application data.
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-        /// Where the mount keeps its position state between runs.
-        #[arg(long)]
-        mount_state: Option<PathBuf>,
-        #[command(flatten)]
-        regain: RegainArgs,
-    },
+    Run(Box<RunArgs>),
     /// Manages the accounts that may sign in. A running daemon follows a
     /// change at once.
     Users {
@@ -65,6 +45,32 @@ enum Command {
         #[command(subcommand)]
         command: UsersCommand,
     },
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// The address to serve the console and API on. Use 0.0.0.0:7340 for
+    /// every device on your network, such as a phone; that needs an
+    /// account first. See `psf-capture users add`.
+    #[arg(long, default_value = DEFAULT_LISTEN)]
+    listen: SocketAddr,
+    /// Adds simulated devices: regain's simulated iOptron mount, a
+    /// guide camera, and a main camera, focuser and filter wheel. The
+    /// focuser's drive has backlash, and the main camera's stars blur
+    /// with its focus.
+    #[arg(long)]
+    simulate: bool,
+    /// Where the daemon keeps its journal and accounts. Defaults to a psf-capture
+    /// folder in the user's local application data.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    /// Where the mount keeps its position state between runs.
+    #[arg(long)]
+    mount_state: Option<PathBuf>,
+    #[command(flatten)]
+    images: ImageArgs,
+    #[command(flatten)]
+    regain: RegainArgs,
 }
 
 #[derive(Subcommand)]
@@ -182,6 +188,27 @@ fn users(folder: &std::path::Path, command: UsersCommand) -> Result<()> {
         println!("No accounts are left, so a daemon now answers only at this computer's address");
     }
     Ok(())
+}
+
+/// Where frames are saved.
+#[derive(clap::Args, Debug, Clone)]
+struct ImageArgs {
+    /// The folder frames are saved in, one folder a night. Defaults to
+    /// images in the data folder.
+    #[arg(long, value_name = "DIR")]
+    images: Option<PathBuf>,
+    /// How much of the images' disk to keep free, in GB. No exposure that
+    /// is to be saved starts with less.
+    #[arg(long, value_name = "GB", default_value_t = capture_imaging::DEFAULT_FLOOR / capture_imaging::GB)]
+    keep_free: u64,
+}
+
+impl ImageArgs {
+    fn open(&self, data: &std::path::Path) -> Result<ImageFolder> {
+        let folder = self.images.clone().unwrap_or_else(|| data.join("images"));
+        let floor = self.keep_free.saturating_mul(capture_imaging::GB);
+        ImageFolder::open(folder, floor).context("Could not open the image folder")
+    }
 }
 
 /// Devices through regain's camera session and accessory workers.
@@ -303,6 +330,13 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
         let driver = RegainCamera::connect(&workers, camera)
             .with_context(|| format!("Could not connect the camera {name}"))?;
         let id = regain_id(rig, "main-camera");
+        // the regain focuser and wheel take these ids below
+        let path = [
+            "mount".into(),
+            regain_id(rig, "focuser").0,
+            regain_id(rig, "filter-wheel").0,
+        ];
+        rig.set_light_path(id.clone(), path.map(DeviceId::new).into());
         rig.add(
             id,
             Box::new(driver),
@@ -353,12 +387,22 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
 
 fn build_rig(
     journal: Arc<Journal>,
+    images: Option<Arc<dyn Images>>,
     simulate: bool,
     mount_state: Option<PathBuf>,
     regain: &RegainArgs,
 ) -> Result<Rig> {
-    let mut rig = Rig::new(journal);
+    let mut rig = match images {
+        Some(images) => Rig::saving(journal, images),
+        None => Rig::new(journal),
+    };
     if simulate {
+        let path = |ids: &[&str]| ids.iter().copied().map(DeviceId::new).collect();
+        rig.set_light_path(DeviceId::new("guide-camera"), path(&["mount"]));
+        rig.set_light_path(
+            DeviceId::new("main-camera"),
+            path(&["mount", "focuser", "filter-wheel"]),
+        );
         rig.add(
             DeviceId::new("mount"),
             Box::new(capture_driver_regain::RegainMount::simulated_ioptron(
@@ -438,17 +482,21 @@ fn open_journal(folder: &std::path::Path) -> Result<(PathBuf, Journal)> {
     Ok((path, journal))
 }
 
-async fn run(
-    listen: SocketAddr,
-    simulate: bool,
-    data_dir: Option<PathBuf>,
-    mount_state: Option<PathBuf>,
-    regain: RegainArgs,
-) -> Result<()> {
+async fn run(args: RunArgs) -> Result<()> {
+    let RunArgs {
+        listen,
+        simulate,
+        data_dir,
+        mount_state,
+        images,
+        regain,
+    } = args;
     let folder = data_folder(data_dir)?;
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
     let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
+    let images = images.open(&folder)?;
+    tracing::info!(folder = %images.folder().display(), "images");
     let journal = Arc::new(journal);
     journal.append(
         None,
@@ -456,7 +504,13 @@ async fn run(
             version: VERSION.into(),
         },
     )?;
-    let rig = Arc::new(build_rig(journal, simulate, mount_state, &regain)?);
+    let rig = Arc::new(build_rig(
+        journal,
+        Some(Arc::new(images)),
+        simulate,
+        mount_state,
+        &regain,
+    )?);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("Could not listen on {listen}"))?;
@@ -490,19 +544,7 @@ fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().command {
-        Command::Run {
-            listen,
-            simulate,
-            data_dir,
-            mount_state,
-            regain,
-        } => tokio::runtime::Runtime::new()?.block_on(run(
-            listen,
-            simulate,
-            data_dir,
-            mount_state,
-            regain,
-        )),
+        Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args)),
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
 }
@@ -510,6 +552,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use capture_types::{DeviceCommand, ImageType};
     use std::path::Path;
 
     #[test]
@@ -551,7 +594,7 @@ mod tests {
 
     #[test]
     fn the_simulated_rig_has_each_class_phase_0_needs() {
-        let rig = build_rig(memory(), true, None, &RegainArgs::default()).unwrap();
+        let rig = build_rig(memory(), None, true, None, &RegainArgs::default()).unwrap();
         let ids: Vec<_> = rig.devices().iter().map(|d| d.id().0.clone()).collect();
         assert_eq!(
             ids,
@@ -573,11 +616,43 @@ mod tests {
             .count();
         assert_eq!(added, 5);
         assert!(
-            build_rig(memory(), false, None, &RegainArgs::default())
+            build_rig(memory(), None, false, None, &RegainArgs::default())
                 .unwrap()
                 .devices()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_saved_frame_names_the_filter_only_for_the_camera_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ImageArgs {
+            images: None,
+            keep_free: 0,
+        };
+        let images = Arc::new(args.open(dir.path()).unwrap());
+        let regain = RegainArgs::default();
+        let rig = build_rig(memory(), Some(images), true, None, &regain).unwrap();
+        for id in ["mount", "focuser", "filter-wheel"] {
+            assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
+        }
+        let expose = DeviceCommand::Expose {
+            seconds: 0.01,
+            image_type: ImageType::Light,
+            save: true,
+        };
+        let mut files = Vec::new();
+        for id in ["main-camera", "guide-camera"] {
+            let camera = rig.get(id).unwrap();
+            camera.command(expose.clone()).await.unwrap();
+            files.push(camera.frame().unwrap().summary.file.expect("a file"));
+        }
+        assert!(files[0].contains("_main-camera_LIGHT_L_"), "{files:?}");
+        assert!(files[1].contains("_guide-camera_LIGHT_0.01s"), "{files:?}");
+        for file in files {
+            assert!(dir.path().join("images").join(file).exists());
+        }
+        rig.shutdown(Duration::from_secs(2));
     }
 
     #[test]
@@ -587,7 +662,7 @@ mod tests {
             regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
             ..RegainArgs::default()
         };
-        let Err(error) = build_rig(memory(), false, None, &regain) else {
+        let Err(error) = build_rig(memory(), None, false, None, &regain) else {
             panic!("a rig without its worker")
         };
         assert!(format!("{error:#}").contains("missing"), "{error:#}");
@@ -611,7 +686,7 @@ mod tests {
         Cli::try_parse_from(["psf-capture", "run", "--simulate"]).unwrap();
         Cli::try_parse_from(["psf-capture", "run", "--listen", "127.0.0.1:9000"]).unwrap();
         assert!(Cli::try_parse_from(["psf-capture", "run", "--listen", "nowhere"]).is_err());
-        let Command::Run { regain, .. } = Cli::try_parse_from([
+        let Command::Run(args) = Cli::try_parse_from([
             "psf-capture",
             "run",
             "--regain-camera",
@@ -629,6 +704,7 @@ mod tests {
         else {
             panic!("not run")
         };
+        let regain = args.regain;
         assert_eq!(regain.regain_camera.as_deref(), Some("ZWO ASI2600MM Pro"));
         assert_eq!(serial(&regain.regain_focuser), None);
         assert!(regain.regain_focuser.is_some());

@@ -46,6 +46,7 @@ fn the_consoles_declarations_match_the_types() {
             CameraState,
             FrameSummary,
             StarSummary,
+            ImageType,
             DeviceCommand,
             Outcome,
             JournalEntry,

@@ -690,6 +690,8 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   `PGCALID`, `PGGRMS` and `PGHFR`. PSF Capture also writes `PGBAND` from
   the rig's filter settings; PSF Guard reads it and the plugin does not
   write it.
+- **Built so far:** FITS files with headers. See
+  [Frames on the disk](#frames-on-the-disk).
 - **Analysis** never blocks the next exposure. Star count, HFR, background
   and noise arrive in rig state when ready and feed the autofocus and
   quality policies. Guiding RMS for the exposure comes from the guider's
@@ -1639,6 +1641,44 @@ refuses to listen anywhere but loopback.
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the safety banner
   and automation hold, which need their daemon side first.
+
+#### Frames on the disk
+
+An exposure is done once its frame is on the disk. The camera's owner
+checks the disk, takes the frame, saves it, journals the file, and only
+then measures it.
+
+- **Whole or absent.** The file is written under a temporary name in its
+  own folder, flushed, and then renamed, so a crash leaves at most a
+  `.part` file. A name that is taken gets a number; nothing is replaced.
+  The SHA-256 is taken as the file is written.
+- **A failed save fails the exposure**, and says that the frame was
+  taken. The frame stays in memory, to see, until the next.
+- **Free space** is checked before the exposure starts, 2 GB unless set.
+  A disk that cannot say how much is free is let through.
+- **Saving is the default**, for the API too. A frame only to be looked at
+  says so. Light, dark, flat and bias are told apart from the start,
+  because a dark filed as a light is hard to find later.
+- **Light path.** The rig says which devices each camera looks through, so
+  a guide camera's frames do not claim the main camera's filter. For now
+  the rig is built with this; it belongs in the rig's settings.
+- **The header is silent rather than wrong.** The filter and the focuser's
+  position are read before and after the exposure, and left out if they
+  differ. A mount whose position is unknown gives no coordinates. One
+  that only assumes its position does give them, as N.I.N.A. would.
+- **Coordinates** go from the mount's J-now to J2000 through SOFA's
+  routines, checked against a published apparent place. This starts
+  `capture-astro`'s work, inside `capture-imaging` for now.
+- **Times.** `DATE-OBS` is when the exposure started. For a regain camera
+  it is regain's own time, taken as it starts the exposure it returns, so
+  a retry does not shift it.
+- **Measured.** On a development computer a 61-megapixel frame, 122 MB,
+  was saved in 0.2 s, and finding its stars took 2.2 s. The next exposure
+  waits for both, which is why the analysis worker is next in line.
+- **Still to do:** a real camera; the site, telescope and object in the
+  header; Director's `PG` keywords; a deadline for the write alone;
+  another try for a frame that could not be saved; removing `.part`
+  files after a crash; XISF; the upload queue.
 
 ### Phase 1: the bench console
 

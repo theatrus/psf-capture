@@ -4,16 +4,21 @@
 //! The owner writes each command's intent to the journal before it sends
 //! the command, and its outcome after. Every change it reads goes on the
 //! rig's event bus.
+//!
+//! A frame that is to be saved is on the disk, and in the journal, before
+//! its exposure is done.
 
 use crate::bus::EventBus;
+use crate::images::{Exposure, Images};
 use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
-    Connection, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind, Health,
-    JournalEntry, JournalRecord, Outcome,
+    Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind,
+    FrameSummary, Health, JournalEntry, JournalRecord, Outcome,
 };
+use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -53,6 +58,15 @@ pub struct Snapshot {
 struct Shared {
     journal: Arc<Journal>,
     bus: EventBus,
+    images: Option<Arc<dyn Images>>,
+    views: Mutex<Views>,
+}
+
+/// What a camera's owner may read of the other devices.
+#[derive(Default)]
+struct Views {
+    devices: HashMap<DeviceId, (DriverInfo, watch::Receiver<Snapshot>)>,
+    light_paths: HashMap<DeviceId, Vec<DeviceId>>,
 }
 
 impl Shared {
@@ -66,6 +80,21 @@ impl Shared {
             entry: entry.clone(),
         });
         Ok(entry)
+    }
+
+    fn views(&self) -> MutexGuard<'_, Views> {
+        self.views.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The devices in a camera's light path, as they stand.
+    fn light_path(&self, camera: &DeviceId) -> Vec<DeviceSummary> {
+        let views = self.views();
+        let path = views.light_paths.get(camera).into_iter().flatten();
+        path.filter_map(|id| {
+            let (info, snapshot) = views.devices.get(id)?;
+            Some(summarize(id, info, &snapshot.borrow()))
+        })
+        .collect()
     }
 }
 
@@ -200,6 +229,8 @@ struct Owner {
     interrupt: Interrupt,
     shared: Arc<Shared>,
     blocked: bool,
+    /// What was measured on the newest frame, and its file.
+    newest: Option<FrameSummary>,
 }
 
 fn spawn(
@@ -228,6 +259,7 @@ fn spawn(
         interrupt: interrupt.clone(),
         shared,
         blocked: false,
+        newest: None,
     };
     let thread = std::thread::Builder::new()
         .name(format!("device {id}"))
@@ -304,8 +336,32 @@ impl Owner {
                 _ => self.interrupt.check(),
             };
             go.and_then(|()| {
+                let save = match &command {
+                    // a camera alone can expose, and any other driver says so
+                    DeviceCommand::Expose { save, .. }
+                        if self.info.class == DeviceClass::Camera =>
+                    {
+                        *save
+                    }
+                    _ => {
+                        self.announce(&command);
+                        return self.driver.command(&command, &self.interrupt);
+                    }
+                };
+                let images = self.shared.images.clone().filter(|_| save);
+                match &images {
+                    Some(images) => images.ready().map_err(DeviceError::Rejected)?,
+                    None if save => {
+                        return Err(DeviceError::Rejected(
+                            "This rig has no folder to save images in".into(),
+                        ));
+                    }
+                    None => {}
+                }
+                let before = self.shared.light_path(&self.id);
                 self.announce(&command);
-                self.driver.command(&command, &self.interrupt)
+                self.driver.command(&command, &self.interrupt)?;
+                self.keep(images.as_deref(), issued, &before)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -326,6 +382,73 @@ impl Owner {
         result
     }
 
+    /// Saves the frame just taken, if it is to be saved, and then measures
+    /// it. A frame that could not be saved can still be seen.
+    fn keep(
+        &mut self,
+        images: Option<&dyn Images>,
+        issued: u64,
+        before: &[DeviceSummary],
+    ) -> Result<(), DeviceError> {
+        let frame = self
+            .driver
+            .frame()
+            .ok_or_else(|| DeviceError::Failed("The camera gave no frame".into()))?;
+        let saved = images.map(|images| self.save(images, &frame, issued, before));
+        let mut summary = frame.measure();
+        let result = match saved {
+            Some(Ok(file)) => {
+                summary.file = Some(file);
+                Ok(())
+            }
+            Some(Err(e)) => Err(e),
+            None => Ok(()),
+        };
+        self.newest = Some(summary);
+        result
+    }
+
+    /// Saves a frame, journals its file, and returns the file's name.
+    fn save(
+        &self,
+        images: &dyn Images,
+        frame: &Frame,
+        issued: u64,
+        before: &[DeviceSummary],
+    ) -> Result<String, DeviceError> {
+        let saved = images
+            .save(&Exposure {
+                camera: &self.id,
+                frame,
+                before,
+                after: &self.shared.light_path(&self.id),
+            })
+            .map_err(|e| {
+                DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
+            })?;
+        if let Err(e) = self.shared.record(
+            Some(&self.id),
+            JournalRecord::FrameSaved {
+                issued,
+                file: saved.file.clone(),
+                bytes: saved.bytes,
+                sha256: saved.sha256,
+            },
+        ) {
+            tracing::error!(device = %self.id, error = %e, "journal");
+        }
+        Ok(saved.file)
+    }
+
+    /// Fills in what was measured on a frame, and its file.
+    fn fill(&self, summary: &mut FrameSummary) {
+        if let Some(newest) = &self.newest
+            && newest.sequence == summary.sequence
+        {
+            *summary = newest.clone();
+        }
+    }
+
     /// Publishes that a command is running. An abort is over at once.
     fn announce(&self, command: &DeviceCommand) {
         if matches!(command, DeviceCommand::Abort {}) {
@@ -341,9 +464,15 @@ impl Owner {
 
     /// Reads the state, publishes it, and journals a connection change.
     fn refresh(&mut self) {
-        let read = self.driver.state();
+        let mut read = self.driver.state();
+        if let Ok(DeviceState::Camera(camera)) = &mut read
+            && let Some(frame) = &mut camera.last_frame
+        {
+            self.fill(frame);
+        }
         // kept before the state that names it is published
-        if let Some(frame) = self.driver.frame() {
+        if let Some(mut frame) = self.driver.frame() {
+            self.fill(&mut frame.summary);
             self.frame.send_if_modified(|kept| {
                 let newer = kept
                     .as_ref()
@@ -413,7 +542,17 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// A rig that saves no frames.
     pub fn new(journal: Arc<Journal>) -> Self {
+        Self::build(journal, None)
+    }
+
+    /// A rig that saves frames to `images`.
+    pub fn saving(journal: Arc<Journal>, images: Arc<dyn Images>) -> Self {
+        Self::build(journal, Some(images))
+    }
+
+    fn build(journal: Arc<Journal>, images: Option<Arc<dyn Images>>) -> Self {
         Self {
             devices: Vec::new(),
             threads: Mutex::new(Vec::new()),
@@ -421,6 +560,8 @@ impl Rig {
             shared: Arc::new(Shared {
                 journal,
                 bus: EventBus::new(),
+                images,
+                views: Mutex::default(),
             }),
         }
     }
@@ -456,12 +597,23 @@ impl Rig {
             )
             .map_err(std::io::Error::other)?;
         let (handle, thread) = spawn(id, driver, config, self.shared.clone())?;
+        self.shared.views().devices.insert(
+            handle.id.clone(),
+            (handle.info.clone(), handle.snapshot.clone()),
+        );
         self.devices.push(handle);
         self.threads
             .get_mut()
             .unwrap_or_else(|p| p.into_inner())
             .push(thread);
         Ok(())
+    }
+
+    /// Names the devices a camera looks through: its mount, its focuser and
+    /// its filter wheel. They go in its frames' headers. A guide camera has
+    /// a mount, but not the main camera's filter.
+    pub fn set_light_path(&mut self, camera: DeviceId, devices: Vec<DeviceId>) {
+        self.shared.views().light_paths.insert(camera, devices);
     }
 
     pub fn devices(&self) -> &[DeviceHandle] {
@@ -527,7 +679,9 @@ impl Rig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capture_types::{Backend, DeviceClass, MountState, PositionState};
+    use crate::images::Saved;
+    use crate::{Sensor, Shot};
+    use capture_types::{Backend, CameraState, ImageType, MountState, PositionState};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -631,7 +785,7 @@ mod tests {
         assert_eq!(state.ra_hours, 1.0, "the state is read after a command");
         assert!(summary.age_ms.is_some());
         assert!(matches!(
-            m.command(DeviceCommand::Expose { seconds: 1.0 }).await,
+            m.command(DeviceCommand::look(1.0)).await,
             Err(DeviceError::Rejected(_))
         ));
         assert!(rig.get("x").is_none());
@@ -647,7 +801,7 @@ mod tests {
         assert!(m.settled(Duration::from_secs(1)).await);
         let mut sub = rig.bus().subscribe(None);
         m.command(slew()).await.unwrap();
-        let _ = m.command(DeviceCommand::Expose { seconds: 1.0 }).await;
+        let _ = m.command(DeviceCommand::look(1.0)).await;
         rig.shutdown(Duration::from_secs(1));
 
         let mut entries = rig.journal().recent(None, 100).unwrap();
@@ -818,6 +972,141 @@ mod tests {
                 .is_err()
         );
         assert_eq!(rig.health("1").devices, 1);
+        rig.shutdown(Duration::from_secs(1));
+    }
+
+    /// A camera that takes a frame at once.
+    struct FakeCamera(Option<Frame>);
+
+    impl Driver for FakeCamera {
+        fn info(&self) -> DriverInfo {
+            DriverInfo {
+                class: DeviceClass::Camera,
+                name: "fake".into(),
+                backend: Backend::Simulator,
+            }
+        }
+        fn state(&mut self) -> Result<DeviceState, DeviceError> {
+            Ok(DeviceState::Camera(CameraState {
+                width: 32,
+                height: 32,
+                last_frame: self.0.as_ref().map(|f| f.summary.clone()),
+            }))
+        }
+        fn frame(&self) -> Option<Frame> {
+            self.0.clone()
+        }
+        fn command(&mut self, _: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+            let shot = Shot {
+                sequence: self.0.as_ref().map_or(1, |f| f.summary.sequence + 1),
+                seconds: 1.0,
+                image_type: ImageType::Light,
+                started_at_ms: 0,
+                sensor: Sensor::default(),
+            };
+            self.0 = Some(Frame::new(32, 32, vec![100; 1024], shot)?);
+            Ok(())
+        }
+    }
+
+    /// An image folder that is full, or fails, when told to.
+    #[derive(Default)]
+    struct FakeImages {
+        full: AtomicBool,
+        fails: AtomicBool,
+        saw: Mutex<Vec<(usize, usize)>>,
+    }
+
+    impl Images for FakeImages {
+        fn ready(&self) -> Result<(), String> {
+            match self.full.load(Ordering::SeqCst) {
+                true => Err("The disk is full".into()),
+                false => Ok(()),
+            }
+        }
+        fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
+            // measuring can take seconds, or fail
+            assert!(exposure.frame.summary.max_adu == 0, "measured first");
+            let saw = (exposure.before.len(), exposure.after.len());
+            self.saw.lock().unwrap().push(saw);
+            match self.fails.load(Ordering::SeqCst) {
+                true => Err("The disk went away".into()),
+                false => Ok(Saved {
+                    file: format!("{}.fits", exposure.frame.summary.sequence),
+                    bytes: 5760,
+                    sha256: "ab".into(),
+                }),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exposure_is_done_once_its_frame_is_saved() {
+        let images = Arc::new(FakeImages::default());
+        let journal = Arc::new(Journal::in_memory().unwrap());
+        let mut rig = Rig::saving(journal, images.clone());
+        let id = DeviceId::new;
+        rig.add(id("m"), Box::new(Fake(Arc::default())), fast())
+            .unwrap();
+        rig.add(id("c"), Box::new(FakeCamera(None)), fast())
+            .unwrap();
+        rig.set_light_path(id("c"), vec![id("m"), id("gone")]);
+        let camera = rig.get("c").unwrap();
+        let save = DeviceCommand::Expose {
+            seconds: 1.0,
+            image_type: ImageType::Light,
+            save: true,
+        };
+        let newest = || {
+            let Some(DeviceState::Camera(state)) = camera.summary().state else {
+                panic!("no state")
+            };
+            let frame = state.last_frame.expect("a frame");
+            assert_eq!(camera.frame().unwrap().summary, frame);
+            assert_eq!(frame.max_adu, 100, "measured");
+            (frame.sequence, frame.file)
+        };
+
+        camera.command(save.clone()).await.unwrap();
+        assert_eq!(newest(), (1, Some("1.fits".into())));
+        let records = rig.journal().recent(None, 3).unwrap();
+        let [finished, saved, issued] = &records[..] else {
+            panic!("{records:?}")
+        };
+        assert!(matches!(
+            &finished.record,
+            JournalRecord::CommandFinished { outcome: Outcome::Done, issued: seq } if *seq == issued.seq
+        ));
+        assert!(matches!(
+            &saved.record,
+            JournalRecord::FrameSaved { file, issued: seq, .. } if file == "1.fits" && *seq == issued.seq
+        ));
+
+        camera.command(DeviceCommand::look(1.0)).await.unwrap();
+        assert_eq!(newest(), (2, None), "only looked at");
+
+        // the frame is still there to see, but the exposure failed
+        images.fails.store(true, Ordering::SeqCst);
+        let failed = camera.command(save.clone()).await;
+        assert!(
+            matches!(&failed, Err(DeviceError::Failed(e)) if e.contains("went away")),
+            "{failed:?}"
+        );
+        assert_eq!(newest(), (3, None));
+        assert_eq!(*images.saw.lock().unwrap(), [(1, 1), (1, 1)], "the mount");
+
+        // no exposure is spent on a frame that could not be kept
+        images.full.store(true, Ordering::SeqCst);
+        let refused = camera.command(save.clone()).await;
+        assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+        assert_eq!(newest().0, 3);
+        rig.shutdown(Duration::from_secs(1));
+
+        let mut rig = Rig::in_memory().unwrap();
+        rig.add(id("c"), Box::new(FakeCamera(None)), fast())
+            .unwrap();
+        let refused = rig.get("c").unwrap().command(save).await;
+        assert!(matches!(refused, Err(DeviceError::Rejected(_))));
         rig.shutdown(Duration::from_secs(1));
     }
 }

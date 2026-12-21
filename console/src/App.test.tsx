@@ -141,6 +141,23 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: '+100' })).toBeEnabled();
   });
 
+  it('saves a frame unless told not to, and names its file', async () => {
+    const fetch = stubFetch([]);
+    const sent = () => JSON.parse(String(fetch.mock.lastCall?.[1]?.body)) as unknown;
+    open('/image', [camera(frame(1))]);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Expose' }));
+    expect(sent()).toEqual({ command: 'expose', seconds: 2, image_type: 'light', save: true });
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'Dark');
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Save' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Expose' }));
+    expect(sent()).toEqual({ command: 'expose', seconds: 2, image_type: 'dark', save: false });
+
+    send({ type: 'device', device: camera(frame(2, { file: '2026-12-21/LIGHT/one.fits' })) });
+    expect(screen.getByText('one.fits')).toBeInTheDocument();
+    expect(screen.queryByText('Not saved')).toBeNull();
+  });
+
   it('says an exposure was aborted without calling it an error', async () => {
     const fetch = stubFetch([]);
     open('/image', [camera(null)]);

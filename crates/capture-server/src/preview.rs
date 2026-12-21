@@ -60,7 +60,14 @@ mod tests {
     use super::*;
 
     fn frame(width: usize, height: usize, pixels: Vec<u16>) -> Frame {
-        capture_device::frame::measure(width, height, pixels, 1, 1.0).unwrap()
+        let shot = capture_device::Shot {
+            sequence: 1,
+            seconds: 1.0,
+            image_type: capture_types::ImageType::Light,
+            started_at_ms: 0,
+            sensor: Default::default(),
+        };
+        Frame::new(width, height, pixels, shot).unwrap()
     }
 
     #[test]

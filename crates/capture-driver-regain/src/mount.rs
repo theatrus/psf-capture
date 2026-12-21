@@ -194,7 +194,7 @@ mod tests {
             Err(DeviceError::Rejected(_))
         ));
         assert!(matches!(
-            m.command(DeviceCommand::Expose { seconds: 1.0 }).await,
+            m.command(DeviceCommand::look(1.0)).await,
             Err(DeviceError::Rejected(_))
         ));
         m.command(DeviceCommand::Park {}).await.unwrap();

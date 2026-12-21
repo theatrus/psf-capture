@@ -22,7 +22,12 @@ export function words(name: string): string {
 }
 
 /** A command and its values, such as `expose, seconds 2`. */
-export function commandText({ command, ...values }: DeviceCommand): string {
+export function commandText(sent: DeviceCommand): string {
+  if (sent.command === 'expose') {
+    const kept = sent.save ? '' : ', not saved';
+    return `expose, seconds ${sent.seconds}, ${sent.image_type}${kept}`;
+  }
+  const { command, ...values } = sent;
   const list = Object.entries(values).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value}`);
   return [words(command).toLowerCase(), ...list].join(', ');
 }
@@ -45,6 +50,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`Done (#${issued})`)
         : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, outcome.result !== 'aborted');
     }
+    case 'frame_saved':
+      return line(`Saved ${record.file} (#${record.issued})`);
     case 'connection_changed': {
       const { connection } = record;
       return 'reason' in connection

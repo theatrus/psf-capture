@@ -510,7 +510,7 @@ mod tests {
             &app,
             "POST",
             uri,
-            Some(json!({"command": "expose", "seconds": 1.0})),
+            Some(json!({"command": "expose", "seconds": 1.0, "save": false})),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{v}");
@@ -546,7 +546,7 @@ mod tests {
             &app,
             "POST",
             uri,
-            Some(json!({"command": "expose", "seconds": 1.0})),
+            Some(json!({"command": "expose", "seconds": 1.0, "save": false})),
         )
         .await;
         let (status, v) = call(&app, "GET", "/api/v1/journal?limit=2", None).await;
@@ -647,7 +647,7 @@ mod tests {
             &app,
             "POST",
             uri,
-            Some(json!({"command": "expose", "seconds": 1.0})),
+            Some(json!({"command": "expose", "seconds": 1.0, "save": false})),
         )
         .await;
 
@@ -719,7 +719,7 @@ mod tests {
         let (app, rig) = app();
         let uri = |name: String| format!("/api/v1/devices/guide/frames/{name}");
         let commands = "/api/v1/devices/guide/commands";
-        let expose = json!({"command": "expose", "seconds": 1.0});
+        let expose = json!({"command": "expose", "seconds": 1.0, "save": false});
         let first = uri(rig.bus().event_id(1));
         assert_eq!(get(&app, &first).await.status(), StatusCode::NOT_FOUND);
 
@@ -824,7 +824,9 @@ mod tests {
         .unwrap();
         let rig = Arc::new(rig);
         let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
-        let expose = json!({"command": "expose", "seconds": 60.0});
+        let expose = json!({
+            "command": "expose", "seconds": 60.0, "image_type": "light", "save": false
+        });
         let started = std::time::Instant::now();
         let ((status, exposed), (_, running), (stopped, _)) = tokio::join!(
             call(
@@ -928,7 +930,7 @@ mod tests {
         let (status, cookie, _) = send("POST", "/session", "", Some(wrong)).await;
         assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None));
 
-        let expose = json!({"command": "expose", "seconds": 0.01});
+        let expose = json!({"command": "expose", "seconds": 0.01, "save": false});
         for (name, commands) in [("vic", StatusCode::FORBIDDEN), ("ada", StatusCode::OK)] {
             let who = json!({"name": name, "password": password});
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;

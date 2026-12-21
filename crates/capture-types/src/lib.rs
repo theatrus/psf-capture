@@ -215,6 +215,12 @@ pub struct FrameSummary {
     pub width: u32,
     pub height: u32,
     pub exposure_seconds: f64,
+    /// When the exposure started, in milliseconds since the Unix epoch.
+    pub started_at_ms: u64,
+    pub image_type: ImageType,
+    /// The file it was saved to, inside the image folder. None if it was
+    /// not to be saved, or could not be.
+    pub file: Option<String>,
     pub mean_adu: f64,
     pub max_adu: u16,
     /// Stars found by the guider's star finder (tomoshibi's port of
@@ -255,6 +261,13 @@ pub enum DeviceCommand {
     /// Camera: take one frame.
     Expose {
         seconds: f64,
+        /// What the frame is of. A light, if not given.
+        #[serde(default)]
+        image_type: ImageType,
+        /// Save the frame as a FITS file. The exposure is not done until
+        /// the file is on the disk. Yes, if not given.
+        #[serde(default = "yes")]
+        save: bool,
     },
     /// Focuser: move to an absolute position, ending in the rig's approach
     /// direction.
@@ -267,7 +280,36 @@ pub enum DeviceCommand {
     },
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// What a frame is of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImageType {
+    /// The sky.
+    #[default]
+    Light,
+    /// No light, for as long as the lights.
+    Dark,
+    /// An evenly lit field.
+    Flat,
+    /// No light, for as short as the camera goes.
+    Bias,
+}
+
 impl DeviceCommand {
+    /// A light that is not saved, to look at.
+    pub fn look(seconds: f64) -> Self {
+        Self::Expose {
+            seconds,
+            image_type: ImageType::Light,
+            save: false,
+        }
+    }
+
     /// Commands that move equipment. If one's outcome is uncertain, the
     /// device takes no further motion until its state has been read back.
     pub fn moves(&self) -> bool {
@@ -288,7 +330,7 @@ impl DeviceCommand {
     /// counts as none; the driver rejects it.
     pub fn duration(&self) -> std::time::Duration {
         match *self {
-            Self::Expose { seconds } => {
+            Self::Expose { seconds, .. } => {
                 std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default()
             }
             _ => std::time::Duration::ZERO,
@@ -340,6 +382,16 @@ pub enum JournalRecord {
     CommandIssued { command: DeviceCommand },
     /// How the command written at `issued` ended.
     CommandFinished { issued: u64, outcome: Outcome },
+    /// A frame is on the disk, in full. The exposure was written at
+    /// `issued`.
+    FrameSaved {
+        issued: u64,
+        /// The file, inside the image folder.
+        file: String,
+        bytes: u64,
+        /// The file's SHA-256, in hex.
+        sha256: String,
+    },
     /// The device's connection changed.
     ConnectionChanged { connection: Connection },
 }

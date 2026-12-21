@@ -12,6 +12,7 @@ publish.workspace = true
 capture-device.workspace = true
 capture-driver-regain.workspace = true
 capture-driver-sim.workspace = true
+capture-imaging.workspace = true
 capture-server.workspace = true
 capture-store.workspace = true
 capture-types.workspace = true

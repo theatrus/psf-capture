@@ -41,10 +41,7 @@ async fn the_simulated_camera_takes_frames() {
     );
 
     for _ in 0..2 {
-        handle
-            .command(DeviceCommand::Expose { seconds: 0.01 })
-            .await
-            .unwrap();
+        handle.command(DeviceCommand::look(0.01)).await.unwrap();
     }
     let DeviceState::Camera(camera) = state(&rig, "camera") else {
         panic!("not a camera")
@@ -54,11 +51,15 @@ async fn the_simulated_camera_takes_frames() {
     assert_eq!(frame.sequence, 2);
     assert_eq!(frame.exposure_seconds, 0.01);
     assert!(frame.max_adu > 0, "{frame:?}");
+    let age = capture_device::frame::now_ms().abs_diff(frame.started_at_ms);
+    assert!(age < 60_000, "regain's start time, {age} ms ago");
+    let sensor = handle.frame().unwrap().sensor;
+    assert_eq!(sensor.model, "ZWO Simulated");
+    assert!(sensor.gain.is_some() && sensor.offset.is_some());
+    assert_eq!((sensor.pixel_um, sensor.bayer), (Some(3.76), Some("RGGB")));
 
     assert!(matches!(
-        handle
-            .command(DeviceCommand::Expose { seconds: -1.0 })
-            .await,
+        handle.command(DeviceCommand::look(-1.0)).await,
         Err(DeviceError::Rejected(_))
     ));
     assert!(matches!(
@@ -76,15 +77,12 @@ async fn an_abort_ends_an_exposure_and_the_next_one_works() {
         .unwrap();
     let handle = rig.get("camera").unwrap();
     let started = Instant::now();
-    let (exposed, aborted) = tokio::join!(
-        handle.command(DeviceCommand::Expose { seconds: 60.0 }),
-        async {
-            // the simulated exposure is under way by then
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            assert!(handle.summary().running.is_some());
-            handle.command(DeviceCommand::Abort {}).await
-        }
-    );
+    let (exposed, aborted) = tokio::join!(handle.command(DeviceCommand::look(60.0)), async {
+        // the simulated exposure is under way by then
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(handle.summary().running.is_some());
+        handle.command(DeviceCommand::Abort {}).await
+    });
     assert!(
         matches!(exposed, Err(DeviceError::Aborted(_))),
         "{exposed:?}"
@@ -92,10 +90,7 @@ async fn an_abort_ends_an_exposure_and_the_next_one_works() {
     aborted.unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
 
-    handle
-        .command(DeviceCommand::Expose { seconds: 0.01 })
-        .await
-        .unwrap();
+    handle.command(DeviceCommand::look(0.01)).await.unwrap();
     assert_eq!(handle.frame().unwrap().summary.sequence, 1);
     assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
 }

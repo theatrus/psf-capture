@@ -16,12 +16,14 @@
 pub mod bus;
 pub mod focuser;
 pub mod frame;
+pub mod images;
 pub mod interrupt;
 pub mod owner;
 
 pub use bus::{EventBus, Subscription};
 pub use focuser::{BacklashConfig, Compensated};
-pub use frame::Frame;
+pub use frame::{Frame, Sensor, Shot};
+pub use images::Images;
 pub use interrupt::Interrupt;
 pub use owner::{DeviceHandle, OwnerConfig, Rig};
 
@@ -90,7 +92,8 @@ pub trait Driver: Send {
         command: &DeviceCommand,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError>;
-    /// The newest frame, from a camera that has taken one.
+    /// The newest frame, from a camera that has taken one. The owner saves
+    /// it and measures it; the driver need not.
     fn frame(&self) -> Option<Frame> {
         None
     }

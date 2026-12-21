@@ -1,0 +1,209 @@
+//! A frame's FITS header, in the keywords N.I.N.A. writes, so PSF Guard's
+//! importer and other tools read it unchanged.
+//!
+//! A value nobody reported is left out. So is one that changed while the
+//! shutter was open, such as the filter: a header that guesses is worse
+//! than one that is silent.
+
+use crate::coordinates::j2000;
+use capture_device::images::Exposure;
+use capture_types::{
+    Connection, DeviceState, DeviceSummary, FilterWheelState, FocuserState, ImageType, PierSide,
+    PositionState,
+};
+use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
+use seiza_fits::{HeaderValue, ImagePart, ImageSamples, WriteHeaderCard, write_images_to};
+
+/// The longest text one card holds, with room for its quotes.
+const TEXT: usize = 60;
+
+pub fn image_type(image_type: ImageType) -> &'static str {
+    match image_type {
+        ImageType::Light => "LIGHT",
+        ImageType::Dark => "DARK",
+        ImageType::Flat => "FLAT",
+        ImageType::Bias => "BIAS",
+    }
+}
+
+pub fn started(exposure: &Exposure) -> DateTime<Utc> {
+    let ms = i64::try_from(exposure.frame.summary.started_at_ms).unwrap_or_default();
+    DateTime::from_timestamp_millis(ms).unwrap_or_default()
+}
+
+/// The state of each device in the light path that was at rest, and read,
+/// both when the exposure started and when it ended.
+fn steady<'a, T: 'a>(
+    exposure: &Exposure<'a>,
+    pick: impl Fn(&'a DeviceState) -> Option<T>,
+) -> Option<(&'a DeviceSummary, T, T)> {
+    let read = |device: &'a DeviceSummary| {
+        let answers = device.connection == Connection::Connected && device.running.is_none();
+        device.state.as_ref().filter(|_| answers).and_then(&pick)
+    };
+    exposure
+        .before
+        .iter()
+        .zip(exposure.after)
+        .find_map(|(before, after)| Some((before, read(before)?, read(after)?)))
+}
+
+/// The filter the whole exposure went through, and its wheel.
+pub fn filter<'a>(exposure: &Exposure<'a>) -> Option<(&'a str, &'a str)> {
+    let named = |s: &'a FilterWheelState| {
+        let slot = usize::try_from(s.current.filter(|_| !s.moving)?).ok()?;
+        s.slots.get(slot).map(String::as_str)
+    };
+    let (wheel, before, after) = steady(exposure, |s| match s {
+        DeviceState::FilterWheel(s) => named(s),
+        _ => None,
+    })?;
+    (before == after).then_some((before, wheel.name.as_str()))
+}
+
+/// Text as FITS allows it: printable ASCII, and short enough for a card.
+fn text(value: &str) -> String {
+    let ascii = value.chars().map(|c| match c {
+        'α' => 'a',
+        'β' => 'b',
+        ' '..='~' => c,
+        _ => '?',
+    });
+    ascii.take(TEXT).collect()
+}
+
+struct Cards(Vec<WriteHeaderCard>);
+
+impl Cards {
+    fn add(&mut self, keyword: &str, value: HeaderValue, comment: &str) {
+        let card = WriteHeaderCard::new(keyword, value).with_comment(comment);
+        // the writer refuses a whole file for one bad card, and the frame
+        // matters more
+        let alone = ImagePart {
+            name: None,
+            width: 1,
+            height: 1,
+            samples: ImageSamples::U16 {
+                samples: &[0],
+                planes: 1,
+            },
+            headers: std::slice::from_ref(&card),
+        };
+        match write_images_to(std::io::sink(), &[alone]) {
+            Ok(()) => self.0.push(card),
+            Err(e) => tracing::warn!(keyword, error = %e, "left out of a frame's header"),
+        }
+    }
+
+    fn text(&mut self, keyword: &str, value: &str) {
+        if !value.is_empty() {
+            self.add(keyword, HeaderValue::String(text(value)), "");
+        }
+    }
+
+    fn float(&mut self, keyword: &str, value: Option<f64>, comment: &str) {
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            self.add(keyword, HeaderValue::Float(value), comment);
+        }
+    }
+
+    fn integer(&mut self, keyword: &str, value: Option<i64>, comment: &str) {
+        if let Some(value) = value {
+            self.add(keyword, HeaderValue::Integer(value), comment);
+        }
+    }
+}
+
+pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
+    let mut cards = Cards(Vec::new());
+    let (summary, sensor) = (&exposure.frame.summary, &exposure.frame.sensor);
+    let seconds = summary.exposure_seconds;
+
+    cards.text("IMAGETYP", image_type(summary.image_type));
+    cards.float("EXPOSURE", Some(seconds), "[s] Exposure duration");
+    cards.float("EXPTIME", Some(seconds), "[s] Exposure duration");
+    let start = started(exposure);
+    let utc = |at: DateTime<Utc>| {
+        at.to_rfc3339_opts(SecondsFormat::Millis, true)
+            .trim_end_matches('Z')
+            .to_owned()
+    };
+    cards.text("TIMESYS", "UTC");
+    cards.text("DATE-OBS", &utc(start));
+    let half = TimeDelta::try_milliseconds((seconds * 500.0) as i64).unwrap_or_default();
+    cards.text("DATE-AVG", &utc(start + half));
+    let local = start.with_timezone(&Local);
+    cards.text(
+        "DATE-LOC",
+        &local.format("%Y-%m-%dT%H:%M:%S%.3f").to_string(),
+    );
+
+    cards.text("INSTRUME", &sensor.model);
+    cards.text("CAMERAID", &exposure.camera.0);
+    cards.integer("XBINNING", Some(1), "");
+    cards.integer("YBINNING", Some(1), "");
+    cards.integer("GAIN", sensor.gain, "Sensor gain");
+    cards.integer("OFFSET", sensor.offset, "Sensor gain offset");
+    cards.float("XPIXSZ", sensor.pixel_um, "[um] Pixel X axis size");
+    cards.float("YPIXSZ", sensor.pixel_um, "[um] Pixel Y axis size");
+    cards.float("SET-TEMP", sensor.target_c, "[degC] CCD setpoint");
+    cards.float("CCD-TEMP", sensor.temperature_c, "[degC] CCD temperature");
+    cards.text("ROWORDER", "TOP-DOWN");
+    if let Some(bayer) = sensor.bayer {
+        cards.text("BAYERPAT", bayer);
+        cards.integer("XBAYROFF", Some(0), "");
+        cards.integer("YBAYROFF", Some(0), "");
+    }
+
+    if let Some((filter, wheel)) = filter(exposure) {
+        cards.text("FWHEEL", wheel);
+        cards.text("FILTER", filter);
+    }
+    focuser(exposure, &mut cards);
+    mount(exposure, &mut cards);
+    cards.text(
+        "SWCREATE",
+        concat!("PSF Capture ", env!("CARGO_PKG_VERSION")),
+    );
+    cards.0
+}
+
+fn focuser(exposure: &Exposure, cards: &mut Cards) {
+    let focuser = |s: &FocuserState| (!s.moving).then_some((s.position, s.temperature_c));
+    let Some((device, before, after)) = steady(exposure, |s| match s {
+        DeviceState::Focuser(s) => focuser(s),
+        _ => None,
+    }) else {
+        return;
+    };
+    cards.text("FOCNAME", &device.name);
+    if before.0 == after.0 {
+        let position = Some(i64::from(before.0));
+        cards.integer("FOCPOS", position, "[step] Focuser position");
+        cards.integer("FOCUSPOS", position, "[step] Focuser position");
+    }
+    cards.float("FOCTEMP", before.1, "[degC] Focuser temperature");
+    cards.float("FOCUSTEM", before.1, "[degC] Focuser temperature");
+}
+
+/// Where the mount pointed as the exposure started.
+fn mount(exposure: &Exposure, cards: &mut Cards) {
+    let Some((_, mount, _)) = steady(exposure, |s| match s {
+        DeviceState::Mount(s) if !s.slewing && s.position_state != PositionState::Unknown => {
+            Some(s)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    let at = exposure.frame.summary.started_at_ms;
+    let (ra, dec) = j2000(mount.ra_hours, mount.dec_degrees, at);
+    cards.float("RA", Some(ra), "[deg] RA of telescope");
+    cards.float("DEC", Some(dec), "[deg] Declination of telescope");
+    cards.float("EQUINOX", Some(2000.0), "Equinox of RA and DEC");
+    match mount.pier_side {
+        Some(PierSide::East) => cards.text("PIERSIDE", "East"),
+        Some(PierSide::West) => cards.text("PIERSIDE", "West"),
+        None => {}
+    }
+}

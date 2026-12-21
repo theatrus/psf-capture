@@ -4,6 +4,7 @@ members = [
     "crates/capture-types",
     "crates/capture-device",
     "crates/capture-store",
+    "crates/capture-imaging",
     "crates/capture-driver-sim",
     "crates/capture-driver-regain",
     "crates/capture-server",
@@ -21,6 +22,7 @@ publish = false
 [workspace.dependencies]
 capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
+capture-imaging = { path = "crates/capture-imaging" }
 capture-store = { path = "crates/capture-store" }
 capture-driver-sim = { path = "crates/capture-driver-sim" }
 capture-driver-regain = { path = "crates/capture-driver-regain" }
@@ -56,6 +58,12 @@ futures-util = "0.3"
 dirs = "7"
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "0.9.1"
+# Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's
+# astronomy for the header's J2000 coordinates, and the free space.
+seiza-fits = "=0.15.1"
+sofars = "0.6.3"
+fs4 = "0.13"
+chrono = "0.4"
 # Accounts: the password hash PSF Guard uses, and the session secrets.
 argon2 = "0.6"
 rand = "0.10"
@@ -74,3 +82,5 @@ all = { level = "warn", priority = -1 }
 [profile.dev.package]
 argon2.opt-level = 3
 blake2.opt-level = 3
+# Every saved frame is hashed.
+sha2.opt-level = 3

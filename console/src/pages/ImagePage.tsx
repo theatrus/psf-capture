@@ -63,6 +63,10 @@ export default function ImagePage() {
             </dd>
           </div>
           <div>
+            <dt>File</dt>
+            <dd>{frame.file ? frame.file.split('/').pop() : 'Not saved'}</dd>
+          </div>
+          <div>
             <dt>Mean</dt>
             <dd>{frame.mean_adu.toFixed(0)} ADU</dd>
           </div>

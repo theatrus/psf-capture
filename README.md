@@ -16,6 +16,9 @@ curl http://127.0.0.1:7340/api/v1/devices
 curl -X POST -H 'content-type: application/json' \
   -d '{"command":"move_focuser","position":24900}' \
   http://127.0.0.1:7340/api/v1/devices/focuser/commands
+curl -X POST -H 'content-type: application/json' \
+  -d '{"command":"expose","seconds":2,"image_type":"light"}' \
+  http://127.0.0.1:7340/api/v1/devices/main-camera/commands
 curl -N http://127.0.0.1:7340/api/v1/events
 curl http://127.0.0.1:7340/api/v1/journal?limit=20
 ```
@@ -58,9 +61,9 @@ phone, sign in on another device, such as the rig's own computer, choose
 **Add a phone** at the foot of Devices, and scan the code it shows with
 the phone's camera. The code works once, within 5 minutes.
 
-The computer's firewall may ask
-once whether to let it through. The connection is not encrypted, so use a
-network you trust, or put an HTTPS proxy or a VPN in front.
+The computer's firewall may ask once whether to let it through. The
+connection is not encrypted, so use a network you trust, or put an HTTPS
+proxy or a VPN in front.
 
 - A **view** account watches the rig. An **operate** account also commands
   it. **configure** does the same for now; device setup will need it.
@@ -83,18 +86,33 @@ a page that says how to build it. To work on it, run the daemon and, in
 UPDATE_TYPES=1 cargo test -p capture-types --features ts
 ```
 
+Each exposure is saved as a 16-bit FITS file, unless **Save** is off or
+the command says `"save": false`. The files go in `images` in the data
+folder, or where `--images` says, one folder a night:
+
+```text
+images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
+```
+
+- A file appears under its name only once it is whole and on the disk,
+  and none is ever replaced. The journal has its SHA-256.
+- The header has the keywords N.I.N.A. writes. What nothing reported, or
+  what changed during the exposure, is left out.
+- An exposure to be saved is refused while the disk has less than 2 GB
+  free; `--keep-free` changes that. The daemon deletes nothing.
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
 Events: a snapshot, then each change; a client that reconnects is sent
-what it missed. The daemon has no accounts yet, so it serves loopback
-only.
+what it missed.
 
 | Crate | Holds |
 |---|---|
 | `capture-types` | Devices, their state, commands, the journal's records, events and health, shared with the console. TypeScript declarations behind the `ts` feature. |
-| `capture-device` | The driver trait, the five results of a device call, the owner thread that alone commands each device, focuser backlash compensation, and the rig's event bus. |
+| `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
+| `capture-imaging` | The image folder: FITS files with their headers. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |

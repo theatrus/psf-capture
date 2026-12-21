@@ -13,9 +13,12 @@
 //! compensation, and later autofocus, run against something that behaves
 //! like a rig.
 
-use capture_device::{DeviceError, Driver, DriverInfo, Frame, Interrupt, frame, not_for};
+use capture_device::{
+    DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
+};
 use capture_types::{
     Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
+    ImageType,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -120,23 +123,38 @@ impl SimCamera {
         })
     }
 
-    fn expose(&mut self, seconds: f64, interrupt: &Interrupt) -> Result<(), DeviceError> {
+    fn expose(
+        &mut self,
+        seconds: f64,
+        image_type: ImageType,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         if !(seconds > 0.0 && seconds <= MAX_EXPOSURE_SECONDS) {
             return Err(DeviceError::Rejected(format!(
                 "Exposure must be more than 0 and at most {MAX_EXPOSURE_SECONDS} s"
             )));
         }
+        let started_at_ms = frame::now_ms();
         if self.real_time && !interrupt.sleep(Duration::from_secs_f64(seconds)) {
             return Err(DeviceError::Aborted("The exposure was aborted".into()));
         }
         self.sequence += 1;
         // a slow drift, so frames differ as a mount's would
         let drift = self.sequence as f64 * 0.25;
-        let mut scene = Scene::new(self.width, self.height, 600.0)
+        let level = match image_type {
+            ImageType::Flat => 30_000.0,
+            _ => 600.0,
+        };
+        let mut scene = Scene::new(self.width, self.height, level)
             .with_noise(8.0, 1.0)
             .with_hot_pixel(17, 23, 65_000);
         let blur = self.blur();
-        for &(x, y, flux, sigma) in &self.stars {
+        // only a light looks at the sky
+        let stars = match image_type {
+            ImageType::Light => self.stars.as_slice(),
+            _ => &[],
+        };
+        for &(x, y, flux, sigma) in stars {
             scene = scene.with_star(StarSpec {
                 x: x + drift,
                 y: y - drift * 0.5,
@@ -144,12 +162,20 @@ impl SimCamera {
                 sigma: sigma.hypot(blur),
             });
         }
-        self.last = Some(frame::measure(
+        self.last = Some(Frame::new(
             self.width,
             self.height,
             scene.render(self.sequence),
-            self.sequence,
-            seconds,
+            Shot {
+                sequence: self.sequence,
+                seconds,
+                image_type,
+                started_at_ms,
+                sensor: Sensor {
+                    model: self.name.clone(),
+                    ..Sensor::default()
+                },
+            },
         )?);
         Ok(())
     }
@@ -182,7 +208,11 @@ impl Driver for SimCamera {
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::Expose { seconds } => self.expose(seconds, interrupt),
+            DeviceCommand::Expose {
+                seconds,
+                image_type,
+                ..
+            } => self.expose(seconds, image_type, interrupt),
             // it has ended any exposure by the time it runs
             DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Camera, command)),
@@ -367,20 +397,14 @@ mod tests {
     use capture_types::FrameSummary;
 
     fn last(camera: &mut SimCamera) -> FrameSummary {
-        match camera.state().unwrap() {
-            DeviceState::Camera(c) => c.last_frame.expect("a frame"),
-            other => panic!("{other:?}"),
-        }
+        camera.frame().expect("a frame").measure()
     }
 
     #[test]
     fn frames_carry_stars_the_finder_sees() {
         let mut camera = SimCamera::default();
         camera
-            .command(
-                &DeviceCommand::Expose { seconds: 2.0 },
-                &Interrupt::default(),
-            )
+            .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
         let frame = last(&mut camera);
         assert_eq!(frame.sequence, 1);
@@ -405,10 +429,7 @@ mod tests {
         );
 
         camera
-            .command(
-                &DeviceCommand::Expose { seconds: 2.0 },
-                &Interrupt::default(),
-            )
+            .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
         assert_eq!(last(&mut camera).sequence, 2);
     }
@@ -418,7 +439,7 @@ mod tests {
         let mut camera = SimCamera::default();
         for seconds in [0.0, -1.0, f64::NAN, 4000.0] {
             assert!(matches!(
-                camera.command(&DeviceCommand::Expose { seconds }, &Interrupt::default()),
+                camera.command(&DeviceCommand::look(seconds), &Interrupt::default()),
                 Err(DeviceError::Rejected(_))
             ));
         }
@@ -538,18 +559,12 @@ mod tests {
             },
         );
         camera
-            .command(
-                &DeviceCommand::Expose { seconds: 2.0 },
-                &Interrupt::default(),
-            )
+            .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
         let sharp = last(&mut camera).stars[0].hfd;
         link.set(1250);
         camera
-            .command(
-                &DeviceCommand::Expose { seconds: 2.0 },
-                &Interrupt::default(),
-            )
+            .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
         let soft = last(&mut camera).stars[0].hfd;
         assert!(soft > sharp * 1.5, "{sharp} then {soft}");
@@ -618,7 +633,7 @@ mod tests {
         );
 
         let mut camera = SimCamera::default().in_real_time();
-        let error = aborted(&mut camera, DeviceCommand::Expose { seconds: 60.0 }, soon);
+        let error = aborted(&mut camera, DeviceCommand::look(60.0), soon);
         assert!(matches!(error, DeviceError::Aborted(_)), "{error:?}");
         assert!(camera.frame().is_none(), "the frame is discarded");
     }

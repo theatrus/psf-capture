@@ -16,6 +16,7 @@ path = "src/bin/regain-device.rs"
 capture-device.workspace = true
 capture-types.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 regain-core.workspace = true
 regain-mount.workspace = true
 regain-ioptron.workspace = true

@@ -100,7 +100,16 @@ sequence: number,
  * The frame's own size, which a driver may cut from the sensor's.
  * Star positions count its pixels from the top left.
  */
-width: number, height: number, exposure_seconds: number, mean_adu: number, max_adu: number, 
+width: number, height: number, exposure_seconds: number, 
+/**
+ * When the exposure started, in milliseconds since the Unix epoch.
+ */
+started_at_ms: number, image_type: ImageType, 
+/**
+ * The file it was saved to, inside the image folder. None if it was
+ * not to be saved, or could not be.
+ */
+file: string | null, mean_adu: number, max_adu: number, 
 /**
  * Stars found by the guider's star finder (tomoshibi's port of
  * PHD2's), brightest first, at most a dozen.
@@ -110,10 +119,24 @@ stars: Array<StarSummary>, };
 export type StarSummary = { x: number, y: number, hfd: number, snr: number, };
 
 /**
+ * What a frame is of.
+ */
+export type ImageType = "light" | "dark" | "flat" | "bias";
+
+/**
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "expose", seconds: number, } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "expose", seconds: number, 
+/**
+ * What the frame is of. A light, if not given.
+ */
+image_type: ImageType, 
+/**
+ * Save the frame as a FITS file. The exposure is not done until
+ * the file is on the disk. Yes, if not given.
+ */
+save: boolean, } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
 
 /**
  * How a device command ended: the six results.
@@ -133,7 +156,15 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "connection_changed", connection: Connection, };
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
+/**
+ * The file, inside the image folder.
+ */
+file: string, bytes: number, 
+/**
+ * The file's SHA-256, in hex.
+ */
+sha256: string, } | { "kind": "connection_changed", connection: Connection, };
 
 /**
  * What the event stream carries. Each event has the rig's version, which

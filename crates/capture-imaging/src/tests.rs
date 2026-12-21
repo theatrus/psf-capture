@@ -1,0 +1,263 @@
+use super::*;
+use capture_device::{Frame, Sensor, Shot};
+use capture_types::{
+    Backend, Connection, DeviceClass, DeviceId, DeviceState, DeviceSummary, FilterWheelState,
+    FocuserState, MountState, PierSide, PositionState,
+};
+use seiza_fits::{FitsImage, Pixels};
+
+/// 2026-12-21T07:15:02.123Z
+const STARTED: u64 = 1_797_837_302_123;
+
+fn frame(image_type: ImageType) -> Frame {
+    // every kind of value, the ends of the range among them
+    let mut pixels: Vec<u16> = (0..64 * 48).map(|i| (i * 21) as u16).collect();
+    (pixels[0], pixels[1], pixels[2]) = (0, 65_535, 32_768);
+    let shot = Shot {
+        sequence: 7,
+        seconds: 300.0,
+        image_type,
+        started_at_ms: STARTED,
+        sensor: Sensor {
+            model: "ZWO ASI2600MC Pro".into(),
+            gain: Some(100),
+            offset: Some(50),
+            pixel_um: Some(3.76),
+            bayer: Some("RGGB"),
+            temperature_c: Some(-9.8),
+            target_c: Some(-10.0),
+        },
+    };
+    Frame::new(64, 48, pixels, shot).unwrap()
+}
+
+fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
+    DeviceSummary {
+        id: DeviceId::new(id),
+        class,
+        name: format!("The {id}"),
+        backend: Backend::Simulator,
+        connection: Connection::Connected,
+        running: None,
+        state: Some(state),
+        age_ms: Some(0),
+    }
+}
+
+fn mount(position_state: PositionState) -> DeviceSummary {
+    let state = MountState {
+        ra_hours: 5.6,
+        dec_degrees: -5.4,
+        position_state,
+        pier_side: Some(PierSide::West),
+        tracking: true,
+        slewing: false,
+        parked: false,
+        at_home: false,
+        fault: None,
+    };
+    device("mount", DeviceClass::Mount, DeviceState::Mount(state))
+}
+
+fn focuser(position: i32) -> DeviceSummary {
+    let state = FocuserState {
+        position,
+        max_position: 50_000,
+        moving: false,
+        temperature_c: Some(4.5),
+        last_direction: None,
+        uncompensated: false,
+    };
+    device("focuser", DeviceClass::Focuser, DeviceState::Focuser(state))
+}
+
+fn wheel(current: Option<u32>) -> DeviceSummary {
+    let state = FilterWheelState {
+        slots: vec!["L".into(), "Hα/OIII".into()],
+        current,
+        moving: false,
+    };
+    let state = DeviceState::FilterWheel(state);
+    device("wheel", DeviceClass::FilterWheel, state)
+}
+
+fn rig() -> Vec<DeviceSummary> {
+    vec![
+        mount(PositionState::Assumed),
+        focuser(25_300),
+        wheel(Some(1)),
+    ]
+}
+
+struct Folder {
+    images: ImageFolder,
+    dir: tempfile::TempDir,
+}
+
+fn folder() -> Folder {
+    let dir = tempfile::tempdir().unwrap();
+    let images = ImageFolder::open(dir.path().join("images"), 0).unwrap();
+    Folder { images, dir }
+}
+
+impl Folder {
+    fn save(&self, frame: &Frame, before: &[DeviceSummary], after: &[DeviceSummary]) -> Saved {
+        self.images
+            .save(&Exposure {
+                camera: &DeviceId::new("main-camera"),
+                frame,
+                before,
+                after,
+            })
+            .unwrap()
+    }
+
+    fn path(&self, saved: &Saved) -> PathBuf {
+        self.images.folder().join(&saved.file)
+    }
+
+    fn open(&self, saved: &Saved) -> FitsImage {
+        FitsImage::open(&self.path(saved)).unwrap()
+    }
+}
+
+#[test]
+fn a_saved_frame_reads_back_the_same() {
+    let folder = folder();
+    let frame = frame(ImageType::Light);
+    let saved = folder.save(&frame, &rig(), &rig());
+    let bytes = std::fs::read(folder.path(&saved)).unwrap();
+    assert_eq!(bytes.len() as u64, saved.bytes);
+    assert_eq!(bytes.len() % 2880, 0);
+    assert_eq!(hex(&Sha256::digest(&bytes)), saved.sha256);
+
+    let image = folder.open(&saved);
+    let Pixels::U16(pixels) = &image.pixels else {
+        panic!("not 16-bit")
+    };
+    assert_eq!(pixels[..], frame.pixels[..]);
+
+    let text = |key| image.header_str(key).map(str::trim_end);
+    assert_eq!(text("IMAGETYP"), Some("LIGHT"));
+    assert_eq!(text("DATE-OBS"), Some("2026-12-21T07:15:02.123"));
+    assert_eq!(text("DATE-AVG"), Some("2026-12-21T07:17:32.123"));
+    assert_eq!(text("INSTRUME"), Some("ZWO ASI2600MC Pro"));
+    assert_eq!(text("ROWORDER"), Some("TOP-DOWN"));
+    assert_eq!(text("BAYERPAT"), Some("RGGB"));
+    assert_eq!(text("FILTER"), Some("Ha/OIII"), "FITS text is ASCII");
+    assert_eq!(text("PIERSIDE"), Some("West"));
+    let number = |key| image.header_f64(key);
+    assert_eq!(number("EXPTIME"), Some(300.0));
+    assert_eq!(number("GAIN"), Some(100.0));
+    assert_eq!(number("OFFSET"), Some(50.0));
+    assert_eq!(number("CCD-TEMP"), Some(-9.8));
+    assert_eq!(number("SET-TEMP"), Some(-10.0));
+    assert_eq!(number("XPIXSZ"), Some(3.76));
+    assert_eq!(number("FOCPOS"), Some(25_300.0));
+    assert_eq!(number("FOCTEMP"), Some(4.5));
+    // 5.6 h is 84°, less a third of a degree of precession
+    let ra = number("RA").unwrap();
+    assert!((83.6..83.75).contains(&ra), "{ra}");
+    assert_eq!(number("EQUINOX"), Some(2000.0));
+}
+
+#[test]
+fn what_changed_or_is_unknown_is_left_out() {
+    let folder = folder();
+    let frame = frame(ImageType::Light);
+    let cards = |before: &[DeviceSummary], after: &[DeviceSummary]| {
+        let image = folder.open(&folder.save(&frame, before, after));
+        ["FILTER", "FOCPOS", "RA"].map(|key| image.header(key).is_some())
+    };
+    assert_eq!(cards(&rig(), &rig()), [true; 3]);
+    assert_eq!(cards(&[], &[]), [false; 3], "a guide camera, say");
+
+    // moved while the shutter was open
+    let moved = [
+        mount(PositionState::Assumed),
+        focuser(25_400),
+        wheel(Some(0)),
+    ];
+    assert_eq!(cards(&rig(), &moved), [false, false, true]);
+
+    let unknown = [mount(PositionState::Unknown), focuser(25_300), wheel(None)];
+    assert_eq!(cards(&unknown, &unknown), [false, true, false]);
+
+    let mut busy = rig();
+    for device in &mut busy {
+        device.running = Some(capture_types::DeviceCommand::Park {});
+    }
+    assert_eq!(cards(&busy, &rig()), [false; 3]);
+}
+
+#[test]
+fn a_night_is_one_folder_and_names_are_plain() {
+    let rig = rig();
+    let named = |image_type, time: &str| {
+        let exposure = Exposure {
+            camera: &DeviceId::new("main camera"),
+            frame: &frame(image_type),
+            before: &rig,
+            after: &rig,
+        };
+        let (folders, stem) = name(&exposure, time.parse().unwrap());
+        format!("{}/{stem}", folders.join("/"))
+    };
+    assert_eq!(
+        named(ImageType::Light, "2026-12-21T23:15:02"),
+        "2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Hα-OIII_300s_0007"
+    );
+    assert_eq!(
+        named(ImageType::Dark, "2026-12-22T05:00:00"),
+        "2026-12-21/DARK/2026-12-22_05-00-00_main-camera_DARK_300s_0007",
+        "still the same night, and a dark has no filter to name"
+    );
+}
+
+#[test]
+fn no_file_is_replaced_and_no_part_is_left() {
+    let folder = folder();
+    let frame = frame(ImageType::Bias);
+    let first = folder.save(&frame, &[], &[]);
+    let second = folder.save(&frame, &[], &[]);
+    assert_ne!(first.file, second.file);
+    assert!(second.file.ends_with("_0007_2.fits"), "{}", second.file);
+    let held = folder.path(&first);
+    let files = std::fs::read_dir(held.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 2);
+}
+
+#[test]
+fn a_long_folder_still_takes_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("a".repeat(120)).join("b".repeat(100));
+    let images = ImageFolder::open(&deep, 0).unwrap();
+    let saved = images
+        .save(&Exposure {
+            camera: &DeviceId::new("main-camera"),
+            frame: &frame(ImageType::Flat),
+            before: &rig(),
+            after: &rig(),
+        })
+        .unwrap();
+    assert!(deep.join(&saved.file).exists());
+}
+
+#[test]
+fn a_full_or_missing_disk_is_refused_before_the_exposure() {
+    let folder = folder();
+    assert_eq!(folder.images.ready(), Ok(()));
+    let full = ImageFolder::open(folder.dir.path().join("images"), u64::MAX).unwrap();
+    let why = full.ready().unwrap_err();
+    assert!(why.contains("is kept free"), "{why}");
+
+    // something else has the folder's name
+    let taken = folder.dir.path().join("taken");
+    std::fs::write(&taken, "").unwrap();
+    assert!(ImageFolder::open(&taken, 0).is_err());
+    let gone = ImageFolder {
+        folder: taken,
+        floor: 0,
+    };
+    assert!(gone.ready().is_err());
+}
