@@ -1,5 +1,6 @@
 //! What the PSF Capture daemon, its API and its console share: devices,
-//! their state, the commands they take and the daemon's health.
+//! their state, the commands they take, the journal, the event stream and
+//! the daemon's health.
 //!
 //! No I/O and no clock. The `ts` feature derives the console's TypeScript
 //! declarations.
@@ -94,6 +95,62 @@ pub struct DeviceSummary {
 pub enum DeviceState {
     Mount(MountState),
     Camera(CameraState),
+    Focuser(FocuserState),
+    FilterWheel(FilterWheelState),
+}
+
+/// The way a focuser moves: outward is toward higher positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FocusDirection {
+    Inward,
+    Outward,
+}
+
+impl FocusDirection {
+    /// The direction from `from` to `to`, if they differ.
+    pub fn between(from: i32, to: i32) -> Option<Self> {
+        match to.cmp(&from) {
+            std::cmp::Ordering::Greater => Some(Self::Outward),
+            std::cmp::Ordering::Less => Some(Self::Inward),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
+    /// +1 outward, -1 inward.
+    pub fn sign(self) -> i32 {
+        match self {
+            Self::Outward => 1,
+            Self::Inward => -1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FocuserState {
+    pub position: i32,
+    pub max_position: i32,
+    pub moving: bool,
+    pub temperature_c: Option<f64>,
+    /// The direction of the last move's final leg. None until a move has
+    /// finished since the daemon connected, or after a move failed: the
+    /// slack in the drive is then on an unknown side.
+    pub last_direction: Option<FocusDirection>,
+    /// The last move could not take up backlash, because the overshoot
+    /// would have passed the end of travel.
+    pub uncompensated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilterWheelState {
+    /// The filter names, by slot from 0.
+    pub slots: Vec<String>,
+    /// The slot in the light path; None while moving or unknown.
+    pub current: Option<u32>,
+    pub moving: bool,
 }
 
 /// How far a mount's reported position can be trusted. regain's mount
@@ -178,7 +235,7 @@ pub enum DeviceCommand {
         ra_hours: f64,
         dec_degrees: f64,
     },
-    /// Mount: stop slewing and manual motion.
+    /// Mount: stop slewing and manual motion. Focuser: halt.
     Abort {},
     /// Mount: start or stop tracking.
     Tracking {
@@ -190,6 +247,15 @@ pub enum DeviceCommand {
     Expose {
         seconds: f64,
     },
+    /// Focuser: move to an absolute position, ending in the rig's approach
+    /// direction.
+    MoveFocuser {
+        position: i32,
+    },
+    /// Filter wheel: put a slot in the light path.
+    SelectFilter {
+        slot: u32,
+    },
 }
 
 impl DeviceCommand {
@@ -198,9 +264,85 @@ impl DeviceCommand {
     pub fn moves(&self) -> bool {
         matches!(
             self,
-            Self::Slew { .. } | Self::Tracking { enabled: true } | Self::Park {} | Self::Unpark {}
+            Self::Slew { .. }
+                | Self::Tracking { enabled: true }
+                | Self::Park {}
+                | Self::Unpark {}
+                | Self::MoveFocuser { .. }
+                | Self::SelectFilter { .. }
         )
     }
+}
+
+/// How a device command ended: the five results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    Rejected { reason: String },
+    Failed { reason: String },
+    Lost { reason: String },
+    Uncertain { reason: String },
+}
+
+/// One entry of the journal, the record a restart reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JournalEntry {
+    /// Counts entries in this journal, from 1, across restarts.
+    pub seq: u64,
+    /// When it was written, in milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    pub device: Option<DeviceId>,
+    pub record: JournalRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JournalRecord {
+    /// The daemon started.
+    Started { version: String },
+    /// The daemon is stopping, cleanly.
+    Stopping {},
+    /// A device joined the rig.
+    DeviceAdded {
+        class: DeviceClass,
+        name: String,
+        backend: Backend,
+    },
+    /// A command is about to go to the device. Written before it is sent;
+    /// if the write fails, the command is not sent.
+    CommandIssued { command: DeviceCommand },
+    /// How the command written at `issued` ended.
+    CommandFinished { issued: u64, outcome: Outcome },
+    /// The device's connection changed.
+    ConnectionChanged { connection: Connection },
+}
+
+/// What the event stream carries. Each event has the rig's version, which
+/// rises by one with every event; a client that reconnects names the last
+/// version it saw and gets what it missed, or a fresh snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RigEvent {
+    pub version: u64,
+    #[serde(flatten)]
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    /// Every device as it stands. Sent first, and again whenever the
+    /// client fell too far behind to be sent what it missed.
+    Snapshot { devices: Vec<DeviceSummary> },
+    /// One device changed: its connection, its state, or its motion block.
+    Device { device: DeviceSummary },
+    /// An entry was added to the journal.
+    Journal { entry: JournalEntry },
 }
 
 /// The daemon's health.
@@ -274,5 +416,51 @@ mod tests {
                 .is_err()
         );
         assert!(serde_json::from_value::<DeviceCommand>(json!({"command": "explode"})).is_err());
+        let c: DeviceCommand =
+            serde_json::from_value(json!({"command": "move_focuser", "position": 1200})).unwrap();
+        assert_eq!(c, DeviceCommand::MoveFocuser { position: 1200 });
+        assert!(c.moves());
+        assert!(DeviceCommand::SelectFilter { slot: 2 }.moves());
+    }
+
+    #[test]
+    fn focus_directions() {
+        assert_eq!(
+            FocusDirection::between(10, 20),
+            Some(FocusDirection::Outward)
+        );
+        assert_eq!(
+            FocusDirection::between(20, 10),
+            Some(FocusDirection::Inward)
+        );
+        assert_eq!(FocusDirection::between(5, 5), None);
+        assert_eq!(FocusDirection::Inward.sign(), -1);
+    }
+
+    #[test]
+    fn events_carry_their_version_and_type() {
+        let event = RigEvent {
+            version: 42,
+            kind: EventKind::Journal {
+                entry: JournalEntry {
+                    seq: 7,
+                    at_ms: 1_000,
+                    device: Some(DeviceId::new("focuser")),
+                    record: JournalRecord::CommandFinished {
+                        issued: 6,
+                        outcome: Outcome::Rejected {
+                            reason: "past the end".into(),
+                        },
+                    },
+                },
+            },
+        };
+        let v = serde_json::to_value(&event).unwrap();
+        assert_eq!(v["version"], 42);
+        assert_eq!(v["type"], "journal");
+        assert_eq!(v["entry"]["record"]["kind"], "command_finished");
+        assert_eq!(v["entry"]["record"]["outcome"]["result"], "rejected");
+        let back: RigEvent = serde_json::from_value(v).unwrap();
+        assert_eq!(back, event);
     }
 }

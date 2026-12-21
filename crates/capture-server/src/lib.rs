@@ -11,26 +11,56 @@
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
 //! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it |
+//! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
+//! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
+//! | `GET /` | The console |
+//!
+//! The event stream sends a snapshot of every device, then each change.
+//! Each event's ID is the rig's version; a client that reconnects with
+//! `Last-Event-ID` is sent what it missed, or a fresh snapshot if it fell
+//! too far behind.
 //!
 //! There are no accounts yet, so the daemon serves loopback only; see the
 //! `psf-capture` executable.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
-use capture_types::{DeviceCommand, DeviceSummary, Health};
-use serde::Serialize;
+use capture_types::{DeviceCommand, DeviceSummary, EventKind, Health, JournalEntry, RigEvent};
+use futures_util::stream::{self, Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
+use tokio::sync::watch;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+
+/// The most journal entries one request returns.
+pub const JOURNAL_PAGE_MAX: usize = 1000;
 
 #[derive(Clone)]
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
+    /// Turns true when the daemon stops, which ends every event stream so
+    /// the server can finish.
+    stopping: Arc<watch::Sender<bool>>,
+}
+
+impl AppState {
+    pub fn new(rig: Arc<Rig>, version: &'static str) -> Self {
+        Self {
+            rig,
+            version,
+            stopping: Arc::new(watch::channel(false).0),
+        }
+    }
 }
 
 /// PSF Guard's response envelope.
@@ -62,6 +92,7 @@ fn ok<T>(data: T) -> ApiResponse<T> {
 pub enum ApiError {
     NotFound(String),
     BadRequest(String),
+    Internal(String),
     Device(DeviceError),
 }
 
@@ -70,6 +101,7 @@ impl IntoResponse for ApiError {
         let (status, code, message) = match self {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, "not_found", m),
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m),
+            Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
                 let status = match e {
                     DeviceError::Rejected(_) => StatusCode::CONFLICT,
@@ -98,8 +130,85 @@ pub fn router(state: AppState) -> Router {
         .route("/devices", get(devices))
         .route("/devices/{id}", get(device))
         .route("/devices/{id}/commands", post(command))
+        .route("/journal", get(journal))
+        .route("/events", get(events))
         .fallback(|| async { ApiError::NotFound("No such route".into()) });
-    Router::new().nest("/api/v1", api).with_state(state)
+    Router::new()
+        .route("/", get(console))
+        .nest("/api/v1", api)
+        .with_state(state)
+}
+
+/// The console: one page, no build step, served from the binary.
+async fn console() -> Html<&'static str> {
+    Html(include_str!("console.html"))
+}
+
+#[derive(Debug, Deserialize)]
+struct JournalQuery {
+    before: Option<u64>,
+    limit: Option<usize>,
+}
+
+async fn journal(
+    State(s): State<AppState>,
+    query: Result<Query<JournalQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Vec<JournalEntry>> {
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let limit = q.limit.unwrap_or(100).clamp(1, JOURNAL_PAGE_MAX);
+    let entries = s
+        .rig
+        .journal()
+        .recent(q.before, limit)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(entries))
+}
+
+fn snapshot(rig: &Rig, version: u64) -> RigEvent {
+    RigEvent {
+        version,
+        kind: EventKind::Snapshot {
+            devices: rig.summaries(),
+        },
+    }
+}
+
+fn to_sse(rig: &Rig, event: &RigEvent) -> Event {
+    Event::default()
+        .id(rig.bus().event_id(event.version))
+        .json_data(event)
+        .expect("events serialize")
+}
+
+async fn events(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let after = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| s.rig.bus().version_in(v));
+    let sub = s.rig.bus().subscribe(after);
+    let first = match sub.replay {
+        Some(missed) => missed,
+        None => vec![snapshot(&s.rig, sub.version)],
+    };
+    let rig = s.rig.clone();
+    let ids = s.rig.clone();
+    let live = BroadcastStream::new(sub.receiver).map(move |item| match item {
+        Ok(event) => event,
+        // too slow: start the client again from the state as it stands
+        Err(BroadcastStreamRecvError::Lagged(_)) => snapshot(&rig, rig.bus().version()),
+    });
+    let mut stopping = s.stopping.subscribe();
+    let stop = async move {
+        let _ = stopping.wait_for(|stop| *stop).await;
+    };
+    let stream = stream::iter(first)
+        .chain(live)
+        .take_until(stop)
+        .map(move |event| Ok(to_sse(&ids, &event)));
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn health(State(s): State<AppState>) -> ApiResponse<Health> {
@@ -138,8 +247,13 @@ pub async fn serve(
     state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let stopping = state.stopping.clone();
     axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            // end the event streams, or the server would wait on them
+            stopping.send_replace(true);
+        })
         .await
 }
 
@@ -155,7 +269,7 @@ mod tests {
     use tower::ServiceExt;
 
     fn app() -> (Router, Arc<Rig>) {
-        let mut rig = Rig::new();
+        let mut rig = Rig::in_memory().unwrap();
         rig.add(
             DeviceId::new("guide"),
             Box::new(capture_driver_sim::SimCamera::new(320, 240)),
@@ -163,11 +277,7 @@ mod tests {
         )
         .unwrap();
         let rig = Arc::new(rig);
-        let state = AppState {
-            rig: rig.clone(),
-            version: "test",
-        };
-        (router(state), rig)
+        (router(AppState::new(rig.clone(), "test")), rig)
     }
 
     async fn call(
@@ -253,6 +363,192 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn the_journal_lists_commands_newest_first() {
+        let (app, rig) = app();
+        let uri = "/api/v1/devices/guide/commands";
+        call(
+            &app,
+            "POST",
+            uri,
+            Some(json!({"command": "expose", "seconds": 1.0})),
+        )
+        .await;
+        let (status, v) = call(&app, "GET", "/api/v1/journal?limit=2", None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let entries = v["data"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["record"]["kind"], "command_finished");
+        assert_eq!(entries[0]["record"]["outcome"]["result"], "done");
+        assert_eq!(entries[1]["record"]["kind"], "command_issued");
+        assert_eq!(entries[1]["device"], "guide");
+        let before = entries[1]["seq"].as_u64().unwrap();
+        let (_, v) = call(
+            &app,
+            "GET",
+            &format!("/api/v1/journal?before={before}"),
+            None,
+        )
+        .await;
+        assert!(
+            v["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["seq"].as_u64() < Some(before))
+        );
+        let (status, v) = call(&app, "GET", "/api/v1/journal?limit=many", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    /// Reads SSE events from a response until `count` have arrived.
+    async fn read_events(body: Body, count: usize) -> Vec<(String, Value)> {
+        let mut body = body;
+        let mut text = String::new();
+        let mut events = Vec::new();
+        while events.len() < count {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+                .await
+                .expect("an event in time")
+                .expect("the stream is open")
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                text.push_str(std::str::from_utf8(&data).unwrap());
+            }
+            while let Some(end) = text.find("\n\n") {
+                let block: String = text.drain(..end + 2).collect();
+                let mut id = None;
+                let mut data = None;
+                for line in block.lines() {
+                    if let Some(v) = line.strip_prefix("id:") {
+                        id = Some(v.trim().to_string());
+                    } else if let Some(v) = line.strip_prefix("data:") {
+                        data = serde_json::from_str(v.trim()).ok();
+                    }
+                }
+                if let (Some(id), Some(data)) = (id, data) {
+                    events.push((id, data));
+                }
+            }
+        }
+        events
+    }
+
+    async fn open_stream(app: &Router, last_event_id: Option<&str>) -> Body {
+        let mut request = Request::builder().uri("/api/v1/events");
+        if let Some(id) = last_event_id {
+            request = request.header("last-event-id", id);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        response.into_body()
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_starts_with_a_snapshot_and_resumes() {
+        let (app, rig) = app();
+        assert!(
+            rig.get("guide")
+                .unwrap()
+                .settled(std::time::Duration::from_secs(2))
+                .await
+        );
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        let (snapshot_id, snapshot) = &first[0];
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["devices"][0]["id"], "guide");
+        let snapshot_version = snapshot["version"].as_u64().unwrap();
+        assert_eq!(rig.bus().version_in(snapshot_id), Some(snapshot_version));
+
+        // a command while the client is away
+        let uri = "/api/v1/devices/guide/commands";
+        call(
+            &app,
+            "POST",
+            uri,
+            Some(json!({"command": "expose", "seconds": 1.0})),
+        )
+        .await;
+
+        // it reconnects and gets what it missed, in order, no snapshot
+        let missed = read_events(open_stream(&app, Some(snapshot_id)).await, 3).await;
+        let versions: Vec<u64> = missed
+            .iter()
+            .map(|(_, e)| e["version"].as_u64().unwrap())
+            .collect();
+        assert_eq!(
+            versions,
+            [
+                snapshot_version + 1,
+                snapshot_version + 2,
+                snapshot_version + 3
+            ]
+        );
+        assert_eq!(missed[0].1["type"], "journal");
+        assert_eq!(missed[0].1["entry"]["record"]["kind"], "command_issued");
+        assert!(missed.iter().any(|(_, e)| e["type"] == "device"));
+
+        // an ID from another run gets a snapshot
+        let other_run = format!("{:x}-{snapshot_version}", rig.bus().run() + 1);
+        let fresh = read_events(open_stream(&app, Some(&other_run)).await, 1).await;
+        assert_eq!(fresh[0].1["type"], "snapshot");
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn stopping_ends_the_event_streams() {
+        let (_, rig) = app();
+        let state = AppState::new(rig.clone(), "test");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve(listener, state, async {
+            let _ = stopped.await;
+        }));
+        // hold a stream open, as a console would
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        socket
+            .write_all(b"GET /api/v1/events HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 256];
+        let n = socket.read(&mut buffer).await.unwrap();
+        assert!(
+            std::str::from_utf8(&buffer[..n])
+                .unwrap()
+                .contains("200 OK")
+        );
+        stop.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("the server finished with a stream open")
+            .unwrap()
+            .unwrap();
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn the_console_is_served_at_the_root() {
+        let (app, rig) = app();
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let page = std::str::from_utf8(&bytes).unwrap();
+        assert!(page.contains("/api/v1/events"));
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "capture-device"
-description = "PSF Capture's device driver trait, the result model, and the owner that alone commands each device"
+description = "PSF Capture's device driver trait, the result model, the owner that alone commands each device, focuser backlash, and the rig's event bus"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+capture-store.workspace = true
 capture-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

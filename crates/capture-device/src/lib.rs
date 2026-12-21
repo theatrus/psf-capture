@@ -13,8 +13,12 @@
 //! supervisor's job, which needs the driver in a process of its own; see
 //! the design record's *Processes*.
 
+pub mod bus;
+pub mod focuser;
 pub mod owner;
 
+pub use bus::{EventBus, Subscription};
+pub use focuser::{BacklashConfig, Compensated};
 pub use owner::{DeviceHandle, OwnerConfig, Rig};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};

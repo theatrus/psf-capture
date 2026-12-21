@@ -119,7 +119,11 @@ impl Driver for RegainMount {
             DeviceCommand::Tracking { enabled } => self.mount.set_tracking(enabled),
             DeviceCommand::Park {} => self.mount.park(),
             DeviceCommand::Unpark {} => self.mount.unpark(),
-            DeviceCommand::Expose { .. } => return Err(not_for(DeviceClass::Mount, command)),
+            DeviceCommand::Expose { .. }
+            | DeviceCommand::MoveFocuser { .. }
+            | DeviceCommand::SelectFilter { .. } => {
+                return Err(not_for(DeviceClass::Mount, command));
+            }
         };
         result.map_err(|e| self.classify(e, command.moves()))
     }
@@ -147,7 +151,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_simulated_ioptron_slews_parks_and_refuses() {
-        let mut rig = Rig::new();
+        let mut rig = Rig::in_memory().unwrap();
         rig.add(
             DeviceId::new("mount"),
             Box::new(RegainMount::simulated_ioptron(None).unwrap()),

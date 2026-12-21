@@ -1,15 +1,26 @@
 //! Simulated devices.
 //!
-//! The guide camera draws a star field with tomoshibi's synthetic frames
-//! (stars with known positions, read and shot noise, a hot pixel) and
-//! measures each frame with tomoshibi's port of PHD2's star finder, as the
-//! guider will. A frame is returned at once; the exposure time is
-//! recorded, not waited for.
+//! The camera draws a star field with tomoshibi's synthetic frames (stars
+//! with known positions, read and shot noise, a hot pixel) and measures
+//! each frame with tomoshibi's port of PHD2's star finder, as the guider
+//! will. A frame is returned at once; the exposure time is recorded, not
+//! waited for.
+//!
+//! The focuser has a drive with real slack: the optics follow the motor
+//! only once the slack is taken up, so a position reached from the other
+//! side leaves the optics elsewhere. A camera linked to it blurs its stars
+//! with the optics' distance from best focus. Together they let backlash
+//! compensation, and later autofocus, run against something that behaves
+//! like a rig.
 
 use capture_device::{DeviceError, Driver, DriverInfo, not_for};
 use capture_types::{
-    Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FrameSummary, StarSummary,
+    Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
+    FrameSummary, StarSummary,
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
 use tomoshibi::GuideFrame;
 use tomoshibi::autofind::{AutoFindParams, MULTI_STAR_LIST_SIZE, auto_find};
 use tomoshibi_synth::{Scene, StarSpec};
@@ -17,12 +28,44 @@ use tomoshibi_synth::{Scene, StarSpec};
 /// The longest exposure the simulated camera takes, in seconds.
 pub const MAX_EXPOSURE_SECONDS: f64 = 3600.0;
 
-/// A simulated guide camera.
+/// Where a simulated focuser's optics are, shared with a camera.
+#[derive(Debug, Clone, Default)]
+pub struct FocusLink(Arc<AtomicI32>);
+
+impl FocusLink {
+    pub fn new(optics: i32) -> Self {
+        Self(Arc::new(AtomicI32::new(optics)))
+    }
+
+    /// The optics' position, in focuser steps.
+    pub fn optics(&self) -> i32 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn set(&self, optics: i32) {
+        self.0.store(optics, Ordering::SeqCst);
+    }
+}
+
+/// How a camera's stars blur with focus.
+#[derive(Debug, Clone)]
+pub struct Defocus {
+    pub link: FocusLink,
+    /// The optics' position at best focus.
+    pub best: i32,
+    /// Added star width per step from best focus, as a standard deviation
+    /// in pixels; the widths add in quadrature.
+    pub sigma_per_step: f64,
+}
+
+/// A simulated camera.
 pub struct SimCamera {
+    name: String,
     width: usize,
     height: usize,
     /// Stars as (x, y, flux at 1 s, sigma).
     stars: Vec<(f64, f64, f64, f64)>,
+    defocus: Option<Defocus>,
     sequence: u64,
     last: Option<FrameSummary>,
     pixels: Vec<u16>,
@@ -47,13 +90,29 @@ impl SimCamera {
             })
             .collect();
         Self {
+            name: "Simulated guide camera".into(),
             width,
             height,
             stars,
+            defocus: None,
             sequence: 0,
             last: None,
             pixels: Vec::new(),
         }
+    }
+
+    /// A camera whose stars blur as a linked focuser leaves best focus.
+    pub fn with_defocus(mut self, name: impl Into<String>, defocus: Defocus) -> Self {
+        self.name = name.into();
+        self.defocus = Some(defocus);
+        self
+    }
+
+    /// The star width added by defocus, as a standard deviation in pixels.
+    fn blur(&self) -> f64 {
+        self.defocus.as_ref().map_or(0.0, |d| {
+            f64::from(d.link.optics() - d.best).abs() * d.sigma_per_step
+        })
     }
 
     /// The newest frame's pixels, row by row.
@@ -73,12 +132,13 @@ impl SimCamera {
         let mut scene = Scene::new(self.width, self.height, 600.0)
             .with_noise(8.0, 1.0)
             .with_hot_pixel(17, 23, 65_000);
+        let blur = self.blur();
         for &(x, y, flux, sigma) in &self.stars {
             scene = scene.with_star(StarSpec {
                 x: x + drift,
                 y: y - drift * 0.5,
                 flux: flux * seconds.min(10.0),
-                sigma,
+                sigma: sigma.hypot(blur),
             });
         }
         self.pixels = scene.render(self.sequence);
@@ -120,7 +180,7 @@ impl Driver for SimCamera {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Camera,
-            name: "Simulated guide camera".into(),
+            name: self.name.clone(),
             backend: Backend::Simulator,
         }
     }
@@ -138,6 +198,158 @@ impl Driver for SimCamera {
         match *command {
             DeviceCommand::Expose { seconds } => self.expose(seconds),
             _ => Err(not_for(DeviceClass::Camera, command)),
+        }
+    }
+}
+
+/// A simulated focuser whose drive has slack.
+///
+/// The optics sit between `motor - backlash` and `motor`: moving out, the
+/// motor drags them from behind; moving in, it pushes them from in front.
+/// A reversal turns the motor through the slack before the optics move.
+pub struct SimFocuser {
+    motor: i32,
+    max: i32,
+    backlash: i32,
+    step_time: Duration,
+    link: FocusLink,
+}
+
+impl SimFocuser {
+    /// A focuser at `position` in `0..=max`, with `backlash` steps of
+    /// slack. Its optics start at `position`.
+    pub fn new(position: i32, max: i32, backlash: i32, link: FocusLink) -> Self {
+        link.set(position);
+        Self {
+            motor: position,
+            max,
+            backlash,
+            step_time: Duration::from_micros(20),
+            link,
+        }
+    }
+
+    /// How long each step takes; moves block for it, as a real focuser's
+    /// move does until it reports it has stopped.
+    pub fn with_step_time(mut self, step_time: Duration) -> Self {
+        self.step_time = step_time;
+        self
+    }
+
+    fn move_to(&mut self, position: i32) -> Result<(), DeviceError> {
+        if !(0..=self.max).contains(&position) {
+            return Err(DeviceError::Rejected(format!(
+                "Position {position} is outside the focuser's travel, 0 to {}",
+                self.max
+            )));
+        }
+        let steps = (position - self.motor).unsigned_abs();
+        std::thread::sleep(self.step_time.saturating_mul(steps));
+        self.motor = position;
+        let optics = self
+            .link
+            .optics()
+            .clamp(self.motor - self.backlash, self.motor);
+        self.link.set(optics);
+        Ok(())
+    }
+}
+
+impl Driver for SimFocuser {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Focuser,
+            name: "Simulated focuser".into(),
+            backend: Backend::Simulator,
+        }
+    }
+
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        Ok(DeviceState::Focuser(FocuserState {
+            position: self.motor,
+            max_position: self.max,
+            moving: false,
+            temperature_c: Some(12.0),
+            last_direction: None,
+            uncompensated: false,
+        }))
+    }
+
+    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        match *command {
+            DeviceCommand::MoveFocuser { position } => self.move_to(position),
+            // moves finish before the owner can send anything else
+            DeviceCommand::Abort {} => Ok(()),
+            _ => Err(not_for(DeviceClass::Focuser, command)),
+        }
+    }
+}
+
+/// A simulated filter wheel.
+pub struct SimFilterWheel {
+    slots: Vec<String>,
+    current: u32,
+    slot_time: Duration,
+}
+
+impl Default for SimFilterWheel {
+    fn default() -> Self {
+        Self::new(["L", "R", "G", "B", "Ha", "OIII", "SII"])
+    }
+}
+
+impl SimFilterWheel {
+    pub fn new<S: Into<String>>(slots: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            slots: slots.into_iter().map(Into::into).collect(),
+            current: 0,
+            slot_time: Duration::from_millis(50),
+        }
+    }
+
+    /// How long the wheel takes per slot it turns through.
+    pub fn with_slot_time(mut self, slot_time: Duration) -> Self {
+        self.slot_time = slot_time;
+        self
+    }
+
+    fn select(&mut self, slot: u32) -> Result<(), DeviceError> {
+        let count = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+        if slot >= count {
+            return Err(DeviceError::Rejected(format!(
+                "The wheel has slots 0 to {}; there is no slot {slot}",
+                count.saturating_sub(1)
+            )));
+        }
+        // the wheel turns one way, as most do
+        let turns = (slot + count - self.current) % count;
+        std::thread::sleep(self.slot_time.saturating_mul(turns));
+        self.current = slot;
+        Ok(())
+    }
+}
+
+impl Driver for SimFilterWheel {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::FilterWheel,
+            name: "Simulated filter wheel".into(),
+            backend: Backend::Simulator,
+        }
+    }
+
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        Ok(DeviceState::FilterWheel(FilterWheelState {
+            slots: self.slots.clone(),
+            current: Some(self.current),
+            moving: false,
+        }))
+    }
+
+    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        match *command {
+            DeviceCommand::SelectFilter { slot } => self.select(slot),
+            _ => Err(not_for(DeviceClass::FilterWheel, command)),
         }
     }
 }
@@ -198,6 +410,140 @@ mod tests {
         }
         assert!(matches!(
             camera.command(&DeviceCommand::Park {}),
+            Err(DeviceError::Rejected(_))
+        ));
+    }
+
+    fn move_to(driver: &mut dyn Driver, position: i32) {
+        driver
+            .command(&DeviceCommand::MoveFocuser { position })
+            .unwrap();
+    }
+
+    fn focuser_state(driver: &mut dyn Driver) -> FocuserState {
+        match driver.state().unwrap() {
+            DeviceState::Focuser(f) => f,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_drive_has_slack() {
+        let link = FocusLink::default();
+        let mut focuser = SimFocuser::new(1000, 5000, 40, link.clone());
+        move_to(&mut focuser, 1200);
+        assert_eq!(link.optics(), 1160, "dragged from behind");
+        move_to(&mut focuser, 1180);
+        assert_eq!(link.optics(), 1160, "the reversal is inside the slack");
+        move_to(&mut focuser, 1100);
+        assert_eq!(link.optics(), 1100, "pushed from in front");
+        assert_eq!(focuser_state(&mut focuser).position, 1100);
+        assert!(matches!(
+            focuser.command(&DeviceCommand::MoveFocuser { position: 5001 }),
+            Err(DeviceError::Rejected(_))
+        ));
+    }
+
+    #[test]
+    fn compensation_makes_a_position_repeatable() {
+        use capture_device::{BacklashConfig, Compensated};
+        use capture_types::FocusDirection;
+
+        let optics_at_1000 = |overshoot| {
+            let link = FocusLink::default();
+            let config = BacklashConfig {
+                approach: FocusDirection::Outward,
+                overshoot,
+            };
+            let mut focuser = Compensated::new(
+                Box::new(SimFocuser::new(2000, 5000, 40, link.clone())),
+                config,
+            );
+            move_to(&mut focuser, 1000);
+            let from_above = link.optics();
+            move_to(&mut focuser, 500);
+            move_to(&mut focuser, 1000);
+            let from_below = link.optics();
+            (from_above, from_below, focuser_state(&mut focuser))
+        };
+
+        let (above, below, state) = optics_at_1000(100);
+        assert_eq!(above, below, "both approaches end outward");
+        assert_eq!(above, 960);
+        assert_eq!(state.last_direction, Some(FocusDirection::Outward));
+        assert!(!state.uncompensated);
+
+        let (above, below, _) = optics_at_1000(0);
+        assert_eq!(above - below, 40, "without it the slack shows");
+    }
+
+    #[test]
+    fn the_last_direction_starts_unknown_and_cramped_moves_are_flagged() {
+        use capture_device::{BacklashConfig, Compensated};
+        use capture_types::FocusDirection;
+
+        let config = BacklashConfig {
+            approach: FocusDirection::Outward,
+            overshoot: 100,
+        };
+        let mut focuser = Compensated::new(
+            Box::new(SimFocuser::new(50, 5000, 40, FocusLink::default())),
+            config,
+        );
+        assert_eq!(focuser_state(&mut focuser).last_direction, None);
+        move_to(&mut focuser, 20);
+        let state = focuser_state(&mut focuser);
+        assert!(state.uncompensated, "no room to overshoot below 20");
+        assert_eq!(state.last_direction, Some(FocusDirection::Inward));
+        assert!(matches!(
+            focuser.command(&DeviceCommand::MoveFocuser { position: -5 }),
+            Err(DeviceError::Rejected(_))
+        ));
+        move_to(&mut focuser, 300);
+        assert!(!focuser_state(&mut focuser).uncompensated);
+    }
+
+    #[test]
+    fn defocus_blurs_the_stars() {
+        let link = FocusLink::new(1000);
+        let mut camera = SimCamera::default().with_defocus(
+            "Simulated main camera",
+            Defocus {
+                link: link.clone(),
+                best: 1000,
+                sigma_per_step: 0.01,
+            },
+        );
+        camera
+            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .unwrap();
+        let sharp = last(&mut camera).stars[0].hfd;
+        link.set(1250);
+        camera
+            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .unwrap();
+        let soft = last(&mut camera).stars[0].hfd;
+        assert!(soft > sharp * 1.5, "{sharp} then {soft}");
+        assert_eq!(camera.info().name, "Simulated main camera");
+    }
+
+    #[test]
+    fn the_wheel_selects_slots_it_has() {
+        let mut wheel = SimFilterWheel::default().with_slot_time(Duration::ZERO);
+        wheel
+            .command(&DeviceCommand::SelectFilter { slot: 4 })
+            .unwrap();
+        let DeviceState::FilterWheel(state) = wheel.state().unwrap() else {
+            panic!()
+        };
+        assert_eq!(state.current, Some(4));
+        assert_eq!(state.slots[4], "Ha");
+        assert!(matches!(
+            wheel.command(&DeviceCommand::SelectFilter { slot: 7 }),
+            Err(DeviceError::Rejected(_))
+        ));
+        assert!(matches!(
+            wheel.command(&DeviceCommand::Park {}),
             Err(DeviceError::Rejected(_))
         ));
     }

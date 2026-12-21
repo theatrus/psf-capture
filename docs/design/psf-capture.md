@@ -179,7 +179,7 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
 | `capture-session` | The session executor on the Director shared core and ledger, the Director client, and ad hoc runs. |
 | `capture-store` | The journal and configuration. |
-| `capture-server` | The Axum API, the WebSocket, MCP, the embedded console and the tunnel client. |
+| `capture-server` | The Axum API, the event stream, MCP, the embedded console and the tunnel client. |
 | `psf-capture` | The executable and its subcommands. |
 | `console/` | The React console. |
 
@@ -1036,11 +1036,20 @@ input:
 
 - **HTTP API** under `/api/v1`, with PSF Guard's response envelope and
   error type. A command carries an ID its sender made, so a retry is safe.
-- **WebSocket.** A client subscribes to topics (devices, operations,
+- **Event stream** (decided): Server-Sent Events at
+  `/api/v1/events`. A client subscribes to topics (devices, operations,
   session, safety, frames, guiding, log) and receives a snapshot, then
-  versioned changes. A reconnect resumes from its version. PSF Guard's
-  pages poll, at 15 s for live rig status; a rig console needs a guiding
-  graph and an exposure countdown, so this transport is new.
+  versioned changes. Each event's ID is the daemon's run and the rig's
+  version, so the browser's own reconnect sends `Last-Event-ID` and
+  resumes where it left off; a client too far behind, or holding an ID
+  from before a restart, gets a fresh snapshot. Commands stay HTTP
+  POSTs. SSE won over a WebSocket because traffic is almost all one way,
+  it is plain HTTP through proxies and the tunnel, and reconnecting is
+  built into the browser. A WebSocket would win only for commands or
+  binary frames on the same connection, and frames go over HTTP anyway.
+  PSF Guard's pages poll, at 15 s for live rig status; a rig console
+  needs a guiding graph and an exposure countdown, so this transport is
+  new.
 - **Frames.** A preview of the newest frame, tiles for zoom, and raw
   regions, as binary over HTTP. A capture's images never change, so they
   cache by capture ID.
@@ -1057,7 +1066,7 @@ input:
 - **Reaching a rig.** On the local network, open the daemon's address.
   From elsewhere, PSF Guard's Live panel tunnels to the rig (decided). The
   daemon keeps an outbound connection to its paired PSF Guard. PSF Guard
-  signs the operator in and forwards HTTP and the WebSocket for that rig
+  signs the operator in and forwards HTTP, the event stream included, for that rig
   over it. The observatory opens no inbound port. PSF Guard carries the
   operator's commands and originates none, so its rule that it sends no
   hardware commands holds. The rig stays operable on its own network when
@@ -1368,7 +1377,7 @@ equipment.
   doing, tonight's plan. On a PSF Capture rig it tunnels in to that rig
   (decided). What it shows through the tunnel depends on the console
   decision: a web console opens there as it is, because the tunnel
-  forwards the rig's own pages and WebSocket. A native console could not
+  forwards the rig's own pages and event stream. A native console could not
   open that way, and Live would need control pages of its own.
 - **The PSF Capture console** is one rig, with full control.
 - **PSF Studio** edits pictures and is not part of operations. The console
@@ -1413,7 +1422,7 @@ Each phase ends with something a person can use, and an exit test.
   contributor guide that adopts PSF Guard's writing and change rules.
 - `capture-types`, `capture-device` and simulators for camera, mount,
   focuser and filter wheel.
-- A daemon skeleton: rig state, event bus, journal, API, WebSocket, and a
+- A daemon skeleton: rig state, event bus, journal, API, event stream, and a
   console shell that shows live device state.
 - regain: network links, the mount motion model and the shared mount
   crate, with a design record in regain's own repository.
@@ -1432,7 +1441,7 @@ Each phase ends with something a person can use, and an exit test.
      second computer through ASCOM Remote, as the remote fallback.
   4. Director: the core and ledger run a canned program on the simulated
      rig, offline.
-  5. Console: the WebSocket store and PSF Guard's image viewer show a
+  5. Console: the event-stream store and PSF Guard's image viewer show a
      simulated frame on a phone.
   6. Mount: a ZWO AM driver in regain connects, sets time, slews and
      parks, against a wire-level simulator and then one real mount.

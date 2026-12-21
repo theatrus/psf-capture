@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/capture-types",
     "crates/capture-device",
+    "crates/capture-store",
     "crates/capture-driver-sim",
     "crates/capture-driver-regain",
     "crates/capture-server",
@@ -20,6 +21,7 @@ publish = false
 [workspace.dependencies]
 capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
+capture-store = { path = "crates/capture-store" }
 capture-driver-sim = { path = "crates/capture-driver-sim" }
 capture-driver-regain = { path = "crates/capture-driver-regain" }
 capture-server = { path = "crates/capture-server" }
@@ -45,6 +47,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = { version = "12", default-features = false, features = ["serde-compat"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+dirs = "7"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

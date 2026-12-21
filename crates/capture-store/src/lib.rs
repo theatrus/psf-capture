@@ -1,0 +1,226 @@
+//! The journal: what the rig did, in order, written before it acts.
+//!
+//! A SQLite database in WAL mode, one row per [`JournalEntry`]. The
+//! sequence number is SQLite's row ID, so it keeps rising across restarts.
+//! Every write is committed before [`Journal::append`] returns; a device
+//! command is sent only after its intent is written.
+//!
+//! Phase 0 keeps every entry. Bounding the event history, and the tables
+//! for operations, captures and autofocus runs, come with the features
+//! that write them.
+
+use capture_types::{DeviceId, JournalEntry, JournalRecord};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The schema this code writes, kept in SQLite's `user_version`.
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("journal database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("journal entry {seq} does not read back: {source}")]
+    Decode { seq: u64, source: serde_json::Error },
+    #[error(
+        "the journal was written by a newer PSF Capture (schema {0}, this one writes {SCHEMA_VERSION})"
+    )]
+    NewerSchema(i64),
+}
+
+pub struct Journal {
+    db: Mutex<Connection>,
+}
+
+impl Journal {
+    /// Opens the journal at `path`, creating it if needed.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let db = Connection::open(path)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        Self::init(db)
+    }
+
+    /// A journal that lives only as long as the process, for tests and
+    /// dry runs.
+    pub fn in_memory() -> Result<Self, StoreError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(db: Connection) -> Result<Self, StoreError> {
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(StoreError::NewerSchema(version));
+        }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS journal (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 at_ms INTEGER NOT NULL,
+                 device TEXT,
+                 kind TEXT NOT NULL,
+                 record TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);",
+        )?;
+        db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    /// Writes one entry and returns it with its sequence number.
+    pub fn append(
+        &self,
+        device: Option<&DeviceId>,
+        record: JournalRecord,
+    ) -> Result<JournalEntry, StoreError> {
+        let at_ms = now_ms();
+        let body = serde_json::to_string(&record).expect("journal records serialize");
+        let kind = kind_of(&body);
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.execute(
+            "INSERT INTO journal (at_ms, device, kind, record) VALUES (?1, ?2, ?3, ?4)",
+            params![at_ms as i64, device.map(|d| d.0.as_str()), kind, body],
+        )?;
+        let seq = db.last_insert_rowid() as u64;
+        Ok(JournalEntry {
+            seq,
+            at_ms,
+            device: device.cloned(),
+            record,
+        })
+    }
+
+    /// Entries before `before` (or the newest), newest first, at most
+    /// `limit`.
+    pub fn recent(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        let before = before.map_or(i64::MAX, |b| b as i64);
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut statement = db.prepare_cached(
+            "SELECT seq, at_ms, device, record FROM journal WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![before, limit as i64], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (seq, at_ms, device, body) = row?;
+            let record =
+                serde_json::from_str(&body).map_err(|source| StoreError::Decode { seq, source })?;
+            entries.push(JournalEntry {
+                seq,
+                at_ms,
+                device: device.map(DeviceId),
+                record,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// The newest entry's sequence number, if any.
+    pub fn last_seq(&self) -> Result<Option<u64>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(db
+            .query_row("SELECT MAX(seq) FROM journal", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .flatten()
+            .map(|s| s as u64))
+    }
+}
+
+/// The record's tag, kept in its own column so the journal can be queried
+/// by kind without parsing JSON.
+fn kind_of(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capture_types::{DeviceCommand, Outcome};
+
+    #[test]
+    fn entries_append_in_order_and_read_back_newest_first() {
+        let journal = Journal::in_memory().unwrap();
+        assert_eq!(journal.last_seq().unwrap(), None);
+        let focuser = DeviceId::new("focuser");
+        let started = journal
+            .append(
+                None,
+                JournalRecord::Started {
+                    version: "t".into(),
+                },
+            )
+            .unwrap();
+        let issued = journal
+            .append(
+                Some(&focuser),
+                JournalRecord::CommandIssued {
+                    command: DeviceCommand::MoveFocuser { position: 10 },
+                },
+            )
+            .unwrap();
+        let finished = journal
+            .append(
+                Some(&focuser),
+                JournalRecord::CommandFinished {
+                    issued: issued.seq,
+                    outcome: Outcome::Done,
+                },
+            )
+            .unwrap();
+        assert_eq!((started.seq, issued.seq, finished.seq), (1, 2, 3));
+        assert!(started.at_ms > 1_700_000_000_000, "a real clock");
+
+        let all = journal.recent(None, 10).unwrap();
+        assert_eq!(all, vec![finished.clone(), issued.clone(), started.clone()]);
+        assert_eq!(journal.recent(Some(3), 1).unwrap(), vec![issued]);
+        assert_eq!(journal.last_seq().unwrap(), Some(3));
+    }
+
+    #[test]
+    fn a_reopened_journal_keeps_counting() {
+        let dir = std::env::temp_dir().join(format!("capture-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("journal.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let journal = Journal::open(&path).unwrap();
+            journal.append(None, JournalRecord::Stopping {}).unwrap();
+            journal.append(None, JournalRecord::Stopping {}).unwrap();
+        }
+        let journal = Journal::open(&path).unwrap();
+        let next = journal.append(None, JournalRecord::Stopping {}).unwrap();
+        assert_eq!(next.seq, 3);
+        drop(journal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(matches!(Journal::init(db), Err(StoreError::NewerSchema(_))));
+    }
+}

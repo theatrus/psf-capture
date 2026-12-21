@@ -1,10 +1,19 @@
 //! The owner thread of each device, its handle, and the rig that holds
 //! them.
+//!
+//! The owner writes each command's intent to the journal before it sends
+//! the command, and its outcome after. Every change it reads goes on the
+//! rig's event bus.
 
+use crate::bus::EventBus;
 use crate::{DeviceError, Driver, DriverInfo};
-use capture_types::{Connection, DeviceCommand, DeviceId, DeviceState, DeviceSummary, Health};
-use std::sync::Mutex;
+use capture_store::{Journal, StoreError};
+use capture_types::{
+    Connection, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind, Health,
+    JournalEntry, JournalRecord, Outcome,
+};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -38,6 +47,26 @@ pub struct Snapshot {
     pub motion_blocked: bool,
 }
 
+/// What the owners and the rig share: the journal and the bus.
+struct Shared {
+    journal: Arc<Journal>,
+    bus: EventBus,
+}
+
+impl Shared {
+    fn record(
+        &self,
+        device: Option<&DeviceId>,
+        record: JournalRecord,
+    ) -> Result<JournalEntry, StoreError> {
+        let entry = self.journal.append(device, record)?;
+        self.bus.publish(EventKind::Journal {
+            entry: entry.clone(),
+        });
+        Ok(entry)
+    }
+}
+
 enum Message {
     Run {
         command: DeviceCommand,
@@ -68,11 +97,6 @@ impl DeviceHandle {
         self.snapshot.borrow().clone()
     }
 
-    /// Changes to the snapshot, for a WebSocket feed.
-    pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
-        self.snapshot.clone()
-    }
-
     /// Waits, at most `within`, for the owner's first state read to answer
     /// or fail. Returns whether it did.
     pub async fn settled(&self, within: Duration) -> bool {
@@ -82,18 +106,7 @@ impl DeviceHandle {
     }
 
     pub fn summary(&self) -> DeviceSummary {
-        let s = self.snapshot();
-        DeviceSummary {
-            id: self.id.clone(),
-            class: self.info.class,
-            name: self.info.name.clone(),
-            backend: self.info.backend,
-            connection: s.connection,
-            state: s.state,
-            age_ms: s
-                .read_at
-                .map(|t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)),
-        }
+        summarize(&self.id, &self.info, &self.snapshot())
     }
 
     /// Runs a command through the owner, within the deadline.
@@ -124,11 +137,53 @@ impl DeviceHandle {
     }
 }
 
-/// Starts the owner thread for a driver.
-pub fn spawn(
+fn summarize(id: &DeviceId, info: &DriverInfo, s: &Snapshot) -> DeviceSummary {
+    DeviceSummary {
+        id: id.clone(),
+        class: info.class,
+        name: info.name.clone(),
+        backend: info.backend,
+        connection: s.connection.clone(),
+        state: s.state.clone(),
+        age_ms: s
+            .read_at
+            .map(|t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)),
+    }
+}
+
+/// The journal's form of a command's result.
+pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
+    match result {
+        Ok(()) => Outcome::Done,
+        Err(DeviceError::Rejected(reason)) => Outcome::Rejected {
+            reason: reason.clone(),
+        },
+        Err(DeviceError::Failed(reason)) => Outcome::Failed {
+            reason: reason.clone(),
+        },
+        Err(DeviceError::Lost(reason)) => Outcome::Lost {
+            reason: reason.clone(),
+        },
+        Err(DeviceError::Uncertain(reason)) => Outcome::Uncertain {
+            reason: reason.clone(),
+        },
+    }
+}
+
+struct Owner {
+    id: DeviceId,
+    info: DriverInfo,
+    driver: Box<dyn Driver>,
+    publish: watch::Sender<Snapshot>,
+    shared: Arc<Shared>,
+    blocked: bool,
+}
+
+fn spawn(
     id: DeviceId,
     driver: Box<dyn Driver>,
     config: OwnerConfig,
+    shared: Arc<Shared>,
 ) -> std::io::Result<(DeviceHandle, JoinHandle<()>)> {
     let info = driver.info();
     let (messages, inbox) = mpsc::channel();
@@ -138,9 +193,17 @@ pub fn spawn(
         read_at: None,
         motion_blocked: false,
     });
+    let owner = Owner {
+        id: id.clone(),
+        info: info.clone(),
+        driver,
+        publish,
+        shared,
+        blocked: false,
+    };
     let thread = std::thread::Builder::new()
         .name(format!("device {id}"))
-        .spawn(move || run(driver, inbox, publish, config.poll_interval))?;
+        .spawn(move || owner.run(inbox, config.poll_interval))?;
     Ok((
         DeviceHandle {
             id,
@@ -153,98 +216,151 @@ pub fn spawn(
     ))
 }
 
-fn run(
-    mut driver: Box<dyn Driver>,
-    inbox: mpsc::Receiver<Message>,
-    publish: watch::Sender<Snapshot>,
-    poll_interval: Duration,
-) {
-    let mut blocked = false;
-    refresh(driver.as_mut(), &publish, &mut blocked);
-    let mut next_poll = Instant::now() + poll_interval;
-    loop {
-        let wait = next_poll.saturating_duration_since(Instant::now());
-        match inbox.recv_timeout(wait) {
-            Ok(Message::Run { command, reply }) => {
-                let result = if blocked && command.moves() {
-                    Err(DeviceError::Rejected(
-                        "An earlier motion command's outcome is uncertain; motion waits until \
-                         the device's state has been read back"
-                            .into(),
-                    ))
-                } else {
-                    driver.command(&command)
-                };
-                if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
-                    blocked = true;
+impl Owner {
+    fn run(mut self, inbox: mpsc::Receiver<Message>, poll_interval: Duration) {
+        self.refresh();
+        let mut next_poll = Instant::now() + poll_interval;
+        loop {
+            let wait = next_poll.saturating_duration_since(Instant::now());
+            match inbox.recv_timeout(wait) {
+                Ok(Message::Run { command, reply }) => {
+                    let result = self.execute(command);
+                    // read back first, so the caller sees the state the
+                    // command left
+                    self.refresh();
+                    let _ = reply.send(result);
+                    next_poll = Instant::now() + poll_interval;
                 }
-                if let Err(e) = &result {
-                    tracing::warn!(?command, error = %e, kind = e.kind(), "device command");
+                Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.driver.poll();
+                    self.refresh();
+                    next_poll = Instant::now() + poll_interval;
                 }
-                let _ = reply.send(result);
-                refresh(driver.as_mut(), &publish, &mut blocked);
-                next_poll = Instant::now() + poll_interval;
-            }
-            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                driver.poll();
-                refresh(driver.as_mut(), &publish, &mut blocked);
-                next_poll = Instant::now() + poll_interval;
             }
         }
+        self.driver.close();
     }
-    driver.close();
-}
 
-fn refresh(driver: &mut dyn Driver, publish: &watch::Sender<Snapshot>, blocked: &mut bool) {
-    let read = driver.state();
-    publish.send_modify(|s| {
+    /// Journals the intent, runs the command, journals the outcome.
+    fn execute(&mut self, command: DeviceCommand) -> Result<(), DeviceError> {
+        let issued = match self.shared.record(
+            Some(&self.id),
+            JournalRecord::CommandIssued {
+                command: command.clone(),
+            },
+        ) {
+            Ok(entry) => entry.seq,
+            Err(e) => {
+                tracing::error!(device = %self.id, error = %e, "journal");
+                return Err(DeviceError::Failed(format!(
+                    "The journal could not record the command, so it was not sent: {e}"
+                )));
+            }
+        };
+        let result = if self.blocked && command.moves() {
+            Err(DeviceError::Rejected(
+                "An earlier motion command's outcome is uncertain; motion waits until the \
+                 device's state has been read back"
+                    .into(),
+            ))
+        } else {
+            self.driver.command(&command)
+        };
+        if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
+            self.blocked = true;
+        }
+        if let Err(e) = &result {
+            tracing::warn!(device = %self.id, ?command, error = %e, kind = e.kind(), "device command");
+        }
+        if let Err(e) = self.shared.record(
+            Some(&self.id),
+            JournalRecord::CommandFinished {
+                issued,
+                outcome: outcome(&result),
+            },
+        ) {
+            tracing::error!(device = %self.id, error = %e, "journal");
+        }
+        result
+    }
+
+    /// Reads the state, publishes it, and journals a connection change.
+    fn refresh(&mut self) {
+        let read = self.driver.state();
+        let before = self.publish.borrow().clone();
+        let mut after = before.clone();
         match read {
             Ok(state) => {
-                *blocked = false;
-                s.connection = match &state {
+                self.blocked = false;
+                after.connection = match &state {
                     DeviceState::Mount(m) => match &m.fault {
                         Some(reason) => Connection::Faulted {
                             reason: reason.clone(),
                         },
                         None => Connection::Connected,
                     },
-                    DeviceState::Camera(_) => Connection::Connected,
+                    _ => Connection::Connected,
                 };
-                s.state = Some(state);
-                s.read_at = Some(Instant::now());
+                after.state = Some(state);
+                after.read_at = Some(Instant::now());
             }
-            Err(DeviceError::Lost(reason)) => s.connection = Connection::Lost { reason },
+            Err(DeviceError::Lost(reason)) => after.connection = Connection::Lost { reason },
             Err(e) => {
-                s.connection = Connection::Faulted {
+                after.connection = Connection::Faulted {
                     reason: e.to_string(),
                 }
             }
         }
-        s.motion_blocked = *blocked;
-    });
+        after.motion_blocked = self.blocked;
+        let changed = after.connection != before.connection
+            || after.state != before.state
+            || after.motion_blocked != before.motion_blocked;
+        // journaled before anyone can read the new snapshot
+        if after.connection != before.connection
+            && let Err(e) = self.shared.record(
+                Some(&self.id),
+                JournalRecord::ConnectionChanged {
+                    connection: after.connection.clone(),
+                },
+            )
+        {
+            tracing::error!(device = %self.id, error = %e, "journal");
+        }
+        self.publish.send_replace(after.clone());
+        if changed {
+            self.shared.bus.publish(EventKind::Device {
+                device: summarize(&self.id, &self.info, &after),
+            });
+        }
+    }
 }
 
-/// Every device of the rig.
+/// Every device of the rig, with its journal and event bus.
 pub struct Rig {
     devices: Vec<DeviceHandle>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
-}
-
-impl Default for Rig {
-    fn default() -> Self {
-        Self::new()
-    }
+    shared: Arc<Shared>,
 }
 
 impl Rig {
-    pub fn new() -> Self {
+    pub fn new(journal: Arc<Journal>) -> Self {
         Self {
             devices: Vec::new(),
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
+            shared: Arc::new(Shared {
+                journal,
+                bus: EventBus::new(),
+            }),
         }
+    }
+
+    /// A rig whose journal lives only as long as the process, for tests
+    /// and dry runs.
+    pub fn in_memory() -> Result<Self, StoreError> {
+        Ok(Self::new(Arc::new(Journal::in_memory()?)))
     }
 
     /// Adds a device and starts its owner.
@@ -260,7 +376,18 @@ impl Rig {
                 format!("Device {id} is already in the rig"),
             ));
         }
-        let (handle, thread) = spawn(id, driver, config)?;
+        let info = driver.info();
+        self.shared
+            .record(
+                Some(&id),
+                JournalRecord::DeviceAdded {
+                    class: info.class,
+                    name: info.name.clone(),
+                    backend: info.backend,
+                },
+            )
+            .map_err(std::io::Error::other)?;
+        let (handle, thread) = spawn(id, driver, config, self.shared.clone())?;
         self.devices.push(handle);
         self.threads
             .get_mut()
@@ -287,6 +414,20 @@ impl Rig {
             uptime_seconds: self.started.elapsed().as_secs(),
             devices: self.devices.len(),
         }
+    }
+
+    pub fn bus(&self) -> &EventBus {
+        &self.shared.bus
+    }
+
+    pub fn journal(&self) -> &Journal {
+        &self.shared.journal
+    }
+
+    /// Writes a rig-wide entry, such as the daemon starting, and publishes
+    /// it.
+    pub fn record(&self, record: JournalRecord) -> Result<JournalEntry, StoreError> {
+        self.shared.record(None, record)
     }
 
     /// Stops every owner, which leaves its device safe, and waits up to
@@ -316,7 +457,6 @@ impl Rig {
 mod tests {
     use super::*;
     use capture_types::{Backend, DeviceClass, MountState, PositionState};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -376,7 +516,7 @@ mod tests {
     }
 
     fn rig(shared: &Arc<Shared>, config: OwnerConfig) -> Rig {
-        let mut rig = Rig::new();
+        let mut rig = Rig::in_memory().unwrap();
         rig.add(DeviceId::new("m"), Box::new(Fake(shared.clone())), config)
             .unwrap();
         rig
@@ -416,6 +556,57 @@ mod tests {
         assert!(rig.get("x").is_none());
         assert!(rig.shutdown(Duration::from_secs(1)).is_empty());
         assert!(shared.closed.load(Ordering::SeqCst), "close leaves it safe");
+    }
+
+    #[tokio::test]
+    async fn the_journal_has_each_intent_before_its_outcome() {
+        let shared = Arc::new(Shared::default());
+        let rig = rig(&shared, fast());
+        let m = rig.get("m").unwrap();
+        assert!(m.settled(Duration::from_secs(1)).await);
+        let mut sub = rig.bus().subscribe(None);
+        m.command(slew()).await.unwrap();
+        let _ = m.command(DeviceCommand::Expose { seconds: 1.0 }).await;
+        rig.shutdown(Duration::from_secs(1));
+
+        let mut entries = rig.journal().recent(None, 100).unwrap();
+        entries.reverse();
+        let kinds: Vec<_> = entries
+            .iter()
+            .map(|e| match &e.record {
+                JournalRecord::DeviceAdded { .. } => "added".to_string(),
+                JournalRecord::ConnectionChanged { connection } => format!("{connection:?}"),
+                JournalRecord::CommandIssued { .. } => "issued".to_string(),
+                JournalRecord::CommandFinished { issued, outcome } => {
+                    format!("finished {issued} {outcome:?}")
+                }
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds[..3], ["added", "Connected", "issued"]);
+        assert_eq!(kinds[3], "finished 3 Done");
+        assert_eq!(kinds[4], "issued");
+        assert!(kinds[5].starts_with("finished 5 Rejected"), "{kinds:?}");
+        assert!(entries.iter().all(|e| e.device == Some(DeviceId::new("m"))));
+
+        // the bus carried the journal entries and the changed state
+        let mut seen = Vec::new();
+        while let Ok(event) = sub.receiver.try_recv() {
+            seen.push(event);
+        }
+        assert!(seen.windows(2).all(|w| w[1].version == w[0].version + 1));
+        assert!(seen.iter().any(|e| matches!(
+            &e.kind,
+            EventKind::Device { device } if matches!(
+                &device.state,
+                Some(DeviceState::Mount(s)) if s.ra_hours == 1.0
+            )
+        )));
+        let journaled = seen
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Journal { .. }))
+            .count();
+        assert_eq!(journaled, 4, "two commands, issued and finished");
     }
 
     #[tokio::test]
