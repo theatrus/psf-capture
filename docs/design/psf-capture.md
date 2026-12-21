@@ -1059,7 +1059,8 @@ input:
   regions, as binary over HTTP. A capture's images never change, so they
   cache by capture ID.
 - **Accounts** follow PSF Guard's model: trusted loopback with no
-  accounts, accounts with roles, API tokens, pairing codes. PSF Capture
+  accounts, accounts with roles, API tokens, pairing codes. Accounts and
+  roles are [built](#accounts-the-console-on-a-phone). PSF Capture
   adds a role split: **view**, **operate** (command equipment) and
   **configure** (devices, limits, safety). A safety override needs an
   interactive session, never a token.
@@ -1514,9 +1515,9 @@ Linux and macOS. Real hardware is still to do.
 
 #### Spike 5 result: the console
 
-Done in a desktop browser at a phone's size, on simulated devices. A real
-phone cannot open it yet: the daemon serves loopback only until accounts
-exist.
+Done in a desktop browser at a phone's size, on simulated devices. The
+daemon served loopback only at the time;
+[accounts](#accounts-the-console-on-a-phone) came after.
 
 - **What runs.** The daemon serves a React app from its own binary. Three
   pages exist: Devices, with each device's controls; Image; and Journal.
@@ -1583,6 +1584,42 @@ first, and drivers watch it wherever a command waits.
   console offers Abort on that device, and holds back its other buttons.
 - **Shutting down** ends running commands the same way.
 - **Still to do:** a real EAF and a real camera.
+
+#### Accounts: the console on a phone
+
+The daemon serves the network once it has an account. Without one it
+refuses to listen anywhere but loopback.
+
+- **Roles.** View reads; operate also commands, Stop included; configure
+  is kept for device setup and does nothing more yet. One check in front
+  of the API decides: a read needs view, anything else needs operate, so
+  a new route is covered without asking. The console offers a view
+  account no controls.
+- **Everyone signs in once there is an account**, on loopback too. A
+  proxy or the tunnel arrives from loopback, so trusting it would let the
+  network in.
+- **Sessions outlive a restart.** A daemon that crashes at night does not
+  ask for a password in the dark. A session lasts 30 days. The cookie
+  holds a random secret, and the daemon keeps only its SHA-256.
+- **A session follows its account.** The `psf-capture users` commands
+  write the accounts file, and the daemon reads it when it changes. A new
+  role holds at once. A new password or a removed account ends every
+  session, and an open event stream within 5 s.
+- **Guesses.** Passwords have at least 12 characters and are hashed with
+  Argon2. All clients together get five attempts, then one every two
+  seconds.
+- **Other sites' pages.** Browsers send `Sec-Fetch-Site` only over HTTPS
+  or on loopback, so over plain HTTP the daemon compares the page's
+  origin with the address it called. Without accounts it also refuses a
+  host name that is not loopback's, which a page elsewhere could point at
+  this computer. A reverse proxy has to pass on the `Host` it was sent.
+- **Not encrypted.** On a local network the console is plain HTTP, so
+  someone on that network could read the password or the cookie. A
+  certificate the daemon made itself would show a warning on every phone.
+  An HTTPS proxy, a VPN or, later, PSF Guard's tunnel covers the rest.
+- **Still to do:** a real phone; signing in by a pairing code or QR code
+  instead of a password; API tokens for scripts; the account behind each
+  command in the journal.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the safety banner

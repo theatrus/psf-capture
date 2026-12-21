@@ -148,3 +148,31 @@ export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, } |
  * The daemon's health.
  */
 export type Health = { version: string, uptime_seconds: number, devices: number, };
+
+/**
+ * What an account may do. Each role may do what the ones before it may.
+ */
+export type Role = "view" | "operate" | "configure";
+
+/**
+ * Who a client is to the daemon.
+ */
+export type Session = { 
+/**
+ * Whether the daemon has accounts. Without any, it trusts its own
+ * computer.
+ */
+accounts: boolean, 
+/**
+ * The account's name, once signed in.
+ */
+name: string | null, 
+/**
+ * None until signed in.
+ */
+role: Role | null, };
+
+/**
+ * A request to sign in.
+ */
+export type SignIn = { name: string, password: string, };

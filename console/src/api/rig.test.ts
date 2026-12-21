@@ -72,6 +72,16 @@ describe('RigStore', () => {
     expect(store.getState().link).toBe('live');
   });
 
+  it('stops trying once the daemon says the session has ended', async () => {
+    stubFetch({ accounts: true, name: null, role: null });
+    FakeEventSource.last.fail(FakeEventSource.CLOSED);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store.getState().session?.role).toBeNull();
+    const tries = FakeEventSource.all.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeEventSource.all).toHaveLength(tries);
+  });
+
   it('opens a new stream when a phone wakes, but not after a glance away', () => {
     const first = FakeEventSource.last;
     setVisibility('hidden');

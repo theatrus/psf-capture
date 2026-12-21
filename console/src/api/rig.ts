@@ -1,11 +1,13 @@
-import { EVENTS_URL, getJournal } from './client';
-import type { DeviceSummary, JournalEntry, RigEvent } from './types';
+import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
+import type { DeviceSummary, JournalEntry, RigEvent, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
 export type Link = 'connecting' | 'live' | 'reconnecting';
 
 export interface RigState {
+  /** Null until the daemon has said; its role is null while signed out. */
+  session: Session | null;
   link: Link;
   /** The daemon's run, from its event IDs. Names frames; see `frameUrl`. */
   run: string;
@@ -22,7 +24,7 @@ const RETRY_MS = 3000;
  *  reads as open. */
 const SLEPT_MS = 10_000;
 
-const EMPTY: RigState = { link: 'connecting', run: '', loaded: false, devices: [], journal: [] };
+const EMPTY: RigState = { session: null, link: 'connecting', run: '', loaded: false, devices: [], journal: [] };
 
 /**
  * The rig as the daemon's event stream tells it: a snapshot, then each
@@ -45,7 +47,7 @@ export class RigStore {
   };
 
   start(): () => void {
-    this.open();
+    this.connect();
     document.addEventListener('visibilitychange', this.onVisibility);
     return () => {
       document.removeEventListener('visibilitychange', this.onVisibility);
@@ -64,6 +66,34 @@ export class RigStore {
     this.source = null;
   }
 
+  async signIn(who: SignIn) {
+    this.set({ session: await signIn(who) });
+    this.open();
+  }
+
+  /** Forgets the rig too: the next person here may not be allowed to see it. */
+  async signOut() {
+    await signOut();
+    this.close();
+    this.version = 0;
+    this.set({ ...EMPTY, session: { accounts: true, name: null, role: null } });
+  }
+
+  /** Opens the stream and asks who this browser is, at the same time. The
+   *  stream alone cannot tell a refusal from a daemon that is away. */
+  private connect() {
+    this.open();
+    getSession().then(
+      (session) => {
+        this.set({ session });
+        if (session.role === null) this.close();
+      },
+      () => {
+        // No answer. The stream's own retries come back here.
+      },
+    );
+  }
+
   private open() {
     this.close();
     const source = new EventSource(EVENTS_URL);
@@ -78,7 +108,7 @@ export class RigStore {
       // browser's own retries.
       if (source.readyState === EventSource.CLOSED) {
         clearTimeout(this.retry);
-        this.retry = setTimeout(() => this.open(), RETRY_MS);
+        this.retry = setTimeout(() => this.connect(), RETRY_MS);
       }
     };
   }
@@ -92,7 +122,7 @@ export class RigStore {
     this.hiddenAt = null;
     if (slept) {
       this.set({ link: 'reconnecting' });
-      this.open();
+      this.connect();
     }
   };
 

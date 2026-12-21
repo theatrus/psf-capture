@@ -377,6 +377,40 @@ pub struct Health {
     pub devices: usize,
 }
 
+/// What an account may do. Each role may do what the ones before it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Watch the rig.
+    View,
+    /// Command its equipment.
+    Operate,
+    /// Change its devices, limits and safety. Nothing needs it yet.
+    Configure,
+}
+
+/// Who a client is to the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Session {
+    /// Whether the daemon has accounts. Without any, it trusts its own
+    /// computer.
+    pub accounts: bool,
+    /// The account's name, once signed in.
+    pub name: Option<String>,
+    /// None until signed in.
+    pub role: Option<Role>,
+}
+
+/// A request to sign in.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignIn {
+    pub name: String,
+    pub password: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

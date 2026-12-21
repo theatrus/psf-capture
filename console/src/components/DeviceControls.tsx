@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
+import { useMayOperate } from '../hooks/useRig';
 import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
@@ -127,6 +128,7 @@ function FilterControls({ device, state }: { device: DeviceSummary; state: Filte
 
 export default function DeviceControls({ device }: { device: DeviceSummary }) {
   const { state } = device;
+  if (!useMayOperate()) return null;
   switch (state?.class) {
     case 'mount':
       return <MountControls device={device} state={state} />;

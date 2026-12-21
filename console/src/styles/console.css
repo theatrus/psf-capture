@@ -402,3 +402,32 @@ dd {
   display: flex;
   gap: 0.4rem;
 }
+
+.sign-in {
+  display: grid;
+  gap: 0.9rem;
+  max-width: 22rem;
+  margin: 2rem auto;
+}
+
+.sign-in h2 {
+  font-size: 1.2rem;
+}
+
+.sign-in label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.sign-in input {
+  width: 100%;
+}
+
+.account-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}

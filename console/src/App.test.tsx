@@ -1,10 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { DeviceSummary } from './api/types';
+import type { DeviceSummary, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { camera, FakeEventSource, frame, stubEventSource, stubFetch } from './test/fakes';
 
@@ -53,6 +53,20 @@ function load(image: Element, width: number, height: number) {
 }
 const probe = () => document.querySelector('.frame-probe')!;
 const picture = () => screen.queryByRole('img', { name: /^Frame/ });
+
+/** A daemon with accounts: answers `/session` by itself and the rest with
+ *  an empty list. */
+function stubDaemon(session: Session, signIn?: { success: boolean; [key: string]: unknown }) {
+  const fetch = vi.fn((url: string, init?: RequestInit) => {
+    const own = url === 'api/v1/session';
+    const answer = own && init?.method === 'POST' && signIn;
+    const data = own ? (init?.method === 'DELETE' ? null : session) : [];
+    return Promise.resolve({ json: () => Promise.resolve(answer || { success: true, data, error: null }) });
+  });
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+const SIGNED_OUT: Session = { accounts: true, name: null, role: null };
 
 describe('the console', () => {
   beforeEach(() => {
@@ -119,6 +133,45 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Expose' }));
     expect(screen.getByText('The exposure was aborted')).toHaveAttribute('role', 'status');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('asks for a name and password, then shows the rig, and signs out', async () => {
+    const ada: Session = { accounts: true, name: 'ada', role: 'operate' };
+    const refused = { success: false, data: null, error: 'The name or the password is wrong', code: 'wrong_password' };
+    const answer = { ...refused } as { success: boolean; [key: string]: unknown };
+    const fetch = stubDaemon(SIGNED_OUT, answer);
+    open('/devices', []);
+    await userEvent.type(await screen.findByLabelText('Name'), 'ada');
+    await userEvent.type(screen.getByLabelText('Password'), 'a dark clear night');
+    // nothing here reaches the rig before the sign-in
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(FakeEventSource.last.readyState).toBe(FakeEventSource.CLOSED);
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('wrong');
+
+    Object.assign(answer, { success: true, data: ada });
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/session',
+      expect.objectContaining({ body: '{"name":"ada","password":"a dark clear night"}' }),
+    );
+    act(() => FakeEventSource.last.open());
+    send({ type: 'snapshot', devices: [focuser] });
+    expect(screen.getByRole('article', { name: 'EAF' })).toBeInTheDocument();
+    expect(screen.getByText('Signed in as ada')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    expect(FakeEventSource.last.readyState).toBe(FakeEventSource.CLOSED);
+  });
+
+  it.each(['/devices', '/image'])('offers no command to an account that may only watch, on %s', async (path) => {
+    stubDaemon({ accounts: true, name: 'vic', role: 'view' });
+    open(path, [camera(null), focuser]);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull());
+    for (const name of ['Expose', 'Move', '+100']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
   });
 
   it.each(['/devices', '/image', '/journal'])('has Stop on %s', async (path) => {

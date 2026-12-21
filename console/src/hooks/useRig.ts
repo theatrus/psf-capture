@@ -3,8 +3,16 @@ import type { RigState, RigStore } from '../api/rig';
 
 export const RigContext = createContext<RigStore | null>(null);
 
-export function useRig(): RigState {
+export function useRigStore(): RigStore {
   const store = useContext(RigContext);
   if (!store) throw new Error('useRig needs a RigContext');
+  return store;
+}
+
+/** Whether to offer commands. The daemon decides again on each one. */
+export const useMayOperate = () => useRig().session?.role !== 'view';
+
+export function useRig(): RigState {
+  const store = useRigStore();
   return useSyncExternalStore(store.subscribe, store.getState);
 }

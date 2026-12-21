@@ -1,10 +1,11 @@
 import { Camera, Cpu, ScrollText } from 'lucide-react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import StopButton from './components/StopButton';
-import { useRig } from './hooks/useRig';
+import { useMayOperate, useRig } from './hooks/useRig';
 import DevicesPage from './pages/DevicesPage';
 import ImagePage from './pages/ImagePage';
 import JournalPage from './pages/JournalPage';
+import SignInPage from './pages/SignInPage';
 
 const PAGES = [
   { to: '/devices', label: 'Devices', icon: Cpu },
@@ -15,8 +16,21 @@ const PAGES = [
 const LINK = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting' };
 
 export default function App() {
-  const { link, loaded } = useRig();
+  const { link, loaded, session } = useRig();
+  const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
+  if (session?.role === null) {
+    return (
+      <div className="app">
+        <header className="app-header">
+          <h1>PSF Capture</h1>
+        </header>
+        <main className="app-main">
+          <SignInPage />
+        </main>
+      </div>
+    );
+  }
   return (
     <div className="app">
       <header className="app-header">
@@ -24,7 +38,7 @@ export default function App() {
         <span className={`badge link-${link}`} role="status">
           {LINK[link]}
         </span>
-        <StopButton />
+        {mayOperate && <StopButton />}
       </header>
       {link === 'reconnecting' && loaded && (
         <p className="notice notice-warning" role="alert">

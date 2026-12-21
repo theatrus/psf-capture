@@ -3,13 +3,14 @@ import { useNavigate, useParams } from 'react-router-dom';
 import type { CameraState, DeviceSummary } from '../api/types';
 import ExposeControl from '../components/ExposeControl';
 import FrameViewer from '../components/FrameViewer';
-import { useRig } from '../hooks/useRig';
+import { useMayOperate, useRig } from '../hooks/useRig';
 
 type Camera = DeviceSummary & { state: { class: 'camera' } & CameraState };
 const isCamera = (device: DeviceSummary): device is Camera => device.state?.class === 'camera';
 
 export default function ImagePage() {
   const { devices, run, loaded } = useRig();
+  const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
   const navigate = useNavigate();
   const [showStars, setShowStars] = useState(true);
@@ -38,7 +39,7 @@ export default function ImagePage() {
             ))}
           </select>
         )}
-        {camera && <ExposeControl key={camera.id} camera={camera} />}
+        {camera && mayOperate && <ExposeControl key={camera.id} camera={camera} />}
       </div>
       {camera && frame ? (
         <FrameViewer
@@ -51,7 +52,7 @@ export default function ImagePage() {
           onShowStars={setShowStars}
         />
       ) : (
-        <p className="empty">{camera ? 'No frame yet. Take one with Expose.' : 'Choose a camera.'}</p>
+        <p className="empty">{camera ? `No frame yet.${mayOperate ? ' Take one with Expose.' : ''}` : 'Choose a camera.'}</p>
       )}
       {frame && (
         <dl className="frame-facts">

@@ -7,6 +7,9 @@
 //!
 //! | Route | |
 //! |---|---|
+//! | `GET /api/v1/session` | Who you are to the daemon |
+//! | `POST /api/v1/session` | Sign in |
+//! | `DELETE /api/v1/session` | Sign out |
 //! | `GET /api/v1/health` | Version, uptime and device count |
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
@@ -29,9 +32,11 @@
 //! A command that a browser sends for another site's page is refused, so a
 //! page open elsewhere cannot move the rig.
 //!
-//! There are no accounts yet, so the daemon serves loopback only; see the
-//! `psf-capture` executable.
+//! Reading needs the view role, and everything else the operate role; see
+//! [`access`]. A request without a session gets 401 `signed_out`, and one
+//! whose role falls short gets 403 `forbidden`.
 
+use access::Access;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -43,6 +48,7 @@ use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
 use capture_types::{
     DeviceClass, DeviceCommand, DeviceId, DeviceSummary, EventKind, Health, JournalEntry, RigEvent,
+    Role, SignIn,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -53,26 +59,34 @@ use tokio::sync::watch;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
+pub mod access;
+pub mod accounts;
 mod console;
 mod preview;
 
 /// The most journal entries one request returns.
 pub const JOURNAL_PAGE_MAX: usize = 1000;
 
+/// How often an open event stream checks that its session still holds.
+const SESSION_LOOK: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
+
 #[derive(Clone)]
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
+    access: Arc<Access>,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
     stopping: Arc<watch::Sender<bool>>,
 }
 
 impl AppState {
-    pub fn new(rig: Arc<Rig>, version: &'static str) -> Self {
+    pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
         Self {
             rig,
             version,
+            access: Arc::new(access),
             stopping: Arc::new(watch::channel(false).0),
         }
     }
@@ -108,6 +122,10 @@ pub enum ApiError {
     NotFound(String),
     BadRequest(String),
     Forbidden(String),
+    /// No session, or one that has ended.
+    SignedOut(String),
+    WrongPassword(String),
+    TooMany(String),
     Internal(String),
     Device(DeviceError),
 }
@@ -118,6 +136,9 @@ impl IntoResponse for ApiError {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, "not_found", m),
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m),
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m),
+            Self::SignedOut(m) => (StatusCode::UNAUTHORIZED, "signed_out", m),
+            Self::WrongPassword(m) => (StatusCode::UNAUTHORIZED, "wrong_password", m),
+            Self::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, "too_many", m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
                 let status = match e {
@@ -151,7 +172,10 @@ pub fn router(state: AppState) -> Router {
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/events", get(events))
-        .fallback(|| async { ApiError::NotFound("No such route".into()) });
+        .fallback(|| async { ApiError::NotFound("No such route".into()) })
+        .layer(middleware::from_fn_with_state(state.clone(), allowed_only))
+        // outside the check above, or nobody could sign in
+        .route("/session", get(session).post(sign_in).delete(sign_out));
     Router::new()
         .nest("/api/v1", api)
         .fallback(get(console::asset))
@@ -159,13 +183,49 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Refuses a command that a browser says comes from another site's page.
-/// Loopback is no protection there: the browser is on this computer. A
-/// page cannot forge the header, and a client that is not a browser does
-/// not send it.
+/// Lets a request through if its sender's role allows it. A route added
+/// later is covered without asking.
+async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -> Response {
+    let needs = if request.method().is_safe() {
+        Role::View
+    } else {
+        Role::Operate
+    };
+    match s.access.check(request.headers(), needs) {
+        Ok(()) => next.run(request).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn session(State(s): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    let session = s.access.session(&headers)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ok(session)).into_response())
+}
+
+async fn sign_in(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SignIn>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(SignIn { name, password }) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let access = s.access.clone();
+    let (session, cookie) =
+        tokio::task::spawn_blocking(move || access.sign_in(&name, &password, &headers))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))??;
+    Ok(([(header::SET_COOKIE, cookie)], ok(session)).into_response())
+}
+
+async fn sign_out(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let cookie = s.access.sign_out(&headers);
+    ([(header::SET_COOKIE, cookie)], ok(())).into_response()
+}
+
+/// Refuses a command that a browser sends for another site's page. Neither
+/// loopback nor a session is protection there: the browser is on this
+/// computer, and holds the cookie.
 async fn own_site_only(request: Request, next: Next) -> Response {
-    let from = request.headers().get("sec-fetch-site");
-    if !request.method().is_safe() && from.is_some_and(|v| v != "same-origin" && v != "none") {
+    if !request.method().is_safe() && access::from_another_site(request.headers()) {
         return ApiError::Forbidden("Another site's page may not command the rig".into())
             .into_response();
     }
@@ -230,7 +290,15 @@ async fn events(
     });
     let mut stopping = s.stopping.subscribe();
     let stop = async move {
-        let _ = stopping.wait_for(|stop| *stop).await;
+        let signed_out = async {
+            while s.access.check(&headers, Role::View).is_ok() {
+                tokio::time::sleep(SESSION_LOOK).await;
+            }
+        };
+        tokio::select! {
+            _ = stopping.wait_for(|stop| *stop) => {}
+            () = signed_out => {}
+        }
     };
     let stream = stream::iter(first)
         .chain(live)
@@ -366,7 +434,10 @@ mod tests {
         )
         .unwrap();
         let rig = Arc::new(rig);
-        (router(AppState::new(rig.clone(), "test")), rig)
+        (
+            router(AppState::new(rig.clone(), "test", Access::loopback())),
+            rig,
+        )
     }
 
     async fn call(
@@ -596,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn stopping_ends_the_event_streams() {
         let (_, rig) = app();
-        let state = AppState::new(rig.clone(), "test");
+        let state = AppState::new(rig.clone(), "test", Access::loopback());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -607,7 +678,7 @@ mod tests {
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         socket
-            .write_all(b"GET /api/v1/events HTTP/1.1\r\nHost: x\r\n\r\n")
+            .write_all(b"GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
         let mut buffer = [0u8; 256];
@@ -705,7 +776,7 @@ mod tests {
             add("first", Box::new(Focuser { lost }));
             add("second", Box::new(Focuser { lost: false }));
             let rig = Arc::new(rig);
-            let app = router(AppState::new(rig.clone(), "test"));
+            let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
             let (status, v) = call(&app, "POST", "/api/v1/stop", None).await;
             if lost {
                 assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{v}");
@@ -740,7 +811,7 @@ mod tests {
         )
         .unwrap();
         let rig = Arc::new(rig);
-        let app = router(AppState::new(rig.clone(), "test"));
+        let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
         let expose = json!({"command": "expose", "seconds": 60.0});
         let started = std::time::Instant::now();
         let ((status, exposed), (_, running), (stopped, _)) = tokio::join!(
@@ -783,6 +854,95 @@ mod tests {
         }
         for site in [None, Some("same-origin")] {
             assert_eq!(stop(site).await.unwrap().status(), StatusCode::OK);
+        }
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn accounts_decide_who_sees_and_who_commands() {
+        use accounts::{Account, Accounts};
+        let folder = tempfile::tempdir().unwrap();
+        let password = "a dark clear night";
+        let mut accounts = Accounts::default();
+        for (name, role) in [("vic", Role::View), ("ada", Role::Operate)] {
+            let account = Account::new(name, role, password).unwrap();
+            accounts.add(account).unwrap();
+        }
+        accounts.save(&folder.path().join(accounts::FILE)).unwrap();
+        let access = Access::new(folder.path(), "0.0.0.0:7340".parse().unwrap()).unwrap();
+        let rig = app().1;
+        let app = router(AppState::new(rig.clone(), "test", access));
+        let send = async |method: &str, path: &str, cookie: &str, body: Option<Value>| {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api/v1{path}"))
+                .header("content-type", "application/json")
+                .header("cookie", cookie)
+                .body(body.map_or(Body::empty(), |v| Body::from(v.to_string())))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let cookie = response.headers().get("set-cookie").map(|c| {
+                let c = c.to_str().unwrap();
+                c.split(';').next().unwrap().to_owned()
+            });
+            (response.status(), cookie, response)
+        };
+
+        // signed out: the console's own page, and who you are; no more
+        assert_eq!(get(&app, "/").await.status(), StatusCode::OK);
+        let (status, v) = call(&app, "GET", "/api/v1/session", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            v["data"],
+            json!({"accounts": true, "name": null, "role": null})
+        );
+        for (method, path) in [
+            ("GET", "/health"),
+            ("GET", "/devices"),
+            ("GET", "/devices/guide/frames/a-1"),
+            ("GET", "/journal"),
+            ("GET", "/events"),
+            ("GET", "/no-such-route"),
+            ("POST", "/stop"),
+            ("POST", "/devices/guide/commands"),
+        ] {
+            let (status, v) = call(&app, method, &format!("/api/v1{path}"), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert_eq!(v["code"], "signed_out");
+        }
+
+        let wrong = json!({"name": "ada", "password": "a cloudy night"});
+        let (status, cookie, _) = send("POST", "/session", "", Some(wrong)).await;
+        assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None));
+
+        let expose = json!({"command": "expose", "seconds": 0.01});
+        for (name, commands) in [("vic", StatusCode::FORBIDDEN), ("ada", StatusCode::OK)] {
+            let who = json!({"name": name, "password": password});
+            let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
+            assert_eq!(status, StatusCode::OK);
+            let cookie = cookie.unwrap();
+            assert_eq!(
+                send("GET", "/devices", &cookie, None).await.0,
+                StatusCode::OK
+            );
+            for (path, body) in [
+                ("/devices/guide/commands", Some(expose.clone())),
+                ("/stop", None),
+            ] {
+                let (status, ..) = send("POST", path, &cookie, body).await;
+                assert_eq!(status, commands, "{name} {path}");
+            }
+            // an open event stream ends with its session
+            let (_, _, stream) = send("GET", "/events", &cookie, None).await;
+            assert_eq!(stream.status(), StatusCode::OK);
+            let mut stream = stream.into_body();
+            stream.frame().await.unwrap().unwrap();
+            send("DELETE", "/session", &cookie, None).await;
+            let (status, ..) = send("GET", "/devices", &cookie, None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            let wait = std::time::Duration::from_secs(5);
+            let end = tokio::time::timeout(wait, stream.collect()).await;
+            assert!(end.is_ok(), "the stream outlived its session");
         }
         rig.shutdown(std::time::Duration::from_secs(1));
     }

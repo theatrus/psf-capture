@@ -46,13 +46,33 @@ cargo build --workspace
 With `--simulate` as well, regain's devices are listed as
 `regain-main-camera`, `regain-focuser` and `regain-filter-wheel`.
 
+To open the console on a phone, add an account, then serve your network:
+
+```sh
+psf-capture users add yourname --role operate   # asks for a password
+psf-capture run --simulate --listen 0.0.0.0:7340
+```
+
+The daemon prints the address to open. The computer's firewall may ask
+once whether to let it through. The connection is not encrypted, so use a
+network you trust, or put an HTTPS proxy or a VPN in front.
+
+- A **view** account watches the rig. An **operate** account also commands
+  it. **configure** does the same for now; device setup will need it.
+- With no accounts, the daemon serves its own computer only and asks for
+  no sign-in. With accounts, everyone signs in, on that computer too.
+- `psf-capture users` also lists and removes accounts and changes a role
+  or password. A running daemon follows at once. If it runs with
+  `--data-dir`, give `users` the same one.
+- A sign-in lasts 30 days, across restarts.
+
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
 the journal, and **Stop** on every page, which stops every mount and
 focuser and ends every exposure. A device that is running something also
-has its own **Abort**. The daemon also builds without it, and then serves a page that
-says how to build it. To work on it, run the daemon and, in `console/`,
-`npm run dev`. Its types come from `capture-types`; after changing those:
+has its own **Abort**. The daemon also builds without it, and then serves
+a page that says how to build it. To work on it, run the daemon and, in
+`console/`, `npm run dev`. Its types come from `capture-types`; after changing those:
 
 ```sh
 UPDATE_TYPES=1 cargo test -p capture-types --features ts

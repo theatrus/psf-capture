@@ -5,8 +5,10 @@ use capture_device::{BacklashConfig, Compensated, OwnerConfig, Rig};
 use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_server::AppState;
+use capture_server::access::Access;
+use capture_server::accounts::{self, Account, Accounts};
 use capture_store::Journal;
-use capture_types::{DeviceId, FocusDirection, JournalRecord};
+use capture_types::{DeviceId, FocusDirection, JournalRecord, Role};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -33,8 +35,9 @@ struct Cli {
 enum Command {
     /// Runs the daemon.
     Run {
-        /// The address to serve the API on. Loopback only until accounts
-        /// exist.
+        /// The address to serve the console and API on. Use 0.0.0.0:7340 for
+        /// every device on your network, such as a phone; that needs an
+        /// account first. See `psf-capture users add`.
         #[arg(long, default_value = DEFAULT_LISTEN)]
         listen: SocketAddr,
         /// Adds simulated devices: regain's simulated iOptron mount, a
@@ -43,7 +46,7 @@ enum Command {
         /// with its focus.
         #[arg(long)]
         simulate: bool,
-        /// Where the daemon keeps its journal. Defaults to a psf-capture
+        /// Where the daemon keeps its journal and accounts. Defaults to a psf-capture
         /// folder in the user's local application data.
         #[arg(long)]
         data_dir: Option<PathBuf>,
@@ -53,6 +56,132 @@ enum Command {
         #[command(flatten)]
         regain: RegainArgs,
     },
+    /// Manages the accounts that may sign in. A running daemon follows a
+    /// change at once.
+    Users {
+        /// The daemon's data folder, if it was given one.
+        #[arg(long, global = true)]
+        data_dir: Option<PathBuf>,
+        #[command(subcommand)]
+        command: UsersCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum UsersCommand {
+    /// Adds an account, and asks for its password.
+    Add {
+        name: String,
+        #[arg(long, value_enum)]
+        role: RoleName,
+        #[command(flatten)]
+        password: PasswordSource,
+    },
+    /// Lists the accounts.
+    List,
+    /// Changes an account's password, which signs it out everywhere.
+    Password {
+        name: String,
+        #[command(flatten)]
+        password: PasswordSource,
+    },
+    /// Changes what an account may do.
+    Role {
+        name: String,
+        #[arg(value_enum)]
+        role: RoleName,
+    },
+    /// Removes an account, which signs it out everywhere.
+    Remove { name: String },
+}
+
+#[derive(clap::Args)]
+struct PasswordSource {
+    /// Reads the password from this file's first line instead of asking.
+    #[arg(long, value_name = "PATH")]
+    password_file: Option<PathBuf>,
+}
+
+impl PasswordSource {
+    fn read(&self) -> Result<String> {
+        if let Some(path) = &self.password_file {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("Could not read {}", path.display()))?;
+            return Ok(text.lines().next().unwrap_or_default().to_owned());
+        }
+        let password = rpassword::prompt_password(format!(
+            "Password, at least {} characters: ",
+            accounts::MIN_PASSWORD
+        ))
+        .context("Could not ask for a password; use --password-file")?;
+        if rpassword::prompt_password("The same again: ")? != password {
+            bail!("The two passwords differ");
+        }
+        Ok(password)
+    }
+}
+
+/// What an account may do; each role may do what the ones before it may.
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum RoleName {
+    /// Watch the rig.
+    View,
+    /// Also command its equipment.
+    Operate,
+    /// Also change its setup. Nothing needs this yet.
+    Configure,
+}
+
+impl From<RoleName> for Role {
+    fn from(name: RoleName) -> Self {
+        match name {
+            RoleName::View => Self::View,
+            RoleName::Operate => Self::Operate,
+            RoleName::Configure => Self::Configure,
+        }
+    }
+}
+
+fn users(folder: &std::path::Path, command: UsersCommand) -> Result<()> {
+    let path = folder.join(accounts::FILE);
+    let mut accounts = Accounts::load(&path)?;
+    let done = match command {
+        UsersCommand::List => {
+            for account in &accounts.accounts {
+                println!("{}\t{:?}", account.name, account.role);
+            }
+            if accounts.is_empty() {
+                println!("No accounts in {}", path.display());
+            }
+            return Ok(());
+        }
+        UsersCommand::Add {
+            name,
+            role,
+            password,
+        } => {
+            accounts.add(Account::new(&name, role.into(), &password.read()?)?)?;
+            format!("Added {name}")
+        }
+        UsersCommand::Password { name, password } => {
+            accounts.get_mut(&name)?.set_password(&password.read()?)?;
+            format!("Changed the password of {name}")
+        }
+        UsersCommand::Role { name, role } => {
+            accounts.get_mut(&name)?.role = role.into();
+            format!("Changed the role of {name}")
+        }
+        UsersCommand::Remove { name } => {
+            accounts.remove(&name)?;
+            format!("Removed {name}")
+        }
+    };
+    accounts.save(&path)?;
+    println!("{done}");
+    if accounts.is_empty() {
+        println!("No accounts are left, so a daemon now answers only at this computer's address");
+    }
+    Ok(())
 }
 
 /// Devices through regain's camera session and accessory workers.
@@ -116,16 +245,30 @@ fn serial(flag: &Option<String>) -> Option<String> {
     flag.clone().filter(|s| !s.is_empty())
 }
 
-/// No accounts yet, so a command could come from anyone who reaches the
-/// port: serve loopback only.
-fn check_listen(listen: SocketAddr) -> Result<()> {
-    if !listen.ip().is_loopback() {
+/// Without accounts a command could come from anyone who reaches the port,
+/// so only loopback is served.
+fn check_listen(listen: SocketAddr, accounts: &Accounts) -> Result<()> {
+    if !listen.ip().is_loopback() && accounts.is_empty() {
         bail!(
-            "{listen} is not a loopback address. PSF Capture has no accounts yet, and anyone who \
-             reached it could move the mount; serve 127.0.0.1 or [::1]"
+            "{listen} can be reached from other computers, and this daemon has no accounts, so \
+             anyone there could move the mount. Add one first: psf-capture users add NAME --role \
+             operate"
         );
     }
     Ok(())
+}
+
+/// The address to open on another device. For a daemon that serves every
+/// address, that is the one this computer would use to reach the network;
+/// finding it sends nothing.
+fn reach(served: SocketAddr) -> Option<SocketAddr> {
+    if !served.ip().is_unspecified() {
+        return (!served.ip().is_loopback()).then_some(served);
+    }
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| SocketAddr::new(ip, served.port()))
 }
 
 /// The simulated focuser: travel, slack and where focus lies.
@@ -289,7 +432,7 @@ fn build_rig(
     Ok(rig)
 }
 
-fn open_journal(data_dir: Option<PathBuf>) -> Result<(PathBuf, Journal)> {
+fn data_folder(data_dir: Option<PathBuf>) -> Result<PathBuf> {
     let dir = match data_dir {
         Some(dir) => dir,
         None => dirs::data_local_dir()
@@ -298,7 +441,11 @@ fn open_journal(data_dir: Option<PathBuf>) -> Result<(PathBuf, Journal)> {
     };
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("Could not create the data folder {}", dir.display()))?;
-    let path = dir.join("journal.sqlite");
+    Ok(dir)
+}
+
+fn open_journal(folder: &std::path::Path) -> Result<(PathBuf, Journal)> {
+    let path = folder.join("journal.sqlite");
     let journal = Journal::open(&path)
         .with_context(|| format!("Could not open the journal {}", path.display()))?;
     Ok((path, journal))
@@ -311,8 +458,9 @@ async fn run(
     mount_state: Option<PathBuf>,
     regain: RegainArgs,
 ) -> Result<()> {
-    check_listen(listen)?;
-    let (journal_path, journal) = open_journal(data_dir)?;
+    let folder = data_folder(data_dir)?;
+    check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
+    let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
     let journal = Arc::new(journal);
     journal.append(
@@ -325,8 +473,14 @@ async fn run(
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("Could not listen on {listen}"))?;
-    tracing::info!(address = %listener.local_addr()?, devices = rig.devices().len(), "serving");
-    let state = AppState::new(rig.clone(), VERSION);
+    let address = listener.local_addr()?;
+    tracing::info!(%address, devices = rig.devices().len(), "serving");
+    if let Some(address) = reach(address) {
+        tracing::info!(
+            "On your phone, open http://{address}/. Nothing encrypts it, so use a network you trust"
+        );
+    }
+    let state = AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?);
     capture_server::serve(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("stopping");
@@ -362,6 +516,7 @@ fn main() -> Result<()> {
             mount_state,
             regain,
         )),
+        Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
 }
 
@@ -371,11 +526,45 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn serves_loopback_only() {
-        assert!(check_listen(DEFAULT_LISTEN.parse().unwrap()).is_ok());
-        assert!(check_listen("[::1]:7340".parse().unwrap()).is_ok());
-        assert!(check_listen("0.0.0.0:7340".parse().unwrap()).is_err());
-        assert!(check_listen("192.168.1.20:7340".parse().unwrap()).is_err());
+    fn serves_the_network_only_with_accounts() {
+        let folder = tempfile::tempdir().unwrap();
+        let accounts = || Accounts::load(&folder.path().join(accounts::FILE)).unwrap();
+        let ok = |listen: &str| check_listen(listen.parse().unwrap(), &accounts()).is_ok();
+        assert!(ok(DEFAULT_LISTEN) && ok("[::1]:7340"));
+        assert!(!ok("0.0.0.0:7340") && !ok("192.168.1.20:7340"));
+
+        let file = folder.path().join("password");
+        std::fs::write(&file, "a dark clear night\n").unwrap();
+        let add = |name: &str| UsersCommand::Add {
+            name: name.into(),
+            role: RoleName::Operate,
+            password: PasswordSource {
+                password_file: Some(file.clone()),
+            },
+        };
+        users(folder.path(), add("ada")).unwrap();
+        assert!(ok("0.0.0.0:7340"));
+        assert!(users(folder.path(), add("ada")).is_err(), "taken");
+        assert!(users(folder.path(), add("a b")).is_err(), "not a name");
+        let role = UsersCommand::Role {
+            name: "ada".into(),
+            role: RoleName::View,
+        };
+        users(folder.path(), role).unwrap();
+        assert_eq!(accounts().get("ada").unwrap().role, Role::View);
+        std::fs::write(&file, "too short\n").unwrap();
+        assert!(users(folder.path(), add("bob")).is_err());
+        users(folder.path(), UsersCommand::Remove { name: "ada".into() }).unwrap();
+        assert!(!ok("0.0.0.0:7340"));
+    }
+
+    #[test]
+    fn names_an_address_only_when_others_can_reach_it() {
+        assert_eq!(reach("127.0.0.1:7340".parse().unwrap()), None);
+        let lan = "192.168.1.20:7340".parse().unwrap();
+        assert_eq!(reach(lan), Some(lan));
+        let every = reach("0.0.0.0:7340".parse().unwrap());
+        assert!(every.is_none_or(|a| a.port() == 7340 && !a.ip().is_unspecified()));
     }
 
     fn memory() -> Arc<Journal> {
@@ -430,7 +619,8 @@ mod tests {
     fn the_journal_goes_in_the_data_folder() {
         let dir = std::env::temp_dir().join(format!("psf-capture-main-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let (path, journal) = open_journal(Some(dir.join("nested"))).unwrap();
+        let (path, journal) =
+            open_journal(&data_folder(Some(dir.join("nested"))).unwrap()).unwrap();
         assert_eq!(path, dir.join("nested").join("journal.sqlite"));
         journal.append(None, JournalRecord::Stopping {}).unwrap();
         assert!(Path::new(&path).exists());
@@ -457,7 +647,10 @@ mod tests {
             "120",
         ])
         .unwrap()
-        .command;
+        .command
+        else {
+            panic!("not run")
+        };
         assert_eq!(regain.regain_camera.as_deref(), Some("ZWO ASI2600MM Pro"));
         assert_eq!(serial(&regain.regain_focuser), None);
         assert!(regain.regain_focuser.is_some());

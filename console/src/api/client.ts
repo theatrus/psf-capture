@@ -1,4 +1,6 @@
-import type { DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry } from './types';
+import type { DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, Session, SignIn } from './types';
+
+const SESSION = '/session';
 
 // Relative to the page, so a proxy may serve the console under any path.
 const API = 'api/v1';
@@ -33,7 +35,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // not read as "nothing happened".
     throw new ApiError(
       'unreachable',
-      init?.method === 'POST'
+      init?.method === 'POST' && path !== SESSION
         ? 'No answer from the daemon, and the command may have run. Check the device before sending it again.'
         : 'No answer from the daemon.',
     );
@@ -45,6 +47,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
 
 export const EVENTS_URL = `${API}/events`;
+
+/** Who this browser is to the daemon. */
+export const getSession = () => request<Session>(SESSION);
+
+export const signIn = (who: SignIn) =>
+  request<Session>(SESSION, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(who),
+  });
+
+export const signOut = () => request<null>(SESSION, { method: 'DELETE' });
 
 export const getHealth = () => request<Health>('/health');
 
