@@ -13,16 +13,14 @@
 //! compensation, and later autofocus, run against something that behaves
 //! like a rig.
 
-use capture_device::{DeviceError, Driver, DriverInfo, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, frame, not_for};
 use capture_types::{
     Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
-    FrameSummary, StarSummary,
+    FrameSummary,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
-use tomoshibi::GuideFrame;
-use tomoshibi::autofind::{AutoFindParams, MULTI_STAR_LIST_SIZE, auto_find};
 use tomoshibi_synth::{Scene, StarSpec};
 
 /// The longest exposure the simulated camera takes, in seconds.
@@ -142,36 +140,13 @@ impl SimCamera {
             });
         }
         self.pixels = scene.render(self.sequence);
-        let frame = GuideFrame::new(self.width, self.height, self.pixels.clone())
-            .map_err(|e| DeviceError::Failed(format!("{e:?}")))?;
-        let stars = auto_find(
-            &frame,
-            &AutoFindParams {
-                max_stars: MULTI_STAR_LIST_SIZE,
-                ..AutoFindParams::default()
-            },
-        )
-        .map(|found| {
-            found
-                .stars
-                .iter()
-                .map(|f| StarSummary {
-                    x: f.star.x,
-                    y: f.star.y,
-                    hfd: f.star.hfd,
-                    snr: f.star.snr,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-        let sum: f64 = self.pixels.iter().map(|&p| f64::from(p)).sum();
-        self.last = Some(FrameSummary {
-            sequence: self.sequence,
-            exposure_seconds: seconds,
-            mean_adu: sum / self.pixels.len() as f64,
-            max_adu: self.pixels.iter().copied().max().unwrap_or(0),
-            stars,
-        });
+        self.last = Some(frame::summarize(
+            self.width,
+            self.height,
+            self.pixels.clone(),
+            self.sequence,
+            seconds,
+        )?);
         Ok(())
     }
 }

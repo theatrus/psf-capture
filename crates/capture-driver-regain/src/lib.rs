@@ -1,208 +1,110 @@
-//! regain's native mount drivers as PSF Capture devices.
+//! regain's native drivers as PSF Capture devices.
 //!
-//! Every mount is wrapped in regain's position guard, as regain's own
-//! worker wraps it, so a mount whose count was lost (a crash, a power cut
-//! away from home, a sync far from where it points) refuses motion until
-//! its position is re-established.
+//! - [`RegainMount`]: regain's mount drivers behind its position guard,
+//!   in the daemon's process for now.
+//! - [`RegainCamera`]: a ZWO or QHY camera through `regain-core`'s camera
+//!   session, which keeps regain's recovery ladder and remembered
+//!   settings. The vendor SDK or the Direct USB code runs in a
+//!   `regain-device` worker process that the session supervises.
+//! - [`RegainFocuser`] and [`RegainFilterWheel`]: a ZWO EAF and EFW, each
+//!   through its own `regain-device` worker on newline JSON.
 //!
-//! This first adapter runs the driver in the daemon's process, on the
-//! device's owner thread. regain's mount drivers are plain Rust over a
-//! serial or TCP link, with no vendor SDK, but the design still puts every
-//! driver in a worker process that can be killed when it hangs. The
-//! adapter for `regain-device VENDOR mount serve` workers comes next, and
-//! takes the same place.
+//! `regain-device` is built from this crate, at the regain revision the
+//! workspace pins, so the worker always speaks the same wire version as
+//! the session that drives it. regain looks for it by that name, in the
+//! folder [`Workers`] names: the daemon's own folder by default, where
+//! `cargo build` puts it.
+//!
+//! regain's calls are async; capture's drivers are not. Each camera and
+//! accessory owns a small tokio runtime and blocks on it from its owner
+//! thread. The runtime has a thread of its own, so a worker's diagnostic
+//! output is read while the owner is between calls, and a worker never
+//! stalls on a full pipe.
 
-use anyhow::Result;
-use capture_device::{DeviceError, Driver, DriverInfo, not_for};
-use capture_types::{
-    Backend, DeviceClass, DeviceCommand, DeviceState, MountState, PierSide, PositionState,
-};
-use regain_mount::guard::Guarded;
-use regain_mount::{Equatorial, Mount};
-use std::path::PathBuf;
+mod accessory;
+mod camera;
+mod mount;
 
-/// A regain mount driver behind regain's position guard.
-pub struct RegainMount {
-    name: String,
-    mount: Guarded,
+pub use accessory::{RegainFilterWheel, RegainFocuser};
+pub use camera::{CameraSelection, RegainCamera};
+pub use mount::RegainMount;
+
+use anyhow::{Context, Result, bail};
+use std::path::{Path, PathBuf};
+
+/// The worker executable's name, which regain fixes.
+pub const WORKER: &str = "regain-device";
+
+/// Where regain's worker executable is, and whether its devices are
+/// regain's own simulators.
+#[derive(Debug, Clone)]
+pub struct Workers {
+    directory: PathBuf,
+    simulate: bool,
 }
 
-impl RegainMount {
-    /// Wraps a connected driver. `state` is the guard's state file, which
-    /// keeps the position state between runs; without one, the position is
-    /// assumed at every start.
-    pub fn new(
-        name: impl Into<String>,
-        mount: Box<dyn Mount>,
-        state: Option<PathBuf>,
-    ) -> Result<Self> {
-        Ok(Self {
-            name: name.into(),
-            mount: Guarded::open(mount, state)?,
-        })
-    }
-
-    /// regain's simulated iOptron CEM40, answering at the wire level.
-    pub fn simulated_ioptron(state: Option<PathBuf>) -> Result<Self> {
-        let driver = regain_ioptron::IoptronMount::new(regain_ioptron::simulation::new())?;
-        Self::new("Simulated mount", Box::new(driver), state)
-    }
-
-    /// Sorts a failed regain call into the five results. regain latches a
-    /// fault when an exchange fails; a refusal without a fault changed
-    /// nothing.
-    fn classify(&mut self, error: anyhow::Error, moves: bool) -> DeviceError {
-        let message = format!("{error:#}");
-        match self.mount.status() {
-            Ok(s) if s.fault.is_none() => DeviceError::Rejected(message),
-            Ok(_) if moves => DeviceError::Uncertain(message),
-            Ok(_) => DeviceError::Failed(message),
-            Err(_) if moves => DeviceError::Uncertain(message),
-            Err(read) => DeviceError::Lost(format!("{message}; then {read:#}")),
-        }
-    }
-}
-
-impl Driver for RegainMount {
-    fn info(&self) -> DriverInfo {
-        DriverInfo {
-            class: DeviceClass::Mount,
-            name: format!(
-                "{} ({}, firmware {})",
-                self.name,
-                self.mount.identity().model,
-                self.mount.identity().firmware
-            ),
-            backend: Backend::Regain,
-        }
-    }
-
-    fn poll(&mut self) {
-        self.mount.poll();
-    }
-
-    fn state(&mut self) -> Result<DeviceState, DeviceError> {
-        let s = self
-            .mount
-            .status()
-            .map_err(|e| DeviceError::Lost(format!("{e:#}")))?;
-        Ok(DeviceState::Mount(MountState {
-            ra_hours: s.position.ra_hours,
-            dec_degrees: s.position.dec_degrees,
-            position_state: match s.position_state {
-                regain_mount::PositionState::Known => PositionState::Known,
-                regain_mount::PositionState::Assumed => PositionState::Assumed,
-                regain_mount::PositionState::Unknown => PositionState::Unknown,
-            },
-            pier_side: s.pier_side.map(|p| match p {
-                regain_mount::PierSide::East => PierSide::East,
-                regain_mount::PierSide::West => PierSide::West,
-            }),
-            tracking: s.tracking,
-            slewing: s.slewing,
-            parked: s.parked,
-            at_home: s.at_home,
-            fault: s.fault,
-        }))
-    }
-
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
-        let result = match *command {
-            DeviceCommand::Slew {
-                ra_hours,
-                dec_degrees,
-            } => match Equatorial::new(ra_hours, dec_degrees) {
-                Ok(target) => self.mount.slew(target),
-                Err(e) => return Err(DeviceError::Rejected(format!("{e:#}"))),
-            },
-            DeviceCommand::Abort {} => self.mount.abort(),
-            DeviceCommand::Tracking { enabled } => self.mount.set_tracking(enabled),
-            DeviceCommand::Park {} => self.mount.park(),
-            DeviceCommand::Unpark {} => self.mount.unpark(),
-            DeviceCommand::Expose { .. }
-            | DeviceCommand::MoveFocuser { .. }
-            | DeviceCommand::SelectFilter { .. } => {
-                return Err(not_for(DeviceClass::Mount, command));
-            }
+impl Workers {
+    /// Workers in `directory`, which must hold `regain-device`.
+    pub fn new(directory: impl AsRef<Path>, simulate: bool) -> Result<Self> {
+        let directory = directory.as_ref();
+        let directory = std::fs::canonicalize(directory)
+            .with_context(|| format!("The worker folder {} is missing", directory.display()))?;
+        let workers = Self {
+            directory,
+            simulate,
         };
-        result.map_err(|e| self.classify(e, command.moves()))
+        if !workers.executable().is_file() {
+            bail!(
+                "{} is missing. Build it with `cargo build -p capture-driver-regain`, which puts \
+                 it beside psf-capture",
+                workers.executable().display()
+            );
+        }
+        Ok(workers)
     }
 
-    fn close(&mut self) {
-        if self.mount.status().is_ok_and(|s| s.slewing) {
-            let _ = self.mount.abort();
-        }
+    /// Workers beside the running executable.
+    pub fn beside_executable(simulate: bool) -> Result<Self> {
+        let exe = std::env::current_exe().context("The daemon cannot find its own executable")?;
+        let directory = exe
+            .parent()
+            .context("The daemon's executable has no folder")?;
+        Self::new(directory, simulate)
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn simulate(&self) -> bool {
+        self.simulate
+    }
+
+    pub fn executable(&self) -> PathBuf {
+        self.directory
+            .join(format!("{WORKER}{}", std::env::consts::EXE_SUFFIX))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use capture_device::{OwnerConfig, Rig};
-    use capture_types::{Connection, DeviceId};
-    use std::time::Duration;
+/// A runtime for one device's regain calls, with one thread of its own.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("regain")
+        .enable_all()
+        .build()
+        .context("Could not start a runtime for the device")
+}
 
-    fn mount_state(rig: &Rig) -> MountState {
-        match rig.get("mount").unwrap().summary().state {
-            Some(DeviceState::Mount(m)) => m,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn the_simulated_ioptron_slews_parks_and_refuses() {
-        let mut rig = Rig::in_memory().unwrap();
-        rig.add(
-            DeviceId::new("mount"),
-            Box::new(RegainMount::simulated_ioptron(None).unwrap()),
-            OwnerConfig {
-                poll_interval: Duration::from_millis(50),
-                command_deadline: Duration::from_secs(5),
-            },
-        )
-        .unwrap();
-        let m = rig.get("mount").unwrap();
-        assert!(m.settled(Duration::from_secs(5)).await);
-        assert!(m.info().name.contains("CEM40"), "{}", m.info().name);
-        let start = mount_state(&rig);
-        assert!(start.at_home);
-        assert_eq!(start.position_state, PositionState::Assumed);
-        assert_eq!(m.summary().connection, Connection::Connected);
-
-        // the simulator's site is 40°N; LST 6h puts RA 6h on the meridian
-        m.command(DeviceCommand::Slew {
-            ra_hours: 6.0,
-            dec_degrees: 60.0,
-        })
-        .await
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while mount_state(&rig).slewing || mount_state(&rig).at_home {
-            assert!(std::time::Instant::now() < deadline, "the slew never ended");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let there = mount_state(&rig);
-        assert!((there.dec_degrees - 60.0).abs() < 0.1, "{there:?}");
-        assert!(there.tracking);
-
-        assert!(matches!(
-            m.command(DeviceCommand::Slew {
-                ra_hours: 25.0,
-                dec_degrees: 0.0
-            })
-            .await,
-            Err(DeviceError::Rejected(_))
-        ));
-        assert!(matches!(
-            m.command(DeviceCommand::Expose { seconds: 1.0 }).await,
-            Err(DeviceError::Rejected(_))
-        ));
-        m.command(DeviceCommand::Park {}).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !mount_state(&rig).parked {
-            assert!(std::time::Instant::now() < deadline, "never parked");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
-    }
+/// Connects on a thread of its own: the caller may be async, and a
+/// runtime cannot be blocked on from inside another.
+fn connect_apart<T: Send + 'static>(
+    connect: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    std::thread::Builder::new()
+        .name("regain-connect".into())
+        .spawn(connect)
+        .context("Could not start a thread to connect the device")?
+        .join()
+        .map_err(|_| anyhow::anyhow!("Connecting the device panicked"))?
 }

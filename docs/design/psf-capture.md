@@ -1,7 +1,8 @@
 # PSF Capture: design record and delivery plan
 
-Draft 5, 2026-12-18. Of this record, only the guider has code: its
-first parts are in the tomoshibi repository. Nothing else is built yet.
+Draft 5, 2026-12-20. Built so far: the guider's first parts, in the
+tomoshibi repository, and Phase 0's daemon skeleton with spike 1. The
+rest is a plan.
 **Decisions** came from the project owner. Items marked **Proposed** are this record's
 recommendations and are listed again under [Open questions](#open-questions).
 
@@ -276,7 +277,8 @@ The per-device supervisor applies regain's rules to every backend:
   it.
 
 Frames arrive as 16-bit little-endian pixels with the driver's timing
-estimate. regain hands a frame over in process without a copy. The COM
+estimate. A regain frame crosses one pipe, from the worker into the
+camera session, and reaches the driver as shared bytes. The COM
 host sends raw pixels over its pipe, not a COM array. Alpaca uses
 ImageBytes.
 
@@ -1455,6 +1457,58 @@ guider finds synthetic stars within a stated error of their true
 positions, and Hysteresis and ResistSwitch return PHD2's pulses from a
 rig's guide log within the log's rounding.
 
+#### Spike 1 result: regain
+
+Done with regain's simulators on Windows; CI runs the same tests on
+Linux and macOS. Real hardware is still to do.
+
+- **What runs.** `capture-driver-regain` drives a camera through
+  `regain-core`'s camera session, and a ZWO EAF and EFW through their
+  `regain-device` workers. Each sits behind capture's driver trait, on
+  its own owner thread. regain's simulated ZWO camera (960 × 640, SDK
+  backend), EAF and EFW pass four tests through the owners. The EAF
+  test includes a backlash move. `psf-capture run --regain-simulate`
+  shows all three in the console, and `--regain-camera`,
+  `--regain-focuser` and `--regain-wheel` name real ones.
+- **The worker is a second executable.** regain starts its worker by a
+  fixed name, `regain-device`, from a folder its caller names. So
+  `capture-driver-regain` builds its own `regain-device` at the pinned
+  regain revision. It carries only ZWO cameras (SDK and Direct USB),
+  the EAF and EFW, and USB recovery, and it always speaks the same wire
+  version as the session. This is the one exception to one executable
+  with subcommands. Keep it: the vendor SDK code stays out of the
+  daemon's binary, and the cost is one more file to install. regain
+  could take a worker path instead, if a single binary ever matters.
+- **Async under sync.** regain's calls are async; capture's drivers
+  block. Each regain device owns a tokio runtime with one thread and
+  blocks on it from its owner. A runtime without its own thread would
+  leave a worker's diagnostic output unread between calls, and a chatty
+  worker would stall on a full pipe. Connecting runs on a thread of its
+  own, because the daemon's caller is async.
+- **Timing**, in a debug build: a 0.5 s exposure answered in 1.08 s and
+  a 2 s exposure in 2.59 s, including star measurement on the owner
+  thread. An EFW slot change took 213 ms, mostly regain's 200 ms settle.
+  The simulated EAF moves at once.
+- **Deadlines.** An exposure's length now adds to its device's command
+  deadline. An accessory acknowledges a move when it starts; the driver
+  waits for the end, so one backlash leg finishes before the next
+  starts. It waits up to the worker's own limit per leg, plus a margin:
+  610 s for the EAF and 70 s for the EFW.
+- **Workers end with the daemon.** On Windows, killing the daemon took
+  its three workers with it, through regain's kill-on-close job. Not
+  yet checked on Linux.
+- **Gaps for Phase 1.**
+  - An exposure holds its owner, so an abort waits behind it. The
+    session's cancellation token has to be reachable from the handle.
+  - An accessory worker that regain retired after an unanswered request
+    stays lost until a supervisor restarts it, and there is no
+    supervisor yet. The camera session reconnects by itself on the next
+    exposure.
+  - Frames are measured on the owner thread, after one copy into 16-bit
+    pixels, until the analysis worker exists.
+- **Still to do:** a real camera, EAF and EFW on a rig, in a release
+  build, on Windows and Linux.
+
 ### Phase 1: the bench console
 
 - Every backend, device panels and the inspector, the supervisor with
@@ -1617,7 +1671,8 @@ tested on synthetic data in parallel with the rest of the work.
 7. **Device ownership.** Embed `regain-core` in the daemon (recommended
    first), or run devices in a hub host that outlives a daemon restart?
    regain's hub has that shape, but it has no telescope class and is
-   still in acceptance.
+   still in acceptance. Spike 1 embedded `regain-core` with simulators;
+   see [its result](#spike-1-result-regain).
 8. **Autofocus and guiding code.** Curve fitting in a Seiza crate under
    MPL-2.0, or in PSF Capture? The guide star finder in tomoshibi
    beside the rest of the port (recommended), or in `seiza-stars` with

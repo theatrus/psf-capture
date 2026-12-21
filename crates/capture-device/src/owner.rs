@@ -112,17 +112,19 @@ impl DeviceHandle {
     /// Runs a command through the owner, within the deadline.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
         let moves = command.moves();
+        // an exposure's own length comes on top of the device's deadline
+        let deadline = self.config.command_deadline + command.duration();
         let (reply, answer) = oneshot::channel();
         self.messages
             .send(Message::Run { command, reply })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
-        match tokio::time::timeout(self.config.command_deadline, answer).await {
+        match tokio::time::timeout(deadline, answer).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(DeviceError::Lost(
                 "The device's owner stopped during the command".into(),
             )),
             Err(_) => {
-                let waited = self.config.command_deadline.as_secs_f64();
+                let waited = deadline.as_secs_f64();
                 if moves {
                     Err(DeviceError::Uncertain(format!(
                         "No answer within {waited:.1} s; the device may be moving"

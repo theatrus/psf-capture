@@ -272,6 +272,19 @@ impl DeviceCommand {
                 | Self::SelectFilter { .. }
         )
     }
+
+    /// How long the command takes by its nature: an exposure's length.
+    /// A device's deadline for the command is this plus its usual
+    /// allowance. An exposure time that is not a finite positive number
+    /// counts as none; the driver rejects it.
+    pub fn duration(&self) -> std::time::Duration {
+        match *self {
+            Self::Expose { seconds } => {
+                std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default()
+            }
+            _ => std::time::Duration::ZERO,
+        }
+    }
 }
 
 /// How a device command ended: the five results.

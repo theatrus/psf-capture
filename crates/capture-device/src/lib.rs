@@ -15,6 +15,7 @@
 
 pub mod bus;
 pub mod focuser;
+pub mod frame;
 pub mod owner;
 
 pub use bus::{EventBus, Subscription};

@@ -13,6 +13,7 @@ capture-store.workspace = true
 capture-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tomoshibi.workspace = true
 tracing.workspace = true
 
 [lints]

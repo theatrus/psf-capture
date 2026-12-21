@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use capture_device::{BacklashConfig, Compensated, OwnerConfig, Rig};
+use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_server::AppState;
 use capture_store::Journal;
@@ -49,7 +50,70 @@ enum Command {
         /// Where the mount keeps its position state between runs.
         #[arg(long)]
         mount_state: Option<PathBuf>,
+        #[command(flatten)]
+        regain: RegainArgs,
     },
+}
+
+/// Devices through regain's camera session and accessory workers.
+#[derive(clap::Args, Debug, Clone, Default)]
+struct RegainArgs {
+    /// Adds regain's own simulated ZWO camera, EAF and EFW, through the
+    /// same worker as real ones.
+    #[arg(long, conflicts_with_all = ["regain_camera", "regain_focuser", "regain_wheel"])]
+    regain_simulate: bool,
+    /// Adds a regain camera by its model name, such as "ZWO ASI2600MM Pro".
+    #[arg(long, value_name = "MODEL")]
+    regain_camera: Option<String>,
+    /// The camera's serial, to choose one of two of the same model.
+    #[arg(long, value_name = "SERIAL", requires = "regain_camera")]
+    regain_camera_serial: Option<String>,
+    /// Uses regain's Direct USB backend for the camera, not the ZWO SDK.
+    #[arg(long, requires = "regain_camera")]
+    regain_direct: bool,
+    /// The ZWO SDK library. Defaults to the one beside the worker.
+    #[arg(long, value_name = "PATH", requires = "regain_camera")]
+    regain_sdk: Option<PathBuf>,
+    /// Adds a ZWO EAF; give its serial when more than one is connected.
+    #[arg(long, value_name = "SERIAL", num_args = 0..=1, default_missing_value = "")]
+    regain_focuser: Option<String>,
+    /// Adds a ZWO EFW; give its serial when more than one is connected.
+    #[arg(long, value_name = "SERIAL", num_args = 0..=1, default_missing_value = "")]
+    regain_wheel: Option<String>,
+    /// The filters in the EFW, by slot, separated by commas.
+    #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+    filters: Vec<String>,
+    /// The way the EAF's moves end, to take up backlash.
+    #[arg(long, value_enum, default_value_t = Approach::Outward)]
+    focus_approach: Approach,
+    /// How far past the target, in steps, a move against the approach
+    /// goes before it comes back. 0 leaves backlash to the EAF's firmware.
+    #[arg(long, value_name = "STEPS", default_value_t = 0)]
+    focus_overshoot: u32,
+    /// The folder that holds regain-device. Defaults to the daemon's own.
+    #[arg(long, value_name = "DIR")]
+    regain_workers: Option<PathBuf>,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, Default)]
+enum Approach {
+    #[default]
+    Outward,
+    Inward,
+}
+
+impl RegainArgs {
+    fn any(&self) -> bool {
+        self.regain_simulate
+            || self.regain_camera.is_some()
+            || self.regain_focuser.is_some()
+            || self.regain_wheel.is_some()
+    }
+}
+
+/// The serial a flag gave, if it gave one.
+fn serial(flag: &Option<String>) -> Option<String> {
+    flag.clone().filter(|s| !s.is_empty())
 }
 
 /// No accounts yet, so a command could come from anyone who reaches the
@@ -70,7 +134,97 @@ const SIM_FOCUSER_START: i32 = 25_000;
 const SIM_FOCUSER_BACKLASH: i32 = 40;
 const SIM_BEST_FOCUS: i32 = 25_300;
 
-fn build_rig(journal: Arc<Journal>, simulate: bool, mount_state: Option<PathBuf>) -> Result<Rig> {
+/// How long a regain device's commands may take, beyond an exposure's own
+/// length: a download with regain's retries, or an EAF's longest move.
+const REGAIN_CAMERA_DEADLINE: Duration = Duration::from_secs(120);
+const REGAIN_FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
+const REGAIN_WHEEL_DEADLINE: Duration = Duration::from_secs(90);
+
+/// The id for a regain device: the plain one, or regain- in front when the
+/// simulated rig already has it.
+fn regain_id(rig: &Rig, id: &str) -> DeviceId {
+    if rig.get(id).is_some() {
+        DeviceId::new(format!("regain-{id}"))
+    } else {
+        DeviceId::new(id)
+    }
+}
+
+fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
+    let simulate = args.regain_simulate;
+    let workers = match &args.regain_workers {
+        Some(dir) => capture_driver_regain::Workers::new(dir, simulate)?,
+        None => capture_driver_regain::Workers::beside_executable(simulate)?,
+    };
+    let camera = if simulate {
+        Some(CameraSelection::simulated())
+    } else {
+        args.regain_camera.clone().map(|name| CameraSelection {
+            name,
+            serial: args.regain_camera_serial.clone(),
+            direct: args.regain_direct,
+            sdk: args.regain_sdk.clone(),
+        })
+    };
+    if let Some(camera) = camera {
+        let name = camera.name.clone();
+        let driver = RegainCamera::connect(&workers, camera)
+            .with_context(|| format!("Could not connect the camera {name}"))?;
+        let id = regain_id(rig, "main-camera");
+        rig.add(
+            id,
+            Box::new(driver),
+            OwnerConfig {
+                command_deadline: REGAIN_CAMERA_DEADLINE,
+                ..OwnerConfig::default()
+            },
+        )?;
+    }
+    if simulate || args.regain_focuser.is_some() {
+        let driver = RegainFocuser::connect(&workers, serial(&args.regain_focuser))
+            .context("Could not connect the EAF")?;
+        let id = regain_id(rig, "focuser");
+        rig.add(
+            id,
+            Box::new(Compensated::new(
+                Box::new(driver),
+                BacklashConfig {
+                    approach: match args.focus_approach {
+                        Approach::Outward => FocusDirection::Outward,
+                        Approach::Inward => FocusDirection::Inward,
+                    },
+                    overshoot: args.focus_overshoot,
+                },
+            )),
+            OwnerConfig {
+                command_deadline: REGAIN_FOCUSER_DEADLINE,
+                ..OwnerConfig::default()
+            },
+        )?;
+    }
+    if simulate || args.regain_wheel.is_some() {
+        let driver =
+            RegainFilterWheel::connect(&workers, serial(&args.regain_wheel), args.filters.clone())
+                .context("Could not connect the EFW")?;
+        let id = regain_id(rig, "filter-wheel");
+        rig.add(
+            id,
+            Box::new(driver),
+            OwnerConfig {
+                command_deadline: REGAIN_WHEEL_DEADLINE,
+                ..OwnerConfig::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn build_rig(
+    journal: Arc<Journal>,
+    simulate: bool,
+    mount_state: Option<PathBuf>,
+    regain: &RegainArgs,
+) -> Result<Rig> {
     let mut rig = Rig::new(journal);
     if simulate {
         rig.add(
@@ -120,6 +274,9 @@ fn build_rig(journal: Arc<Journal>, simulate: bool, mount_state: Option<PathBuf>
             OwnerConfig::default(),
         )?;
     }
+    if regain.any() {
+        add_regain(&mut rig, regain)?;
+    }
     Ok(rig)
 }
 
@@ -143,6 +300,7 @@ async fn run(
     simulate: bool,
     data_dir: Option<PathBuf>,
     mount_state: Option<PathBuf>,
+    regain: RegainArgs,
 ) -> Result<()> {
     check_listen(listen)?;
     let (journal_path, journal) = open_journal(data_dir)?;
@@ -154,7 +312,7 @@ async fn run(
             version: VERSION.into(),
         },
     )?;
-    let rig = Arc::new(build_rig(journal, simulate, mount_state)?);
+    let rig = Arc::new(build_rig(journal, simulate, mount_state, &regain)?);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("Could not listen on {listen}"))?;
@@ -187,7 +345,14 @@ fn main() -> Result<()> {
             simulate,
             data_dir,
             mount_state,
-        } => tokio::runtime::Runtime::new()?.block_on(run(listen, simulate, data_dir, mount_state)),
+            regain,
+        } => tokio::runtime::Runtime::new()?.block_on(run(
+            listen,
+            simulate,
+            data_dir,
+            mount_state,
+            regain,
+        )),
     }
 }
 
@@ -210,7 +375,7 @@ mod tests {
 
     #[test]
     fn the_simulated_rig_has_each_class_phase_0_needs() {
-        let rig = build_rig(memory(), true, None).unwrap();
+        let rig = build_rig(memory(), true, None, &RegainArgs::default()).unwrap();
         let ids: Vec<_> = rig.devices().iter().map(|d| d.id().0.clone()).collect();
         assert_eq!(
             ids,
@@ -232,11 +397,24 @@ mod tests {
             .count();
         assert_eq!(added, 5);
         assert!(
-            build_rig(memory(), false, None)
+            build_rig(memory(), false, None, &RegainArgs::default())
                 .unwrap()
                 .devices()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn regain_devices_need_their_worker() {
+        let regain = RegainArgs {
+            regain_simulate: true,
+            regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
+            ..RegainArgs::default()
+        };
+        let Err(error) = build_rig(memory(), false, None, &regain) else {
+            panic!("a rig without its worker")
+        };
+        assert!(format!("{error:#}").contains("missing"), "{error:#}");
     }
 
     #[test]
@@ -256,5 +434,41 @@ mod tests {
         Cli::try_parse_from(["psf-capture", "run", "--simulate"]).unwrap();
         Cli::try_parse_from(["psf-capture", "run", "--listen", "127.0.0.1:9000"]).unwrap();
         assert!(Cli::try_parse_from(["psf-capture", "run", "--listen", "nowhere"]).is_err());
+        let Command::Run { regain, .. } = Cli::try_parse_from([
+            "psf-capture",
+            "run",
+            "--regain-camera",
+            "ZWO ASI2600MM Pro",
+            "--regain-focuser",
+            "--regain-wheel",
+            "0102030405060708",
+            "--filters",
+            "L,R,G,B",
+            "--focus-overshoot",
+            "120",
+        ])
+        .unwrap()
+        .command;
+        assert_eq!(regain.regain_camera.as_deref(), Some("ZWO ASI2600MM Pro"));
+        assert_eq!(serial(&regain.regain_focuser), None);
+        assert!(regain.regain_focuser.is_some());
+        assert_eq!(
+            serial(&regain.regain_wheel).as_deref(),
+            Some("0102030405060708")
+        );
+        assert_eq!(regain.filters, ["L", "R", "G", "B"]);
+        assert_eq!(regain.focus_overshoot, 120);
+        assert!(regain.any());
+        // regain's simulators are all or nothing
+        assert!(
+            Cli::try_parse_from([
+                "psf-capture",
+                "run",
+                "--regain-simulate",
+                "--regain-focuser"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["psf-capture", "run", "--regain-direct"]).is_err());
     }
 }

@@ -29,6 +29,9 @@ capture-server = { path = "crates/capture-server" }
 # regain v0.6.3.0, pinned to one revision for every crate, as AutoPierCam pins it.
 regain-mount = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-ioptron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-core = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-transport = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories"] }
 
 # tomoshibi, the guider (a Rust port of PHD2's core). Only its pure crates:
 # they open no device and read no clock.
