@@ -4,7 +4,7 @@ import { stopMotion } from '../api/client';
 
 type Result = { ok: boolean; text: string };
 
-/** Stops every mount and focuser. On every page, and never disabled: a
+/** Stops every mount and focuser and ends every exposure. On every page, and never disabled: a
  *  second press sends a second stop. */
 export default function StopButton() {
   const [sending, setSending] = useState(0);
@@ -17,7 +17,7 @@ export default function StopButton() {
       const stopped = await stopMotion();
       setResult({
         ok: true,
-        text: stopped.length ? `Stopped: ${stopped.join(', ')}` : 'No mount or focuser to stop',
+        text: stopped.length ? `Stopped: ${stopped.join(', ')}` : 'Nothing to stop',
       });
     } catch (e) {
       setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
@@ -31,7 +31,7 @@ export default function StopButton() {
       <button
         type="button"
         className="stop-button"
-        title="Stop every mount and focuser"
+        title="Stop every mount and focuser, and end every exposure"
         onClick={() => void stop()}
       >
         <OctagonX size={20} aria-hidden="true" />

@@ -1,7 +1,14 @@
-export default function CommandError({ error }: { error: string | null }) {
-  return error ? (
-    <p className="command-error" role="alert">
-      {error}
+import type { CommandFailure } from '../hooks/useCommand';
+
+export default function CommandError({ failure }: { failure: CommandFailure | null }) {
+  if (!failure) return null;
+  return failure.aborted ? (
+    <p className="muted" role="status">
+      {failure.text}
     </p>
-  ) : null;
+  ) : (
+    <p className="command-error" role="alert">
+      {failure.text}
+    </p>
+  );
 }

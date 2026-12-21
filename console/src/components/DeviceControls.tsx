@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import type { DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
+import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
 
 /** A field's number, or null while it holds none. */
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
 
-function MountControls({ id, state }: { id: string; state: MountState }) {
-  const { busy, error, send } = useCommand(id);
+function MountControls({ device, state }: { device: DeviceSummary; state: MountState }) {
+  const { busy, failure, send } = useCommand(device);
   const [ra, setRa] = useState('');
   const [dec, setDec] = useState('');
   const [raHours, decDegrees] = [parse(ra), parse(dec)];
@@ -52,15 +53,16 @@ function MountControls({ id, state }: { id: string; state: MountState }) {
           Slew
         </button>
       </form>
-      <CommandError error={error} />
+      <AbortControl device={device} />
+      <CommandError failure={failure} />
     </div>
   );
 }
 
 const NUDGE = 100;
 
-function FocuserControls({ id, state }: { id: string; state: FocuserState }) {
-  const { busy, error, send } = useCommand(id);
+function FocuserControls({ device, state }: { device: DeviceSummary; state: FocuserState }) {
+  const { busy, failure, send } = useCommand(device);
   const [target, setTarget] = useState('');
   const position = parse(target);
   const move = (to: number) => void send({ command: 'move_focuser', position: Math.round(to) });
@@ -95,13 +97,14 @@ function FocuserControls({ id, state }: { id: string; state: FocuserState }) {
           Move
         </button>
       </form>
-      <CommandError error={error} />
+      <AbortControl device={device} />
+      <CommandError failure={failure} />
     </div>
   );
 }
 
-function FilterControls({ id, state }: { id: string; state: FilterWheelState }) {
-  const { busy, error, send } = useCommand(id);
+function FilterControls({ device, state }: { device: DeviceSummary; state: FilterWheelState }) {
+  const { busy, failure, send } = useCommand(device);
   return (
     <div className="controls">
       <div className="row" role="group" aria-label="Filter">
@@ -117,22 +120,22 @@ function FilterControls({ id, state }: { id: string; state: FilterWheelState }) 
           </button>
         ))}
       </div>
-      <CommandError error={error} />
+      <CommandError failure={failure} />
     </div>
   );
 }
 
 export default function DeviceControls({ device }: { device: DeviceSummary }) {
-  const { id, state } = device;
+  const { state } = device;
   switch (state?.class) {
     case 'mount':
-      return <MountControls id={id} state={state} />;
+      return <MountControls device={device} state={state} />;
     case 'camera':
       return <ExposeControl camera={device} />;
     case 'focuser':
-      return <FocuserControls id={id} state={state} />;
+      return <FocuserControls device={device} state={state} />;
     case 'filter_wheel':
-      return <FilterControls id={id} state={state} />;
+      return <FilterControls device={device} state={state} />;
     case undefined:
       return null;
   }

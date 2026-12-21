@@ -132,6 +132,8 @@ fn check_listen(listen: SocketAddr) -> Result<()> {
 const SIM_FOCUSER_MAX: i32 = 50_000;
 const SIM_FOCUSER_START: i32 = 25_000;
 const SIM_FOCUSER_BACKLASH: i32 = 40;
+/// Slow enough to be stopped partway, at 5 s for the whole travel.
+const SIM_FOCUSER_STEP: Duration = Duration::from_micros(100);
 const SIM_BEST_FOCUS: i32 = 25_300;
 
 /// How long a regain device's commands may take, beyond an exposure's own
@@ -236,31 +238,38 @@ fn build_rig(
         )?;
         rig.add(
             DeviceId::new("guide-camera"),
-            Box::new(SimCamera::default()),
+            Box::new(SimCamera::default().in_real_time()),
             OwnerConfig::default(),
         )?;
         let link = FocusLink::default();
         rig.add(
             DeviceId::new("main-camera"),
-            Box::new(SimCamera::new(800, 600).with_defocus(
-                "Simulated main camera",
-                Defocus {
-                    link: link.clone(),
-                    best: SIM_BEST_FOCUS,
-                    sigma_per_step: 0.01,
-                },
-            )),
+            Box::new(
+                SimCamera::new(800, 600)
+                    .with_defocus(
+                        "Simulated main camera",
+                        Defocus {
+                            link: link.clone(),
+                            best: SIM_BEST_FOCUS,
+                            sigma_per_step: 0.01,
+                        },
+                    )
+                    .in_real_time(),
+            ),
             OwnerConfig::default(),
         )?;
         rig.add(
             DeviceId::new("focuser"),
             Box::new(Compensated::new(
-                Box::new(SimFocuser::new(
-                    SIM_FOCUSER_START,
-                    SIM_FOCUSER_MAX,
-                    SIM_FOCUSER_BACKLASH,
-                    link,
-                )),
+                Box::new(
+                    SimFocuser::new(
+                        SIM_FOCUSER_START,
+                        SIM_FOCUSER_MAX,
+                        SIM_FOCUSER_BACKLASH,
+                        link,
+                    )
+                    .with_step_time(SIM_FOCUSER_STEP),
+                ),
                 BacklashConfig {
                     approach: FocusDirection::Outward,
                     overshoot: 100,

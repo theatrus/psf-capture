@@ -3,7 +3,7 @@
 //! Every response comes in PSF Guard's envelope:
 //! `{"success": bool, "data": ..., "error": "...", "code": "..."}`. A
 //! device call that did not succeed names its kind in `code` (`rejected`,
-//! `failed`, `lost` or `uncertain`), with an HTTP status for each.
+//! `failed`, `aborted`, `lost` or `uncertain`), with an HTTP status for each.
 //!
 //! | Route | |
 //! |---|---|
@@ -12,7 +12,7 @@
 //! | `GET /api/v1/devices/{id}` | One device |
 //! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it |
 //! | `GET /api/v1/devices/{id}/frames/{run}-{sequence}` | A camera's newest frame, as a stretched JPEG |
-//! | `POST /api/v1/stop` | Stop the motion of every mount and focuser |
+//! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
 //! | `GET /` | The console |
@@ -121,7 +121,7 @@ impl IntoResponse for ApiError {
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
                 let status = match e {
-                    DeviceError::Rejected(_) => StatusCode::CONFLICT,
+                    DeviceError::Rejected(_) | DeviceError::Aborted(_) => StatusCode::CONFLICT,
                     DeviceError::Failed(_) => StatusCode::BAD_GATEWAY,
                     DeviceError::Lost(_) => StatusCode::SERVICE_UNAVAILABLE,
                     DeviceError::Uncertain(_) => StatusCode::GATEWAY_TIMEOUT,
@@ -299,24 +299,27 @@ async fn frame(
         .into_response())
 }
 
-/// Stops the motion of every mount and focuser, all at once. Succeeds only
-/// if every one of them confirmed it; the error names those that did not.
+/// Stops every mount and focuser and ends every exposure, all at once.
+/// Succeeds only if every one of those devices confirmed it; the error
+/// names the ones that did not. A filter wheel is left to reach its slot,
+/// since it cannot stop between two.
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
-    let movers = s
-        .rig
-        .devices()
-        .iter()
-        .filter(|d| matches!(d.info().class, DeviceClass::Mount | DeviceClass::Focuser));
+    let stoppable = s.rig.devices().iter().filter(|d| {
+        matches!(
+            d.info().class,
+            DeviceClass::Mount | DeviceClass::Focuser | DeviceClass::Camera
+        )
+    });
     let results = futures_util::future::join_all(
-        movers.map(async |d| (d, d.command(DeviceCommand::Abort {}).await)),
+        stoppable.map(async |d| (d, d.command(DeviceCommand::Abort {}).await)),
     )
     .await;
     let failures: Vec<String> = results
         .iter()
         .filter_map(|(d, result)| {
             let error = result.as_ref().err()?;
-            Some(format!("{} may still be moving: {error}", d.info().name))
+            Some(format!("{} may not have stopped: {error}", d.info().name))
         })
         .collect();
     if !failures.is_empty() {
@@ -675,7 +678,11 @@ mod tests {
         fn state(&mut self) -> Result<capture_types::DeviceState, DeviceError> {
             Err(DeviceError::Failed("not under test".into()))
         }
-        fn command(&mut self, _: &DeviceCommand) -> Result<(), DeviceError> {
+        fn command(
+            &mut self,
+            _: &DeviceCommand,
+            _: &capture_device::Interrupt,
+        ) -> Result<(), DeviceError> {
             if self.lost {
                 return Err(DeviceError::Lost("unplugged".into()));
             }
@@ -684,7 +691,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_reaches_every_mover_and_names_one_that_did_not_confirm() {
+    async fn stop_reaches_every_device_and_names_one_that_did_not_confirm() {
         for lost in [false, true] {
             let mut rig = Rig::in_memory().unwrap();
             let mut add = |id: &str, driver: Box<dyn capture_device::Driver>| {
@@ -703,10 +710,10 @@ mod tests {
             if lost {
                 assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{v}");
                 assert_eq!(v["code"], "uncertain");
-                assert_eq!(v["error"], "Test focuser may still be moving: unplugged");
+                assert_eq!(v["error"], "Test focuser may not have stopped: unplugged");
             } else {
                 assert_eq!(status, StatusCode::OK, "{v}");
-                assert_eq!(v["data"], json!(["first", "second"]));
+                assert_eq!(v["data"], json!(["camera", "first", "second"]));
             }
             // the journal holds a stop for each, whatever the other did
             let stops = rig.journal().recent(None, 100).unwrap();
@@ -718,9 +725,46 @@ mod tests {
                     }
                 )
             });
-            assert_eq!(stops.count(), 2);
+            assert_eq!(stops.count(), 3);
             rig.shutdown(std::time::Duration::from_secs(1));
         }
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_running_exposure() {
+        let mut rig = Rig::in_memory().unwrap();
+        rig.add(
+            DeviceId::new("guide"),
+            Box::new(capture_driver_sim::SimCamera::new(320, 240).in_real_time()),
+            OwnerConfig::default(),
+        )
+        .unwrap();
+        let rig = Arc::new(rig);
+        let app = router(AppState::new(rig.clone(), "test"));
+        let expose = json!({"command": "expose", "seconds": 60.0});
+        let started = std::time::Instant::now();
+        let ((status, exposed), (_, running), (stopped, _)) = tokio::join!(
+            call(
+                &app,
+                "POST",
+                "/api/v1/devices/guide/commands",
+                Some(expose.clone())
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                call(&app, "GET", "/api/v1/devices/guide", None).await
+            },
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                call(&app, "POST", "/api/v1/stop", None).await
+            }
+        );
+        assert_eq!(running["data"]["running"], expose);
+        assert_eq!(stopped, StatusCode::OK);
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(exposed["code"], "aborted");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        rig.shutdown(std::time::Duration::from_secs(1));
     }
 
     #[tokio::test]

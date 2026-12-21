@@ -13,7 +13,7 @@
 //! takes the same place.
 
 use anyhow::Result;
-use capture_device::{DeviceError, Driver, DriverInfo, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
     Backend, DeviceClass, DeviceCommand, DeviceState, MountState, PierSide, PositionState,
 };
@@ -106,7 +106,7 @@ impl Driver for RegainMount {
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
         let result = match *command {
             DeviceCommand::Slew {
                 ra_hours,

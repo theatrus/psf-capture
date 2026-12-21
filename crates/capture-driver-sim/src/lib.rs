@@ -13,13 +13,13 @@
 //! compensation, and later autofocus, run against something that behaves
 //! like a rig.
 
-use capture_device::{DeviceError, Driver, DriverInfo, Frame, frame, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, Frame, Interrupt, frame, not_for};
 use capture_types::{
     Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tomoshibi_synth::{Scene, StarSpec};
 
 /// The longest exposure the simulated camera takes, in seconds.
@@ -63,6 +63,8 @@ pub struct SimCamera {
     /// Stars as (x, y, flux at 1 s, sigma).
     stars: Vec<(f64, f64, f64, f64)>,
     defocus: Option<Defocus>,
+    /// Whether an exposure takes the time it asks for.
+    real_time: bool,
     sequence: u64,
     last: Option<Frame>,
 }
@@ -91,6 +93,7 @@ impl SimCamera {
             height,
             stars,
             defocus: None,
+            real_time: false,
             sequence: 0,
             last: None,
         }
@@ -103,6 +106,13 @@ impl SimCamera {
         self
     }
 
+    /// A camera whose exposures take as long as they ask for. Without
+    /// this they are over at once.
+    pub fn in_real_time(mut self) -> Self {
+        self.real_time = true;
+        self
+    }
+
     /// The star width added by defocus, as a standard deviation in pixels.
     fn blur(&self) -> f64 {
         self.defocus.as_ref().map_or(0.0, |d| {
@@ -110,11 +120,14 @@ impl SimCamera {
         })
     }
 
-    fn expose(&mut self, seconds: f64) -> Result<(), DeviceError> {
+    fn expose(&mut self, seconds: f64, interrupt: &Interrupt) -> Result<(), DeviceError> {
         if !(seconds > 0.0 && seconds <= MAX_EXPOSURE_SECONDS) {
             return Err(DeviceError::Rejected(format!(
                 "Exposure must be more than 0 and at most {MAX_EXPOSURE_SECONDS} s"
             )));
+        }
+        if self.real_time && !interrupt.sleep(Duration::from_secs_f64(seconds)) {
+            return Err(DeviceError::Aborted("The exposure was aborted".into()));
         }
         self.sequence += 1;
         // a slow drift, so frames differ as a mount's would
@@ -155,7 +168,6 @@ impl Driver for SimCamera {
         Ok(DeviceState::Camera(CameraState {
             width: self.width as u32,
             height: self.height as u32,
-            exposing: false,
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
         }))
     }
@@ -164,9 +176,15 @@ impl Driver for SimCamera {
         self.last.clone()
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::Expose { seconds } => self.expose(seconds),
+            DeviceCommand::Expose { seconds } => self.expose(seconds, interrupt),
+            // it has ended any exposure by the time it runs
+            DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Camera, command)),
         }
     }
@@ -206,22 +224,37 @@ impl SimFocuser {
         self
     }
 
-    fn move_to(&mut self, position: i32) -> Result<(), DeviceError> {
+    fn move_to(&mut self, position: i32, interrupt: &Interrupt) -> Result<(), DeviceError> {
         if !(0..=self.max).contains(&position) {
             return Err(DeviceError::Rejected(format!(
                 "Position {position} is outside the focuser's travel, 0 to {}",
                 self.max
             )));
         }
-        let steps = (position - self.motor).unsigned_abs();
-        std::thread::sleep(self.step_time.saturating_mul(steps));
-        self.motor = position;
+        let from = self.motor;
+        let steps = (position - from).unsigned_abs();
+        let started = Instant::now();
+        let ended = interrupt.sleep(self.step_time.saturating_mul(steps));
+        self.motor = if ended {
+            position
+        } else {
+            let done = started.elapsed().as_secs_f64() / self.step_time.as_secs_f64();
+            // `done` is less than `steps`, or the move would have ended
+            from + (position - from).signum() * (done as i32).min(steps as i32)
+        };
         let optics = self
             .link
             .optics()
             .clamp(self.motor - self.backlash, self.motor);
         self.link.set(optics);
-        Ok(())
+        if ended {
+            Ok(())
+        } else {
+            Err(DeviceError::Aborted(format!(
+                "The move to {position} was aborted at {}",
+                self.motor
+            )))
+        }
     }
 }
 
@@ -245,9 +278,13 @@ impl Driver for SimFocuser {
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::MoveFocuser { position } => self.move_to(position),
+            DeviceCommand::MoveFocuser { position } => self.move_to(position, interrupt),
             // moves finish before the owner can send anything else
             DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Focuser, command)),
@@ -316,7 +353,7 @@ impl Driver for SimFilterWheel {
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
         match *command {
             DeviceCommand::SelectFilter { slot } => self.select(slot),
             _ => Err(not_for(DeviceClass::FilterWheel, command)),
@@ -340,7 +377,10 @@ mod tests {
     fn frames_carry_stars_the_finder_sees() {
         let mut camera = SimCamera::default();
         camera
-            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .command(
+                &DeviceCommand::Expose { seconds: 2.0 },
+                &Interrupt::default(),
+            )
             .unwrap();
         let frame = last(&mut camera);
         assert_eq!(frame.sequence, 1);
@@ -365,7 +405,10 @@ mod tests {
         );
 
         camera
-            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .command(
+                &DeviceCommand::Expose { seconds: 2.0 },
+                &Interrupt::default(),
+            )
             .unwrap();
         assert_eq!(last(&mut camera).sequence, 2);
     }
@@ -375,19 +418,22 @@ mod tests {
         let mut camera = SimCamera::default();
         for seconds in [0.0, -1.0, f64::NAN, 4000.0] {
             assert!(matches!(
-                camera.command(&DeviceCommand::Expose { seconds }),
+                camera.command(&DeviceCommand::Expose { seconds }, &Interrupt::default()),
                 Err(DeviceError::Rejected(_))
             ));
         }
         assert!(matches!(
-            camera.command(&DeviceCommand::Park {}),
+            camera.command(&DeviceCommand::Park {}, &Interrupt::default()),
             Err(DeviceError::Rejected(_))
         ));
     }
 
     fn move_to(driver: &mut dyn Driver, position: i32) {
         driver
-            .command(&DeviceCommand::MoveFocuser { position })
+            .command(
+                &DeviceCommand::MoveFocuser { position },
+                &Interrupt::default(),
+            )
             .unwrap();
     }
 
@@ -410,7 +456,10 @@ mod tests {
         assert_eq!(link.optics(), 1100, "pushed from in front");
         assert_eq!(focuser_state(&mut focuser).position, 1100);
         assert!(matches!(
-            focuser.command(&DeviceCommand::MoveFocuser { position: 5001 }),
+            focuser.command(
+                &DeviceCommand::MoveFocuser { position: 5001 },
+                &Interrupt::default()
+            ),
             Err(DeviceError::Rejected(_))
         ));
     }
@@ -467,7 +516,10 @@ mod tests {
         assert!(state.uncompensated, "no room to overshoot below 20");
         assert_eq!(state.last_direction, Some(FocusDirection::Inward));
         assert!(matches!(
-            focuser.command(&DeviceCommand::MoveFocuser { position: -5 }),
+            focuser.command(
+                &DeviceCommand::MoveFocuser { position: -5 },
+                &Interrupt::default()
+            ),
             Err(DeviceError::Rejected(_))
         ));
         move_to(&mut focuser, 300);
@@ -486,12 +538,18 @@ mod tests {
             },
         );
         camera
-            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .command(
+                &DeviceCommand::Expose { seconds: 2.0 },
+                &Interrupt::default(),
+            )
             .unwrap();
         let sharp = last(&mut camera).stars[0].hfd;
         link.set(1250);
         camera
-            .command(&DeviceCommand::Expose { seconds: 2.0 })
+            .command(
+                &DeviceCommand::Expose { seconds: 2.0 },
+                &Interrupt::default(),
+            )
             .unwrap();
         let soft = last(&mut camera).stars[0].hfd;
         assert!(soft > sharp * 1.5, "{sharp} then {soft}");
@@ -502,7 +560,10 @@ mod tests {
     fn the_wheel_selects_slots_it_has() {
         let mut wheel = SimFilterWheel::default().with_slot_time(Duration::ZERO);
         wheel
-            .command(&DeviceCommand::SelectFilter { slot: 4 })
+            .command(
+                &DeviceCommand::SelectFilter { slot: 4 },
+                &Interrupt::default(),
+            )
             .unwrap();
         let DeviceState::FilterWheel(state) = wheel.state().unwrap() else {
             panic!()
@@ -510,12 +571,55 @@ mod tests {
         assert_eq!(state.current, Some(4));
         assert_eq!(state.slots[4], "Ha");
         assert!(matches!(
-            wheel.command(&DeviceCommand::SelectFilter { slot: 7 }),
+            wheel.command(
+                &DeviceCommand::SelectFilter { slot: 7 },
+                &Interrupt::default()
+            ),
             Err(DeviceError::Rejected(_))
         ));
         assert!(matches!(
-            wheel.command(&DeviceCommand::Park {}),
+            wheel.command(&DeviceCommand::Park {}, &Interrupt::default()),
             Err(DeviceError::Rejected(_))
         ));
+    }
+
+    /// Runs a command and raises an abort `after` it started.
+    fn aborted(driver: &mut dyn Driver, command: DeviceCommand, after: Duration) -> DeviceError {
+        let interrupt = Interrupt::default();
+        let raiser = interrupt.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(after);
+            raiser.raise();
+        });
+        let result = driver.command(&command, &interrupt);
+        thread.join().unwrap();
+        result.unwrap_err()
+    }
+
+    #[test]
+    fn an_abort_stops_a_focuser_partway_and_an_exposure_at_once() {
+        let soon = Duration::from_millis(50);
+        let link = FocusLink::default();
+        let mut focuser = SimFocuser::new(5000, 10_000, 40, link.clone())
+            .with_step_time(Duration::from_millis(1));
+        let error = aborted(
+            &mut focuser,
+            DeviceCommand::MoveFocuser { position: 0 },
+            soon,
+        );
+        assert!(matches!(error, DeviceError::Aborted(_)), "{error:?}");
+        let DeviceState::Focuser(state) = focuser.state().unwrap() else {
+            panic!("not a focuser")
+        };
+        assert!(
+            (1000..4990).contains(&state.position),
+            "partway: {}",
+            state.position
+        );
+
+        let mut camera = SimCamera::default().in_real_time();
+        let error = aborted(&mut camera, DeviceCommand::Expose { seconds: 60.0 }, soon);
+        assert!(matches!(error, DeviceError::Aborted(_)), "{error:?}");
+        assert!(camera.frame().is_none(), "the frame is discarded");
     }
 }

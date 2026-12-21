@@ -23,6 +23,12 @@ export type Connection = { "state": "connecting" } | { "state": "connected" } | 
  */
 export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection, 
 /**
+ * The command the device is running now. Its state is not read
+ * meanwhile. Another command waits for this one to end; an abort ends
+ * it early.
+ */
+running: DeviceCommand | null, 
+/**
  * The last state read, if any read has answered.
  */
 state: DeviceState | null, 
@@ -76,7 +82,7 @@ export type MountState = { ra_hours: number, dec_degrees: number, position_state
  */
 fault: string | null, };
 
-export type CameraState = { width: number, height: number, exposing: boolean, 
+export type CameraState = { width: number, height: number, 
 /**
  * The newest frame, if one has been taken.
  */
@@ -110,9 +116,9 @@ export type StarSummary = { x: number, y: number, hfd: number, snr: number, };
 export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "expose", seconds: number, } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
 
 /**
- * How a device command ended: the five results.
+ * How a device command ended: the six results.
  */
-export type Outcome = { "result": "done" } | { "result": "rejected", reason: string, } | { "result": "failed", reason: string, } | { "result": "lost", reason: string, } | { "result": "uncertain", reason: string, };
+export type Outcome = { "result": "done" } | { "result": "rejected", reason: string, } | { "result": "failed", reason: string, } | { "result": "aborted", reason: string, } | { "result": "lost", reason: string, } | { "result": "uncertain", reason: string, };
 
 /**
  * One entry of the journal, the record a restart reads.

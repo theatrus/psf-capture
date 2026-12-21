@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { DeviceState, DeviceSummary } from '../api/types';
-import { dms, hms, words } from '../format';
+import { commandText, dms, hms, words } from '../format';
 import DeviceControls from './DeviceControls';
 
 const yes = (value: boolean) => (value ? 'Yes' : 'No');
@@ -54,7 +54,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
 }
 
 export default function DeviceCard({ device }: { device: DeviceSummary }) {
-  const { connection, state } = device;
+  const { connection, running, state } = device;
   return (
     <article className="card" aria-label={device.name}>
       <header>
@@ -64,6 +64,11 @@ export default function DeviceCard({ device }: { device: DeviceSummary }) {
       <p className="muted">
         {device.id} · {words(device.class)} · {words(device.backend)}
       </p>
+      {running && (
+        <p className="running" role="status">
+          Running: {commandText(running)}
+        </p>
+      )}
       {'reason' in connection && <p className="attention">{connection.reason}</p>}
       {state && (
         <dl>

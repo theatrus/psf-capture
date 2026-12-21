@@ -11,7 +11,7 @@
 //! it, whoever asked. It also keeps the last direction, which no focuser
 //! reports: unknown after connecting, and after a move that failed.
 
-use crate::{DeviceError, Driver, DriverInfo};
+use crate::{DeviceError, Driver, DriverInfo, Interrupt};
 use capture_types::{DeviceCommand, DeviceState, FocusDirection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +100,7 @@ impl Compensated {
         }
     }
 
-    fn move_to(&mut self, target: i32) -> Result<(), DeviceError> {
+    fn move_to(&mut self, target: i32, interrupt: &Interrupt) -> Result<(), DeviceError> {
         let DeviceState::Focuser(state) = self.inner.state()? else {
             return Err(DeviceError::Failed(
                 "The device did not report a focuser's state".into(),
@@ -121,10 +121,11 @@ impl Compensated {
         );
         let mut at = state.position;
         for leg in plan.legs {
-            if let Err(e) = self
-                .inner
-                .command(&DeviceCommand::MoveFocuser { position: leg })
-            {
+            let command = DeviceCommand::MoveFocuser { position: leg };
+            let moved = interrupt
+                .check()
+                .and_then(|()| self.inner.command(&command, interrupt));
+            if let Err(e) = moved {
                 self.last = None;
                 return Err(e);
             }
@@ -156,10 +157,14 @@ impl Driver for Compensated {
         Ok(state)
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::MoveFocuser { position } => self.move_to(position),
-            _ => self.inner.command(command),
+            DeviceCommand::MoveFocuser { position } => self.move_to(position, interrupt),
+            _ => self.inner.command(command, interrupt),
         }
     }
 

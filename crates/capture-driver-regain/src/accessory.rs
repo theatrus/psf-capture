@@ -13,7 +13,7 @@
 
 use crate::{Workers, connect_apart, runtime};
 use anyhow::{Context, Result, bail};
-use capture_device::{DeviceError, Driver, DriverInfo, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
     Backend, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
 };
@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a move is checked while it runs.
 const MOVE_POLL: Duration = Duration::from_millis(50);
+/// How long a halted EAF may take to come to rest.
+const HALT_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -136,51 +138,101 @@ impl Link {
     }
 
     fn status(&mut self) -> Result<Value, DeviceError> {
-        let status = self.request(json!({"command": "status"}), false)?;
-        match status["fault"].as_str() {
-            Some(fault) => Err(DeviceError::Failed(format!(
-                "The {} latched a fault: {fault}",
-                self.kind.arg().to_uppercase()
-            ))),
-            None => Ok(status),
-        }
+        let kind = self.kind;
+        status(kind, &mut |request, moves| self.request(request, moves))
     }
 
-    /// Starts a move to `position` and waits for it to end there.
-    fn move_to(&mut self, position: i64) -> Result<(), DeviceError> {
-        self.request(json!({"command": "move", "position": position}), true)?;
-        let deadline = Instant::now() + self.kind.move_limit();
-        loop {
-            // a failed status read here leaves the motion's end unknown
-            let status = self.status().map_err(|e| match e {
-                DeviceError::Lost(m) => DeviceError::Uncertain(m),
-                other => other,
-            })?;
-            let settled = status["target"].is_null() && status["moving"] == false;
-            if settled {
-                return if status["position"].as_i64() == Some(position) {
-                    Ok(())
-                } else {
-                    Err(DeviceError::Failed(format!(
-                        "The move stopped at {} instead of {position}",
-                        status["position"]
-                    )))
-                };
-            }
-            if Instant::now() > deadline {
-                return Err(DeviceError::Uncertain(format!(
-                    "The move to {position} did not end within {} s",
-                    self.kind.move_limit().as_secs()
-                )));
-            }
-            std::thread::sleep(MOVE_POLL);
-        }
+    /// Starts a move to `position` and waits for it to end there. An
+    /// interrupt halts it; an EFW has no halt, so its caller gives none.
+    fn move_to(&mut self, position: i64, interrupt: Option<&Interrupt>) -> Result<(), DeviceError> {
+        let kind = self.kind;
+        run_move(
+            kind,
+            &mut |request, moves| self.request(request, moves),
+            position,
+            interrupt,
+        )
     }
 
     fn close(&mut self) {
         if let Some(worker) = self.worker.take() {
             // closing its input stops the worker, which halts an EAF
             self.runtime.block_on(worker.close());
+        }
+    }
+}
+
+/// Sends one request to the worker; see [`Link::request`].
+type Request<'a> = dyn FnMut(Value, bool) -> Result<Value, DeviceError> + 'a;
+
+fn status(kind: Kind, request: &mut Request) -> Result<Value, DeviceError> {
+    let status = request(json!({"command": "status"}), false)?;
+    match status["fault"].as_str() {
+        Some(fault) => Err(DeviceError::Failed(format!(
+            "The {} latched a fault: {fault}",
+            kind.arg().to_uppercase()
+        ))),
+        None => Ok(status),
+    }
+}
+
+/// Halts an EAF. If it does not confirm, it may still be moving.
+fn halt(request: &mut Request) -> Result<(), DeviceError> {
+    match request(json!({"command": "halt"}), true) {
+        Ok(_) => Ok(()),
+        Err(DeviceError::Failed(m)) => Err(DeviceError::Uncertain(m)),
+        Err(e) => Err(e),
+    }
+}
+
+fn run_move(
+    kind: Kind,
+    request: &mut Request,
+    position: i64,
+    interrupt: Option<&Interrupt>,
+) -> Result<(), DeviceError> {
+    request(json!({"command": "move", "position": position}), true)?;
+    let mut limit = kind.move_limit();
+    let mut deadline = Instant::now() + limit;
+    let mut halted = false;
+    loop {
+        if !halted && interrupt.is_some_and(Interrupt::is_raised) {
+            halt(request)?;
+            halted = true;
+            limit = HALT_LIMIT;
+            deadline = Instant::now() + limit;
+        }
+        // a failed status read here leaves the motion's end unknown
+        let status = status(kind, request).map_err(|e| match e {
+            DeviceError::Lost(m) => DeviceError::Uncertain(m),
+            other => other,
+        })?;
+        let settled = status["target"].is_null() && status["moving"] == false;
+        if settled {
+            let at = &status["position"];
+            return if at.as_i64() == Some(position) {
+                Ok(())
+            } else if halted {
+                Err(DeviceError::Aborted(format!(
+                    "The move to {position} was aborted at {at}"
+                )))
+            } else {
+                Err(DeviceError::Failed(format!(
+                    "The move stopped at {at} instead of {position}"
+                )))
+            };
+        }
+        if Instant::now() > deadline {
+            return Err(DeviceError::Uncertain(format!(
+                "The move to {position} did not end within {} s",
+                limit.as_secs()
+            )));
+        }
+        match interrupt {
+            Some(interrupt) if !halted => {
+                interrupt.sleep(MOVE_POLL);
+            }
+            _ => std::thread::sleep(MOVE_POLL),
         }
     }
 }
@@ -254,7 +306,11 @@ impl Driver for RegainFocuser {
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         match *command {
             DeviceCommand::MoveFocuser { position } => {
                 if !(0..=self.max).contains(&position) {
@@ -263,12 +319,11 @@ impl Driver for RegainFocuser {
                         self.max
                     )));
                 }
-                self.link.move_to(i64::from(position))
+                self.link.move_to(i64::from(position), Some(interrupt))
             }
-            DeviceCommand::Abort {} => self
-                .link
-                .request(json!({"command": "halt"}), false)
-                .map(|_| ()),
+            DeviceCommand::Abort {} => {
+                halt(&mut |request, moves| self.link.request(request, moves))
+            }
             _ => Err(not_for(DeviceClass::Focuser, command)),
         }
     }
@@ -338,7 +393,7 @@ impl Driver for RegainFilterWheel {
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
         match *command {
             DeviceCommand::SelectFilter { slot } => {
                 if slot as usize >= self.names.len() {
@@ -347,7 +402,7 @@ impl Driver for RegainFilterWheel {
                         self.names.len() - 1
                     )));
                 }
-                self.link.move_to(i64::from(slot))
+                self.link.move_to(i64::from(slot), None)
             }
             _ => Err(not_for(DeviceClass::FilterWheel, command)),
         }
@@ -355,5 +410,76 @@ impl Driver for RegainFilterWheel {
 
     fn close(&mut self) {
         self.link.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker's EAF that moves 100 steps for each status it is asked,
+    /// and coasts 10 more after a halt. An abort arrives at `abort_at`.
+    fn follow(abort_at: Option<i64>, halt_answers: bool) -> (Result<(), DeviceError>, Vec<String>) {
+        let interrupt = Interrupt::default();
+        let (mut at, mut target, mut sent) = (0, None, Vec::new());
+        let result = run_move(
+            Kind::Eaf,
+            &mut |request, _| {
+                let command = request["command"].as_str().unwrap();
+                match command {
+                    "move" => target = request["position"].as_i64(),
+                    "halt" if !halt_answers => {
+                        return Err(DeviceError::Failed("no halt".into()));
+                    }
+                    "halt" => {
+                        at += 10;
+                        target = None;
+                    }
+                    _ => {
+                        if let Some(end) = target {
+                            at = (at + 100).min(end);
+                            target = (at < end).then_some(end);
+                        }
+                        if abort_at == Some(at) {
+                            interrupt.raise();
+                        }
+                        return Ok(json!({
+                            "position": at, "target": target,
+                            "moving": target.is_some(), "fault": null,
+                        }));
+                    }
+                }
+                sent.push(command.to_owned());
+                Ok(Value::Null)
+            },
+            500,
+            Some(&interrupt),
+        );
+        (result, sent)
+    }
+
+    #[test]
+    fn an_abort_halts_the_move_where_it_is() {
+        let (result, sent) = follow(Some(200), true);
+        assert_eq!(
+            result,
+            Err(DeviceError::Aborted(
+                "The move to 500 was aborted at 210".into()
+            ))
+        );
+        assert_eq!(sent, ["move", "halt"], "one halt is enough");
+    }
+
+    #[test]
+    fn a_move_without_an_abort_is_not_halted() {
+        assert_eq!(follow(None, true), (Ok(()), vec!["move".to_owned()]));
+    }
+
+    #[test]
+    fn a_halt_that_fails_leaves_the_move_uncertain() {
+        assert!(matches!(
+            follow(Some(200), false).0,
+            Err(DeviceError::Uncertain(_))
+        ));
     }
 }

@@ -12,8 +12,8 @@ interface Envelope<T> {
 
 /** What the daemon said when a call did not succeed. */
 export class ApiError extends Error {
-  /** `rejected`, `failed`, `lost` or `uncertain` for a device call, and
-   *  `unreachable` when no answer came. */
+  /** `rejected`, `failed`, `aborted`, `lost` or `uncertain` for a device
+   *  call, and `unreachable` when no answer came. */
   readonly code: string;
 
   constructor(code: string, message: string) {
@@ -57,7 +57,8 @@ export const sendCommand = (id: DeviceId, command: DeviceCommand) =>
     body: JSON.stringify(command),
   });
 
-/** Stops every mount and focuser. Fails unless all of them confirmed it. */
+/** Stops every mount and focuser and ends every exposure. Fails unless all
+ *  of those devices confirmed it. */
 export const stopMotion = () => request<DeviceId[]>('/stop', { method: 'POST' });
 
 /** A frame's preview. The run is in the name because sequences start again

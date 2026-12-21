@@ -6,7 +6,7 @@
 //! rig's event bus.
 
 use crate::bus::EventBus;
-use crate::{DeviceError, Driver, DriverInfo, Frame};
+use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
     Connection, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind, Health,
@@ -40,6 +40,8 @@ impl Default for OwnerConfig {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub connection: Connection,
+    /// The command running now.
+    pub running: Option<DeviceCommand>,
     pub state: Option<DeviceState>,
     pub read_at: Option<Instant>,
     /// An earlier motion command's outcome is uncertain; motion is refused
@@ -83,6 +85,7 @@ pub struct DeviceHandle {
     messages: mpsc::Sender<Message>,
     snapshot: watch::Receiver<Snapshot>,
     frame: watch::Receiver<Option<Frame>>,
+    interrupt: Interrupt,
 }
 
 impl DeviceHandle {
@@ -116,12 +119,17 @@ impl DeviceHandle {
         summarize(&self.id, &self.info, &self.snapshot())
     }
 
-    /// Runs a command through the owner, within the deadline.
+    /// Runs a command through the owner, within the deadline. An abort
+    /// ends the command that is running and refuses those still waiting;
+    /// see [`crate::interrupt`].
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.config.command_deadline + command.duration();
         let (reply, answer) = oneshot::channel();
+        if matches!(command, DeviceCommand::Abort {}) {
+            self.interrupt.raise();
+        }
         self.messages
             .send(Message::Run { command, reply })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
@@ -153,6 +161,7 @@ fn summarize(id: &DeviceId, info: &DriverInfo, s: &Snapshot) -> DeviceSummary {
         name: info.name.clone(),
         backend: info.backend,
         connection: s.connection.clone(),
+        running: s.running.clone(),
         state: s.state.clone(),
         age_ms: s
             .read_at
@@ -170,6 +179,9 @@ pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
         Err(DeviceError::Failed(reason)) => Outcome::Failed {
             reason: reason.clone(),
         },
+        Err(DeviceError::Aborted(reason)) => Outcome::Aborted {
+            reason: reason.clone(),
+        },
         Err(DeviceError::Lost(reason)) => Outcome::Lost {
             reason: reason.clone(),
         },
@@ -185,6 +197,7 @@ struct Owner {
     driver: Box<dyn Driver>,
     publish: watch::Sender<Snapshot>,
     frame: watch::Sender<Option<Frame>>,
+    interrupt: Interrupt,
     shared: Arc<Shared>,
     blocked: bool,
 }
@@ -199,17 +212,20 @@ fn spawn(
     let (messages, inbox) = mpsc::channel();
     let (publish, snapshot) = watch::channel(Snapshot {
         connection: Connection::Connecting,
+        running: None,
         state: None,
         read_at: None,
         motion_blocked: false,
     });
     let (frame_sender, frame) = watch::channel(None);
+    let interrupt = Interrupt::default();
     let owner = Owner {
         id: id.clone(),
         info: info.clone(),
         driver,
         publish,
         frame: frame_sender,
+        interrupt: interrupt.clone(),
         shared,
         blocked: false,
     };
@@ -224,6 +240,7 @@ fn spawn(
             messages,
             snapshot,
             frame,
+            interrupt,
         },
         thread,
     ))
@@ -237,6 +254,9 @@ impl Owner {
             let wait = next_poll.saturating_duration_since(Instant::now());
             match inbox.recv_timeout(wait) {
                 Ok(Message::Run { command, reply }) => {
+                    if matches!(command, DeviceCommand::Abort {}) {
+                        self.interrupt.lower();
+                    }
                     let result = self.execute(command);
                     // read back first, so the caller sees the state the
                     // command left
@@ -278,7 +298,15 @@ impl Owner {
                     .into(),
             ))
         } else {
-            self.driver.command(&command)
+            // an abort always goes through, even with another behind it
+            let go = match command {
+                DeviceCommand::Abort {} => Ok(()),
+                _ => self.interrupt.check(),
+            };
+            go.and_then(|()| {
+                self.announce(&command);
+                self.driver.command(&command, &self.interrupt)
+            })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
             self.blocked = true;
@@ -296,6 +324,19 @@ impl Owner {
             tracing::error!(device = %self.id, error = %e, "journal");
         }
         result
+    }
+
+    /// Publishes that a command is running. An abort is over at once.
+    fn announce(&self, command: &DeviceCommand) {
+        if matches!(command, DeviceCommand::Abort {}) {
+            return;
+        }
+        self.publish
+            .send_modify(|s| s.running = Some(command.clone()));
+        let now = self.publish.borrow().clone();
+        self.shared.bus.publish(EventKind::Device {
+            device: summarize(&self.id, &self.info, &now),
+        });
     }
 
     /// Reads the state, publishes it, and journals a connection change.
@@ -338,8 +379,10 @@ impl Owner {
             }
         }
         after.motion_blocked = self.blocked;
+        after.running = None;
         let changed = after.connection != before.connection
             || after.state != before.state
+            || after.running != before.running
             || after.motion_blocked != before.motion_blocked;
         // journaled before anyone can read the new snapshot
         if after.connection != before.connection
@@ -455,10 +498,13 @@ impl Rig {
         self.shared.record(None, record)
     }
 
-    /// Stops every owner, which leaves its device safe, and waits up to
-    /// `wait` for them. Returns the devices whose owner did not stop.
+    /// Stops every owner, which aborts its running command and leaves its
+    /// device safe, and waits up to `wait` for them. Returns the devices
+    /// whose owner did not stop.
     pub fn shutdown(&self, wait: Duration) -> Vec<DeviceId> {
         for d in &self.devices {
+            // never lowered: nothing more starts
+            d.interrupt.raise();
             let _ = d.messages.send(Message::Stop);
         }
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|p| p.into_inner()));
@@ -491,6 +537,8 @@ mod tests {
         uncertain: AtomicBool,
         fail_reads: AtomicBool,
         closed: AtomicBool,
+        /// A slew lasts until it is interrupted.
+        endless: AtomicBool,
     }
 
     struct Fake(Arc<Shared>);
@@ -519,11 +567,19 @@ mod tests {
                 fault: None,
             }))
         }
-        fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        fn command(
+            &mut self,
+            command: &DeviceCommand,
+            interrupt: &Interrupt,
+        ) -> Result<(), DeviceError> {
             if self.0.hang.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(300));
             }
             match command {
+                DeviceCommand::Slew { .. } if self.0.endless.load(Ordering::SeqCst) => {
+                    assert!(!interrupt.sleep(Duration::from_secs(20)), "never aborted");
+                    Err(DeviceError::Aborted("stopped partway".into()))
+                }
                 DeviceCommand::Slew { .. } => {
                     if self.0.uncertain.swap(false, Ordering::SeqCst) {
                         return Err(DeviceError::Uncertain("no reply".into()));
@@ -676,6 +732,81 @@ mod tests {
         assert!(!m.snapshot().motion_blocked, "a read answered");
         m.command(slew()).await.unwrap();
         rig.shutdown(Duration::from_secs(1));
+    }
+
+    /// Waits for the owner to say it is running something.
+    async fn running(m: &DeviceHandle) -> Option<DeviceCommand> {
+        let mut changes = m.snapshot.clone();
+        let wait = changes.wait_for(|s| s.running.is_some());
+        let started = tokio::time::timeout(Duration::from_secs(5), wait).await;
+        started.unwrap().unwrap().running.clone()
+    }
+
+    #[tokio::test]
+    async fn an_abort_ends_the_running_command_and_refuses_the_waiting_ones() {
+        let shared = Arc::new(Shared::default());
+        shared.endless.store(true, Ordering::SeqCst);
+        let config = OwnerConfig {
+            command_deadline: Duration::from_secs(10),
+            ..fast()
+        };
+        let rig = rig(&shared, config);
+        let m = rig.get("m").unwrap();
+        let started = Instant::now();
+        let aborted = |r: Result<(), DeviceError>| match r {
+            Err(DeviceError::Aborted(reason)) => reason,
+            other => panic!("{other:?}"),
+        };
+        // polled in order: the second slew and a pair of aborts queue up
+        // behind the first slew, and the last command behind the aborts
+        let (first, second, one, two, after) = tokio::join!(
+            m.command(slew()),
+            async {
+                assert_eq!(running(m).await, Some(slew()));
+                assert_eq!(m.summary().running, Some(slew()));
+                m.command(slew()).await
+            },
+            async {
+                running(m).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                m.command(DeviceCommand::Abort {}).await
+            },
+            async {
+                running(m).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                m.command(DeviceCommand::Abort {}).await
+            },
+            async {
+                running(m).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                shared.endless.store(false, Ordering::SeqCst);
+                m.command(slew()).await
+            },
+        );
+        assert_eq!(aborted(first), "stopped partway");
+        assert!(aborted(second).contains("before it was sent"));
+        one.unwrap();
+        two.unwrap();
+        after.expect("a command after the aborts runs");
+        assert_eq!(shared.slews.load(Ordering::SeqCst), 1);
+        assert_eq!(m.snapshot().running, None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        rig.shutdown(Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn shutting_down_ends_the_running_command() {
+        let shared = Arc::new(Shared::default());
+        shared.endless.store(true, Ordering::SeqCst);
+        let rig = rig(&shared, OwnerConfig::default());
+        let m = rig.get("m").unwrap();
+        let (slewed, stuck) = tokio::join!(m.command(slew()), async {
+            running(m).await;
+            rig.shutdown(Duration::from_secs(5))
+        });
+        assert!(matches!(slewed, Err(DeviceError::Aborted(_))), "{slewed:?}");
+        assert!(stuck.is_empty(), "{stuck:?}");
+        assert!(shared.closed.load(Ordering::SeqCst), "close leaves it safe");
     }
 
     #[test]

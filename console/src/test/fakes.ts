@@ -74,7 +74,8 @@ export const camera = (last_frame: FrameSummary | null, id = 'guide'): DeviceSum
   name: `Camera ${id}`,
   backend: 'simulator',
   connection: { state: 'connected' },
-  state: { class: 'camera', width: 640, height: 480, exposing: false, last_frame },
+  running: null,
+  state: { class: 'camera', width: 640, height: 480, last_frame },
   age_ms: 0,
 });
 

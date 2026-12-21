@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import type { DeviceSummary } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
+import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 
 export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
-  const { busy, error, send } = useCommand(camera.id);
+  const { busy, failure, send } = useCommand(camera);
   const [seconds, setSeconds] = useState('2');
   const value = Number(seconds);
   return (
@@ -29,8 +30,9 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
         <button type="submit" className="primary" disabled={busy || !(value > 0)}>
           {busy ? 'Exposing' : 'Expose'}
         </button>
+        <AbortControl device={camera} />
       </div>
-      <CommandError error={error} />
+      <CommandError failure={failure} />
     </form>
   );
 }

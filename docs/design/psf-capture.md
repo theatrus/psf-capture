@@ -224,13 +224,14 @@ subframe or abort, and the console and the operations read that report.
 Vendor controls that fit no trait, such as a ZWO camera's USB traffic
 setting, pass through as named properties on the device panel.
 
-Every device call returns one of five results, and callers handle each:
+Every device call returns one of six results, and callers handle each:
 
 | Result | Meaning | What the caller may do |
 |---|---|---|
 | Done | The device confirmed it. | Continue. |
 | Rejected | The device refused; nothing changed. | Fix the request. |
 | Failed | The device reported an error. | Retry within the budget. |
+| Aborted | An abort ended it, or refused it before it started, and the device has stopped. | Nothing. Someone wanted this; never retry it. |
 | Lost | The device or its process is gone. | Wait for the supervisor to reconnect. |
 | Uncertain | The command was sent; the result is unknown. | Read the device's state back. Never resend blindly. |
 
@@ -263,6 +264,8 @@ warns when a mount, a roof or a safety source is reached that way.
 The per-device supervisor applies regain's rules to every backend:
 
 - One owner task per device is the only code that commands it.
+- An abort overtakes the command that is running and refuses the ones
+  queued ahead of it. A command sent after the abort runs as usual.
 - Desired and acknowledged settings are kept apart. After a reconnect the
   supervisor restores the desired settings and reads them back.
 - A cancel never spends retry budget. An uncertain write is never replayed.
@@ -1498,8 +1501,8 @@ Linux and macOS. Real hardware is still to do.
   its three workers with it, through regain's kill-on-close job. Not
   yet checked on Linux.
 - **Gaps for Phase 1.**
-  - An exposure holds its owner, so an abort waits behind it. The
-    session's cancellation token has to be reachable from the handle.
+  - *(Done after spike 5.)* An exposure held its owner, so an abort
+    waited behind it. See [Stop](#stop-reaches-a-running-command).
   - An accessory worker that regain retired after an unanswered request
     stays lost until a supervisor restarts it, and there is no
     supervisor yet. The camera session reconnects by itself on the next
@@ -1547,17 +1550,39 @@ exist.
   A main camera needs the analysis worker, or a finder made for large
   frames.
 - **Stop** is one request, `POST /api/v1/stop`. The daemon tells every
-  mount and focuser at once, and reports success only when all of them
-  confirmed it. It halted a simulated slew partway, 46 ms after the
-  request. A command that holds its owner until it ends, as a focuser
-  move does today, also holds up a stop for that device. Phase 1 has to
-  let a stop overtake the command that is running.
+  mount, focuser and camera at once, and reports success only when all of
+  them confirmed it. It halted a simulated slew partway, 46 ms after the
+  request.
 - **Another site's page cannot command the rig.** Loopback does not stop
   a browser on the same computer, so the daemon refuses a command the
   browser marks as sent for another site.
 - **Building.** The daemon builds without Node and then serves a page that
   says so. CI lints, tests and builds the console, then tests the daemon
   with it inside.
+
+#### Stop reaches a running command
+
+An owner runs one command at a time, so an abort used to wait for the
+move or exposure it was meant to end. Now the abort raises an interrupt
+first, and drivers watch it wherever a command waits.
+
+- **Measured on simulated devices.** Stop or Abort took 23 to 48 ms
+  during a focuser move, a simulated exposure and an exposure through
+  regain's camera session. The next command on each device then worked.
+- **Cameras** end the exposure and discard the frame. regain's session
+  stops the camera and keeps its worker, so nothing reconnects.
+- **An EAF** is halted from the thread that follows its move, which then
+  waits until it is at rest and reports where. If the halt is not
+  confirmed, the move is uncertain. Backlash compensation starts no
+  further leg, and forgets the direction it last moved in. The halt is
+  tested against a scripted EAF, because regain's simulated one moves at
+  once.
+- **A filter wheel** cannot stop between two slots, so Stop leaves it to
+  reach the slot.
+- **Every client sees what a device is running**, whoever started it. The
+  console offers Abort on that device, and holds back its other buttons.
+- **Shutting down** ends running commands the same way.
+- **Still to do:** a real EAF and a real camera.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the safety banner

@@ -1,4 +1,4 @@
-import type { JournalRecord } from './api/types';
+import type { DeviceCommand, JournalRecord } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -21,6 +21,12 @@ export function words(name: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** A command and its values, such as `expose, seconds 2`. */
+export function commandText({ command, ...values }: DeviceCommand): string {
+  const list = Object.entries(values).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value}`);
+  return [words(command).toLowerCase(), ...list].join(', ');
+}
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -31,16 +37,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line('Daemon stopping');
     case 'device_added':
       return line(`Added ${record.name}`);
-    case 'command_issued': {
-      const { command, ...values } = record.command;
-      const list = Object.entries(values).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value}`);
-      return line([`Sent: ${words(command).toLowerCase()}`, ...list].join(', '));
-    }
+    case 'command_issued':
+      return line(`Sent: ${commandText(record.command)}`);
     case 'command_finished': {
       const { outcome, issued } = record;
       return outcome.result === 'done'
         ? line(`Done (#${issued})`)
-        : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, true);
+        : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, outcome.result !== 'aborted');
     }
     case 'connection_changed': {
       const { connection } = record;

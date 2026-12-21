@@ -7,7 +7,7 @@ use capture_driver_regain::{
 };
 use capture_types::{Connection, DeviceCommand, DeviceId, DeviceState, FocusDirection};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn workers() -> Workers {
     let worker = Path::new(env!("CARGO_BIN_EXE_regain-device"));
@@ -65,6 +65,38 @@ async fn the_simulated_camera_takes_frames() {
         handle.command(DeviceCommand::Park {}).await,
         Err(DeviceError::Rejected(_))
     ));
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_ends_an_exposure_and_the_next_one_works() {
+    let camera = RegainCamera::connect(&workers(), CameraSelection::simulated()).unwrap();
+    let mut rig = Rig::in_memory().unwrap();
+    rig.add(DeviceId::new("camera"), Box::new(camera), config())
+        .unwrap();
+    let handle = rig.get("camera").unwrap();
+    let started = Instant::now();
+    let (exposed, aborted) = tokio::join!(
+        handle.command(DeviceCommand::Expose { seconds: 60.0 }),
+        async {
+            // the simulated exposure is under way by then
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(handle.summary().running.is_some());
+            handle.command(DeviceCommand::Abort {}).await
+        }
+    );
+    assert!(
+        matches!(exposed, Err(DeviceError::Aborted(_))),
+        "{exposed:?}"
+    );
+    aborted.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20));
+
+    handle
+        .command(DeviceCommand::Expose { seconds: 0.01 })
+        .await
+        .unwrap();
+    assert_eq!(handle.frame().unwrap().summary.sequence, 1);
     assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
 }
 

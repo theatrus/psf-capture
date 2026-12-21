@@ -14,6 +14,7 @@ const focuser: DeviceSummary = {
   name: 'EAF',
   backend: 'regain',
   connection: { state: 'connected' },
+  running: null,
   state: {
     class: 'focuser',
     position: 5000,
@@ -83,6 +84,41 @@ describe('the console', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     await userEvent.click(screen.getByRole('button', { name: '+100' }));
     expect(screen.getByRole('alert')).toHaveTextContent('the command may have run');
+  });
+
+  it('offers Abort while a device runs a command, and holds the others back', async () => {
+    const fetch = stubFetch([]);
+    open('/devices', [focuser]);
+    expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
+
+    // started from some other page
+    send({
+      type: 'device',
+      device: { ...focuser, running: { command: 'move_focuser', position: 9000 } },
+    });
+    expect(screen.getByText('Running: move focuser, position 9000')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Abort' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/devices/focuser/commands',
+      expect.objectContaining({ body: '{"command":"abort"}' }),
+    );
+
+    send({ type: 'device', device: focuser });
+    expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
+    expect(screen.getByRole('button', { name: '+100' })).toBeEnabled();
+  });
+
+  it('says an exposure was aborted without calling it an error', async () => {
+    const fetch = stubFetch([]);
+    open('/image', [camera(null)]);
+    fetch.mockResolvedValue({
+      json: () =>
+        Promise.resolve({ success: false, data: null, error: 'The exposure was aborted', code: 'aborted' } as never),
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Expose' }));
+    expect(screen.getByText('The exposure was aborted')).toHaveAttribute('role', 'status');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it.each(['/devices', '/image', '/journal'])('has Stop on %s', async (path) => {

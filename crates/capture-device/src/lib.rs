@@ -1,4 +1,4 @@
-//! Devices: the driver trait, the five results of a device call, and the
+//! Devices: the driver trait, the six results of a device call, and the
 //! owner that is the only code to command each device.
 //!
 //! A driver is synchronous: regain's drivers, COM drivers and Alpaca calls
@@ -16,11 +16,13 @@
 pub mod bus;
 pub mod focuser;
 pub mod frame;
+pub mod interrupt;
 pub mod owner;
 
 pub use bus::{EventBus, Subscription};
 pub use focuser::{BacklashConfig, Compensated};
 pub use frame::Frame;
+pub use interrupt::Interrupt;
 pub use owner::{DeviceHandle, OwnerConfig, Rig};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
@@ -35,6 +37,10 @@ pub enum DeviceError {
     /// The device reported an error. A retry within budget may succeed.
     #[error("{0}")]
     Failed(String),
+    /// An abort ended the command, or refused it before it started, and the
+    /// device has stopped. Someone wanted this; never retry it.
+    #[error("{0}")]
+    Aborted(String),
     /// The device or its process is gone. Wait for a reconnect.
     #[error("{0}")]
     Lost(String),
@@ -50,6 +56,7 @@ impl DeviceError {
         match self {
             Self::Rejected(_) => "rejected",
             Self::Failed(_) => "failed",
+            Self::Aborted(_) => "aborted",
             Self::Lost(_) => "lost",
             Self::Uncertain(_) => "uncertain",
         }
@@ -73,7 +80,16 @@ pub trait Driver: Send {
     fn state(&mut self) -> Result<DeviceState, DeviceError>;
     /// Runs one command. A command for another class of device is
     /// [`DeviceError::Rejected`].
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError>;
+    ///
+    /// A command that waits, as an exposure or a move does, watches
+    /// `interrupt`. Once it is raised, the driver stops the device and
+    /// returns [`DeviceError::Aborted`]. A device that cannot stop partway
+    /// finishes instead, and returns how that went.
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError>;
     /// The newest frame, from a camera that has taken one.
     fn frame(&self) -> Option<Frame> {
         None

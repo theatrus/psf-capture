@@ -6,7 +6,7 @@
 
 use crate::{Workers, connect_apart, runtime};
 use anyhow::{Context, Result};
-use capture_device::{DeviceError, Driver, DriverInfo, Frame, frame, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, Frame, Interrupt, frame, not_for};
 use capture_types::{Backend, CameraState, DeviceClass, DeviceCommand, DeviceState};
 use regain_core::{CancellationToken, Diagnostic, Exposure, Failure, RecoveryOptions, Selection};
 use std::path::PathBuf;
@@ -45,7 +45,6 @@ impl CameraSelection {
 pub struct RegainCamera {
     name: String,
     session: regain_core::Session,
-    token: CancellationToken,
     width: u32,
     height: u32,
     sequence: u64,
@@ -109,7 +108,6 @@ impl RegainCamera {
                 format!("{} ({serial})", camera.name)
             },
             session,
-            token,
             width,
             height,
             sequence: 0,
@@ -132,7 +130,7 @@ impl RegainCamera {
         }
     }
 
-    fn expose(&mut self, seconds: f64) -> Result<(), DeviceError> {
+    fn expose(&mut self, seconds: f64, interrupt: &Interrupt) -> Result<(), DeviceError> {
         if !(seconds > 0.0 && seconds <= MAX_EXPOSURE_SECONDS) {
             return Err(DeviceError::Rejected(format!(
                 "Exposure must be more than 0 and at most {MAX_EXPOSURE_SECONDS} s"
@@ -141,7 +139,21 @@ impl RegainCamera {
         let exposure = self.full_frame((seconds * 1e6).round().max(1.0) as u64);
         let taken = self
             .runtime
-            .block_on(self.session.capture(exposure, &self.token))
+            .block_on(async {
+                // a token of its own: a cancelled one stays cancelled
+                let token = CancellationToken::new();
+                let capture = self.session.capture(exposure, &token);
+                tokio::pin!(capture);
+                tokio::select! {
+                    taken = &mut capture => taken,
+                    () = interrupt.raised() => {
+                        // the session stops the camera, and answers once
+                        // it has
+                        token.cancel();
+                        capture.await
+                    }
+                }
+            })
             .map_err(classify)?;
         let pixels = frame::pixels_from_le_bytes(&taken.pixels)?;
         self.sequence += 1;
@@ -163,6 +175,7 @@ fn classify(error: anyhow::Error) -> DeviceError {
     let message = format!("{error:#}");
     match error.downcast_ref::<Failure>() {
         Some(Failure::Invalid(_)) => DeviceError::Rejected(message),
+        Some(Failure::Cancelled) => DeviceError::Aborted("The exposure was aborted".into()),
         Some(Failure::UncertainControl { .. }) => DeviceError::Uncertain(message),
         _ => DeviceError::Failed(message),
     }
@@ -201,7 +214,6 @@ impl Driver for RegainCamera {
         Ok(DeviceState::Camera(CameraState {
             width: self.width,
             height: self.height,
-            exposing: false,
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
         }))
     }
@@ -210,9 +222,15 @@ impl Driver for RegainCamera {
         self.last.clone()
     }
 
-    fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::Expose { seconds } => self.expose(seconds),
+            DeviceCommand::Expose { seconds } => self.expose(seconds, interrupt),
+            // it has ended any exposure by the time it runs
+            DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Camera, command)),
         }
     }

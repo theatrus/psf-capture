@@ -82,6 +82,10 @@ pub struct DeviceSummary {
     pub name: String,
     pub backend: Backend,
     pub connection: Connection,
+    /// The command the device is running now. Its state is not read
+    /// meanwhile. Another command waits for this one to end; an abort ends
+    /// it early.
+    pub running: Option<DeviceCommand>,
     /// The last state read, if any read has answered.
     pub state: Option<DeviceState>,
     /// How long ago `state` was read, in milliseconds. A state that stops
@@ -196,7 +200,6 @@ pub struct MountState {
 pub struct CameraState {
     pub width: u32,
     pub height: u32,
-    pub exposing: bool,
     /// The newest frame, if one has been taken.
     pub last_frame: Option<FrameSummary>,
 }
@@ -239,7 +242,9 @@ pub enum DeviceCommand {
         ra_hours: f64,
         dec_degrees: f64,
     },
-    /// Mount: stop slewing and manual motion. Focuser: halt.
+    /// Mount: stop slewing and manual motion. Focuser: halt. Camera: end
+    /// the exposure and discard it. It overtakes the command that is
+    /// running and refuses the ones waiting.
     Abort {},
     /// Mount: start or stop tracking.
     Tracking {
@@ -291,7 +296,7 @@ impl DeviceCommand {
     }
 }
 
-/// How a device command ended: the five results.
+/// How a device command ended: the six results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "result", rename_all = "snake_case")]
@@ -299,6 +304,7 @@ pub enum Outcome {
     Done,
     Rejected { reason: String },
     Failed { reason: String },
+    Aborted { reason: String },
     Lost { reason: String },
     Uncertain { reason: String },
 }
@@ -386,6 +392,7 @@ mod tests {
             connection: Connection::Faulted {
                 reason: "no reply".into(),
             },
+            running: None,
             state: Some(DeviceState::Mount(MountState {
                 ra_hours: 5.5,
                 dec_degrees: -5.0,

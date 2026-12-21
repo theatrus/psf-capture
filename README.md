@@ -49,7 +49,8 @@ With `--simulate` as well, regain's devices are listed as
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
 the journal, and **Stop** on every page, which stops every mount and
-focuser. The daemon also builds without it, and then serves a page that
+focuser and ends every exposure. A device that is running something also
+has its own **Abort**. The daemon also builds without it, and then serves a page that
 says how to build it. To work on it, run the daemon and, in `console/`,
 `npm run dev`. Its types come from `capture-types`; after changing those:
 
