@@ -1,0 +1,88 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { camera, entry, FakeEventSource, frame, stubEventSource, stubFetch } from '../test/fakes';
+import { RigStore } from './rig';
+
+const setVisibility = (value: DocumentVisibilityState) => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(value);
+  document.dispatchEvent(new Event('visibilitychange'));
+};
+
+describe('RigStore', () => {
+  let store: RigStore;
+  let stop: () => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    stubEventSource();
+    stubFetch([entry(2), entry(1)]);
+    store = new RigStore();
+    stop = store.start();
+    FakeEventSource.last.open();
+  });
+  afterEach(() => {
+    stop();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  const guide = () => store.getState().devices.find((d) => d.id === 'guide');
+
+  it('starts from the snapshot, applies changes and names the run', () => {
+    expect(store.getState().loaded).toBe(false);
+    FakeEventSource.last.send({ version: 5, type: 'snapshot', devices: [camera(null)] }, 'beef');
+    expect(store.getState()).toMatchObject({ link: 'live', loaded: true, run: 'beef' });
+    FakeEventSource.last.send({ version: 6, type: 'device', device: camera(frame(1)) }, 'beef');
+    expect(guide()?.state).toMatchObject({ last_frame: { sequence: 1 } });
+    FakeEventSource.last.send({ version: 7, type: 'device', device: camera(null, 'main') }, 'beef');
+    expect(store.getState().devices.map((d) => d.id)).toEqual(['guide', 'main']);
+  });
+
+  it('drops a change older than the snapshot', () => {
+    FakeEventSource.last.send({ version: 9, type: 'snapshot', devices: [camera(frame(3))] });
+    FakeEventSource.last.send({ version: 8, type: 'device', device: camera(frame(2)) });
+    expect(guide()?.state).toMatchObject({ last_frame: { sequence: 3 } });
+  });
+
+  it('starts over when a restarted daemon counts from the bottom', () => {
+    FakeEventSource.last.send({ version: 90, type: 'snapshot', devices: [camera(frame(3))] }, 'old');
+    FakeEventSource.last.send({ version: 1, type: 'snapshot', devices: [camera(null)] }, 'new');
+    FakeEventSource.last.send({ version: 2, type: 'device', device: camera(frame(1)) }, 'new');
+    expect(store.getState().run).toBe('new');
+    expect(guide()?.state).toMatchObject({ last_frame: { sequence: 1 } });
+  });
+
+  it('joins the journal and the stream, newest first and each entry once', async () => {
+    FakeEventSource.last.send({ version: 1, type: 'snapshot', devices: [] });
+    FakeEventSource.last.send({ version: 2, type: 'journal', entry: entry(3) });
+    FakeEventSource.last.send({ version: 3, type: 'journal', entry: entry(2) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().journal.map((e) => e.seq)).toEqual([3, 2, 1]);
+  });
+
+  it('leaves a broken stream to the browser, and reopens one it gave up on', () => {
+    FakeEventSource.last.fail(FakeEventSource.CONNECTING);
+    expect(store.getState().link).toBe('reconnecting');
+    vi.advanceTimersByTime(10_000);
+    expect(FakeEventSource.all).toHaveLength(1);
+
+    FakeEventSource.last.fail(FakeEventSource.CLOSED);
+    vi.advanceTimersByTime(10_000);
+    expect(FakeEventSource.all).toHaveLength(2);
+    FakeEventSource.last.open();
+    expect(store.getState().link).toBe('live');
+  });
+
+  it('opens a new stream when a phone wakes, but not after a glance away', () => {
+    const first = FakeEventSource.last;
+    setVisibility('hidden');
+    vi.advanceTimersByTime(2000);
+    setVisibility('visible');
+    expect(FakeEventSource.all).toHaveLength(1);
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(FakeEventSource.all).toHaveLength(2);
+    expect(first.readyState).toBe(FakeEventSource.CLOSED);
+  });
+});

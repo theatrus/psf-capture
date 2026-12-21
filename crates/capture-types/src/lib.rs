@@ -207,6 +207,10 @@ pub struct CameraState {
 pub struct FrameSummary {
     /// Counts frames from this camera since the daemon started.
     pub sequence: u64,
+    /// The frame's own size, which a driver may cut from the sensor's.
+    /// Star positions count its pixels from the top left.
+    pub width: u32,
+    pub height: u32,
     pub exposure_seconds: f64,
     pub mean_adu: f64,
     pub max_adu: u16,

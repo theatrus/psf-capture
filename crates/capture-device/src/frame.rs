@@ -1,4 +1,4 @@
-//! What a camera driver reports about a frame it took.
+//! A frame a camera driver took: its pixels, and what was measured on it.
 //!
 //! Every camera measures its frames the same way, with tomoshibi's port of
 //! PHD2's star finder, as the guider will. This runs on the camera's owner
@@ -7,17 +7,28 @@
 
 use crate::DeviceError;
 use capture_types::{FrameSummary, StarSummary};
+use std::sync::Arc;
 use tomoshibi::GuideFrame;
 use tomoshibi::autofind::{AutoFindParams, MULTI_STAR_LIST_SIZE, auto_find};
 
+/// A measured 16-bit frame. Cloning it shares the pixels.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub width: usize,
+    pub height: usize,
+    /// Row by row, from the top left.
+    pub pixels: Arc<[u16]>,
+    pub summary: FrameSummary,
+}
+
 /// Measures a 16-bit frame, row by row, `width` × `height`.
-pub fn summarize(
+pub fn measure(
     width: usize,
     height: usize,
     pixels: Vec<u16>,
     sequence: u64,
     exposure_seconds: f64,
-) -> Result<FrameSummary, DeviceError> {
+) -> Result<Frame, DeviceError> {
     if pixels.is_empty() || pixels.len() != width * height {
         return Err(DeviceError::Failed(format!(
             "The frame has {} pixels where {width} × {height} were expected",
@@ -49,12 +60,19 @@ pub fn summarize(
             .collect()
     })
     .unwrap_or_default();
-    Ok(FrameSummary {
-        sequence,
-        exposure_seconds,
-        mean_adu,
-        max_adu,
-        stars,
+    Ok(Frame {
+        width,
+        height,
+        pixels: frame.into_data().into(),
+        summary: FrameSummary {
+            sequence,
+            width: width as u32,
+            height: height as u32,
+            exposure_seconds,
+            mean_adu,
+            max_adu,
+            stars,
+        },
     })
 }
 
@@ -76,7 +94,10 @@ mod tests {
 
     #[test]
     fn a_flat_frame_has_its_level_and_no_stars() {
-        let summary = summarize(64, 48, vec![1000; 64 * 48], 3, 2.0).unwrap();
+        let frame = measure(64, 48, vec![1000; 64 * 48], 3, 2.0).unwrap();
+        assert_eq!((frame.width, frame.height), (64, 48));
+        assert_eq!(*frame.pixels, [1000; 64 * 48]);
+        let summary = frame.summary;
         assert_eq!(summary.sequence, 3);
         assert_eq!(summary.mean_adu, 1000.0);
         assert_eq!(summary.max_adu, 1000);
@@ -85,8 +106,8 @@ mod tests {
 
     #[test]
     fn a_frame_of_the_wrong_size_fails() {
-        assert!(summarize(64, 48, vec![0; 10], 1, 1.0).is_err());
-        assert!(summarize(0, 0, Vec::new(), 1, 1.0).is_err());
+        assert!(measure(64, 48, vec![0; 10], 1, 1.0).is_err());
+        assert!(measure(0, 0, Vec::new(), 1, 1.0).is_err());
     }
 
     #[test]

@@ -1,0 +1,54 @@
+import { Camera, Cpu, ScrollText } from 'lucide-react';
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import StopButton from './components/StopButton';
+import { useRig } from './hooks/useRig';
+import DevicesPage from './pages/DevicesPage';
+import ImagePage from './pages/ImagePage';
+import JournalPage from './pages/JournalPage';
+
+const PAGES = [
+  { to: '/devices', label: 'Devices', icon: Cpu },
+  { to: '/image', label: 'Image', icon: Camera },
+  { to: '/journal', label: 'Journal', icon: ScrollText },
+];
+
+const LINK = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting' };
+
+export default function App() {
+  const { link, loaded } = useRig();
+  const page = useLocation().pathname.split('/')[1];
+  return (
+    <div className="app">
+      <header className="app-header">
+        <h1>PSF Capture</h1>
+        <span className={`badge link-${link}`} role="status">
+          {LINK[link]}
+        </span>
+        <StopButton />
+      </header>
+      {link === 'reconnecting' && loaded && (
+        <p className="notice notice-warning" role="alert">
+          The daemon is not answering. What you see may be old.
+        </p>
+      )}
+      <nav className="app-nav" aria-label="Pages">
+        {PAGES.map(({ to, label, icon: Icon }) => (
+          <NavLink key={to} to={to}>
+            <Icon size={20} aria-hidden="true" />
+            {label}
+          </NavLink>
+        ))}
+      </nav>
+      {/* A page of its own each time, so one opens at its top wherever the
+          last was scrolled to. */}
+      <main key={page} className="app-main">
+        <Routes>
+          <Route path="/devices" element={<DevicesPage />} />
+          <Route path="/image/:camera?" element={<ImagePage />} />
+          <Route path="/journal" element={<JournalPage />} />
+          <Route path="*" element={<Navigate to="/devices" replace />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}

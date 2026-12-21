@@ -6,8 +6,8 @@
 
 use crate::{Workers, connect_apart, runtime};
 use anyhow::{Context, Result};
-use capture_device::{DeviceError, Driver, DriverInfo, frame, not_for};
-use capture_types::{Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FrameSummary};
+use capture_device::{DeviceError, Driver, DriverInfo, Frame, frame, not_for};
+use capture_types::{Backend, CameraState, DeviceClass, DeviceCommand, DeviceState};
 use regain_core::{CancellationToken, Diagnostic, Exposure, Failure, RecoveryOptions, Selection};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ pub struct RegainCamera {
     width: u32,
     height: u32,
     sequence: u64,
-    last: Option<FrameSummary>,
+    last: Option<Frame>,
     // dropped after the session, whose worker it drives
     runtime: tokio::runtime::Runtime,
 }
@@ -145,7 +145,7 @@ impl RegainCamera {
             .map_err(classify)?;
         let pixels = frame::pixels_from_le_bytes(&taken.pixels)?;
         self.sequence += 1;
-        self.last = Some(frame::summarize(
+        self.last = Some(frame::measure(
             taken.exposure.width as usize,
             taken.exposure.height as usize,
             pixels,
@@ -202,8 +202,12 @@ impl Driver for RegainCamera {
             width: self.width,
             height: self.height,
             exposing: false,
-            last_frame: self.last.clone(),
+            last_frame: self.last.as_ref().map(|f| f.summary.clone()),
         }))
+    }
+
+    fn frame(&self) -> Option<Frame> {
+        self.last.clone()
     }
 
     fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {

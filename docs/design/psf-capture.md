@@ -1352,13 +1352,13 @@ file, so ported fits sit in a crate of their own, as PSF Guard keeps
 
 ### Recommendation
 
-**Proposed: a web console, served by the daemon, built with PSF Guard's
+**Decided: a web console, served by the daemon, built with PSF Guard's
 frontend stack.** React, TypeScript, Vite, the same theme tokens, tests
 with vitest and Playwright.
 
 | Option | For | Against |
 |---|---|---|
-| Web console served by the daemon (recommended) | Opens on a phone at the telescope, a laptop at home or the rig's own screen with nothing to install. Reuses PSF Guard's theme, image zoom, sky canvas, account model, generated types and browser tests. The rig serves the pages, so they match the daemon. | Needs a push transport and frame delivery that PSF Guard's pages do not have. |
+| Web console served by the daemon (chosen) | Opens on a phone at the telescope, a laptop at home or the rig's own screen with nothing to install. Reuses PSF Guard's theme, image zoom, sky canvas, account model, generated types and browser tests. The rig serves the pages, so they match the daemon. | Needs a push transport and frame delivery that PSF Guard's pages do not have. |
 | Native GPUI application, as PSF Studio | The fastest local canvas, HDR and colour management. | No browser, phone or remote path. Needs the Zed fork and separate surface work per platform; SDR only on Linux. Studio's own record found that rendering speed did not decide native against web: HDR, colour management and brush latency did, and an operations panel needs none of them. |
 | Grow PSF Guard's Live panel into the console | One application. | Ties rig control to PSF Guard's releases and uptime. A rig must be operable with PSF Guard unreachable. |
 
@@ -1377,15 +1377,15 @@ equipment.
 
 - **PSF Guard › Rigs › Live** stays the fleet view: every rig, what it is
   doing, tonight's plan. On a PSF Capture rig it tunnels in to that rig
-  (decided). What it shows through the tunnel depends on the console
-  decision: a web console opens there as it is, because the tunnel
-  forwards the rig's own pages and event stream. A native console could not
-  open that way, and Live would need control pages of its own.
+  (decided). The console opens there as it is, because the tunnel
+  forwards the rig's own pages and event stream. Every address in the
+  console is relative to its page, so the tunnel can serve it under any
+  path.
 - **The PSF Capture console** is one rig, with full control.
 - **PSF Studio** edits pictures and is not part of operations. The console
   can hand it a frame.
 
-To keep the first two looking like one product, **(Proposed)** move the
+To keep the first two looking like one product, **(decided)** move the
 shared pieces of PSF Guard's frontend into an npm package both consume:
 the theme tokens, the image viewer and zoom hook, the pixel readout and
 the WebGL sky canvas. PSF Guard already consumes one such package for
@@ -1508,6 +1508,60 @@ Linux and macOS. Real hardware is still to do.
     pixels, until the analysis worker exists.
 - **Still to do:** a real camera, EAF and EFW on a rig, in a release
   build, on Windows and Linux.
+
+#### Spike 5 result: the console
+
+Done in a desktop browser at a phone's size, on simulated devices. A real
+phone cannot open it yet: the daemon serves loopback only until accounts
+exist.
+
+- **What runs.** The daemon serves a React app from its own binary. Three
+  pages exist: Devices, with each device's controls; Image; and Journal.
+  Image shows the newest frame of simulated and regain cameras, with the
+  star finder's stars circled. A new frame replaces the last one without
+  a flash and keeps the zoom, so a run of exposures can be watched at one
+  star.
+- **The viewer.** PSF Guard's `useImageZoom` works unchanged, with its
+  tests, for wheel, pinch, pan and keys. It, and the theme tokens, are
+  copies of PSF Guard's at `9a788d38` until the shared npm package
+  exists. The viewer around the hook is new, on the pattern of PSF
+  Guard's calibration frame viewer.
+- **The event store.** One store holds the rig from the event stream. The
+  browser reconnects by itself after most breaks. The store covers the
+  rest: an answer that ends the browser's retries, and a phone that slept
+  while its connection died. While the stream is down, the console says
+  that what it shows may be old. It came back by itself after the daemon
+  was killed and restarted.
+- **A frame's name holds the daemon's run.** Frame numbers start again
+  with the daemon, so a number alone would let a browser show a cached
+  frame from before a restart. The address is
+  `frames/{run}-{sequence}`, with the run from the event stream's IDs.
+- **Previews.** The daemon keeps each camera's newest frame. It bins it to
+  at most 2048 pixels a side, applies N.I.N.A.'s auto-stretch through
+  `seiza-stretch`, and sends a JPEG. In a release build that took 41 ms
+  and 0.6 MB for a 26 MP frame, and 67 ms and 0.7 MB for a 61 MP frame.
+  A client that is slow to ask may find its frame replaced; it then
+  shows the newer one.
+- **Measuring is the slow part.** The star finder took 0.9 s on the same
+  26 MP frame and 2.1 s on the 61 MP one, on the camera's owner thread.
+  A main camera needs the analysis worker, or a finder made for large
+  frames.
+- **Stop** is one request, `POST /api/v1/stop`. The daemon tells every
+  mount and focuser at once, and reports success only when all of them
+  confirmed it. It halted a simulated slew partway, 46 ms after the
+  request. A command that holds its owner until it ends, as a focuser
+  move does today, also holds up a stop for that device. Phase 1 has to
+  let a stop overtake the command that is running.
+- **Another site's page cannot command the rig.** Loopback does not stop
+  a browser on the same computer, so the daemon refuses a command the
+  browser marks as sent for another site.
+- **Building.** The daemon builds without Node and then serves a page that
+  says so. CI lints, tests and builds the console, then tests the daemon
+  with it inside.
+- **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
+  detail beyond the 2048-pixel preview, from tiles or raw regions;
+  debayering, since a colour frame now shows grey; and the safety banner
+  and automation hold, which need their daemon side first.
 
 ### Phase 1: the bench console
 
@@ -1646,9 +1700,8 @@ another computer, and PSF Guard's Live panel tunnels to each rig. Draft
 Draft 4 records the owner's decision: the port is a hard requirement,
 tested on synthetic data in parallel with the rest of the work.
 
-1. **Console.** Is a web console, served by the daemon and sharing a
-   package with PSF Guard, the direction? (Recommended. The tunnel
-   carries a web console as it is.)
+1. **Console.** Decided: a web console, served by the daemon and sharing
+   a package with PSF Guard.
 2. **No sequence editor.** Do policies, hooks and routines cover what you
    use sequences for? (Recommended.)
 3. **Shared crates.** Git dependency on PSF Guard pinned by revision

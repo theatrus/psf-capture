@@ -1,0 +1,66 @@
+import type { DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry } from './types';
+
+// Relative to the page, so a proxy may serve the console under any path.
+const API = 'api/v1';
+
+interface Envelope<T> {
+  success: boolean;
+  data: T | null;
+  error: string | null;
+  code?: string;
+}
+
+/** What the daemon said when a call did not succeed. */
+export class ApiError extends Error {
+  /** `rejected`, `failed`, `lost` or `uncertain` for a device call, and
+   *  `unreachable` when no answer came. */
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let body: Envelope<T>;
+  try {
+    const response = await fetch(`${API}${path}`, init);
+    body = (await response.json()) as Envelope<T>;
+  } catch {
+    // The request may have arrived before the link dropped, so this must
+    // not read as "nothing happened".
+    throw new ApiError(
+      'unreachable',
+      init?.method === 'POST'
+        ? 'No answer from the daemon, and the command may have run. Check the device before sending it again.'
+        : 'No answer from the daemon.',
+    );
+  }
+  if (!body.success) throw new ApiError(body.code ?? 'failed', body.error ?? 'The daemon gave no reason.');
+  return body.data as T;
+}
+
+const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
+
+export const EVENTS_URL = `${API}/events`;
+
+export const getHealth = () => request<Health>('/health');
+
+export const getJournal = (limit: number) => request<JournalEntry[]>(`/journal?limit=${limit}`);
+
+export const sendCommand = (id: DeviceId, command: DeviceCommand) =>
+  request<DeviceSummary>(`${device(id)}/commands`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(command),
+  });
+
+/** Stops every mount and focuser. Fails unless all of them confirmed it. */
+export const stopMotion = () => request<DeviceId[]>('/stop', { method: 'POST' });
+
+/** A frame's preview. The run is in the name because sequences start again
+ *  with the daemon. */
+export const frameUrl = (id: DeviceId, run: string, sequence: number) =>
+  `${API}${device(id)}/frames/${run}-${sequence}`;

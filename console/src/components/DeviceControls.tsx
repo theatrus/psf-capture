@@ -1,0 +1,139 @@
+import { useState } from 'react';
+import type { DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
+import { useCommand } from '../hooks/useCommand';
+import CommandError from './CommandError';
+import ExposeControl from './ExposeControl';
+
+/** A field's number, or null while it holds none. */
+const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
+
+function MountControls({ id, state }: { id: string; state: MountState }) {
+  const { busy, error, send } = useCommand(id);
+  const [ra, setRa] = useState('');
+  const [dec, setDec] = useState('');
+  const [raHours, decDegrees] = [parse(ra), parse(dec)];
+  return (
+    <div className="controls">
+      <div className="row">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void send(state.parked ? { command: 'unpark' } : { command: 'park' })}
+        >
+          {state.parked ? 'Unpark' : 'Park'}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void send({ command: 'tracking', enabled: !state.tracking })}
+        >
+          {state.tracking ? 'Stop tracking' : 'Track'}
+        </button>
+      </div>
+      <form
+        className="row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (raHours !== null && decDegrees !== null) {
+            void send({ command: 'slew', ra_hours: raHours, dec_degrees: decDegrees });
+          }
+        }}
+      >
+        <label>
+          RA, hours
+          <input type="number" inputMode="decimal" step="any" value={ra} onChange={(e) => setRa(e.target.value)} />
+        </label>
+        {/* No inputMode: a phone's decimal pad has no minus sign. */}
+        <label>
+          Dec, degrees
+          <input type="number" step="any" value={dec} onChange={(e) => setDec(e.target.value)} />
+        </label>
+        <button type="submit" disabled={busy || raHours === null || decDegrees === null}>
+          Slew
+        </button>
+      </form>
+      <CommandError error={error} />
+    </div>
+  );
+}
+
+const NUDGE = 100;
+
+function FocuserControls({ id, state }: { id: string; state: FocuserState }) {
+  const { busy, error, send } = useCommand(id);
+  const [target, setTarget] = useState('');
+  const position = parse(target);
+  const move = (to: number) => void send({ command: 'move_focuser', position: Math.round(to) });
+  return (
+    <div className="controls">
+      <div className="row">
+        <button type="button" disabled={busy} onClick={() => move(state.position - NUDGE)}>
+          −{NUDGE}
+        </button>
+        <button type="button" disabled={busy} onClick={() => move(state.position + NUDGE)}>
+          +{NUDGE}
+        </button>
+      </div>
+      <form
+        className="row"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (position !== null) move(position);
+        }}
+      >
+        <label>
+          Position
+          <input
+            type="number"
+            inputMode="numeric"
+            placeholder={String(state.position)}
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || position === null}>
+          Move
+        </button>
+      </form>
+      <CommandError error={error} />
+    </div>
+  );
+}
+
+function FilterControls({ id, state }: { id: string; state: FilterWheelState }) {
+  const { busy, error, send } = useCommand(id);
+  return (
+    <div className="controls">
+      <div className="row" role="group" aria-label="Filter">
+        {state.slots.map((name, slot) => (
+          <button
+            key={slot}
+            type="button"
+            aria-pressed={slot === state.current}
+            disabled={busy}
+            onClick={() => void send({ command: 'select_filter', slot })}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      <CommandError error={error} />
+    </div>
+  );
+}
+
+export default function DeviceControls({ device }: { device: DeviceSummary }) {
+  const { id, state } = device;
+  switch (state?.class) {
+    case 'mount':
+      return <MountControls id={id} state={state} />;
+    case 'camera':
+      return <ExposeControl camera={device} />;
+    case 'focuser':
+      return <FocuserControls id={id} state={state} />;
+    case 'filter_wheel':
+      return <FilterControls id={id} state={state} />;
+    case undefined:
+      return null;
+  }
+}

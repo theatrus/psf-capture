@@ -20,6 +20,7 @@ pub mod owner;
 
 pub use bus::{EventBus, Subscription};
 pub use focuser::{BacklashConfig, Compensated};
+pub use frame::Frame;
 pub use owner::{DeviceHandle, OwnerConfig, Rig};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
@@ -73,6 +74,10 @@ pub trait Driver: Send {
     /// Runs one command. A command for another class of device is
     /// [`DeviceError::Rejected`].
     fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError>;
+    /// The newest frame, from a camera that has taken one.
+    fn frame(&self) -> Option<Frame> {
+        None
+    }
     /// Called once when the daemon stops: leave the device safe (a mount
     /// stops slewing).
     fn close(&mut self) {}

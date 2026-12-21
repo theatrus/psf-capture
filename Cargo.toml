@@ -54,6 +54,9 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
 dirs = "7"
+# The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
+seiza-stretch = "0.9.1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

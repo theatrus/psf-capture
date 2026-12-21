@@ -1,0 +1,68 @@
+//! The console's TypeScript declarations, generated from these types.
+//!
+//! The file is committed, so the console builds without Rust. This test
+//! fails when it no longer matches the types; to write it anew, run
+//! `UPDATE_TYPES=1 cargo test -p capture-types --features ts`.
+#![cfg(feature = "ts")]
+
+use capture_types::*;
+use std::path::Path;
+use ts_rs::{Config, TS};
+
+fn declaration<T: TS>(config: &Config) -> String {
+    format!(
+        "{}export {}\n",
+        T::docs().unwrap_or_default(),
+        T::decl(config)
+    )
+}
+
+macro_rules! declarations {
+    ($($t:ty),* $(,)?) => {{
+        // a browser reads JSON numbers, so 64-bit integers are numbers there
+        let config = Config::new().with_large_int("number");
+        [$(declaration::<$t>(&config)),*].join("\n")
+    }};
+}
+
+#[test]
+fn the_consoles_declarations_match_the_types() {
+    let text = format!(
+        "// Generated from crates/capture-types. Do not edit; see\n\
+         // crates/capture-types/tests/typescript.rs.\n\n{}",
+        declarations![
+            DeviceId,
+            DeviceClass,
+            Backend,
+            Connection,
+            DeviceSummary,
+            DeviceState,
+            FocusDirection,
+            FocuserState,
+            FilterWheelState,
+            PositionState,
+            PierSide,
+            MountState,
+            CameraState,
+            FrameSummary,
+            StarSummary,
+            DeviceCommand,
+            Outcome,
+            JournalEntry,
+            JournalRecord,
+            RigEvent,
+            EventKind,
+            Health,
+        ]
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../console/src/api/types.ts");
+    if std::env::var_os("UPDATE_TYPES").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        committed == text,
+        "console/src/api/types.ts is out of date; run \
+         `UPDATE_TYPES=1 cargo test -p capture-types --features ts`"
+    );
+}

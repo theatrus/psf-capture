@@ -1,0 +1,137 @@
+import { EVENTS_URL, getJournal } from './client';
+import type { DeviceSummary, JournalEntry, RigEvent } from './types';
+
+/** `live`: the stream is open. `reconnecting`: it dropped, and what is
+ *  shown may be old. */
+export type Link = 'connecting' | 'live' | 'reconnecting';
+
+export interface RigState {
+  link: Link;
+  /** The daemon's run, from its event IDs. Names frames; see `frameUrl`. */
+  run: string;
+  /** False until the first snapshot. */
+  loaded: boolean;
+  devices: readonly DeviceSummary[];
+  /** Newest first. */
+  journal: readonly JournalEntry[];
+}
+
+export const JOURNAL_KEPT = 300;
+const RETRY_MS = 3000;
+/** A phone that slept this long may hold a stream that is dead but still
+ *  reads as open. */
+const SLEPT_MS = 10_000;
+
+const EMPTY: RigState = { link: 'connecting', run: '', loaded: false, devices: [], journal: [] };
+
+/**
+ * The rig as the daemon's event stream tells it: a snapshot, then each
+ * change. The browser reconnects by itself after most breaks and names the
+ * last event it saw; the store covers the breaks the browser gives up on.
+ */
+export class RigStore {
+  private state = EMPTY;
+  private version = 0;
+  private source: EventSource | null = null;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private hiddenAt: number | null = null;
+  private readonly listeners = new Set<() => void>();
+
+  getState = (): RigState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  start(): () => void {
+    this.open();
+    document.addEventListener('visibilitychange', this.onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', this.onVisibility);
+      this.close();
+    };
+  }
+
+  private set(change: Partial<RigState>) {
+    this.state = { ...this.state, ...change };
+    this.listeners.forEach((listener) => listener());
+  }
+
+  private close() {
+    clearTimeout(this.retry);
+    this.source?.close();
+    this.source = null;
+  }
+
+  private open() {
+    this.close();
+    const source = new EventSource(EVENTS_URL);
+    this.source = source;
+    source.onopen = () => this.set({ link: 'live' });
+    source.onmessage = (message) => {
+      this.apply(JSON.parse(message.data) as RigEvent, message.lastEventId.split('-')[0]);
+    };
+    source.onerror = () => {
+      this.set({ link: 'reconnecting' });
+      // An answer that is not a stream, such as a proxy's 502, ends the
+      // browser's own retries.
+      if (source.readyState === EventSource.CLOSED) {
+        clearTimeout(this.retry);
+        this.retry = setTimeout(() => this.open(), RETRY_MS);
+      }
+    };
+  }
+
+  private onVisibility = () => {
+    if (document.visibilityState === 'hidden') {
+      this.hiddenAt = Date.now();
+      return;
+    }
+    const slept = this.hiddenAt !== null && Date.now() - this.hiddenAt > SLEPT_MS;
+    this.hiddenAt = null;
+    if (slept) {
+      this.set({ link: 'reconnecting' });
+      this.open();
+    }
+  };
+
+  private apply(event: RigEvent, run: string) {
+    if (event.type === 'journal') {
+      this.addEntries([event.entry]);
+    } else if (event.type === 'snapshot') {
+      this.version = event.version;
+      this.set({ run, loaded: true, devices: event.devices });
+      void this.loadJournal();
+      return;
+    } else if (event.version > this.version) {
+      // After a snapshot sent because this client fell behind, the stream
+      // may still carry changes older than the snapshot.
+      const { device } = event;
+      const known = this.state.devices.some((d) => d.id === device.id);
+      this.set({
+        devices: known
+          ? this.state.devices.map((d) => (d.id === device.id ? device : d))
+          : [...this.state.devices, device],
+      });
+    }
+    this.version = Math.max(this.version, event.version);
+  }
+
+  private addEntries(entries: JournalEntry[]) {
+    const bySeq = new Map(this.state.journal.map((e) => [e.seq, e]));
+    for (const entry of entries) bySeq.set(entry.seq, entry);
+    const journal = [...bySeq.values()].sort((a, b) => b.seq - a.seq).slice(0, JOURNAL_KEPT);
+    this.set({ journal });
+  }
+
+  /** The stream carries only new entries; the ones before the snapshot
+   *  come from the journal itself. */
+  private async loadJournal() {
+    try {
+      this.addEntries(await getJournal(100));
+    } catch {
+      // The next snapshot tries again.
+    }
+  }
+}

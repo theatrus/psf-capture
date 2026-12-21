@@ -1,0 +1,151 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App';
+import { RigStore } from './api/rig';
+import type { DeviceSummary } from './api/types';
+import { RigContext } from './hooks/useRig';
+import { camera, FakeEventSource, frame, stubEventSource, stubFetch } from './test/fakes';
+
+const focuser: DeviceSummary = {
+  id: 'focuser',
+  class: 'focuser',
+  name: 'EAF',
+  backend: 'regain',
+  connection: { state: 'connected' },
+  state: {
+    class: 'focuser',
+    position: 5000,
+    max_position: 10_000,
+    moving: false,
+    temperature_c: null,
+    last_direction: null,
+    uncompensated: false,
+  },
+  age_ms: 0,
+};
+
+let version = 0;
+const send = (event: Record<string, unknown>) =>
+  act(() => FakeEventSource.last.send({ version: ++version, ...event }));
+
+function open(path: string, devices: DeviceSummary[]) {
+  const store = new RigStore();
+  store.start();
+  render(
+    <RigContext value={store}>
+      <MemoryRouter initialEntries={[path]}>
+        <App />
+      </MemoryRouter>
+    </RigContext>,
+  );
+  act(() => FakeEventSource.last.open());
+  send({ type: 'snapshot', devices });
+}
+
+/** Gives a picture its size and says it has loaded. */
+function load(image: Element, width: number, height: number) {
+  Object.defineProperty(image, 'naturalWidth', { value: width, configurable: true });
+  Object.defineProperty(image, 'naturalHeight', { value: height, configurable: true });
+  fireEvent.load(image);
+}
+const probe = () => document.querySelector('.frame-probe')!;
+const picture = () => screen.queryByRole('img', { name: /^Frame/ });
+
+describe('the console', () => {
+  beforeEach(() => {
+    version = 0;
+    stubEventSource();
+  });
+
+  it('sends a device its command and shows why one failed', async () => {
+    const fetch = stubFetch([]);
+    open('/devices', [camera(null), focuser]);
+    const card = within(screen.getByRole('article', { name: 'EAF' }));
+    await userEvent.click(card.getByRole('button', { name: '+100' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/devices/focuser/commands',
+      expect.objectContaining({ body: '{"command":"move_focuser","position":5100}' }),
+    );
+
+    fetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: false, data: null, error: 'Outside its travel', code: 'rejected' } as never),
+    });
+    await userEvent.type(card.getByLabelText('Position'), '99999');
+    await userEvent.click(card.getByRole('button', { name: 'Move' }));
+    expect(card.getByRole('alert')).toHaveTextContent('Outside its travel');
+  });
+
+  it('says a command may have run when no answer came', async () => {
+    stubFetch([]);
+    open('/devices', [focuser]);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await userEvent.click(screen.getByRole('button', { name: '+100' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('the command may have run');
+  });
+
+  it.each(['/devices', '/image', '/journal'])('has Stop on %s', async (path) => {
+    const fetch = stubFetch([]);
+    open(path, [camera(null)]);
+    fetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: true, data: ['mount', 'focuser'], error: null } as never),
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
+    expect(screen.getByText('Stopped: mount, focuser')).toBeInTheDocument();
+  });
+
+  it('warns that values may be old while the stream is down', () => {
+    stubFetch([]);
+    open('/devices', [focuser]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => FakeEventSource.last.fail(FakeEventSource.CONNECTING));
+    expect(screen.getByRole('alert')).toHaveTextContent('may be old');
+  });
+
+  it('keeps the last frame and its stars up until the next has arrived', () => {
+    stubFetch([]);
+    open('/image', [camera(frame(1))]);
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-1');
+    expect(picture()).toBeNull();
+    load(probe(), 640, 480);
+    load(picture()!, 640, 480);
+    expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
+
+    send({ type: 'device', device: camera(frame(2, { stars: [] })) });
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-2');
+    expect(picture()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-1');
+    expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
+
+    load(probe(), 640, 480);
+    load(picture()!, 640, 480);
+    expect(picture()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-2');
+    expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(0);
+  });
+
+  it('draws stars in the frame’s own pixels over a binned picture', () => {
+    stubFetch([]);
+    open('/image', [camera(frame(1, { width: 6400, height: 4800 }))]);
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    const stars = screen.getByTestId('frame-stars');
+    expect(stars).toHaveAttribute('viewBox', '0 0 6400 4800');
+    expect(stars).toHaveAttribute('width', '1600');
+    expect(stars.querySelector('circle')).toHaveAttribute('cx', '100.5');
+  });
+
+  it('hides the stars, and shows the camera the address names', async () => {
+    stubFetch([]);
+    open('/image/main', [camera(frame(1)), camera(frame(4), 'main')]);
+    expect(screen.getByRole('combobox', { name: 'Camera' })).toHaveValue('main');
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/main/frames/a1-4');
+    load(probe(), 640, 480);
+    load(picture()!, 640, 480);
+    await userEvent.click(screen.getByRole('button', { name: 'Stars' }));
+    expect(screen.queryByTestId('frame-stars')).toBeNull();
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Camera' }), 'guide');
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-1');
+  });
+});

@@ -4,11 +4,12 @@ A headless daemon that runs a telescope rig, with a control panel that can
 be remote. It is the capture companion to PSF Guard. The design record and
 delivery plan are in [docs/design/psf-capture.md](docs/design/psf-capture.md).
 
-This is Phase 0: the workspace, a daemon with its journal, event stream,
-API and a bare console, simulated devices, and regain's cameras, EAF and
-EFW.
+This is Phase 0: the workspace, a daemon with its journal, event stream
+and API, the start of the web console, simulated devices, and regain's
+cameras, EAF and EFW.
 
 ```sh
+(cd console && npm ci && npm run build)   # the console, held in the binary
 cargo run -p psf-capture -- run --simulate
 # open http://127.0.0.1:7340/ for the console, or:
 curl http://127.0.0.1:7340/api/v1/devices
@@ -45,6 +46,17 @@ cargo build --workspace
 With `--simulate` as well, regain's devices are listed as
 `regain-main-camera`, `regain-focuser` and `regain-filter-wheel`.
 
+The console is a React app in `console/`, for a phone first: every device
+with its controls, a camera's newest frame to zoom with its stars marked,
+the journal, and **Stop** on every page, which stops every mount and
+focuser. The daemon also builds without it, and then serves a page that
+says how to build it. To work on it, run the daemon and, in `console/`,
+`npm run dev`. Its types come from `capture-types`; after changing those:
+
+```sh
+UPDATE_TYPES=1 cargo test -p capture-types --features ts
+```
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
@@ -59,7 +71,7 @@ only.
 | `capture-store` | The journal. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
-| `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; the console. |
+| `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |
 | `psf-capture` | The executable. |
 
 regain and tomoshibi are pinned by git revision in the workspace

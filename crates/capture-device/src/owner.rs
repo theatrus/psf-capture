@@ -6,7 +6,7 @@
 //! rig's event bus.
 
 use crate::bus::EventBus;
-use crate::{DeviceError, Driver, DriverInfo};
+use crate::{DeviceError, Driver, DriverInfo, Frame};
 use capture_store::{Journal, StoreError};
 use capture_types::{
     Connection, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind, Health,
@@ -82,6 +82,7 @@ pub struct DeviceHandle {
     config: OwnerConfig,
     messages: mpsc::Sender<Message>,
     snapshot: watch::Receiver<Snapshot>,
+    frame: watch::Receiver<Option<Frame>>,
 }
 
 impl DeviceHandle {
@@ -95,6 +96,12 @@ impl DeviceHandle {
 
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot.borrow().clone()
+    }
+
+    /// A camera's newest frame. Older ones are not kept. Once a state
+    /// names a frame, this returns that frame or a newer one.
+    pub fn frame(&self) -> Option<Frame> {
+        self.frame.borrow().clone()
     }
 
     /// Waits, at most `within`, for the owner's first state read to answer
@@ -177,6 +184,7 @@ struct Owner {
     info: DriverInfo,
     driver: Box<dyn Driver>,
     publish: watch::Sender<Snapshot>,
+    frame: watch::Sender<Option<Frame>>,
     shared: Arc<Shared>,
     blocked: bool,
 }
@@ -195,11 +203,13 @@ fn spawn(
         read_at: None,
         motion_blocked: false,
     });
+    let (frame_sender, frame) = watch::channel(None);
     let owner = Owner {
         id: id.clone(),
         info: info.clone(),
         driver,
         publish,
+        frame: frame_sender,
         shared,
         blocked: false,
     };
@@ -213,6 +223,7 @@ fn spawn(
             config,
             messages,
             snapshot,
+            frame,
         },
         thread,
     ))
@@ -290,6 +301,18 @@ impl Owner {
     /// Reads the state, publishes it, and journals a connection change.
     fn refresh(&mut self) {
         let read = self.driver.state();
+        // kept before the state that names it is published
+        if let Some(frame) = self.driver.frame() {
+            self.frame.send_if_modified(|kept| {
+                let newer = kept
+                    .as_ref()
+                    .is_none_or(|k| k.summary.sequence != frame.summary.sequence);
+                if newer {
+                    *kept = Some(frame);
+                }
+                newer
+            });
+        }
         let before = self.publish.borrow().clone();
         let mut after = before.clone();
         match read {

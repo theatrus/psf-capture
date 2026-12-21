@@ -1,0 +1,292 @@
+/* PSF Guard's theme tokens, copied from its static/src/App.css at 9a788d38.
+   Change them there first, so the two apps keep one look. */
+:root {
+  /* The app is always dark. color-scheme says so to the browser, which
+     then draws its own parts of a control dark too: spinners, date
+     pickers, a select's menu, scrollbars and autofill. A light theme would
+     set color-scheme: light beside its own tokens. */
+  color-scheme: dark;
+
+  /* Background Colors */
+  --color-bg-primary: #1a1a1a;
+  --color-bg-secondary: #252525;
+  --color-bg-tertiary: #333;
+  --color-bg-quaternary: #444;
+  --color-bg-elevated: #2a2a2a;
+  --color-bg-surface: #202020;
+  --color-bg-hover: #1e1e1e;
+  --color-bg-input: #555;
+  --color-bg-button: #666;
+  --color-bg-slider: #4a5568;
+  --color-bg-slider-hover: #5a6578;
+  /* Behind an image, a stack or a chart of the sky. */
+  --color-bg-image: #05070a;
+
+  /* Text Colors */
+  --color-text-primary: #e0e0e0;
+  --color-text-secondary: #b0b0b0;
+  --color-text-muted: #999;
+  --color-text-disabled: #777;
+  --color-text-hint: #666;
+  --color-text-light: #aaa;
+  --color-text-lighter: #ccc;
+  --color-text-lightest: #ddd;
+  --color-text-dark: #000;
+
+  /* Brand/Accent Colors */
+  --color-primary: #61dafb;
+  --color-primary-alpha-10: rgba(97, 218, 251, 0.1);
+  --color-primary-alpha-20: rgba(97, 218, 251, 0.2);
+  --color-primary-alpha-30: rgba(97, 218, 251, 0.3);
+  --color-primary-alpha-50: rgba(97, 218, 251, 0.5);
+  --color-primary-alpha-70: rgba(97, 218, 251, 0.7);
+  --color-primary-alpha-80: rgba(97, 218, 251, 0.8);
+  --color-primary-alpha-90: rgba(97, 218, 251, 0.9);
+
+  /* Interaction states, so every control says them the same way.
+     Set: a control's value is off its default, such as a filter or rule
+     that narrows what is shown, or a changed sort (.is-set).
+     On: a toggle is pressed, a menu is open, a tab or row is chosen, or
+     this is the current view (aria-pressed, aria-expanded, aria-selected,
+     aria-checked, aria-current). A tab marks it with its underline and
+     label; a boxed control with its border and fill. Where a tint would
+     not read, such as the header's current view or a toggle drawn over an
+     image, the control fills instead.
+     Focus: keyboard focus, as a ring on fields and boxed controls or an
+     outline elsewhere. */
+  --state-set-border: var(--color-primary-alpha-70);
+  --state-set-bg: var(--color-primary-alpha-10);
+  --state-set-fg: var(--color-primary);
+  --state-on-border: var(--color-primary);
+  --state-on-bg: var(--color-primary-alpha-20);
+  --state-on-fg: var(--color-primary);
+  --state-on-fill: var(--color-primary);
+  --state-on-fill-fg: var(--color-bg-primary);
+  --state-focus-border: var(--color-primary);
+  --state-focus-ring: 0 0 0 2px var(--color-primary-alpha-20);
+
+  /* Images picked in a grid or a sequence, and the one the keyboard is on. */
+  --state-picked: var(--color-warning);
+  --state-picked-ring: var(--color-warning-alpha-40);
+  --state-cursor-ring: 0 0 0 3px var(--color-primary-alpha-50);
+
+  /* Waiting: automatic work that stepped aside for a person's, and resumes
+     on its own, in the header's job list. It is normal and constant, so it
+     is muted, not a warning: its hourglass and a quiet edge set it apart
+     from running work. */
+  --state-waiting-fg: var(--color-text-muted);
+  --state-waiting-border: var(--color-border-quaternary);
+  --state-waiting-fill: var(--color-border-quaternary);
+  /* Attention: work that failed or needs a person, such as a transfer to
+     review, in the header's job list. */
+  --state-attention-fg: var(--color-warning-light);
+  --state-attention-border: var(--color-warning);
+
+  /* New: a frame captured since the last visit from the Library, in the
+     Library's own accent for its new frames. */
+  --color-new: var(--color-primary);
+
+  /* A rig that sets calibration values of its own, on its badge in the
+     Rigs list. A count, not a control, so it is not a "set" state. */
+  --color-own-values-border: var(--color-primary-alpha-70);
+  --color-own-values-bg: var(--color-primary-alpha-10);
+  --color-own-values-text: var(--color-primary);
+
+  /* Text that must stand out on a control, and text on a coloured fill. */
+  --color-text-strong: #f2f2f2;
+  --color-text-on-fill: #fff;
+  --shadow-text-on-fill: 0 1px 2px rgb(0 0 0 / 50%);
+
+  /* Links and plain buttons, from the base styles in index.css. */
+  --color-link: #646cff;
+  --color-link-hover: #535bf2;
+
+  /* Form fields, from the base styles in index.css: text, number, search
+     and date inputs, selects and textareas. A field that is invalid says so
+     with aria-invalid. Checkboxes, radios and sliders take the accent. */
+  /* A field is a dark well with a visible edge, so it reads apart from the
+     card it sits on rather than as another shade of its grey. */
+  --color-input-bg: #15171b;
+  --color-input-border: #545a64;
+  --color-input-border-hover: #707884;
+  --color-input-text: #eef0f3;
+  --color-input-placeholder: #7f858e;
+  --color-input-invalid-border: var(--color-error);
+  --color-input-disabled-bg: var(--color-bg-tertiary);
+  --color-input-disabled-border: var(--color-border-primary);
+  --color-input-disabled-text: var(--color-text-disabled);
+  --color-input-accent: var(--color-primary);
+
+  /* Settings: a card per panel, a box per group of fields inside it, and
+     rows divided by a hairline. Group names take the accent. */
+  --color-card-bg: var(--color-bg-secondary);
+  --color-card-border: var(--color-border-secondary);
+  --color-group-bg: rgb(255 255 255 / 2.5%);
+  --color-group-border: rgb(255 255 255 / 9%);
+  --color-group-legend: var(--color-primary);
+  --color-row-divider: rgb(255 255 255 / 6%);
+  --color-field-label: var(--color-text-primary);
+  --color-field-help: #a6a6a6;
+  /* A neutral button, its hover, and any button that cannot act yet:
+     dimmer than an active one but still readable. */
+  --color-button-neutral-bg: var(--color-bg-button);
+  --color-button-neutral-hover: #757575;
+  --color-button-disabled-bg: #34373c;
+  --color-button-disabled-text: #8d929a;
+
+  /* Shadows: a popover or menu, a card lifted on hover, a panel resting
+     on the page, a block docked under a toolbar with the page passing
+     under it, and a dialog. */
+  --shadow-popover: 0 8px 22px rgb(0 0 0 / 35%);
+  --shadow-raised: 0 4px 12px rgb(0 0 0 / 30%);
+  --shadow-panel: 0 8px 24px rgb(0 0 0 / 18%);
+  --shadow-docked: 0 8px 10px -6px rgb(0 0 0 / 55%);
+  --shadow-dialog: 0 12px 40px rgb(0 0 0 / 50%);
+
+  /* Labels and controls drawn over an image or a chart of the sky, and the
+     dark edge that keeps a line or a label readable there. */
+  --color-scrim: rgb(0 0 0 / 65%);
+  --color-scrim-border: rgb(255 255 255 / 25%);
+  --color-scrim-hover: rgb(40 40 40 / 85%);
+  --color-halo: rgb(0 0 0 / 70%);
+
+  /* Status Colors */
+  --color-success: #4caf50;
+  --color-success-light: #81c784;
+  --color-success-hover: #45a049;
+  --color-success-alpha-20: rgba(76, 175, 80, 0.2);
+  
+  --color-error: #f44336;
+  --color-error-light: #ffaaaa;
+  --color-error-dark: #da190b;
+  --color-error-alpha-10: rgba(244, 67, 54, 0.1);
+  --color-error-alpha-20: rgba(244, 67, 54, 0.2);
+  
+  --color-warning: #ff9800;
+  --color-warning-light: #ffd54f;
+  --color-warning-alpha-20: rgba(255, 152, 0, 0.2);
+  --color-warning-alpha-40: rgba(255, 152, 0, 0.4);
+
+  /* Status in pills, chips and badges: light text on a faint tint. */
+  --color-status-good: #7be495;
+  --color-status-good-bg: rgb(123 228 149 / 12%);
+  --color-status-caution: #f2c94c;
+  --color-status-caution-bg: rgb(242 201 76 / 12%);
+  --color-status-bad: #ff6b6b;
+  --color-status-bad-bg: rgb(255 107 107 / 12%);
+
+  /* Quality scores and other good, fair and poor readings. */
+  --color-score-good: var(--color-success);
+  --color-score-fair: var(--color-warning);
+  --color-score-poor: var(--color-error);
+
+  /* Calibration levels, on the image chip and the detail's calibration
+     panel. */
+  --color-calibration-poor: #d64545;
+  --color-calibration-poor-bg: rgb(214 69 69 / 14%);
+  --color-calibration-check: #c9971c;
+  --color-calibration-check-bg: rgb(201 151 28 / 14%);
+
+  /* Quality regions drawn on an image, and their legend. */
+  --quality-low-stars: rgb(255 105 105);
+  --quality-low-stars-fill: rgb(235 60 60 / 34%);
+  --quality-extinction: rgb(255 190 85);
+  --quality-extinction-fill: rgb(245 160 40 / 34%);
+  --quality-star-loss: rgb(245 125 245);
+  --quality-star-loss-fill: rgb(225 80 225 / 32%);
+  --quality-glow: rgb(105 235 235);
+  --quality-glow-fill: rgb(70 210 210 / 30%);
+  --quality-background-rise: rgb(250 235 70);
+  --quality-background-fall: rgb(90 160 255);
+
+  /* Dust marked on the ratio picture of two flat sessions: a shadow that
+     came (darker in the later flats) and one that went (brighter). */
+  --color-flat-dust-new: rgb(255 140 90);
+  --color-flat-dust-gone: rgb(110 200 255);
+
+  /* Dust drawn over a flat at its shape: a compact spot, an out-of-focus
+     disk or donut, a border-anchored vignetting shadow, and what one flat
+     holds that its session does not. Between two sessions, dust that came,
+     went or moved, and dust that moved no further than focus travel. */
+  --dust-spot: rgb(255 176 32);
+  --dust-disk: rgb(255 120 200);
+  --dust-donut: rgb(200 140 255);
+  --dust-transient: rgb(250 235 70);
+  --vignetting: rgb(130 150 255);
+  --vignetting-fill: rgb(130 150 255 / 12%);
+  --dust-new: var(--color-flat-dust-new);
+  --dust-gone: var(--color-flat-dust-gone);
+  --dust-moved: rgb(120 220 140);
+  --dust-within-tolerance: var(--color-text-muted);
+  --dust-label-bg: var(--color-halo);
+  --dust-label-fg: var(--color-text-strong);
+
+  /* Flat groups in the Calibration page's session list: neighbouring
+     groups of one filter and angle take neighbouring colours. */
+  --color-flat-group-1: rgb(120 165 255);
+  --color-flat-group-2: rgb(235 180 85);
+  --color-flat-group-3: rgb(125 205 150);
+  --color-flat-group-4: rgb(205 140 230);
+  /* A split, join or flat side a person chose over the measurements. */
+  --color-flat-by-hand: rgb(186 150 255);
+  --color-flat-by-hand-bg: rgb(186 150 255 / 12%);
+
+  /* Night and hour marks in the gaps of the Images grid and the Sequence
+     strip: a line where a night or an hour begins, its label, and a faint
+     band behind every other night. */
+  --color-time-night-line: rgb(150 175 235 / 75%);
+  --color-time-night-label: rgb(200 212 245);
+  --color-time-night-label-bg: rgb(38 46 72);
+  --color-time-hour-line: rgb(255 255 255 / 16%);
+  --color-time-hour-label: var(--color-text-muted);
+  --color-time-hour-label-bg: var(--color-bg-tertiary);
+  --color-time-night-band: rgb(150 175 235 / 8%);
+  /* Sequence's per-filter All sessions tab: the night markers' hue, apart
+     from the pressed tab's. */
+  --color-sequence-all-sessions: rgb(150 175 235);
+  --color-sequence-all-sessions-bg: rgb(150 175 235 / 10%);
+
+  /* Border Colors */
+  --color-border-primary: #333;
+  --color-border-secondary: #444;
+  --color-border-tertiary: #555;
+  --color-border-quaternary: #666;
+  --color-border-success: #4caf50;
+  --color-border-error: #f44336;
+  --color-border-warning: #ff9800;
+
+  /* Overlay Colors */
+  --color-overlay-dark: rgba(0, 0, 0, 0.8);
+  --color-overlay-darker: rgba(0, 0, 0, 0.9);
+  --color-overlay-darkest: rgba(0, 0, 0, 0.95);
+  --color-overlay-light: rgba(26, 26, 26, 0.8);
+  --color-overlay-white: rgba(255, 255, 255, 0.1);
+
+  /* Special Colors */
+  --color-blue: #2196f3;
+
+  /* A measured series in a chart, such as a stack's signal to noise. */
+  --color-chart-line: #6ea8fe;
+  /* A second series drawn beside it, such as guiding beside HFR. */
+  --color-chart-line-second: #f0a35e;
+
+  /* Charts of the sky: the Sky view, the framing and a mosaic's sky. */
+  --sky-bg: var(--color-bg-image);
+  --sky-star: rgb(235 240 255 / 85%);
+  --sky-figure: rgb(150 175 235 / 32%);
+  --sky-figure-name: rgb(170 185 230 / 45%);
+  --sky-graticule: rgb(150 170 220 / 18%);
+  --sky-label: rgb(190 200 235 / 70%);
+  --sky-milky-way: rgb(200 210 255 / 4.5%);
+  --sky-panel-bg: rgb(14 18 34 / 95%);
+  --sky-panel-border: rgb(120 140 200 / 35%);
+  /* The lines around the sky a rig has in view for long enough: every
+     night, and at least one night of a range. */
+  --sky-visible-line: rgb(110 231 183 / 92%);
+  --sky-visible-line-any: rgb(110 231 183 / 62%);
+  /* The cover over sky a rig cannot shoot, at its heaviest: where the
+     sky is never in view. It thins to nothing where the sky is in view
+     every night. Grey enough to read as closed off, clear enough to
+     leave the stars and names under it faintly readable. */
+  --sky-out-of-view-cover: rgb(62 68 84 / 80%);
+}

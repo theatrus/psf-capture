@@ -1,0 +1,81 @@
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import type { DeviceState, DeviceSummary } from '../api/types';
+import { dms, hms, words } from '../format';
+import DeviceControls from './DeviceControls';
+
+const yes = (value: boolean) => (value ? 'Yes' : 'No');
+const attention = (text: string) => <span className="attention">{text}</span>;
+
+function fields(id: string, state: DeviceState): [string, ReactNode][] {
+  switch (state.class) {
+    case 'mount':
+      return [
+        ['RA', hms(state.ra_hours)],
+        ['Dec', dms(state.dec_degrees)],
+        ['Position', state.position_state === 'unknown' ? attention('Unknown') : words(state.position_state)],
+        ['Pier side', state.pier_side ? words(state.pier_side) : 'Unknown'],
+        ['Tracking', yes(state.tracking)],
+        ['Slewing', yes(state.slewing)],
+        ['Parked', yes(state.parked)],
+        ...(state.fault ? [['Fault', attention(state.fault)] as [string, ReactNode]] : []),
+      ];
+    case 'camera': {
+      const frame = state.last_frame;
+      return [
+        ['Sensor', `${state.width} × ${state.height}`],
+        [
+          'Frame',
+          frame ? (
+            <Link to={`/image/${encodeURIComponent(id)}`}>
+              #{frame.sequence}, {frame.exposure_seconds} s
+            </Link>
+          ) : (
+            'None yet'
+          ),
+        ],
+        ...(frame ? [['Stars', frame.stars.length] as [string, ReactNode]] : []),
+      ];
+    }
+    case 'focuser':
+      return [
+        ['Position', `${state.position} of ${state.max_position}`],
+        ['Temperature', state.temperature_c === null ? 'Not reported' : `${state.temperature_c.toFixed(1)} °C`],
+        ['Last direction', state.last_direction ? words(state.last_direction) : 'Unknown'],
+        ...(state.uncompensated
+          ? [['Backlash', attention('Not taken up on the last move')] as [string, ReactNode]]
+          : []),
+      ];
+    case 'filter_wheel':
+      return [
+        ['Filter', state.current === null ? (state.moving ? 'Moving' : 'Unknown') : state.slots[state.current]],
+      ];
+  }
+}
+
+export default function DeviceCard({ device }: { device: DeviceSummary }) {
+  const { connection, state } = device;
+  return (
+    <article className="card" aria-label={device.name}>
+      <header>
+        <h2>{device.name}</h2>
+        <span className={`badge connection-${connection.state}`}>{words(connection.state)}</span>
+      </header>
+      <p className="muted">
+        {device.id} · {words(device.class)} · {words(device.backend)}
+      </p>
+      {'reason' in connection && <p className="attention">{connection.reason}</p>}
+      {state && (
+        <dl>
+          {fields(device.id, state).map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <DeviceControls device={device} />
+    </article>
+  );
+}

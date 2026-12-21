@@ -1,0 +1,166 @@
+import { Star } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { frameUrl } from '../api/client';
+import type { DeviceId, FrameSummary } from '../api/types';
+import { useImageZoom } from '../hooks/useImageZoom';
+
+interface FrameViewerProps {
+  camera: DeviceId;
+  name: string;
+  /** The daemon's run, which with the sequence names the frame. */
+  run: string;
+  frame: FrameSummary;
+  showStars: boolean;
+  onShowStars: (show: boolean) => void;
+}
+
+/** A frame whose picture has arrived. */
+interface Picture {
+  src: string;
+  frame: FrameSummary;
+}
+
+/** The smallest circle drawn around a star, in screen pixels. */
+const MIN_RADIUS = 9;
+
+/**
+ * A camera's newest frame, to zoom and pan. Built as PSF Guard's
+ * calibration frame viewer is: the last picture stays up until the next
+ * has arrived, and the zoom stays where the person left it, so a run of
+ * exposures can be watched at one star.
+ */
+export default function FrameViewer({ camera, name, run, frame, showStars, onShowStars }: FrameViewerProps) {
+  const src = frameUrl(camera, run, frame.sequence);
+  const [shown, setShown] = useState<Picture | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  // The bitmap's size: the frame's own, or smaller when the daemon binned it.
+  const [bitmap, setBitmap] = useState<{ src: string; width: number; height: number } | null>(null);
+  const mode = useRef<'fit' | 'user'>('fit');
+  const [options] = useState(() => ({
+    minScale: 0.05,
+    maxScale: 20,
+    onViewModeChange: (next: 'fit' | 'user') => {
+      mode.current = next;
+    },
+  }));
+  const zoom = useImageZoom(options);
+  const { containerRef, zoomToFit } = zoom;
+
+  // A turned phone or a resized window keeps a fitted frame fitted.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (mode.current === 'fit') zoomToFit();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [containerRef, zoomToFit]);
+
+  const { scale, offsetX, offsetY } = zoom.zoomState;
+  const placed = {
+    transform: `translate(${offsetX}px, ${offsetY}px) scale(${scale})`,
+    transformOrigin: '0 0',
+  };
+  const drawn = shown && bitmap?.src === shown.src ? bitmap : null;
+  // screen pixels to the frame's own
+  const framePixels = drawn && shown ? shown.frame.width / drawn.width / scale : 1;
+
+  return (
+    <section className="frame-viewer" aria-label="Frame">
+      <div
+        className={`zoom-container ${zoom.hasOverflow ? 'has-overflow' : ''}`}
+        ref={containerRef}
+        onWheel={zoom.handleWheel}
+        onMouseDown={zoom.handleMouseDown}
+        onMouseMove={zoom.handleMouseMove}
+        onMouseUp={zoom.handleMouseUp}
+        onMouseLeave={zoom.handleMouseUp}
+        onTouchStart={zoom.handleTouchStart}
+        onTouchMove={zoom.handleTouchMove}
+        onTouchEnd={zoom.handleTouchEnd}
+        onKeyDown={zoom.handleKeyDown}
+        tabIndex={0}
+        aria-label={`${name}, frame ${shown?.frame.sequence ?? frame.sequence}`}
+      >
+        {/* Fetches the next picture. The one on screen changes once it has
+            arrived. */}
+        <img
+          className="frame-probe"
+          src={src}
+          alt=""
+          aria-hidden="true"
+          onLoad={() => setShown({ src, frame })}
+          onError={() => setFailed(src)}
+        />
+        {shown && (
+          <img
+            ref={zoom.imageRef}
+            className={scale >= 2 ? 'frame-pixels' : undefined}
+            src={shown.src}
+            alt={`Frame ${shown.frame.sequence} from ${name}`}
+            draggable={false}
+            style={placed}
+            onLoad={(event) => {
+              const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+              if (!width || !height) return;
+              zoom.setImageDimensions(shown.frame.width, shown.frame.height, true);
+              if (width !== shown.frame.width) zoom.setImageDimensions(width, height, false);
+              zoom.applyBitmapDimensions(width, height, mode.current === 'fit' ? 'fit' : 'preserve');
+              setBitmap({ src: shown.src, width, height });
+            }}
+          />
+        )}
+        {shown && drawn && showStars && (
+          <svg
+            className="frame-stars"
+            data-testid="frame-stars"
+            width={drawn.width}
+            height={drawn.height}
+            viewBox={`0 0 ${shown.frame.width} ${shown.frame.height}`}
+            style={placed}
+            strokeWidth={1.5 * framePixels}
+            aria-hidden="true"
+          >
+            {/* A star's position counts pixel centres; the drawing counts
+                pixel edges. */}
+            {shown.frame.stars.map((star, index) => (
+              <circle
+                key={index}
+                cx={star.x + 0.5}
+                cy={star.y + 0.5}
+                r={Math.max(star.hfd * 1.5, MIN_RADIUS * framePixels)}
+              />
+            ))}
+          </svg>
+        )}
+        {src !== shown?.src && (
+          <p className="frame-note" role="status">
+            {failed === src ? 'This frame could not be loaded.' : 'Loading'}
+          </p>
+        )}
+      </div>
+      <div className="viewer-controls">
+        <button type="button" aria-pressed={showStars} onClick={() => onShowStars(!showStars)}>
+          <Star size={16} aria-hidden="true" />
+          Stars
+        </button>
+        <div className="zoom-controls" role="group" aria-label="Zoom">
+          <button type="button" onClick={zoom.zoomOut} aria-label="Zoom out">
+            −
+          </button>
+          <button type="button" onClick={zoom.zoomToFit}>
+            Fit
+          </button>
+          <button type="button" onClick={zoom.zoomTo100}>
+            100%
+          </button>
+          <button type="button" onClick={zoom.zoomIn} aria-label="Zoom in">
+            +
+          </button>
+          <span>{zoom.getZoomPercentage()}%</span>
+        </div>
+      </div>
+    </section>
+  );
+}

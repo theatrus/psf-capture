@@ -11,6 +11,8 @@
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
 //! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it |
+//! | `GET /api/v1/devices/{id}/frames/{run}-{sequence}` | A camera's newest frame, as a stretched JPEG |
+//! | `POST /api/v1/stop` | Stop the motion of every mount and focuser |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
 //! | `GET /` | The console |
@@ -20,18 +22,28 @@
 //! `Last-Event-ID` is sent what it missed, or a fresh snapshot if it fell
 //! too far behind.
 //!
+//! The same IDs name frames. `run` is the part of an event's ID before the
+//! dash, and `sequence` comes from the camera's `last_frame`. A frame never
+//! changes, so browsers may keep it.
+//!
+//! A command that a browser sends for another site's page is refused, so a
+//! page open elsewhere cannot move the rig.
+//!
 //! There are no accounts yet, so the daemon serves loopback only; see the
 //! `psf-capture` executable.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
-use capture_types::{DeviceCommand, DeviceSummary, EventKind, Health, JournalEntry, RigEvent};
+use capture_types::{
+    DeviceClass, DeviceCommand, DeviceId, DeviceSummary, EventKind, Health, JournalEntry, RigEvent,
+};
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -40,6 +52,9 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+
+mod console;
+mod preview;
 
 /// The most journal entries one request returns.
 pub const JOURNAL_PAGE_MAX: usize = 1000;
@@ -92,6 +107,7 @@ fn ok<T>(data: T) -> ApiResponse<T> {
 pub enum ApiError {
     NotFound(String),
     BadRequest(String),
+    Forbidden(String),
     Internal(String),
     Device(DeviceError),
 }
@@ -101,6 +117,7 @@ impl IntoResponse for ApiError {
         let (status, code, message) = match self {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, "not_found", m),
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, "bad_request", m),
+            Self::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
                 let status = match e {
@@ -130,18 +147,29 @@ pub fn router(state: AppState) -> Router {
         .route("/devices", get(devices))
         .route("/devices/{id}", get(device))
         .route("/devices/{id}/commands", post(command))
+        .route("/devices/{id}/frames/{frame}", get(frame))
+        .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/events", get(events))
         .fallback(|| async { ApiError::NotFound("No such route".into()) });
     Router::new()
-        .route("/", get(console))
         .nest("/api/v1", api)
+        .fallback(get(console::asset))
+        .layer(middleware::from_fn(own_site_only))
         .with_state(state)
 }
 
-/// The console: one page, no build step, served from the binary.
-async fn console() -> Html<&'static str> {
-    Html(include_str!("console.html"))
+/// Refuses a command that a browser says comes from another site's page.
+/// Loopback is no protection there: the browser is on this computer. A
+/// page cannot forge the header, and a client that is not a browser does
+/// not send it.
+async fn own_site_only(request: Request, next: Next) -> Response {
+    let from = request.headers().get("sec-fetch-site");
+    if !request.method().is_safe() && from.is_some_and(|v| v != "same-origin" && v != "none") {
+        return ApiError::Forbidden("Another site's page may not command the rig".into())
+            .into_response();
+    }
+    next.run(request).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,6 +267,64 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     device.command(command).await.map_err(ApiError::Device)?;
     Ok(ok(device.summary()))
+}
+
+/// A preview of a camera's newest frame. The run in the name keeps a
+/// browser from showing a frame it kept from before a restart.
+async fn frame(
+    State(s): State<AppState>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let device = find(&s, &id)?;
+    let frame = device
+        .frame()
+        .filter(|f| s.rig.bus().version_in(&name) == Some(f.summary.sequence))
+        .ok_or_else(|| {
+            ApiError::NotFound(format!("{id} no longer has frame {name}, or never did"))
+        })?;
+    let jpeg = tokio::task::spawn_blocking(move || preview::jpeg(&frame))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(format!("The preview could not be made: {e}")))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        jpeg,
+    )
+        .into_response())
+}
+
+/// Stops the motion of every mount and focuser, all at once. Succeeds only
+/// if every one of them confirmed it; the error names those that did not.
+async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
+    tracing::info!("stop");
+    let movers = s
+        .rig
+        .devices()
+        .iter()
+        .filter(|d| matches!(d.info().class, DeviceClass::Mount | DeviceClass::Focuser));
+    let results = futures_util::future::join_all(
+        movers.map(async |d| (d, d.command(DeviceCommand::Abort {}).await)),
+    )
+    .await;
+    let failures: Vec<String> = results
+        .iter()
+        .filter_map(|(d, result)| {
+            let error = result.as_ref().err()?;
+            Some(format!("{} may still be moving: {error}", d.info().name))
+        })
+        .collect();
+    if !failures.is_empty() {
+        return Err(ApiError::Device(DeviceError::Uncertain(
+            failures.join(". "),
+        )));
+    }
+    Ok(ok(results.iter().map(|(d, _)| d.id().clone()).collect()))
 }
 
 /// Serves the API until `shutdown` completes.
@@ -537,18 +623,152 @@ mod tests {
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 
+    async fn get(app: &Router, uri: &str) -> Response {
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_camera_serves_its_newest_frame_only() {
+        let (app, rig) = app();
+        let uri = |name: String| format!("/api/v1/devices/guide/frames/{name}");
+        let commands = "/api/v1/devices/guide/commands";
+        let expose = json!({"command": "expose", "seconds": 1.0});
+        let first = uri(rig.bus().event_id(1));
+        assert_eq!(get(&app, &first).await.status(), StatusCode::NOT_FOUND);
+
+        call(&app, "POST", commands, Some(expose.clone())).await;
+        let response = get(&app, &first).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "image/jpeg");
+        let cache = response.headers()["cache-control"].to_str().unwrap();
+        assert!(cache.contains("immutable"), "{cache}");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (320, 240));
+
+        // the same sequence from another run of the daemon is another frame
+        let (status, v) = call(&app, "GET", &uri("abc-1".into()), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(v["code"], "not_found");
+
+        call(&app, "POST", commands, Some(expose)).await;
+        assert_eq!(get(&app, &first).await.status(), StatusCode::NOT_FOUND);
+        let second = uri(rig.bus().event_id(2));
+        assert_eq!(get(&app, &second).await.status(), StatusCode::OK);
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    /// A focuser that takes every command, or says it is gone.
+    struct Focuser {
+        lost: bool,
+    }
+
+    impl capture_device::Driver for Focuser {
+        fn info(&self) -> capture_device::DriverInfo {
+            capture_device::DriverInfo {
+                class: DeviceClass::Focuser,
+                name: "Test focuser".into(),
+                backend: capture_types::Backend::Simulator,
+            }
+        }
+        fn state(&mut self) -> Result<capture_types::DeviceState, DeviceError> {
+            Err(DeviceError::Failed("not under test".into()))
+        }
+        fn command(&mut self, _: &DeviceCommand) -> Result<(), DeviceError> {
+            if self.lost {
+                return Err(DeviceError::Lost("unplugged".into()));
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_reaches_every_mover_and_names_one_that_did_not_confirm() {
+        for lost in [false, true] {
+            let mut rig = Rig::in_memory().unwrap();
+            let mut add = |id: &str, driver: Box<dyn capture_device::Driver>| {
+                rig.add(DeviceId::new(id), driver, OwnerConfig::default())
+                    .unwrap();
+            };
+            add(
+                "camera",
+                Box::new(capture_driver_sim::SimCamera::new(320, 240)),
+            );
+            add("first", Box::new(Focuser { lost }));
+            add("second", Box::new(Focuser { lost: false }));
+            let rig = Arc::new(rig);
+            let app = router(AppState::new(rig.clone(), "test"));
+            let (status, v) = call(&app, "POST", "/api/v1/stop", None).await;
+            if lost {
+                assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{v}");
+                assert_eq!(v["code"], "uncertain");
+                assert_eq!(v["error"], "Test focuser may still be moving: unplugged");
+            } else {
+                assert_eq!(status, StatusCode::OK, "{v}");
+                assert_eq!(v["data"], json!(["first", "second"]));
+            }
+            // the journal holds a stop for each, whatever the other did
+            let stops = rig.journal().recent(None, 100).unwrap();
+            let stops = stops.iter().filter(|e| {
+                matches!(
+                    &e.record,
+                    capture_types::JournalRecord::CommandIssued {
+                        command: DeviceCommand::Abort {}
+                    }
+                )
+            });
+            assert_eq!(stops.count(), 2);
+            rig.shutdown(std::time::Duration::from_secs(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn another_sites_page_cannot_command_the_rig() {
+        let (app, rig) = app();
+        let stop = |site: Option<&'static str>| {
+            let mut request = Request::builder().method("POST").uri("/api/v1/stop");
+            if let Some(site) = site {
+                request = request.header("sec-fetch-site", site);
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        for site in ["cross-site", "same-site"] {
+            let response = stop(Some(site)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{site}");
+        }
+        for site in [None, Some("same-origin")] {
+            assert_eq!(stop(site).await.unwrap().status(), StatusCode::OK);
+        }
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
     #[tokio::test]
     async fn the_console_is_served_at_the_root() {
         let (app, rig) = app();
-        let response = app
-            .clone()
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let response = get(&app, "/").await;
         assert_eq!(response.status(), StatusCode::OK);
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let page = std::str::from_utf8(&bytes).unwrap();
-        assert!(page.contains("/api/v1/events"));
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+        let page = response.into_body().collect().await.unwrap().to_bytes();
+        let page = String::from_utf8(page.to_vec()).unwrap();
+        assert!(page.contains("PSF Capture"));
+        // every file the page names is served, when the console was built in
+        for name in page
+            .split(['"'])
+            .filter_map(|part| part.strip_prefix("./assets/"))
+        {
+            let response = get(&app, &format!("/assets/{name}")).await;
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            let cache = response.headers()["cache-control"].to_str().unwrap();
+            assert!(cache.contains("immutable"), "{cache}");
+        }
+        let (status, v) = call(&app, "GET", "/nothing.js", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(v["code"], "not_found");
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 }

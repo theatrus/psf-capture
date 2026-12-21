@@ -1,0 +1,86 @@
+import { vi } from 'vitest';
+import type { DeviceSummary, FrameSummary, JournalEntry } from '../api/types';
+
+/** An EventSource the test drives. */
+export class FakeEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  static all: FakeEventSource[] = [];
+  static get last() {
+    return FakeEventSource.all[FakeEventSource.all.length - 1];
+  }
+
+  readyState = FakeEventSource.CONNECTING;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((message: { data: string; lastEventId: string }) => void) | null = null;
+  readonly url: string;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.all.push(this);
+  }
+
+  open() {
+    this.readyState = FakeEventSource.OPEN;
+    this.onopen?.();
+  }
+
+  send(event: { version: number; [key: string]: unknown }, run = 'a1') {
+    this.onmessage?.({ data: JSON.stringify(event), lastEventId: `${run}-${event.version}` });
+  }
+
+  fail(readyState: number) {
+    this.readyState = readyState;
+    this.onerror?.();
+  }
+
+  close() {
+    this.readyState = FakeEventSource.CLOSED;
+  }
+}
+
+export function stubEventSource() {
+  FakeEventSource.all = [];
+  vi.stubGlobal('EventSource', FakeEventSource);
+}
+
+/** Answers every request with `data` in the daemon's envelope. */
+export function stubFetch(data: unknown) {
+  const fetch = vi.fn((url: string, init?: RequestInit) => {
+    void url;
+    void init;
+    return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
+  });
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+export const frame = (sequence: number, change: Partial<FrameSummary> = {}): FrameSummary => ({
+  sequence,
+  width: 640,
+  height: 480,
+  exposure_seconds: 2,
+  mean_adu: 610.4,
+  max_adu: 40_000,
+  stars: [{ x: 100, y: 50, hfd: 3.5, snr: 40 }],
+  ...change,
+});
+
+export const camera = (last_frame: FrameSummary | null, id = 'guide'): DeviceSummary => ({
+  id,
+  class: 'camera',
+  name: `Camera ${id}`,
+  backend: 'simulator',
+  connection: { state: 'connected' },
+  state: { class: 'camera', width: 640, height: 480, exposing: false, last_frame },
+  age_ms: 0,
+});
+
+export const entry = (seq: number): JournalEntry => ({
+  seq,
+  at_ms: 1_700_000_000_000 + seq,
+  device: null,
+  record: { kind: 'stopping' },
+});

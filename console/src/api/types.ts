@@ -1,0 +1,144 @@
+// Generated from crates/capture-types. Do not edit; see
+// crates/capture-types/tests/typescript.rs.
+
+/**
+ * A device's name within the rig, unique and stable across restarts.
+ */
+export type DeviceId = string;
+
+export type DeviceClass = "camera" | "mount" | "focuser" | "filter_wheel" | "rotator" | "dome" | "safety_monitor" | "weather" | "switch" | "cover_calibrator";
+
+/**
+ * Which route reaches the device.
+ */
+export type Backend = "regain" | "ascom" | "alpaca" | "simulator";
+
+/**
+ * Whether the daemon can talk to the device.
+ */
+export type Connection = { "state": "connecting" } | { "state": "connected" } | { "state": "faulted", reason: string, } | { "state": "lost", reason: string, };
+
+/**
+ * One device as the console lists it.
+ */
+export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection, 
+/**
+ * The last state read, if any read has answered.
+ */
+state: DeviceState | null, 
+/**
+ * How long ago `state` was read, in milliseconds. A state that stops
+ * refreshing is stale, and a safety check counts it as unsafe.
+ */
+age_ms: number | null, };
+
+export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState;
+
+/**
+ * The way a focuser moves: outward is toward higher positions.
+ */
+export type FocusDirection = "inward" | "outward";
+
+export type FocuserState = { position: number, max_position: number, moving: boolean, temperature_c: number | null, 
+/**
+ * The direction of the last move's final leg. None until a move has
+ * finished since the daemon connected, or after a move failed: the
+ * slack in the drive is then on an unknown side.
+ */
+last_direction: FocusDirection | null, 
+/**
+ * The last move could not take up backlash, because the overshoot
+ * would have passed the end of travel.
+ */
+uncompensated: boolean, };
+
+export type FilterWheelState = { 
+/**
+ * The filter names, by slot from 0.
+ */
+slots: Array<string>, 
+/**
+ * The slot in the light path; None while moving or unknown.
+ */
+current: number | null, moving: boolean, };
+
+/**
+ * How far a mount's reported position can be trusted. regain's mount
+ * worker keeps it; see regain's `docs/mounts.md`.
+ */
+export type PositionState = "known" | "assumed" | "unknown";
+
+export type PierSide = "east" | "west";
+
+export type MountState = { ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, 
+/**
+ * A fault the mount latched; motion is refused until it reconnects.
+ */
+fault: string | null, };
+
+export type CameraState = { width: number, height: number, exposing: boolean, 
+/**
+ * The newest frame, if one has been taken.
+ */
+last_frame: FrameSummary | null, };
+
+/**
+ * What the daemon measured on a frame.
+ */
+export type FrameSummary = { 
+/**
+ * Counts frames from this camera since the daemon started.
+ */
+sequence: number, 
+/**
+ * The frame's own size, which a driver may cut from the sensor's.
+ * Star positions count its pixels from the top left.
+ */
+width: number, height: number, exposure_seconds: number, mean_adu: number, max_adu: number, 
+/**
+ * Stars found by the guider's star finder (tomoshibi's port of
+ * PHD2's), brightest first, at most a dozen.
+ */
+stars: Array<StarSummary>, };
+
+export type StarSummary = { x: number, y: number, hfd: number, snr: number, };
+
+/**
+ * A command for one device. The daemon runs it through the device's
+ * owner, the only code that talks to the device.
+ */
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "expose", seconds: number, } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
+
+/**
+ * How a device command ended: the five results.
+ */
+export type Outcome = { "result": "done" } | { "result": "rejected", reason: string, } | { "result": "failed", reason: string, } | { "result": "lost", reason: string, } | { "result": "uncertain", reason: string, };
+
+/**
+ * One entry of the journal, the record a restart reads.
+ */
+export type JournalEntry = { 
+/**
+ * Counts entries in this journal, from 1, across restarts.
+ */
+seq: number, 
+/**
+ * When it was written, in milliseconds since the Unix epoch.
+ */
+at_ms: number, device: DeviceId | null, record: JournalRecord, };
+
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "connection_changed", connection: Connection, };
+
+/**
+ * What the event stream carries. Each event has the rig's version, which
+ * rises by one with every event; a client that reconnects names the last
+ * version it saw and gets what it missed, or a fresh snapshot.
+ */
+export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Array<DeviceSummary>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, });
+
+export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, };
+
+/**
+ * The daemon's health.
+ */
+export type Health = { version: string, uptime_seconds: number, devices: number, };

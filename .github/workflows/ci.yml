@@ -57,8 +57,38 @@ jobs:
         run: cargo clippy -p capture-types --features ts --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      - name: Test the console's generated types
+        run: cargo test -p capture-types --features ts --locked
       - name: Build the daemon
         run: cargo build -p psf-capture --release --locked
+
+  console:
+    name: Console
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - run: npm ci
+        working-directory: console
+      - run: npm run lint
+        working-directory: console
+      - run: npm test
+        working-directory: console
+      - run: npm run build
+        working-directory: console
+      # The Rust jobs build without the console; this one serves it.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p capture-server --locked
 
   docs:
     name: Docs

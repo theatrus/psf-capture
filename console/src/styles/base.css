@@ -1,0 +1,98 @@
+/* Base elements, after PSF Guard's index.css, with controls sized for a
+   finger in the dark. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+:root {
+  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-primary);
+  accent-color: var(--color-input-accent);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2,
+p,
+dl,
+dd,
+ol {
+  margin: 0;
+  padding: 0;
+}
+
+a {
+  color: var(--color-primary);
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4em;
+  min-height: 44px;
+  padding: 0 1em;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 6px;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  /* No double-tap zoom, so quick taps on + and − all count. */
+  touch-action: manipulation;
+}
+
+@media (hover: hover) {
+  button:hover:not(:disabled) {
+    border-color: var(--color-primary);
+  }
+}
+
+button:disabled {
+  background: var(--color-button-disabled-bg);
+  color: var(--color-button-disabled-text);
+  cursor: default;
+}
+
+button[aria-pressed='true'] {
+  border-color: var(--state-on-border);
+  background: var(--state-on-bg);
+  color: var(--state-on-fg);
+}
+
+button.primary:not(:disabled) {
+  border-color: var(--state-on-fill);
+  background: var(--state-on-fill);
+  color: var(--state-on-fill-fg);
+}
+
+input,
+select {
+  min-height: 44px;
+  padding: 0 0.6em;
+  border: 1px solid var(--color-input-border);
+  border-radius: 4px;
+  background-color: var(--color-input-bg);
+  color: var(--color-input-text);
+  /* At 16 px or more, iOS does not zoom the page to a field. */
+  font: inherit;
+  font-size: 1rem;
+}
+
+input::placeholder {
+  color: var(--color-input-placeholder);
+}
+
+:is(a, button, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--state-focus-border);
+  outline-offset: 1px;
+}

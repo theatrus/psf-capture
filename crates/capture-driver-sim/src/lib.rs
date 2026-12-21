@@ -13,10 +13,9 @@
 //! compensation, and later autofocus, run against something that behaves
 //! like a rig.
 
-use capture_device::{DeviceError, Driver, DriverInfo, frame, not_for};
+use capture_device::{DeviceError, Driver, DriverInfo, Frame, frame, not_for};
 use capture_types::{
     Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
-    FrameSummary,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -65,8 +64,7 @@ pub struct SimCamera {
     stars: Vec<(f64, f64, f64, f64)>,
     defocus: Option<Defocus>,
     sequence: u64,
-    last: Option<FrameSummary>,
-    pixels: Vec<u16>,
+    last: Option<Frame>,
 }
 
 impl Default for SimCamera {
@@ -95,7 +93,6 @@ impl SimCamera {
             defocus: None,
             sequence: 0,
             last: None,
-            pixels: Vec::new(),
         }
     }
 
@@ -111,11 +108,6 @@ impl SimCamera {
         self.defocus.as_ref().map_or(0.0, |d| {
             f64::from(d.link.optics() - d.best).abs() * d.sigma_per_step
         })
-    }
-
-    /// The newest frame's pixels, row by row.
-    pub fn pixels(&self) -> &[u16] {
-        &self.pixels
     }
 
     fn expose(&mut self, seconds: f64) -> Result<(), DeviceError> {
@@ -139,11 +131,10 @@ impl SimCamera {
                 sigma: sigma.hypot(blur),
             });
         }
-        self.pixels = scene.render(self.sequence);
-        self.last = Some(frame::summarize(
+        self.last = Some(frame::measure(
             self.width,
             self.height,
-            self.pixels.clone(),
+            scene.render(self.sequence),
             self.sequence,
             seconds,
         )?);
@@ -165,8 +156,12 @@ impl Driver for SimCamera {
             width: self.width as u32,
             height: self.height as u32,
             exposing: false,
-            last_frame: self.last.clone(),
+            last_frame: self.last.as_ref().map(|f| f.summary.clone()),
         }))
+    }
+
+    fn frame(&self) -> Option<Frame> {
+        self.last.clone()
     }
 
     fn command(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
@@ -332,6 +327,7 @@ impl Driver for SimFilterWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use capture_types::FrameSummary;
 
     fn last(camera: &mut SimCamera) -> FrameSummary {
         match camera.state().unwrap() {
@@ -348,7 +344,7 @@ mod tests {
             .unwrap();
         let frame = last(&mut camera);
         assert_eq!(frame.sequence, 1);
-        assert_eq!(camera.pixels().len(), 640 * 480);
+        assert_eq!(camera.frame().unwrap().pixels.len(), 640 * 480);
         assert!(
             frame.mean_adu > 590.0 && frame.mean_adu < 700.0,
             "{frame:?}"
