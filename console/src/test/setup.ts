@@ -6,3 +6,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+// jsdom has none. Chromium's returns a promise, so an effect must not pass
+// it on to React as its cleanup.
+Element.prototype.scrollIntoView = () => Promise.resolve() as never;

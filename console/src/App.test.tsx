@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import jsQR from 'jsqr';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
@@ -65,6 +66,23 @@ function stubDaemon(session: Session, signIn?: { success: boolean; [key: string]
   });
   vi.stubGlobal('fetch', fetch);
   return fetch;
+}
+/** Reads a QR code off the page as a phone's camera would. */
+function scan(svg: Element) {
+  const size = Number(svg.getAttribute('viewBox')!.split(' ')[2]);
+  const scale = 4;
+  const side = size * scale;
+  const pixels = new Uint8ClampedArray(side * side * 4).fill(255);
+  const dark = svg.querySelectorAll('path')[1].getAttribute('d')!;
+  // each run of dark modules: M x y, then its length or its end
+  for (const [, x, y, h] of dark.matchAll(/M\s*(\d+)[ ,]+(\d+)\s*h(\d+)/g)) {
+    for (let row = Number(y) * scale; row < (Number(y) + 1) * scale; row++) {
+      for (let column = Number(x) * scale; column < (Number(x) + Number(h)) * scale; column++) {
+        pixels.fill(0, (row * side + column) * 4, (row * side + column) * 4 + 3);
+      }
+    }
+  }
+  return jsQR(pixels, side, side)?.data;
 }
 const SIGNED_OUT: Session = { accounts: true, name: null, role: null };
 
@@ -163,6 +181,44 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(screen.getByLabelText('Password')).toHaveValue('');
     expect(FakeEventSource.last.readyState).toBe(FakeEventSource.CLOSED);
+  });
+
+  it('shows a code that a camera reads as the link to this rig', async () => {
+    const fetch = stubDaemon({ accounts: true, name: 'ada', role: 'operate' });
+    const code = '0123456789abcdef'.repeat(2);
+    open('/devices', [focuser]);
+    const add = await screen.findByRole('button', { name: 'Add a phone' });
+    const answer = (data: unknown) =>
+      fetch.mockResolvedValue({ json: () => Promise.resolve({ success: true, data, error: null } as never) });
+    answer({ code, seconds: 300, address: 'http://192.168.1.20:7340/' });
+    await userEvent.click(add);
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/session/pairing', { method: 'POST' });
+    const picture = await screen.findByRole('img', { name: 'Code for the phone' });
+    expect(scan(picture)).toBe(`http://192.168.1.20:7340/#/pair/${code}`);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+    answer({ code, seconds: 300, address: null });
+    await userEvent.click(add);
+    expect(await screen.findByText('--listen 0.0.0.0:7340')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Code for the phone' })).toBeNull();
+  });
+
+  it('signs a phone in with the code it scanned, sent once', async () => {
+    const ada: Session = { accounts: true, name: 'ada', role: 'operate' };
+    const fetch = stubDaemon(SIGNED_OUT, { success: true, data: ada, error: null });
+    open('/pair/c0de', []);
+    expect(await screen.findByText('Signed in as ada')).toBeInTheDocument();
+    const sent = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(sent).toEqual([['api/v1/session', expect.objectContaining({ body: '{"code":"c0de"}' })]]);
+  });
+
+  it('says why a code did not work, and offers the way on', async () => {
+    const spent = { success: false, data: null, error: 'This code was used already, or has run out' };
+    stubDaemon(SIGNED_OUT, { ...spent, code: 'wrong_code' });
+    open('/pair/c0de', []);
+    expect(await screen.findByRole('alert')).toHaveTextContent('used already');
+    await userEvent.click(screen.getByRole('link', { name: 'go on without one' }));
+    expect(screen.getByLabelText('Password')).toBeInTheDocument();
   });
 
   it.each(['/devices', '/image'])('offers no command to an account that may only watch, on %s', async (path) => {

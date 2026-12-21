@@ -5,7 +5,7 @@ use capture_device::{BacklashConfig, Compensated, OwnerConfig, Rig};
 use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_server::AppState;
-use capture_server::access::Access;
+use capture_server::access::{Access, reach};
 use capture_server::accounts::{self, Account, Accounts};
 use capture_store::Journal;
 use capture_types::{DeviceId, FocusDirection, JournalRecord, Role};
@@ -256,19 +256,6 @@ fn check_listen(listen: SocketAddr, accounts: &Accounts) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// The address to open on another device. For a daemon that serves every
-/// address, that is the one this computer would use to reach the network;
-/// finding it sends nothing.
-fn reach(served: SocketAddr) -> Option<SocketAddr> {
-    if !served.ip().is_unspecified() {
-        return (!served.ip().is_loopback()).then_some(served);
-    }
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:9").ok()?;
-    let ip = socket.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then(|| SocketAddr::new(ip, served.port()))
 }
 
 /// The simulated focuser: travel, slack and where focus lies.
@@ -556,15 +543,6 @@ mod tests {
         assert!(users(folder.path(), add("bob")).is_err());
         users(folder.path(), UsersCommand::Remove { name: "ada".into() }).unwrap();
         assert!(!ok("0.0.0.0:7340"));
-    }
-
-    #[test]
-    fn names_an_address_only_when_others_can_reach_it() {
-        assert_eq!(reach("127.0.0.1:7340".parse().unwrap()), None);
-        let lan = "192.168.1.20:7340".parse().unwrap();
-        assert_eq!(reach(lan), Some(lan));
-        let every = reach("0.0.0.0:7340".parse().unwrap());
-        assert!(every.is_none_or(|a| a.port() == 7340 && !a.ip().is_unspecified()));
     }
 
     fn memory() -> Arc<Journal> {

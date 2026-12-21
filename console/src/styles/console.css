@@ -431,3 +431,21 @@ dd {
   gap: 0.6rem;
   margin-top: 1rem;
 }
+
+.add-phone {
+  display: grid;
+  justify-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 1rem;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 8px;
+  background: var(--color-bg-secondary);
+  text-align: center;
+}
+
+.add-phone svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}

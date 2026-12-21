@@ -173,6 +173,20 @@ name: string | null,
 role: Role | null, };
 
 /**
- * A request to sign in.
+ * A request to sign in, with a password or with a [`PairingCode`].
  */
-export type SignIn = { name: string, password: string, };
+export type SignIn = { name: string, password: string, } | { code: string, };
+
+/**
+ * Signs one other device in to the account that asked for it, once.
+ */
+export type PairingCode = { code: string, 
+/**
+ * How long it holds.
+ */
+seconds: number, 
+/**
+ * Where another device reaches the daemon, such as
+ * `http://192.168.1.20:7340/`. None if it serves this computer only.
+ */
+address: string | null, };

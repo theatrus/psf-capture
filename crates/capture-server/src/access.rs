@@ -9,13 +9,19 @@
 //! daemon that comes back at night does not lock its operator out. A
 //! session follows its account: a new role holds at once, and a new
 //! password or a removed account ends it.
+//!
+//! A session can also ask for a pairing code, which signs one other device
+//! in to the same account. The console shows it as a QR code. It works
+//! once, for a few minutes, and only the newest of an account does. Codes
+//! are kept in memory, so a restart drops them.
 
 use crate::ApiError;
-use crate::accounts::{self, Accounts};
+use crate::accounts::{self, Account, Accounts};
 use axum::http::{HeaderMap, HeaderValue, header};
-use capture_types::{Role, Session};
+use capture_types::{PairingCode, Role, Session};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +34,8 @@ const SESSIONS_PER_ACCOUNT: usize = 32;
 /// costs a password hash, so this bounds the rig's work as well.
 const ATTEMPT_BURST: f64 = 5.0;
 const ATTEMPTS_PER_SECOND: f64 = 0.5;
+/// How long a pairing code holds.
+const PAIRING_LENGTH: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Serialize, Deserialize)]
 struct SessionRecord {
@@ -52,6 +60,15 @@ struct Known {
     accounts: Accounts,
 }
 
+struct Pairing {
+    /// The SHA-256 of the code.
+    code: String,
+    account: String,
+    /// As in [`SessionRecord`].
+    password: String,
+    ends_at: Instant,
+}
+
 struct Attempts {
     left: f64,
     at: Instant,
@@ -63,10 +80,13 @@ pub struct Access {
     folder: Option<PathBuf>,
     /// Whether to trust everyone while there are no accounts.
     trusts_loopback: bool,
+    /// The address served, if the daemon knows it.
+    address: Option<SocketAddr>,
     /// Two daemons on one computer share its cookies, so each has a name.
     cookie: String,
     known: Mutex<Known>,
     sessions: Mutex<Sessions>,
+    pairings: Mutex<Vec<Pairing>>,
     attempts: Mutex<Attempts>,
 }
 
@@ -79,6 +99,25 @@ fn sha256(text: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A secret nobody can guess, so tries at one need no limit.
+fn secret() -> String {
+    let bytes = rand::random::<[u8; 16]>();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The address to open on another device. For a daemon that serves every
+/// address, that is the one this computer would use to reach the network;
+/// finding it sends nothing.
+pub fn reach(served: SocketAddr) -> Option<SocketAddr> {
+    if !served.ip().is_unspecified() {
+        return (!served.ip().is_loopback()).then_some(served);
+    }
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| SocketAddr::new(ip, served.port()))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -88,10 +127,11 @@ fn now() -> u64 {
 impl Access {
     /// Access for a daemon that serves `address`, with its files in
     /// `folder`.
-    pub fn new(folder: &Path, address: std::net::SocketAddr) -> anyhow::Result<Self> {
+    pub fn new(folder: &Path, address: SocketAddr) -> anyhow::Result<Self> {
         let access = Self {
             folder: Some(folder.into()),
             trusts_loopback: address.ip().is_loopback(),
+            address: Some(address),
             cookie: format!("psf_capture_{}", address.port()),
             sessions: Mutex::new(accounts::read_json(&folder.join(SESSIONS_FILE))?),
             ..Self::loopback()
@@ -105,9 +145,11 @@ impl Access {
         Self {
             folder: None,
             trusts_loopback: true,
+            address: None,
             cookie: "psf_capture".into(),
             known: Mutex::default(),
             sessions: Mutex::default(),
+            pairings: Mutex::default(),
             attempts: Mutex::new(Attempts {
                 left: ATTEMPT_BURST,
                 at: Instant::now(),
@@ -239,10 +281,72 @@ impl Access {
                 "The name or the password is wrong".into(),
             ));
         };
-        let secret: String = rand::random::<[u8; 32]>()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        Ok(self.start(account, headers))
+    }
+
+    /// Makes a pairing code for the account these headers are signed in to.
+    pub fn pairing(&self, headers: &HeaderMap) -> Result<PairingCode, ApiError> {
+        let Session {
+            name: Some(name), ..
+        } = self.session(headers)?
+        else {
+            return Err(ApiError::SignedOut("Sign in first".into()));
+        };
+        let known = self.accounts()?;
+        let Some(account) = known.accounts.get(&name) else {
+            return Err(ApiError::SignedOut("Sign in first".into()));
+        };
+        let code = secret();
+        let mut pairings = lock(&self.pairings);
+        pairings.retain(|p| p.account != name && p.ends_at > Instant::now());
+        pairings.push(Pairing {
+            code: sha256(&code),
+            account: name,
+            password: sha256(account.password_hash()),
+            ends_at: Instant::now() + PAIRING_LENGTH,
+        });
+        Ok(PairingCode {
+            code,
+            seconds: PAIRING_LENGTH.as_secs(),
+            address: self
+                .address
+                .and_then(reach)
+                .map(|address| format!("http://{address}/")),
+        })
+    }
+
+    /// Starts a session with a pairing code, which is then spent.
+    pub fn pair(
+        &self,
+        code: &str,
+        headers: &HeaderMap,
+    ) -> Result<(Session, HeaderValue), ApiError> {
+        let code = sha256(code);
+        let pairing = {
+            let mut pairings = lock(&self.pairings);
+            pairings.retain(|p| p.ends_at > Instant::now());
+            let found = pairings.iter().position(|p| p.code == code);
+            found.map(|at| pairings.remove(at))
+        };
+        let account = match pairing {
+            Some(p) => {
+                let known = self.accounts()?;
+                let account = known.accounts.get(&p.account);
+                account
+                    .filter(|a| sha256(a.password_hash()) == p.password)
+                    .cloned()
+            }
+            None => None,
+        };
+        let account = account.ok_or_else(|| {
+            ApiError::WrongCode("This code was used already, or has run out".into())
+        })?;
+        Ok(self.start(account, headers))
+    }
+
+    /// Starts a session. Returns its cookie.
+    fn start(&self, account: Account, headers: &HeaderMap) -> (Session, HeaderValue) {
+        let secret = secret();
         {
             let mut sessions = lock(&self.sessions);
             let now = now();
@@ -262,13 +366,13 @@ impl Access {
             });
             self.keep(&sessions);
         }
-        tracing::info!(name, role = ?account.role, "signed in");
+        tracing::info!(name = account.name, role = ?account.role, "signed in");
         let session = Session {
             accounts: true,
             name: Some(account.name),
             role: Some(account.role),
         };
-        Ok((session, self.cookie(&secret, SESSION_LENGTH, headers)))
+        (session, self.cookie(&secret, SESSION_LENGTH, headers))
     }
 
     /// Ends the session of a request. Returns the cookie that clears it.
@@ -350,7 +454,6 @@ pub(crate) fn from_another_site(headers: &HeaderMap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::Account;
 
     const PASSWORD: &str = "a dark clear night";
 
@@ -447,6 +550,56 @@ mod tests {
             access.check(&cookie, Role::View),
             Err(ApiError::Internal(_))
         ));
+    }
+
+    #[test]
+    fn a_pairing_code_signs_one_device_in_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        write(folder, |a| {
+            a.add(Account::new("ada", Role::View, PASSWORD).unwrap())
+                .unwrap();
+        });
+        let access = Access::new(folder, "192.168.1.20:7340".parse().unwrap()).unwrap();
+        let none = headers(&[]);
+        let refused = |r: Result<_, ApiError>| matches!(r, Err(ApiError::WrongCode(_)));
+        assert!(matches!(access.pairing(&none), Err(ApiError::SignedOut(_))));
+        let cookie = sign_in(&access);
+        let make = || access.pairing(&cookie).unwrap();
+
+        let old = make();
+        let new = make();
+        assert_eq!(new.address.as_deref(), Some("http://192.168.1.20:7340/"));
+        assert!(
+            refused(access.pair(&old.code, &none)),
+            "a newer one was made"
+        );
+        assert!(refused(access.pair("", &none)));
+        // a wrong code does not spend the right one
+        let (session, set) = access.pair(&new.code, &none).unwrap();
+        assert_eq!(session.name.as_deref(), Some("ada"));
+        assert_eq!(session.role, Some(Role::View));
+        assert_ne!(set, access.sign_out(&none), "it has a session of its own");
+        assert!(refused(access.pair(&new.code, &none)), "spent");
+
+        let late = make();
+        lock(&access.pairings)[0].ends_at = Instant::now();
+        assert!(refused(access.pair(&late.code, &none)));
+
+        let code = make();
+        write(folder, |a| {
+            a.get_mut("ada").unwrap().set_password(PASSWORD).unwrap();
+        });
+        assert!(refused(access.pair(&code.code, &none)), "a new password");
+    }
+
+    #[test]
+    fn names_an_address_only_when_others_can_reach_it() {
+        assert_eq!(reach("127.0.0.1:7340".parse().unwrap()), None);
+        let lan = "192.168.1.20:7340".parse().unwrap();
+        assert_eq!(reach(lan), Some(lan));
+        let every = reach("0.0.0.0:7340".parse().unwrap());
+        assert!(every.is_none_or(|a| a.port() == 7340 && !a.ip().is_unspecified()));
     }
 
     #[test]

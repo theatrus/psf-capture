@@ -56,6 +56,7 @@ fn the_consoles_declarations_match_the_types() {
             Role,
             Session,
             SignIn,
+            PairingCode,
         ]
     );
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../console/src/api/types.ts");

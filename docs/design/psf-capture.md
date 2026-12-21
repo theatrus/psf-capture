@@ -1060,7 +1060,8 @@ input:
   cache by capture ID.
 - **Accounts** follow PSF Guard's model: trusted loopback with no
   accounts, accounts with roles, API tokens, pairing codes. Accounts and
-  roles are [built](#accounts-the-console-on-a-phone). PSF Capture
+  roles, and pairing by QR code, are
+  [built](#accounts-the-console-on-a-phone). PSF Capture
   adds a role split: **view**, **operate** (command equipment) and
   **configure** (devices, limits, safety). A safety override needs an
   interactive session, never a token.
@@ -1608,6 +1609,16 @@ refuses to listen anywhere but loopback.
 - **Guesses.** Passwords have at least 12 characters and are hashed with
   Argon2. All clients together get five attempts, then one every two
   seconds.
+- **Pairing.** A signed-in device shows a QR code that signs a phone in
+  to the same account, without a password. The code is 128 random bits,
+  works once, holds for 5 minutes, and only an account's newest one
+  counts. It sits behind the `#` of the link, so no request or log
+  carries it. The link uses the address the page came from, or the
+  computer's address on the network for a page opened on that computer.
+  With several networks that may be the wrong one, so the panel names it;
+  opening the console at the right address first fixes the link. The
+  paired phone has a session of its own, which outlives a sign-out on the
+  other device and ends with a new password.
 - **Other sites' pages.** Browsers send `Sec-Fetch-Site` only over HTTPS
   or on loopback, so over plain HTTP the daemon compares the page's
   origin with the address it called. Without accounts it also refuses a
@@ -1617,8 +1628,8 @@ refuses to listen anywhere but loopback.
   someone on that network could read the password or the cookie. A
   certificate the daemon made itself would show a warning on every phone.
   An HTTPS proxy, a VPN or, later, PSF Guard's tunnel covers the rest.
-- **Still to do:** a real phone; signing in by a pairing code or QR code
-  instead of a password; API tokens for scripts; the account behind each
+- **Still to do:** a real phone; a list of signed-in devices, to end one
+  without a new password; API tokens for scripts; the account behind each
   command in the journal.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;

@@ -34,6 +34,9 @@ const EMPTY: RigState = { session: null, link: 'connecting', run: '', loaded: fa
 export class RigStore {
   private state = EMPTY;
   private version = 0;
+  /** Counts questions about the session, so an answer from before a
+   *  sign-in cannot undo it. */
+  private asked = 0;
   private source: EventSource | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private hiddenAt: number | null = null;
@@ -67,13 +70,16 @@ export class RigStore {
   }
 
   async signIn(who: SignIn) {
-    this.set({ session: await signIn(who) });
+    const session = await signIn(who);
+    this.asked++;
+    this.set({ session });
     this.open();
   }
 
   /** Forgets the rig too: the next person here may not be allowed to see it. */
   async signOut() {
     await signOut();
+    this.asked++;
     this.close();
     this.version = 0;
     this.set({ ...EMPTY, session: { accounts: true, name: null, role: null } });
@@ -83,8 +89,10 @@ export class RigStore {
    *  stream alone cannot tell a refusal from a daemon that is away. */
   private connect() {
     this.open();
+    const asked = ++this.asked;
     getSession().then(
       (session) => {
+        if (asked !== this.asked) return;
         this.set({ session });
         if (session.role === null) this.close();
       },

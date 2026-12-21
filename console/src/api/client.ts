@@ -1,4 +1,4 @@
-import type { DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, Session, SignIn } from './types';
+import type { DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
 
 const SESSION = '/session';
 
@@ -35,7 +35,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // not read as "nothing happened".
     throw new ApiError(
       'unreachable',
-      init?.method === 'POST' && path !== SESSION
+      init?.method === 'POST' && !path.startsWith(SESSION)
         ? 'No answer from the daemon, and the command may have run. Check the device before sending it again.'
         : 'No answer from the daemon.',
     );
@@ -57,6 +57,9 @@ export const signIn = (who: SignIn) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(who),
   });
+
+/** A code that signs one other device in as this one is. */
+export const makePairingCode = () => request<PairingCode>(`${SESSION}/pairing`, { method: 'POST' });
 
 export const signOut = () => request<null>(SESSION, { method: 'DELETE' });
 

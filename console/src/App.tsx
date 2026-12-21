@@ -5,6 +5,7 @@ import { useMayOperate, useRig } from './hooks/useRig';
 import DevicesPage from './pages/DevicesPage';
 import ImagePage from './pages/ImagePage';
 import JournalPage from './pages/JournalPage';
+import PairPage from './pages/PairPage';
 import SignInPage from './pages/SignInPage';
 
 const PAGES = [
@@ -19,14 +20,17 @@ export default function App() {
   const { link, loaded, session } = useRig();
   const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
-  if (session?.role === null) {
+  if (page === 'pair' || session?.role === null) {
     return (
       <div className="app">
         <header className="app-header">
           <h1>PSF Capture</h1>
         </header>
         <main className="app-main">
-          <SignInPage />
+          <Routes>
+            <Route path="/pair/:code" element={<PairPage />} />
+            <Route path="*" element={<SignInPage />} />
+          </Routes>
         </main>
       </div>
     );

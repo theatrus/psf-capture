@@ -403,12 +403,25 @@ pub struct Session {
     pub role: Option<Role>,
 }
 
-/// A request to sign in.
+/// A request to sign in, with a password or with a [`PairingCode`].
 #[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct SignIn {
-    pub name: String,
-    pub password: String,
+#[serde(untagged)]
+pub enum SignIn {
+    Password { name: String, password: String },
+    Code { code: String },
+}
+
+/// Signs one other device in to the account that asked for it, once.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PairingCode {
+    pub code: String,
+    /// How long it holds.
+    pub seconds: u64,
+    /// Where another device reaches the daemon, such as
+    /// `http://192.168.1.20:7340/`. None if it serves this computer only.
+    pub address: Option<String>,
 }
 
 #[cfg(test)]

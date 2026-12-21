@@ -53,7 +53,12 @@ psf-capture users add yourname --role operate   # asks for a password
 psf-capture run --simulate --listen 0.0.0.0:7340
 ```
 
-The daemon prints the address to open. The computer's firewall may ask
+The daemon prints the address to open. To skip typing the password on the
+phone, sign in on another device, such as the rig's own computer, choose
+**Add a phone** at the foot of Devices, and scan the code it shows with
+the phone's camera. The code works once, within 5 minutes.
+
+The computer's firewall may ask
 once whether to let it through. The connection is not encrypted, so use a
 network you trust, or put an HTTPS proxy or a VPN in front.
 

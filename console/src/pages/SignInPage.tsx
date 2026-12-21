@@ -68,6 +68,9 @@ export default function SignInPage() {
           {error}
         </p>
       )}
+      <p className="muted">
+        On a device that is signed in, Add a phone at the foot of Devices shows a code to scan instead.
+      </p>
     </form>
   );
 }

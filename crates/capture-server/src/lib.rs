@@ -8,7 +8,8 @@
 //! | Route | |
 //! |---|---|
 //! | `GET /api/v1/session` | Who you are to the daemon |
-//! | `POST /api/v1/session` | Sign in |
+//! | `POST /api/v1/session` | Sign in, with a password or a pairing code |
+//! | `POST /api/v1/session/pairing` | Make a code that signs another device in |
 //! | `DELETE /api/v1/session` | Sign out |
 //! | `GET /api/v1/health` | Version, uptime and device count |
 //! | `GET /api/v1/devices` | Every device with its last state |
@@ -125,6 +126,7 @@ pub enum ApiError {
     /// No session, or one that has ended.
     SignedOut(String),
     WrongPassword(String),
+    WrongCode(String),
     TooMany(String),
     Internal(String),
     Device(DeviceError),
@@ -138,6 +140,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m),
             Self::SignedOut(m) => (StatusCode::UNAUTHORIZED, "signed_out", m),
             Self::WrongPassword(m) => (StatusCode::UNAUTHORIZED, "wrong_password", m),
+            Self::WrongCode(m) => (StatusCode::UNAUTHORIZED, "wrong_code", m),
             Self::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, "too_many", m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
@@ -175,7 +178,8 @@ pub fn router(state: AppState) -> Router {
         .fallback(|| async { ApiError::NotFound("No such route".into()) })
         .layer(middleware::from_fn_with_state(state.clone(), allowed_only))
         // outside the check above, or nobody could sign in
-        .route("/session", get(session).post(sign_in).delete(sign_out));
+        .route("/session", get(session).post(sign_in).delete(sign_out))
+        .route("/session/pairing", post(pairing));
     Router::new()
         .nest("/api/v1", api)
         .fallback(get(console::asset))
@@ -207,13 +211,21 @@ async fn sign_in(
     headers: HeaderMap,
     body: Result<Json<SignIn>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let Json(SignIn { name, password }) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let Json(sent) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let access = s.access.clone();
-    let (session, cookie) =
-        tokio::task::spawn_blocking(move || access.sign_in(&name, &password, &headers))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))??;
+    let (session, cookie) = tokio::task::spawn_blocking(move || match sent {
+        SignIn::Password { name, password } => access.sign_in(&name, &password, &headers),
+        SignIn::Code { code } => access.pair(&code, &headers),
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))??;
     Ok(([(header::SET_COOKIE, cookie)], ok(session)).into_response())
+}
+
+/// Open to any role: the device it signs in may do no more than this one.
+async fn pairing(State(s): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    let code = s.access.pairing(&headers)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ok(code)).into_response())
 }
 
 async fn sign_out(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -905,6 +917,7 @@ mod tests {
             ("GET", "/no-such-route"),
             ("POST", "/stop"),
             ("POST", "/devices/guide/commands"),
+            ("POST", "/session/pairing"),
         ] {
             let (status, v) = call(&app, method, &format!("/api/v1{path}"), None).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
@@ -932,6 +945,18 @@ mod tests {
                 let (status, ..) = send("POST", path, &cookie, body).await;
                 assert_eq!(status, commands, "{name} {path}");
             }
+            // whoever signed in can sign another device in the same way
+            let (status, _, made) = send("POST", "/session/pairing", &cookie, None).await;
+            assert_eq!(status, StatusCode::OK);
+            let made = made.into_body().collect().await.unwrap().to_bytes();
+            let made: Value = serde_json::from_slice(&made).unwrap();
+            let code = json!({"code": made["data"]["code"]});
+            let (status, paired, _) = send("POST", "/session", "", Some(code.clone())).await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, ..) = send("POST", "/stop", &paired.unwrap(), None).await;
+            assert_eq!(status, commands, "{name}, paired");
+            let (status, ..) = send("POST", "/session", "", Some(code)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
             // an open event stream ends with its session
             let (_, _, stream) = send("GET", "/events", &cookie, None).await;
             assert_eq!(stream.status(), StatusCode::OK);
