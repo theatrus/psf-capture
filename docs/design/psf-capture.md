@@ -1128,7 +1128,7 @@ results. Each is an operation, so it is journaled and repeatable.
 |---|---|
 | Device check | Each device connects, reports and obeys one harmless command. |
 | Timing | Slew and settle time, filter change time, readout and download time, focuser speed. These become the rig's step times in PSF Guard's forecasts. |
-| Focuser backlash and step size | Backlash in steps, the compensation to use, and a recommended autofocus step. |
+| Focuser backlash and step size | Backlash in steps, from the shift between the vertices of an outward and an inward sweep; the approach direction and overshoot to use; whether the focuser compensates in firmware; a recommended autofocus step and exposure. See [Autofocus](#autofocus). |
 | Filter offsets | Focus offset for each filter against a reference. |
 | Pointing | Solve at a grid of positions: sync error, cone and polar error estimates. |
 | Flip rehearsal | A meridian flip forced now, with recenter and guider recovery. |
@@ -1202,37 +1202,105 @@ PSF Guard uses them to grade in-focus frames. Nothing in Rust yet fits a
 focus curve or drives a focuser. The goal is to match Hocus Focus on the
 same frames first, then on the same rig.
 
+PSF Capture also owns what N.I.N.A. does around the plugin today:
+backlash compensation, applying the filter's focus offset before the
+start position is read, turning the focuser's temperature compensation
+off for the run, pausing guiding, and the autofocus filter with its own
+exposure, gain, offset and binning.
+
 1. **A replay corpus before any engine.** Collect autofocus runs from real
    rigs: the frames, focuser positions, temperatures and the position
    Hocus Focus chose. Define the autofocus report format (JSON plus
-   frames); it is also what PSF Capture stores for every run. A replay
-   tool measures the frames, fits the curve and compares the result. The
-   Hocus Focus fork's headless test app already evaluates golden sets and
-   is the reference.
-2. **Tune measurement in Seiza.** The gaps, each fixed in `seiza-stars`:
+   frames); it is also what PSF Capture stores for every run. The fork's
+   run record is the starting point: a `metadata.json` with the settings,
+   regions, results and detector version, the detections for each frame,
+   one folder per attempt, and rejected outliers kept apart from points
+   the final window left out. PSF Capture adds the approach direction,
+   the overshoot, and any point measured without backlash compensation.
+   A replay tool measures the frames, fits the curve and compares the
+   result. The Hocus Focus fork's headless test app already evaluates
+   golden sets and replays a run's fit point by point; it is the
+   reference.
+2. **Tune measurement in Seiza.** Each focus point keeps the fork's
+   statistic: the median of the stars' HFR, with 1.483 × the median
+   absolute deviation as its spread. Saturated stars are left out while
+   at least 3 others remain, and a frame with fewer than 2 stars is a
+   failed point. Frames at one position combine as a standard error of
+   the mean. The gaps, each fixed in `seiza-stars`:
+   - that statistic: a spread for each frame, which curve weighting
+     needs, and pooling several frames per focus point;
+   - the spread is the scatter between stars, not the uncertainty of the
+     median (about √N too large), so the fork's reduced χ² only compares
+     runs with each other; Seiza reports the median's own uncertainty;
    - defocused and donut stars: the detector says it has no defocus
-     options, and the fork's defocus-aware design is not ported;
-   - a per-frame spread of HFR, which curve weighting needs;
-   - pooling several frames per focus point;
+     options, and the fork's defocus-aware design is not ported. The
+     fork ships it off by default; it matters only for blind starts far
+     from focus;
    - a subframe path and timing targets for autofocus-sized frames;
    - presets for defocused frames; today's presets were tuned on in-focus
      frames for grading, and one turns off the blur that large defocus
      needs.
 3. **Curve fitting.** Trend lines, parabola, and the hyperbola models with
-   the fork's hybrid selection, outlier rejection, robust weights, the
-   uncertainty of the vertex, and the acceptance gates (R², reduced χ²,
-   leave-one-out stability). This is generic math with no device code.
-   **Proposed:** it lives in a Seiza crate so PSF Guard can show and
-   replay a run.
-4. **The sweep** in `capture-focus`: step size from the driver or the
-   recommender; a blind start that walks until both sides of focus are
-   covered; approach from one direction; backlash compensation, which
-   N.I.N.A. did for the plugin and PSF Capture must own; limit detection;
-   a bounded search (the fork limits a retry to one span beyond the
-   sampled range, after a real runaway); validation of the final HFR
-   against the start; restore on failure. The next point is exposed while
-   the last is measured.
-5. **Policy.** Triggers, filter offsets and temperature. Three pieces
+   the fork's hybrid selection. The pieces to keep:
+   - the tilted hyperbola as the default, with its skew held to
+     |σ| ≤ 0.9 and its width to twice the sampled span, which stops the
+     vertex running off on nearly straight curves;
+   - selection: outliers are removed only where the models agree, an
+     asymmetric model must beat the symmetric one in an F-test at 0.95,
+     and the remaining models are ranked by the uncertainty of the
+     vertex, then leave-one-out stability, reduced χ² and R²;
+   - Huber reweighting on every fit, and a floor on each point's error of
+     0.2 × the sweep's median, so no point weighs more than five times the
+     median (a two-star point once pinned a fit at 1000 times);
+   - the acceptance gates (R² or reduced χ²), checked on the final fit;
+   - "no answer" never enters arithmetic: a trend intersection counts
+     only when each wing has 2 points, the slopes have opposite signs and
+     it falls inside the data, and the vertex is checked against the full
+     measured range, not the trimmed window.
+
+   This is generic math with no device code. **Proposed:** it lives in a
+   Seiza crate so PSF Guard can show and replay a run.
+4. **The sweep** in `capture-focus`:
+   - step size from the driver or the recommender;
+   - a blind start that walks until both sides of focus are covered,
+     with a cap on steps in one direction and one reversal; the cap
+     resets while the best HFR keeps improving, so a long true descent
+     from a far start is not reversed;
+   - points taken in the approach direction (see Backlash, below), so
+     only the first move overshoots;
+   - a limit check on the position the focuser reports, not the one
+     commanded;
+   - the final fit on a symmetric window around the fitted vertex;
+   - a bounded search: one retry around the calculated point, only when
+     it lies within one span of the sampled range (the fork added this
+     after a real run from 26867 to 13442);
+   - a final HFR no more than 15% worse than the starting HFR;
+   - restore on failure, each step with its own deadline: focuser,
+     filter, temperature compensation, guiding.
+
+   The next point is exposed while the last is measured, with no more
+   frames in flight than the stopping rule can wait for.
+5. **Backlash**, in the focuser's owner thread, so every move gets it,
+   not only autofocus. N.I.N.A. has two models, and both have traps
+   (read for behaviour; its source is MPL-2.0):
+   - Overshoot passes the target by the In or Out amount and comes back.
+     With one amount set, every move ends from the same side. With both
+     set, the final side flips with the move's direction. Near either
+     end of travel it skips the overshoot without a word.
+   - Absolute adds steps on each reversal and reports a virtual position.
+     The offset resets at a limit and is lost on reconnect, and the first
+     reversal after connecting is not compensated.
+
+   Hocus Focus does no compensation of its own. Its seed points step
+   inward and its extension steps outward, so its curve depends on
+   N.I.N.A.'s setting. PSF Capture takes one approach direction and one
+   overshoot amount, so the both-set trap cannot be configured. Near a
+   limit the sweep shrinks so the overshoot fits, or the point is marked
+   uncompensated. The last direction is part of the focuser's state:
+   after a reconnect it is unknown, and the first move takes up the
+   slack. A focuser that compensates in firmware (the ZWO EAF and Oasis
+   SDKs have a setting) is not compensated twice.
+6. **Policy.** Triggers, filter offsets and temperature. Three pieces
    carry over from nina-field-kit:
    - an absolute HFR ceiling, checked before each light frame, that runs
      autofocus once and fails, not loops, when the fitted HFR is still
@@ -1243,10 +1311,27 @@ same frames first, then on the same rig.
    - a saved autofocus reference (position, temperature, filter) that
      moves the focuser to the predicted position before the next night's
      first run.
-6. **A simulator** that renders star fields with defocus and aberrations,
-   as the fork's camera simulator does, so the engine runs in CI.
-7. **Acceptance.** Replay parity on the corpus, then nights on a rig
+7. **Recommenders**, as commissioning runs:
+   - step size: the half-width where the fitted HFR reaches 3 times its
+     minimum, divided by 3.5, with growth capped at 1.5 × the sampled
+     half-span per run; it settles in about 3 runs;
+   - exposure: enough for SNR 10 on the 20th-brightest star, at most 4
+     times longer per run and 30 s in all;
+   - a quality score for each run, the vertex uncertainty over the step
+     size, taken from the fork's detection optimizer, for the console and
+     the autofocus policy.
+8. **A simulator** that renders star fields with defocus and aberrations,
+   as the fork's camera simulator does, so the engine runs in CI. Its
+   defocus model, HFR = √(HFR_min² + (κ·Δ)²) with κ from the f-ratio,
+   pixel size and step size, is the starting point. PSF Capture's
+   simulated focuser also has backlash, which the fork's lacks, so
+   approach-direction faults show up in CI.
+9. **Acceptance.** Replay parity on the corpus, then nights on a rig
    beside Hocus Focus.
+
+Deferred: the fork's detection optimizer wizard, and runs over several
+regions of the frame, which belong with the aberration inspector in
+Phase 5.
 
 Hocus Focus is MPL-2.0. Code ported from it keeps that licence file by
 file, so ported fits sit in a crate of their own, as PSF Guard keeps
