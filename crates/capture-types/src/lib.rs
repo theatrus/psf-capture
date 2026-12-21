@@ -195,7 +195,7 @@ pub struct MountState {
     pub fault: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CameraState {
     pub width: u32,
@@ -206,6 +206,43 @@ pub struct CameraState {
     /// `last_frame`'s, the newest frame is still being measured. When
     /// frames come faster than they can be measured, some are not.
     pub last_analysis: Option<FrameAnalysis>,
+    /// How the last solve ended, in the same way. Only lights are solved.
+    pub last_solve: Option<FrameSolve>,
+}
+
+/// How solving a frame ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum FrameSolve {
+    Solved {
+        sequence: u64,
+        solution: PlateSolution,
+    },
+    Failed {
+        sequence: u64,
+        reason: String,
+    },
+}
+
+/// Where a frame points, from its stars.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlateSolution {
+    /// The frame's centre, in J2000, unlike a mount's coordinates.
+    pub ra_hours: f64,
+    pub dec_degrees: f64,
+    /// Arcseconds for each pixel.
+    pub scale_arcsec: f64,
+    /// Which way is up in the frame, from north through east, 0 to 360.
+    pub rotation_degrees: f64,
+    /// The sky appears as in a mirror.
+    pub mirrored: bool,
+    pub matched_stars: u32,
+    pub rms_arcsec: f64,
+    /// How far from here the camera's mount said it pointed. None if it
+    /// has no mount, or the mount's position was unknown.
+    pub mount_offset_arcsec: Option<f64>,
 }
 
 /// How measuring a frame ended.
@@ -434,7 +471,7 @@ pub enum EventKind {
     /// client fell too far behind to be sent what it missed.
     Snapshot { devices: Vec<DeviceSummary> },
     /// One device changed: its connection, its state, or its motion block.
-    Device { device: DeviceSummary },
+    Device { device: Box<DeviceSummary> },
     /// An entry was added to the journal.
     Journal { entry: JournalEntry },
 }

@@ -1,4 +1,5 @@
 //! Saving frames: what the owner needs from whatever writes the files.
+//! An [`Exposure`] also goes to whatever measures and solves them.
 //!
 //! The owner saves a camera's frame before it reports the exposure done, so
 //! "done" means the frame is on the disk. `capture-imaging` writes the
@@ -17,7 +18,7 @@ pub trait Images: Send + Sync {
     fn save(&self, exposure: &Exposure) -> Result<Saved, String>;
 }
 
-/// A frame to save, with the rig around it.
+/// A frame, with the rig around it.
 pub struct Exposure<'a> {
     pub camera: &'a DeviceId,
     pub frame: &'a Frame,

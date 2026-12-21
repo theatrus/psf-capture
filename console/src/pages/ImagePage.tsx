@@ -1,12 +1,51 @@
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import type { CameraState, DeviceSummary } from '../api/types';
+import type { CameraState, DeviceSummary, FrameSolve, FrameSummary } from '../api/types';
 import ExposeControl from '../components/ExposeControl';
 import FrameViewer from '../components/FrameViewer';
+import { angle, dms, hms } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 
 type Camera = DeviceSummary & { state: { class: 'camera' } & CameraState };
+function Fact({ name, attention, children }: { name: string; attention?: boolean; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd className={attention ? 'attention' : undefined}>{children}</dd>
+    </div>
+  );
+}
+
 const isCamera = (device: DeviceSummary): device is Camera => device.state?.class === 'camera';
+
+/** Where a light points, once it has been solved. */
+function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | null }) {
+  if (frame.image_type !== 'light') return null;
+  if (solve?.sequence !== frame.sequence) return <Fact name="Solved">Solving</Fact>;
+  if (solve.result === 'failed') {
+    return (
+      <Fact name="Solved" attention>
+        No. {solve.reason}
+      </Fact>
+    );
+  }
+  const { solution } = solve;
+  const size = (pixels: number) => angle(pixels * solution.scale_arcsec);
+  return (
+    <>
+      <Fact name="Centre">
+        {hms(solution.ra_hours)}, {dms(solution.dec_degrees)} (J2000)
+      </Fact>
+      <Fact name="Field">
+        {size(frame.width)} × {size(frame.height)}, {solution.scale_arcsec.toFixed(2)}″/px
+      </Fact>
+      <Fact name="Rotation">
+        {solution.rotation_degrees.toFixed(1)}°{solution.mirrored && ', mirrored'}
+      </Fact>
+      {solution.mount_offset_arcsec !== null && <Fact name="Mount off by">{angle(solution.mount_offset_arcsec)}</Fact>}
+    </>
+  );
+}
 
 export default function ImagePage() {
   const { devices, run, loaded } = useRig();
@@ -60,51 +99,28 @@ export default function ImagePage() {
       )}
       {frame && (
         <dl className="frame-facts">
-          <div>
-            <dt>Frame</dt>
-            <dd>
-              #{frame.sequence}, {frame.exposure_seconds} s
-            </dd>
-          </div>
-          <div>
-            <dt>File</dt>
-            <dd>{frame.file ? frame.file.split('/').pop() : 'Not saved'}</dd>
-          </div>
+          <Fact name="Frame">
+            #{frame.sequence}, {frame.exposure_seconds} s
+          </Fact>
+          <Fact name="File">{frame.file ? frame.file.split('/').pop() : 'Not saved'}</Fact>
           {analysis?.sequence !== frame.sequence ? (
-            <div>
-              <dt>Measured</dt>
-              <dd>{stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</dd>
-            </div>
+            <Fact name="Measured">{stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</Fact>
           ) : (
             analysis.result === 'failed' && (
-              <div>
-                <dt>Measured</dt>
-                <dd className="attention">No. {analysis.reason}</dd>
-              </div>
+              <Fact name="Measured" attention>
+                No. {analysis.reason}
+              </Fact>
             )
           )}
           {stats && (
             <>
-              <div>
-                <dt>Mean</dt>
-                <dd>{stats.mean_adu.toFixed(0)} ADU</dd>
-              </div>
-              <div>
-                <dt>Max</dt>
-                <dd>{stats.max_adu} ADU</dd>
-              </div>
-              <div>
-                <dt>Stars</dt>
-                <dd>{stats.stars.length}</dd>
-              </div>
+              <Fact name="Mean">{stats.mean_adu.toFixed(0)} ADU</Fact>
+              <Fact name="Max">{stats.max_adu} ADU</Fact>
+              <Fact name="Stars">{stats.stars.length}</Fact>
             </>
           )}
-          {brightest && (
-            <div>
-              <dt>Brightest HFD</dt>
-              <dd>{brightest.hfd.toFixed(2)} px</dd>
-            </div>
-          )}
+          {brightest && <Fact name="Brightest HFD">{brightest.hfd.toFixed(2)} px</Fact>}
+          <Pointing frame={frame} solve={camera?.state.last_solve ?? null} />
         </dl>
       )}
     </div>

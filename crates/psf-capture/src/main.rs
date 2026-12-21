@@ -1,16 +1,19 @@
 //! `psf-capture`: the daemon and its subcommands.
 
 use anyhow::{Context, Result, bail};
-use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
+use capture_device::{
+    Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig, frame::now_ms,
+};
 use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
-use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
+use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::ImageFolder;
+use capture_imaging::sky::Sky;
 use capture_imaging::worker::{self, Worker};
 use capture_server::AppState;
 use capture_server::access::{Access, reach};
 use capture_server::accounts::{self, Account, Accounts};
 use capture_store::Journal;
-use capture_types::{DeviceId, FocusDirection, JournalRecord, Role};
+use capture_types::{DeviceId, DeviceState, FocusDirection, JournalRecord, Role};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -37,9 +40,12 @@ struct Cli {
 enum Command {
     /// Runs the daemon.
     Run(Box<RunArgs>),
-    /// Measures frames for the daemon, which starts it.
+    /// Measures and solves frames for the daemon, which starts it.
     #[command(hide = true)]
-    Worker,
+    Worker {
+        #[arg(long)]
+        catalogs: Option<PathBuf>,
+    },
     /// Manages the accounts that may sign in. A running daemon follows a
     /// change at once.
     Users {
@@ -73,6 +79,10 @@ struct RunArgs {
     mount_state: Option<PathBuf>,
     #[command(flatten)]
     images: ImageArgs,
+    /// The folder with Seiza's star catalog and blind index, which frames
+    /// are solved with. Defaults to where Seiza installs them.
+    #[arg(long, value_name = "DIR")]
+    catalogs: Option<PathBuf>,
     #[command(flatten)]
     regain: RegainArgs,
 }
@@ -389,11 +399,15 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
     Ok(())
 }
 
-/// Has each camera's frames measured by a worker process of its own.
-fn analysts() -> Result<Analysts> {
+/// Has each camera's frames measured and solved by a worker process of its
+/// own.
+fn analysts(catalogs: Option<PathBuf>) -> Result<Analysts> {
     let program = std::env::current_exe().context("Could not find this program's own file")?;
     Ok(Arc::new(move || {
-        let arguments = vec!["worker".into()];
+        let mut arguments = vec!["worker".into()];
+        if let Some(folder) = &catalogs {
+            arguments.extend(["--catalogs".into(), folder.into()]);
+        }
         Box::new(Worker::new(
             program.clone(),
             arguments,
@@ -402,11 +416,36 @@ fn analysts() -> Result<Analysts> {
     }))
 }
 
+/// The simulated cameras' image scales, in arcseconds for each pixel.
+const SIM_GUIDE_SCALE: f64 = 4.0;
+const SIM_MAIN_SCALE: f64 = 2.5;
+/// How far north of where the simulated mount says the cameras point, in
+/// arcseconds. A real mount is off too.
+const SIM_POINTING_ERROR: f64 = 180.0;
+
+/// The real sky where the simulated mount points, for a simulated camera.
+fn sky_behind(rig: &Rig, sky: &Arc<Sky>, scale: f64, size: (u32, u32)) -> Option<View> {
+    let mount = rig.get("mount")?.view();
+    let sky = sky.clone();
+    Some(Box::new(move || {
+        let Some(DeviceState::Mount(mount)) = mount().state else {
+            return None;
+        };
+        let stars = sky.stars(&mount, now_ms(), SIM_POINTING_ERROR, scale, size);
+        // a magnitude 8 star gives four million a second, enough to solve a
+        // short exposure
+        let flux = |magnitude: f64| 4e6 * 10_f64.powf(-0.4 * (magnitude - 8.0));
+        let stars = stars.iter().map(|s| (s.x, s.y, flux(s.magnitude)));
+        Some(stars.collect())
+    }))
+}
+
 fn build_rig(
     journal: Arc<Journal>,
     images: Option<Arc<dyn Images>>,
     analysts: Option<Analysts>,
     simulate: bool,
+    sky: Option<Sky>,
     mount_state: Option<PathBuf>,
     regain: &RegainArgs,
 ) -> Result<Rig> {
@@ -431,25 +470,34 @@ fn build_rig(
             )?),
             OwnerConfig::default(),
         )?;
+        let sky = sky.map(Arc::new);
+        let look = |camera: SimCamera, scale: f64, size: (u32, u32)| {
+            let sky = sky.as_ref();
+            match sky.and_then(|sky| sky_behind(&rig, sky, scale, size)) {
+                Some(view) => camera.looking_at(view),
+                None => camera,
+            }
+        };
+        let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480));
+        let main = look(SimCamera::new(800, 600), SIM_MAIN_SCALE, (800, 600));
         rig.add(
             DeviceId::new("guide-camera"),
-            Box::new(SimCamera::default().in_real_time()),
+            Box::new(guide.in_real_time()),
             OwnerConfig::default(),
         )?;
         let link = FocusLink::default();
         rig.add(
             DeviceId::new("main-camera"),
             Box::new(
-                SimCamera::new(800, 600)
-                    .with_defocus(
-                        "Simulated main camera",
-                        Defocus {
-                            link: link.clone(),
-                            best: SIM_BEST_FOCUS,
-                            sigma_per_step: 0.01,
-                        },
-                    )
-                    .in_real_time(),
+                main.with_defocus(
+                    "Simulated main camera",
+                    Defocus {
+                        link: link.clone(),
+                        best: SIM_BEST_FOCUS,
+                        sigma_per_step: 0.01,
+                    },
+                )
+                .in_real_time(),
             ),
             OwnerConfig::default(),
         )?;
@@ -510,6 +558,7 @@ async fn run(args: RunArgs) -> Result<()> {
         data_dir,
         mount_state,
         images,
+        catalogs,
         regain,
     } = args;
     let folder = data_folder(data_dir)?;
@@ -525,11 +574,17 @@ async fn run(args: RunArgs) -> Result<()> {
             version: VERSION.into(),
         },
     )?;
+    let sky = simulate.then(|| Sky::open(catalogs.as_deref()));
+    let sky = sky.and_then(|sky| {
+        sky.inspect_err(|e| tracing::info!("the simulated cameras see a made-up sky: {e}"))
+            .ok()
+    });
     let rig = Arc::new(build_rig(
         journal,
         Some(Arc::new(images)),
-        Some(analysts()?),
+        Some(analysts(catalogs)?),
         simulate,
+        sky,
         mount_state,
         &regain,
     )?);
@@ -566,12 +621,14 @@ fn main() -> Result<()> {
     );
     // a worker's replies have its standard output to themselves
     match command {
-        Command::Worker => log.with_writer(std::io::stderr).init(),
+        Command::Worker { .. } => log.with_writer(std::io::stderr).init(),
         _ => log.init(),
     }
     match command {
-        Command::Worker => worker::serve(std::io::stdin().lock(), std::io::stdout().lock())
-            .context("The daemon's end of the pipe failed"),
+        Command::Worker { catalogs } => {
+            worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
+                .context("The daemon's end of the pipe failed")
+        }
         Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args)),
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
@@ -622,7 +679,16 @@ mod tests {
 
     #[test]
     fn the_simulated_rig_has_each_class_phase_0_needs() {
-        let rig = build_rig(memory(), None, None, true, None, &RegainArgs::default()).unwrap();
+        let rig = build_rig(
+            memory(),
+            None,
+            None,
+            true,
+            None,
+            None,
+            &RegainArgs::default(),
+        )
+        .unwrap();
         let ids: Vec<_> = rig.devices().iter().map(|d| d.id().0.clone()).collect();
         assert_eq!(
             ids,
@@ -644,10 +710,18 @@ mod tests {
             .count();
         assert_eq!(added, 5);
         assert!(
-            build_rig(memory(), None, None, false, None, &RegainArgs::default())
-                .unwrap()
-                .devices()
-                .is_empty()
+            build_rig(
+                memory(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                &RegainArgs::default()
+            )
+            .unwrap()
+            .devices()
+            .is_empty()
         );
     }
 
@@ -660,7 +734,7 @@ mod tests {
         };
         let images = Arc::new(args.open(dir.path()).unwrap());
         let regain = RegainArgs::default();
-        let rig = build_rig(memory(), Some(images), None, true, None, &regain).unwrap();
+        let rig = build_rig(memory(), Some(images), None, true, None, None, &regain).unwrap();
         for id in ["mount", "focuser", "filter-wheel"] {
             assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
         }
@@ -690,7 +764,7 @@ mod tests {
             regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
             ..RegainArgs::default()
         };
-        let Err(error) = build_rig(memory(), None, None, false, None, &regain) else {
+        let Err(error) = build_rig(memory(), None, None, false, None, None, &regain) else {
             panic!("a rig without its worker")
         };
         assert!(format!("{error:#}").contains("missing"), "{error:#}");

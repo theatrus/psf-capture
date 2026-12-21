@@ -1,4 +1,4 @@
-//! Measuring frames without holding up the camera.
+//! Measuring and solving frames without holding up the camera.
 //!
 //! Each camera has a desk: a thread of its own, with an [`Analyst`] at it,
 //! where the owner leaves a frame once it is saved. The owner goes on to
@@ -6,11 +6,18 @@
 //! its place, so a run of short exposures is measured as often as the
 //! analyst can keep up and never piles up in memory.
 //!
+//! A light is solved once it is measured, unless another frame already
+//! waits: measurements matter more in a quick run, and a solve can take
+//! seconds. So the newest light always gets its solve in the end.
+//!
 //! The daemon's analyst is a process of its own (`capture-imaging`).
 //! [`InProcess`] is for tests, and for rigs that need no more.
 
 use crate::Frame;
-use capture_types::{FrameAnalysis, FrameStats};
+use crate::images::Exposure;
+use capture_types::{
+    DeviceId, DeviceSummary, FrameAnalysis, FrameSolve, FrameStats, ImageType, PlateSolution,
+};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Whatever measures frames.
@@ -18,6 +25,27 @@ pub trait Analyst: Send {
     /// Measures one frame. It may take seconds, but not forever: an
     /// analyst has a deadline of its own. `Err` says why it could not.
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String>;
+
+    /// Finds where a light points, right after `analyse` has had its
+    /// frame. It has a deadline too.
+    fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
+        let _ = exposure;
+        Err("Nothing here solves frames".into())
+    }
+}
+
+/// What a desk found.
+pub(crate) enum Finding {
+    Analysis(FrameAnalysis),
+    Solve(FrameSolve),
+}
+
+/// A frame and what was around it, as [`Exposure`] has them.
+pub(crate) struct Job {
+    pub camera: DeviceId,
+    pub frame: Frame,
+    pub before: Vec<DeviceSummary>,
+    pub after: Vec<DeviceSummary>,
 }
 
 /// Makes the analyst for each camera.
@@ -45,7 +73,7 @@ struct Slot {
 
 #[derive(Default)]
 struct Waiting {
-    frame: Option<Frame>,
+    job: Option<Job>,
     closed: bool,
 }
 
@@ -55,15 +83,21 @@ impl Slot {
     }
 
     /// The next frame, once there is one. None when the desk has closed.
-    fn next(&self) -> Option<Frame> {
+    fn next(&self) -> Option<Job> {
         let mut waiting = self
             .changed
-            .wait_while(self.lock(), |w| w.frame.is_none() && !w.closed)
+            .wait_while(self.lock(), |w| w.job.is_none() && !w.closed)
             .unwrap_or_else(|p| p.into_inner());
         match waiting.closed {
             true => None,
-            false => waiting.frame.take(),
+            false => waiting.job.take(),
         }
+    }
+
+    /// Whether there is something better to do than solve the last frame.
+    fn busy(&self) -> bool {
+        let waiting = self.lock();
+        waiting.job.is_some() || waiting.closed
     }
 }
 
@@ -72,25 +106,46 @@ impl Desk {
     pub(crate) fn open(
         name: String,
         mut analyst: Box<dyn Analyst>,
-        done: impl Fn(FrameAnalysis) + Send + 'static,
+        done: impl Fn(Finding) + Send + 'static,
     ) -> std::io::Result<Self> {
         let slot = Arc::new(Slot::default());
         let own = slot.clone();
         std::thread::Builder::new().name(name).spawn(move || {
-            while let Some(frame) = own.next() {
-                let sequence = frame.summary.sequence;
-                done(match analyst.analyse(&frame) {
-                    Ok(stats) => FrameAnalysis::Done { sequence, stats },
-                    Err(reason) => FrameAnalysis::Failed { sequence, reason },
-                });
+            while let Some(job) = own.next() {
+                let sequence = job.frame.summary.sequence;
+                let (analysis, failed) = match analyst.analyse(&job.frame) {
+                    Ok(stats) => (FrameAnalysis::Done { sequence, stats }, None),
+                    Err(reason) => {
+                        let failed = Some(reason.clone());
+                        (FrameAnalysis::Failed { sequence, reason }, failed)
+                    }
+                };
+                done(Finding::Analysis(analysis));
+                if job.frame.summary.image_type != ImageType::Light || own.busy() {
+                    continue;
+                }
+                // a frame that could not be measured is not tried again
+                let solved = match failed {
+                    Some(reason) => Err(reason),
+                    None => analyst.solve(&Exposure {
+                        camera: &job.camera,
+                        frame: &job.frame,
+                        before: &job.before,
+                        after: &job.after,
+                    }),
+                };
+                done(Finding::Solve(match solved {
+                    Ok(solution) => FrameSolve::Solved { sequence, solution },
+                    Err(reason) => FrameSolve::Failed { sequence, reason },
+                }));
             }
         })?;
         Ok(Self(slot))
     }
 
     /// Leaves a frame to be measured, in place of any still waiting.
-    pub(crate) fn put(&self, frame: Frame) {
-        self.0.lock().frame = Some(frame);
+    pub(crate) fn put(&self, job: Job) {
+        self.0.lock().job = Some(job);
         self.0.changed.notify_one();
     }
 }

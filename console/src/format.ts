@@ -15,6 +15,13 @@ export function dms(degrees: number): string {
   return `${sign}${Math.floor(t / 3600)}° ${two(Math.floor(t / 60) % 60)}′ ${two(t % 60)}″`;
 }
 
+/** A small angle in arcseconds, in the unit that suits it: `12″`, `3.1′` or `1.52°`. */
+export function angle(arcsec: number): string {
+  if (arcsec < 59.5) return `${arcsec.toFixed(0)}″`;
+  if (arcsec < 3597) return `${(arcsec / 60).toFixed(1)}′`;
+  return `${(arcsec / 3600).toFixed(2)}°`;
+}
+
 /** A snake_case name from the API, as words. */
 export function words(name: string): string {
   const text = name.replaceAll('_', ' ');

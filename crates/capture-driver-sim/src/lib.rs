@@ -4,7 +4,7 @@
 //! with known positions, read and shot noise, a hot pixel) and measures
 //! each frame with tomoshibi's port of PHD2's star finder, as the guider
 //! will. A frame is returned at once; the exposure time is recorded, not
-//! waited for.
+//! waited for. Given a view of the sky, it draws that instead.
 //!
 //! The focuser has a drive with real slack: the optics follow the motor
 //! only once the slack is taken up, so a position reached from the other
@@ -58,6 +58,13 @@ pub struct Defocus {
     pub sigma_per_step: f64,
 }
 
+/// What a camera sees as an exposure starts: stars as (x, y, flux at 1 s).
+/// None if it cannot say.
+pub type View = Box<dyn FnMut() -> Option<Vec<(f64, f64, f64)>> + Send>;
+
+/// The width of a star in focus, as a standard deviation in pixels.
+const SHARP: f64 = 1.5;
+
 /// A simulated camera.
 pub struct SimCamera {
     name: String,
@@ -65,6 +72,7 @@ pub struct SimCamera {
     height: usize,
     /// Stars as (x, y, flux at 1 s, sigma).
     stars: Vec<(f64, f64, f64, f64)>,
+    view: Option<View>,
     defocus: Option<Defocus>,
     /// Whether an exposure takes the time it asks for.
     real_time: bool,
@@ -95,6 +103,7 @@ impl SimCamera {
             width,
             height,
             stars,
+            view: None,
             defocus: None,
             real_time: false,
             sequence: 0,
@@ -106,6 +115,12 @@ impl SimCamera {
     pub fn with_defocus(mut self, name: impl Into<String>, defocus: Defocus) -> Self {
         self.name = name.into();
         self.defocus = Some(defocus);
+        self
+    }
+
+    /// A camera that sees what `view` says, not a fixed field.
+    pub fn looking_at(mut self, view: View) -> Self {
+        self.view = Some(view);
         self
     }
 
@@ -135,6 +150,7 @@ impl SimCamera {
             )));
         }
         let started_at_ms = frame::now_ms();
+        let seen = self.view.as_mut().and_then(|view| view());
         if self.real_time && !interrupt.sleep(Duration::from_secs_f64(seconds)) {
             return Err(DeviceError::Aborted("The exposure was aborted".into()));
         }
@@ -149,15 +165,22 @@ impl SimCamera {
             .with_noise(8.0, 1.0)
             .with_hot_pixel(17, 23, 65_000);
         let blur = self.blur();
-        // only a light looks at the sky
-        let stars = match image_type {
-            ImageType::Light => self.stars.as_slice(),
-            _ => &[],
+        let stars = match (image_type, seen) {
+            (ImageType::Light, Some(seen)) => {
+                seen.into_iter().map(|(x, y, f)| (x, y, f, SHARP)).collect()
+            }
+            (ImageType::Light, None) => self
+                .stars
+                .iter()
+                .map(|&(x, y, flux, sigma)| (x + drift, y - drift * 0.5, flux, sigma))
+                .collect(),
+            // only a light looks at the sky
+            _ => Vec::new(),
         };
-        for &(x, y, flux, sigma) in stars {
+        for (x, y, flux, sigma) in stars {
             scene = scene.with_star(StarSpec {
-                x: x + drift,
-                y: y - drift * 0.5,
+                x,
+                y,
                 flux: flux * seconds.min(10.0),
                 sigma: sigma.hypot(blur),
             });
@@ -195,7 +218,7 @@ impl Driver for SimCamera {
             width: self.width as u32,
             height: self.height as u32,
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
-            last_analysis: None,
+            ..CameraState::default()
         }))
     }
 

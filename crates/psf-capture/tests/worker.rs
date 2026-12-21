@@ -1,8 +1,17 @@
 //! The analysis worker as its own process, through the real executable.
 
-use capture_device::{Analyst, Frame, Sensor, Shot, frame};
+use capture_device::images::Exposure;
+use capture_device::{Analyst, Driver, Frame, Interrupt, Sensor, Shot, frame};
+use capture_driver_sim::SimCamera;
+use capture_imaging::sky::Sky;
 use capture_imaging::worker::{Deadline, Worker};
-use capture_types::ImageType;
+use capture_types::{
+    Backend, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
+    ImageType, MountState, PlateSolution, PositionState,
+};
+use seiza::blind::{BlindIndex, BlindParams};
+use seiza::catalog::{TileCatalog, TileSetBuilder};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_psf-capture");
@@ -104,4 +113,139 @@ fn a_worker_that_hangs_is_ended_and_one_that_cannot_start_says_so() {
             .unwrap_err()
             .contains("could not start")
     );
+}
+
+/// Writes a star catalog and blind index of made-up stars around a place.
+fn made_up_catalog(folder: &Path, (ra, dec): (f64, f64)) {
+    let mut random = 7_u64;
+    let mut next = || {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (random >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let mut stars = TileSetBuilder::new(180, 2025.5, "made up");
+    for _ in 0..20_000 {
+        let (x, y, m) = (next() - 0.5, next() - 0.5, next());
+        stars.add(ra + x * 16.0, dec + y * 12.0, (4.0 + m * 8.5) as f32);
+    }
+    let path = folder.join("stars-gaia.bin");
+    stars.write_to(&path).unwrap();
+    let stars = TileCatalog::open(&path).unwrap();
+    BlindIndex::build(&stars, &BlindParams::default())
+        .write_to(&folder.join("blind-gaia16.idx"))
+        .unwrap();
+}
+
+/// A mount that says it is at (J-now) hours and degrees.
+fn mount_at(ra_hours: f64, dec_degrees: f64) -> MountState {
+    MountState {
+        ra_hours,
+        dec_degrees,
+        pier_side: None,
+        position_state: PositionState::Assumed,
+        tracking: true,
+        slewing: false,
+        parked: false,
+        at_home: false,
+        fault: None,
+    }
+}
+
+#[test]
+fn a_worker_solves_the_frame_it_measured() {
+    let folder = tempfile::tempdir().unwrap();
+    made_up_catalog(folder.path(), (150.0, 40.0));
+    let catalogs = folder.path().to_str().unwrap();
+    let start = || {
+        let arguments = ["worker", "--catalogs", catalogs];
+        worker(PROGRAM, &arguments, Duration::from_secs(60))
+    };
+
+    // 3′ north of where the mount says
+    let (size, scale) = ((900, 700), 3.8);
+    let truth = mount_at(10.0, 40.0);
+    let sky = Sky::open(Some(folder.path())).unwrap();
+    let seen = truth.clone();
+    let view = move || {
+        let stars = sky.stars(&seen, frame::now_ms(), 180.0, scale, size);
+        let flux = |m: f64| 1e6 * 10_f64.powf(-0.4 * (m - 8.0));
+        Some(
+            stars
+                .iter()
+                .map(|s| (s.x, s.y, flux(s.magnitude)))
+                .collect(),
+        )
+    };
+    let mut camera = SimCamera::new(900, 700).looking_at(Box::new(view));
+    let look = DeviceCommand::look(1.0);
+    camera.command(&look, &Interrupt::default()).unwrap();
+    let frame = camera.frame().unwrap();
+
+    let id = DeviceId::new("camera");
+    let solve = |worker: &mut Worker, mount: Option<MountState>| {
+        let path: Vec<_> = mount
+            .map(|mount| DeviceSummary {
+                id: DeviceId::new("mount"),
+                class: DeviceClass::Mount,
+                name: "mount".into(),
+                backend: Backend::Simulator,
+                connection: Connection::Connected,
+                running: None,
+                state: Some(DeviceState::Mount(mount)),
+                age_ms: Some(0),
+            })
+            .into_iter()
+            .collect();
+        worker.analyse(&frame).unwrap();
+        worker.solve(&Exposure {
+            camera: &id,
+            frame: &frame,
+            before: &path,
+            after: &path,
+        })
+    };
+    let right = |s: &PlateSolution| {
+        assert!((s.scale_arcsec - scale).abs() < 0.01, "{s:?}");
+        let up = s.rotation_degrees;
+        assert!(up.min(360.0 - up) < 0.1 && !s.mirrored, "{s:?}");
+        assert!(s.matched_stars > 30 && s.rms_arcsec < scale, "{s:?}");
+    };
+
+    // nothing is known at first
+    let mut first = start();
+    let blind = solve(&mut first, None).unwrap();
+    right(&blind);
+    assert_eq!(blind.mount_offset_arcsec, None);
+
+    // then the mount's place, and the scale from before
+    let hinted = solve(&mut first, Some(truth.clone())).unwrap();
+    right(&hinted);
+    let off = hinted.mount_offset_arcsec.unwrap();
+    assert!((off - 180.0).abs() < 6.0, "{off}");
+    assert!((hinted.ra_hours - blind.ra_hours).abs() < 1e-3);
+    assert!((hinted.dec_degrees - blind.dec_degrees).abs() < 1e-2);
+
+    // a mount that is lost does not spoil it
+    let lost = solve(&mut first, Some(mount_at(3.0, -20.0))).unwrap();
+    right(&lost);
+    assert!(lost.mount_offset_arcsec.unwrap() > 3600.0 * 60.0);
+
+    // one that does not know its place gives no hint, and no offset
+    let unknown = MountState {
+        position_state: PositionState::Unknown,
+        ..truth.clone()
+    };
+    assert_eq!(
+        solve(&mut first, Some(unknown))
+            .unwrap()
+            .mount_offset_arcsec,
+        None
+    );
+
+    // where the whole sky cannot be searched, the mount's place will do
+    std::fs::remove_file(folder.path().join("blind-gaia16.idx")).unwrap();
+    let mut second = start();
+    assert!(solve(&mut second, None).is_err());
+    right(&solve(&mut second, Some(truth)).unwrap());
 }

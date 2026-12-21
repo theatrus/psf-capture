@@ -8,8 +8,8 @@
 use crate::coordinates::j2000;
 use capture_device::images::Exposure;
 use capture_types::{
-    Connection, DeviceState, DeviceSummary, FilterWheelState, FocuserState, ImageType, PierSide,
-    PositionState,
+    Connection, DeviceState, DeviceSummary, FilterWheelState, FocuserState, ImageType, MountState,
+    PierSide, PositionState,
 };
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use seiza_fits::{HeaderValue, ImagePart, ImageSamples, WriteHeaderCard, write_images_to};
@@ -186,18 +186,23 @@ fn focuser(exposure: &Exposure, cards: &mut Cards) {
     cards.float("FOCUSTEM", before.1, "[degC] Focuser temperature");
 }
 
-/// Where the mount pointed as the exposure started.
-fn mount(exposure: &Exposure, cards: &mut Cards) {
-    let Some((_, mount, _)) = steady(exposure, |s| match s {
+/// Where the mount pointed as the exposure started, in J2000 degrees, and
+/// its state then.
+pub fn pointing<'a>(exposure: &Exposure<'a>) -> Option<((f64, f64), &'a MountState)> {
+    let (_, mount, _) = steady(exposure, |s| match s {
         DeviceState::Mount(s) if !s.slewing && s.position_state != PositionState::Unknown => {
             Some(s)
         }
         _ => None,
-    }) else {
+    })?;
+    let at = exposure.frame.summary.started_at_ms;
+    Some((j2000(mount.ra_hours, mount.dec_degrees, at), mount))
+}
+
+fn mount(exposure: &Exposure, cards: &mut Cards) {
+    let Some(((ra, dec), mount)) = pointing(exposure) else {
         return;
     };
-    let at = exposure.frame.summary.started_at_ms;
-    let (ra, dec) = j2000(mount.ra_hours, mount.dec_degrees, at);
     cards.float("RA", Some(ra), "[deg] RA of telescope");
     cards.float("DEC", Some(dec), "[deg] Declination of telescope");
     cards.float("EQUINOX", Some(2000.0), "Equinox of RA and DEC");

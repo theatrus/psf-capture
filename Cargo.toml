@@ -60,6 +60,7 @@ dirs = "7"
 seiza-stretch = "0.9.1"
 # Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's
 # astronomy for the header's J2000 coordinates, and the free space.
+seiza = "0.73.0"
 seiza-fits = "=0.15.1"
 sofars = "0.6.3"
 fs4 = "0.13"
@@ -84,3 +85,7 @@ argon2.opt-level = 3
 blake2.opt-level = 3
 # Every saved frame is hashed.
 sha2.opt-level = 3
+# solving has a time limit, which a slow computer's tests must keep
+seiza.opt-level = 3
+seiza-core.opt-level = 3
+seiza-fits.opt-level = 3

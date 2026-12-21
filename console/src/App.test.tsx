@@ -7,7 +7,7 @@ import App from './App';
 import { RigStore } from './api/rig';
 import type { DeviceSummary, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
-import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch } from './test/fakes';
+import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
 const focuser: DeviceSummary = {
   id: 'focuser',
@@ -356,6 +356,34 @@ describe('the console', () => {
     send({ type: 'device', device: camera(frame(2), 'guide', failed) });
     expect(fact('Measured')).toBe('No. The worker ended');
     expect(fact('Stars')).toBeUndefined();
+  });
+
+  it('says where a light points, once that frame is solved', () => {
+    stubFetch([]);
+    const fact = (name: string) => screen.queryByText(name, { selector: 'dt' })?.nextSibling?.textContent;
+    open('/image', [camera(frame(2), 'guide', analysis(2), solve(1))]);
+    expect(fact('Solved')).toBe('Solving');
+    expect(fact('Centre')).toBeUndefined();
+
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(2), solve(2)) });
+    expect(fact('Solved')).toBeUndefined();
+    expect(fact('Centre')).toBe('5h 35m 17s, −5° 23′ 28″ (J2000)');
+    expect(fact('Field')).toBe('16.0′ × 12.0′, 1.50″/px');
+    expect(fact('Rotation')).toBe('180.5°');
+    expect(fact('Mount off by')).toBe('3.1′');
+
+    const other = solve(2, { mirrored: true, mount_offset_arcsec: null });
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(2), other) });
+    expect(fact('Rotation')).toBe('180.5°, mirrored');
+    expect(fact('Mount off by')).toBeUndefined();
+
+    const failed = { result: 'failed', sequence: 2, reason: 'Too few stars' } as const;
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(2), failed) });
+    expect(fact('Solved')).toBe('No. Too few stars');
+
+    send({ type: 'device', device: camera(frame(3, { image_type: 'dark' }), 'guide', analysis(3), solve(2)) });
+    expect(fact('Solved')).toBeUndefined();
+    expect(fact('Centre')).toBeUndefined();
   });
 
   it('draws stars in the frame’s own pixels over a binned picture', () => {

@@ -92,7 +92,11 @@ last_frame: FrameSummary | null,
  * `last_frame`'s, the newest frame is still being measured. When
  * frames come faster than they can be measured, some are not.
  */
-last_analysis: FrameAnalysis | null, };
+last_analysis: FrameAnalysis | null, 
+/**
+ * How the last solve ended, in the same way. Only lights are solved.
+ */
+last_solve: FrameSolve | null, };
 
 /**
  * A frame a camera took.
@@ -131,6 +135,37 @@ export type FrameStats = { mean_adu: number, max_adu: number,
  * PHD2's), brightest first, at most a dozen.
  */
 stars: Array<StarSummary>, };
+
+/**
+ * How solving a frame ended.
+ */
+export type FrameSolve = { "result": "solved", sequence: number, solution: PlateSolution, } | { "result": "failed", sequence: number, reason: string, };
+
+/**
+ * Where a frame points, from its stars.
+ */
+export type PlateSolution = { 
+/**
+ * The frame's centre, in J2000, unlike a mount's coordinates.
+ */
+ra_hours: number, dec_degrees: number, 
+/**
+ * Arcseconds for each pixel.
+ */
+scale_arcsec: number, 
+/**
+ * Which way is up in the frame, from north through east, 0 to 360.
+ */
+rotation_degrees: number, 
+/**
+ * The sky appears as in a mirror.
+ */
+mirrored: boolean, matched_stars: number, rms_arcsec: number, 
+/**
+ * How far from here the camera's mount said it pointed. None if it
+ * has no mount, or the mount's position was unknown.
+ */
+mount_offset_arcsec: number | null, };
 
 export type StarSummary = { x: number, y: number, hfd: number, snr: number, };
 

@@ -47,6 +47,8 @@ fn the_consoles_declarations_match_the_types() {
             FrameSummary,
             FrameAnalysis,
             FrameStats,
+            FrameSolve,
+            PlateSolution,
             StarSummary,
             ImageType,
             DeviceCommand,

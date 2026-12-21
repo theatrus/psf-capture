@@ -9,14 +9,14 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
-use crate::analysis::{Analysts, Desk, InProcess};
+use crate::analysis::{Analysts, Desk, Finding, InProcess, Job};
 use crate::bus::EventBus;
 use crate::images::{Exposure, Images};
 use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
-    Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind,
-    FrameAnalysis, Health, JournalEntry, JournalRecord, Outcome,
+    CameraState, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
+    EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -132,6 +132,13 @@ impl DeviceHandle {
         self.snapshot.borrow().clone()
     }
 
+    /// Reads the snapshot from elsewhere, for a simulated device that
+    /// depends on this one.
+    pub fn view(&self) -> impl Fn() -> Snapshot + Send + use<> {
+        let snapshot = self.snapshot.clone();
+        move || snapshot.borrow().clone()
+    }
+
     /// A camera's newest frame. Older ones are not kept. Once a state
     /// names a frame, this returns that frame or a newer one.
     pub fn frame(&self) -> Option<Frame> {
@@ -230,32 +237,56 @@ struct Board {
     info: DriverInfo,
     snapshot: watch::Sender<Snapshot>,
     shared: Arc<Shared>,
-    analysis: Mutex<Option<FrameAnalysis>>,
+    findings: Mutex<Findings>,
+}
+
+/// The last of each thing a camera's desk found.
+#[derive(Default)]
+struct Findings {
+    analysis: Option<FrameAnalysis>,
+    solve: Option<FrameSolve>,
+}
+
+impl Findings {
+    fn fill(&self, camera: &mut CameraState) {
+        camera.last_analysis = self.analysis.clone();
+        camera.last_solve = self.solve.clone();
+    }
 }
 
 impl Board {
-    fn lock(&self) -> MutexGuard<'_, Option<FrameAnalysis>> {
-        self.analysis.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> MutexGuard<'_, Findings> {
+        self.findings.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Sends the snapshot as an event.
     fn send(&self) {
         let now = self.snapshot.borrow().clone();
         self.shared.bus.publish(EventKind::Device {
-            device: summarize(&self.id, &self.info, &now),
+            device: Box::new(summarize(&self.id, &self.info, &now)),
         });
     }
 
-    /// Publishes a finished analysis, whatever the owner is doing.
-    fn analysed(&self, analysis: FrameAnalysis) {
-        if let FrameAnalysis::Failed { sequence, reason } = &analysis {
-            tracing::warn!(device = %self.id, sequence, reason, "frame not measured");
+    /// Publishes what the desk found, whatever the owner is doing.
+    fn found(&self, finding: Finding) {
+        let mut findings = self.lock();
+        match finding {
+            Finding::Analysis(analysis) => {
+                if let FrameAnalysis::Failed { sequence, reason } = &analysis {
+                    tracing::warn!(device = %self.id, sequence, reason, "frame not measured");
+                }
+                findings.analysis = Some(analysis);
+            }
+            Finding::Solve(solve) => {
+                if let FrameSolve::Failed { sequence, reason } = &solve {
+                    tracing::info!(device = %self.id, sequence, reason, "frame not solved");
+                }
+                findings.solve = Some(solve);
+            }
         }
-        let mut kept = self.lock();
-        *kept = Some(analysis.clone());
         self.snapshot.send_modify(|s| {
             if let Some(DeviceState::Camera(camera)) = &mut s.state {
-                camera.last_analysis = Some(analysis);
+                findings.fill(camera);
             }
         });
         self.send();
@@ -276,7 +307,7 @@ struct Owner {
     /// A camera's desk, where its frames are measured.
     desk: Option<Desk>,
     /// A frame to leave there once it has been published.
-    unmeasured: Option<Frame>,
+    unmeasured: Option<Job>,
 }
 
 fn spawn(
@@ -300,7 +331,7 @@ fn spawn(
         info: info.clone(),
         snapshot: publish,
         shared: shared.clone(),
-        analysis: Mutex::default(),
+        findings: Mutex::default(),
     });
     let desk = match info.class {
         DeviceClass::Camera => {
@@ -308,8 +339,8 @@ fn spawn(
             Some(Desk::open(
                 format!("analysis {id}"),
                 analysts(),
-                move |a| {
-                    board.analysed(a);
+                move |f| {
+                    board.found(f);
                 },
             )?)
         }
@@ -430,7 +461,7 @@ impl Owner {
                 let before = self.shared.light_path(&self.id);
                 self.announce(&command);
                 self.driver.command(&command, &self.interrupt)?;
-                self.keep(images.as_deref(), issued, &before)
+                self.keep(images.as_deref(), issued, before)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -457,15 +488,21 @@ impl Owner {
         &mut self,
         images: Option<&dyn Images>,
         issued: u64,
-        before: &[DeviceSummary],
+        before: Vec<DeviceSummary>,
     ) -> Result<(), DeviceError> {
         let frame = self
             .driver
             .frame()
             .ok_or_else(|| DeviceError::Failed("The camera gave no frame".into()))?;
-        let saved = images.map(|images| self.save(images, &frame, issued, before));
-        let sequence = frame.summary.sequence;
-        self.unmeasured = Some(frame);
+        let job = Job {
+            camera: self.id.clone(),
+            after: self.shared.light_path(&self.id),
+            before,
+            frame,
+        };
+        let saved = images.map(|images| self.save(images, &job, issued));
+        let sequence = job.frame.summary.sequence;
+        self.unmeasured = Some(job);
         if let Some(file) = saved.transpose()? {
             self.saved = Some((sequence, file));
         }
@@ -473,19 +510,13 @@ impl Owner {
     }
 
     /// Saves a frame, journals its file, and returns the file's name.
-    fn save(
-        &self,
-        images: &dyn Images,
-        frame: &Frame,
-        issued: u64,
-        before: &[DeviceSummary],
-    ) -> Result<String, DeviceError> {
+    fn save(&self, images: &dyn Images, job: &Job, issued: u64) -> Result<String, DeviceError> {
         let saved = images
             .save(&Exposure {
                 camera: &self.id,
-                frame,
-                before,
-                after: &self.shared.light_path(&self.id),
+                frame: &job.frame,
+                before: &job.before,
+                after: &job.after,
             })
             .map_err(|e| {
                 DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
@@ -526,9 +557,9 @@ impl Owner {
     fn refresh(&mut self) {
         let mut read = self.driver.state();
         let board = self.board.clone();
-        let analysis = board.lock();
+        let findings = board.lock();
         if let Ok(DeviceState::Camera(camera)) = &mut read {
-            camera.last_analysis = analysis.clone();
+            findings.fill(camera);
             if let Some(frame) = &mut camera.last_frame {
                 frame.file = self.file(frame.sequence);
             }
@@ -591,11 +622,11 @@ impl Owner {
         if changed {
             board.send();
         }
-        drop(analysis);
+        drop(findings);
         // after the state that names it, so no analysis comes before its
         // frame
-        if let (Some(frame), Some(desk)) = (self.unmeasured.take(), &self.desk) {
-            desk.put(frame);
+        if let (Some(job), Some(desk)) = (self.unmeasured.take(), &self.desk) {
+            desk.put(job);
         }
     }
 }
@@ -756,7 +787,7 @@ mod tests {
     use super::*;
     use crate::images::Saved;
     use crate::{Sensor, Shot};
-    use capture_types::{Backend, CameraState, FrameStats, ImageType, MountState, PositionState};
+    use capture_types::{Backend, FrameStats, ImageType, MountState, PlateSolution, PositionState};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -1067,7 +1098,7 @@ mod tests {
                 width: 32,
                 height: 32,
                 last_frame: self.0.as_ref().map(|f| f.summary.clone()),
-                last_analysis: None,
+                ..CameraState::default()
             }))
         }
         fn frame(&self) -> Option<Frame> {
@@ -1088,7 +1119,10 @@ mod tests {
             let shot = Shot {
                 sequence: self.0.as_ref().map_or(1, |f| f.summary.sequence + 1),
                 seconds: 1.0,
-                image_type: ImageType::Light,
+                image_type: match command {
+                    DeviceCommand::Expose { image_type, .. } => *image_type,
+                    _ => ImageType::Light,
+                },
                 started_at_ms: 0,
                 sensor: Sensor::default(),
             };
@@ -1306,5 +1340,128 @@ mod tests {
             })
         );
         assert!(rig.shutdown(Duration::from_secs(1)).is_empty());
+    }
+
+    /// An analyst that says what it did, and waits to be let go before each
+    /// frame. It cannot measure the third.
+    struct Telling(mpsc::Receiver<()>, Arc<Mutex<Vec<String>>>);
+
+    impl crate::Analyst for Telling {
+        fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
+            let sequence = frame.summary.sequence;
+            let _ = self.0.recv();
+            self.1.lock().unwrap().push(format!("measured {sequence}"));
+            match sequence {
+                3 => Err("no luck".into()),
+                _ => Ok(FrameStats {
+                    mean_adu: 0.0,
+                    max_adu: 0,
+                    stars: Vec::new(),
+                }),
+            }
+        }
+        fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
+            let sequence = exposure.frame.summary.sequence;
+            let around = (exposure.before.len(), exposure.after.len());
+            assert_eq!(around, (1, 1), "the mount");
+            self.1.lock().unwrap().push(format!("solved {sequence}"));
+            Ok(PlateSolution {
+                ra_hours: 0.0,
+                dec_degrees: 0.0,
+                scale_arcsec: sequence as f64,
+                rotation_degrees: 0.0,
+                mirrored: false,
+                matched_stars: 20,
+                rms_arcsec: 0.5,
+                mount_offset_arcsec: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_newest_light_is_solved_once_it_is_measured() {
+        let (go, wait) = mpsc::channel();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let analyst = Mutex::new(Some(Telling(wait, done.clone())));
+        let mut rig = Rig::in_memory().unwrap();
+        rig.set_analysts(Arc::new(move || {
+            Box::new(analyst.lock().unwrap().take().expect("one camera"))
+        }));
+        rig.add(
+            DeviceId::new("m"),
+            Box::new(Fake(Arc::default())),
+            OwnerConfig::default(),
+        )
+        .unwrap();
+        rig.add(
+            DeviceId::new("c"),
+            Box::new(FakeCamera(None)),
+            OwnerConfig::default(),
+        )
+        .unwrap();
+        rig.set_light_path(DeviceId::new("c"), vec![DeviceId::new("m")]);
+        let camera = rig.get("c").unwrap();
+        let solved = async |sequence: u64| {
+            let mut changes = camera.snapshot.clone();
+            let change = changes.wait_for(|s| {
+                let Some(DeviceState::Camera(c)) = &s.state else {
+                    return false;
+                };
+                match &c.last_solve {
+                    Some(FrameSolve::Solved { sequence: s, .. })
+                    | Some(FrameSolve::Failed { sequence: s, .. }) => *s == sequence,
+                    None => false,
+                }
+            });
+            let change = tokio::time::timeout(Duration::from_secs(5), change).await;
+            let snapshot = change.expect("a solve").unwrap().clone();
+            let Some(DeviceState::Camera(c)) = snapshot.state else {
+                unreachable!()
+            };
+            c.last_solve.unwrap()
+        };
+        let expose = async |image_type| {
+            let command = DeviceCommand::Expose {
+                seconds: 1.0,
+                image_type,
+                save: false,
+            };
+            camera.command(command).await.unwrap();
+        };
+
+        // the second waits before the first is measured
+        expose(ImageType::Light).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        expose(ImageType::Light).await;
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        assert!(matches!(solved(2).await, FrameSolve::Solved { .. }));
+
+        // one that could not be measured says so, and is not tried
+        expose(ImageType::Light).await;
+        go.send(()).unwrap();
+        let failed = solved(3).await;
+        assert!(
+            matches!(&failed, FrameSolve::Failed { reason, .. } if reason == "no luck"),
+            "{failed:?}"
+        );
+
+        // nor is there sky in a dark
+        expose(ImageType::Dark).await;
+        go.send(()).unwrap();
+        expose(ImageType::Light).await;
+        go.send(()).unwrap();
+        solved(5).await;
+        let done = done.lock().unwrap().join(", ");
+        let last = done.strip_prefix("measured 1, measured 2, solved 2, measured 3, ");
+        assert!(
+            // the dark, if it was measured before the light took its place
+            matches!(
+                last,
+                Some("measured 4, measured 5, solved 5" | "measured 5, solved 5")
+            ),
+            "{done}"
+        );
+        rig.shutdown(Duration::from_secs(1));
     }
 }

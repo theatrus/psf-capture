@@ -103,6 +103,12 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
 - Its stars are found afterwards, while the camera takes the next frame.
   When frames come faster than that, some are saved but not measured.
 
+A light is also plate solved, with Seiza, and the console shows where it
+points, its scale and rotation, and how far off the mount was. This needs
+Seiza's star catalog and blind index. They are found where Seiza or PSF
+Guard installed them, or in the folder `--catalogs` names. Nothing else
+has to be set: the first solve finds the image scale.
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
@@ -114,7 +120,7 @@ what it missed.
 | `capture-types` | Devices, their state, commands, the journal's records, events and health, shared with the console. TypeScript declarations behind the `ts` feature. |
 | `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
-| `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures frames while the camera takes the next. |
+| `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |

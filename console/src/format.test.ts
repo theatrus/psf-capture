@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from 'vitest';
-import { describe, dms, hms } from './format';
+import { angle, describe, dms, hms } from './format';
 
 group('format', () => {
   it('writes angles as an observer reads them', () => {
@@ -24,5 +24,19 @@ group('format', () => {
     expect(
       describe({ kind: 'command_finished', issued: 7, outcome: { result: 'uncertain', reason: 'no answer' } }),
     ).toEqual({ text: 'Uncertain (#7): no answer', attention: true });
+  });
+});
+
+group('angle', () => {
+  it('picks a unit, and never rounds up to a whole next one', () => {
+    expect([0, 12.4, 59.4, 59.6, 3596, 3598, 14_299].map(angle)).toEqual([
+      '0″',
+      '12″',
+      '59″',
+      '1.0′',
+      '59.9′',
+      '1.00°',
+      '3.97°',
+    ]);
   });
 });

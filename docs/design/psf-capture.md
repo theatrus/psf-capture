@@ -692,7 +692,8 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   write it.
 - **Built so far:** FITS files with headers. See
   [Frames on the disk](#frames-on-the-disk). Star measurement in
-  [the analysis worker](#the-analysis-worker).
+  [the analysis worker](#the-analysis-worker), and
+  [solving](#solving-frames).
 - **Analysis** never blocks the next exposure. Star count, HFR, background
   and noise arrive in rig state when ready and feed the autofocus and
   quality policies. Guiding RMS for the exposure comes from the guider's
@@ -1709,10 +1710,51 @@ happens in a process of its own, while the camera takes its next frame.
   0.25 s, against 2.4 s before. The first was measured 2.6 s after it
   began, worker start included. Of six frames, the first and the last
   were measured.
-- **Still to do:** solving and previews in the worker; HFR, background and
-  noise; measurements in the FITS header, which is now written before
-  they exist; a rule for operations that need every frame measured, as
+- **Still to do:** previews in the worker; HFR, background and noise;
+  measurements in the FITS header, which is now written before they
+  exist; a rule for operations that need every frame measured, as
   autofocus does.
+
+#### Solving frames
+
+Every light is solved after it is measured, in the same worker, with
+Seiza at the version PSF Guard uses. A camera's state has `last_solve`
+beside `last_analysis`, and it names its frame in the same way.
+
+- **Nothing to configure.** The solver starts from the mount's position
+  and the scale of the camera's last solution, and then searches the whole
+  sky. The first solve has no scale, so it is blind, and finds it. If it
+  cannot, nine scales from 0.27″ to 9.5″ a pixel are tried around the
+  mount's position. The scale is forgotten when the daemon restarts.
+- **What it gives:** the centre in J2000, the scale, which way is up,
+  whether the image is mirrored, and how far from the centre the mount
+  said it pointed. That offset is only shown. Syncing, centering and
+  trusting the mount's position again are operations of their own.
+- **Measuring goes first.** A solve is skipped while a newer frame waits,
+  and stops after 10 s, or 20 s until the camera's scale is known. So the
+  newest light is always solved in the end, and a cloudy one delays the
+  next frame's measurements by no more than that.
+- **Catalogs** are the ones Seiza or PSF Guard installed, or in the folder
+  `--catalogs` names. Without them a frame says why it was not solved,
+  and one installed later is found at the next frame.
+- **The simulated cameras see the real sky** when a catalog is there: its
+  stars, where the simulated mount points, 3′ off as a real mount might
+  be.
+- **Measured** in a release build. Two real 61-megapixel frames solved in
+  0.11 s each, blind, with 573 and 580 stars matched. A hint in the wrong
+  part of the sky added about 3 s. Measuring the stars of those two
+  frames with the guider's star finder took over 5 s, against 0.02 s for
+  Seiza's detector, so main cameras should move to Seiza's.
+- **Small fields at the pole.** Of 60 simulated frames over the sky, 27′
+  to 43′ wide, 57 solved blind, and all 60 with the scale and position
+  known. Blind solves at the pole, where a mount starts, fail at some
+  scales and exposures and not at others, even with 170 stars. The range
+  of scales is there for this: with it, all of 24 frames at the pole
+  solved, in up to 10 s. Polar alignment will meet this too. It is to be
+  looked at in Seiza.
+- **Still to do:** the solution in the FITS header or the journal; the
+  scale kept between runs, or a focal length in the rig's settings;
+  refraction, which the mount's coordinates may or may not include.
 
 ### Phase 1: the bench console
 

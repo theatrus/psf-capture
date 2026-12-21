@@ -1,18 +1,22 @@
-//! The analysis worker: a process that measures frames, so one that
-//! crashes, hangs or takes seconds stays out of the daemon.
+//! The analysis worker: a process that measures frames and solves them, so
+//! one that crashes, hangs or takes seconds stays out of the daemon.
 //!
 //! The daemon starts one for each camera, at its first frame, by running
 //! its own program as `psf-capture worker`. A worker that dies is replaced
 //! at the next frame, and so is one that misses its deadline, which is
 //! killed. The frame it had is not tried again, since it may be why.
 //!
-//! They talk over the worker's standard input and output. A request is a
-//! JSON header, and then the pixels, little-endian. A reply is JSON. Each
-//! JSON text has its length in front, as four little-endian bytes. The
-//! worker ends when its input does, so none outlives the daemon.
+//! They talk over the worker's standard input and output, in requests and
+//! replies of JSON, each with its length in front, as four little-endian
+//! bytes. The pixels of a frame to measure follow their request, also
+//! little-endian. A request to solve is about the frame that was measured
+//! last. The worker ends when its input does, so none outlives the daemon.
 
+use crate::header;
+use crate::solver::{Hint, Solver, separation_arcsec};
+use capture_device::images::Exposure;
 use capture_device::{Analyst, Frame, frame};
-use capture_types::FrameStats;
+use capture_types::{FrameStats, PlateSolution};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -28,7 +32,8 @@ const MAX_JSON: usize = 1 << 20;
 const MAX_PIXELS: usize = 512 * 1024 * 1024 / 2;
 const CHUNK: usize = 1 << 20;
 
-/// How long a worker may take over a frame, start-up included.
+/// How long a worker may take to measure a frame, start-up included. A
+/// solve has this on top of its own limit.
 #[derive(Debug, Clone, Copy)]
 pub struct Deadline {
     pub base: Duration,
@@ -48,17 +53,22 @@ impl Default for Deadline {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Header {
-    width: usize,
-    height: usize,
+enum Request {
+    /// The frame's pixels follow.
+    Measure { width: usize, height: usize },
+    /// Solves the frame measured last.
+    Solve(Hint),
 }
 
-/// Measures frames in a worker process.
+/// Measures and solves frames in a worker process.
 pub struct Worker {
     program: PathBuf,
     arguments: Vec<OsString>,
     deadline: Deadline,
     running: Option<Running>,
+    /// The image scale of the last solution, and that frame's width: a
+    /// binned frame has another scale.
+    scale: Option<(usize, f64)>,
 }
 
 struct Running {
@@ -76,6 +86,7 @@ impl Worker {
             arguments,
             deadline,
             running: None,
+            scale: None,
         }
     }
 
@@ -127,14 +138,12 @@ fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
 }
 
 impl Running {
-    fn ask(&mut self, frame: &Frame) -> Result<std::result::Result<FrameStats, String>> {
-        let header = Header {
-            width: frame.width,
-            height: frame.height,
-        };
-        write_json(&mut self.input, &header)?;
+    /// Sends a request, with the pixels that belong to it, and reads the
+    /// reply.
+    fn ask<T: DeserializeOwned>(&mut self, request: &Request, pixels: &[u16]) -> Result<T> {
+        write_json(&mut self.input, request)?;
         let mut bytes = Vec::with_capacity(CHUNK);
-        for pixels in frame.pixels.chunks(CHUNK / 2) {
+        for pixels in pixels.chunks(CHUNK / 2) {
             bytes.clear();
             bytes.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
             self.input.write_all(&bytes)?;
@@ -152,19 +161,21 @@ impl Drop for Running {
     }
 }
 
-impl Analyst for Worker {
-    fn analyse(&mut self, frame: &Frame) -> std::result::Result<FrameStats, String> {
-        // one that died since the last frame is not this frame's fault
-        let alive = self.process().is_some();
-        let mut running = match self.running.take().filter(|_| alive) {
-            Some(running) => running,
-            None => self
-                .start()
-                .map_err(|e| format!("The analysis worker could not start: {e}"))?,
-        };
+impl Worker {
+    fn within(&self, frame: &Frame) -> Duration {
         let megapixels = frame.pixels.len() as f64 / 1e6;
-        let within = self.deadline.base + self.deadline.per_megapixel.mul_f64(megapixels);
+        self.deadline.base + self.deadline.per_megapixel.mul_f64(megapixels)
+    }
 
+    /// Has a running worker answer one request, and keeps the worker if it
+    /// did.
+    fn ask<T: DeserializeOwned>(
+        &mut self,
+        mut running: Running,
+        request: &Request,
+        pixels: &[u16],
+        within: Duration,
+    ) -> std::result::Result<T, String> {
         // the pipes have no deadline of their own, but they end with the
         // worker
         let (finished, watched) = mpsc::channel::<()>();
@@ -176,7 +187,7 @@ impl Analyst for Worker {
             }
             late
         });
-        let answer = running.ask(frame);
+        let answer = running.ask(request, pixels);
         drop(finished);
         let late = watch.join().unwrap_or(false);
         match answer {
@@ -194,15 +205,78 @@ impl Analyst for Worker {
     }
 }
 
-/// The worker's side: measures each frame on `input` until it ends.
-pub fn serve(mut input: impl Read, mut output: impl Write) -> Result<()> {
-    while let Some(Header { width, height }) = read_json(&mut input)? {
-        let pixels = width
-            .checked_mul(height)
-            .filter(|&n| n > 0 && n <= MAX_PIXELS)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a frame's size"))?;
-        let pixels = read_pixels(&mut input, pixels)?;
-        write_json(&mut output, &frame::measure(width, height, pixels))?;
+impl Analyst for Worker {
+    fn analyse(&mut self, frame: &Frame) -> std::result::Result<FrameStats, String> {
+        // one that died since the last frame is not this frame's fault
+        let alive = self.process().is_some();
+        let running = match self.running.take().filter(|_| alive) {
+            Some(running) => running,
+            None => self
+                .start()
+                .map_err(|e| format!("The analysis worker could not start: {e}"))?,
+        };
+        let request = Request::Measure {
+            width: frame.width,
+            height: frame.height,
+        };
+        let within = self.within(frame);
+        self.ask(running, &request, &frame.pixels, within)
+    }
+
+    fn solve(&mut self, exposure: &Exposure) -> std::result::Result<PlateSolution, String> {
+        let frame = exposure.frame;
+        let mount = header::pointing(exposure).map(|(center, _)| center);
+        let hint = Hint {
+            center: mount,
+            scale_arcsec: self
+                .scale
+                .and_then(|(width, scale)| (width == frame.width).then_some(scale)),
+            bayer: frame.sensor.bayer.map(Into::into),
+        };
+        // it holds the frame, which another would not
+        let running = self
+            .running
+            .take()
+            .ok_or("The analysis worker ended before the solve")?;
+        let within = self.within(frame) + hint.limit();
+        let mut solution: PlateSolution = self.ask(running, &Request::Solve(hint), &[], within)?;
+        self.scale = Some((frame.width, solution.scale_arcsec));
+        let center = (solution.ra_hours * 15.0, solution.dec_degrees);
+        solution.mount_offset_arcsec = mount.map(|m| separation_arcsec(m, center));
+        Ok(solution)
+    }
+}
+
+/// The worker's side: answers each request on `input` until it ends.
+/// `catalogs` is where Seiza's catalogs are, if not in the usual places.
+pub fn serve(
+    mut input: impl Read,
+    mut output: impl Write,
+    catalogs: Option<PathBuf>,
+) -> Result<()> {
+    let mut solver = Solver::new(catalogs);
+    let mut last = None;
+    while let Some(request) = read_json(&mut input)? {
+        match request {
+            Request::Measure { width, height } => {
+                // the last frame goes first: the next may be as large
+                drop(last.take());
+                let pixels = width
+                    .checked_mul(height)
+                    .filter(|&n| n > 0 && n <= MAX_PIXELS)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a frame's size"))?;
+                let pixels = read_pixels(&mut input, pixels)?;
+                write_json(&mut output, &frame::measure(width, height, pixels.clone()))?;
+                last = Some((width, height, pixels));
+            }
+            Request::Solve(hint) => {
+                let answer = match last.take() {
+                    Some((width, height, pixels)) => solver.solve(width, height, pixels, &hint),
+                    None => Err("There is no frame to solve".into()),
+                };
+                write_json(&mut output, &answer)?;
+            }
+        }
         output.flush()?;
     }
     Ok(())
@@ -253,7 +327,7 @@ mod tests {
         let pixels: Vec<u16> = (0..64 * 48).map(|i| 600 + i % 7).collect();
         let mut request = Vec::new();
         for _ in 0..2 {
-            let header = Header {
+            let header = Request::Measure {
                 width: 64,
                 height: 48,
             };
@@ -261,7 +335,7 @@ mod tests {
             request.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
         }
         let mut reply = Vec::new();
-        serve(request.as_slice(), &mut reply).unwrap();
+        serve(request.as_slice(), &mut reply, None).unwrap();
         let mut reply = reply.as_slice();
         type Answer = std::result::Result<FrameStats, String>;
         for _ in 0..2 {
@@ -271,15 +345,15 @@ mod tests {
         assert!(read_json::<Answer>(&mut reply).unwrap().is_none());
 
         // a request cut short, or not a request
-        assert!(serve(&request[..request.len() - 1], Vec::new()).is_err());
-        assert!(serve(&[1, 0][..], Vec::new()).is_err());
-        assert!(serve(&[255; 64][..], Vec::new()).is_err());
+        assert!(serve(&request[..request.len() - 1], Vec::new(), None).is_err());
+        assert!(serve(&[1, 0][..], Vec::new(), None).is_err());
+        assert!(serve(&[255; 64][..], Vec::new(), None).is_err());
         let mut absurd = Vec::new();
-        let header = Header {
+        let header = Request::Measure {
             width: usize::MAX,
             height: 2,
         };
         write_json(&mut absurd, &header).unwrap();
-        assert!(serve(absurd.as_slice(), Vec::new()).is_err());
+        assert!(serve(absurd.as_slice(), Vec::new(), None).is_err());
     }
 }
