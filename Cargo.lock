@@ -302,6 +302,8 @@ dependencies = [
  "chrono",
  "fs4",
  "seiza-fits",
+ "serde",
+ "serde_json",
  "sha2 0.11.3",
  "sofars",
  "tempfile",

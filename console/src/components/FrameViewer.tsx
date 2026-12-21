@@ -1,7 +1,7 @@
 import { Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { frameUrl } from '../api/client';
-import type { DeviceId, FrameSummary } from '../api/types';
+import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
 
 interface FrameViewerProps {
@@ -10,6 +10,8 @@ interface FrameViewerProps {
   /** The daemon's run, which with the sequence names the frame. */
   run: string;
   frame: FrameSummary;
+  /** The newest analysis, which may be of an earlier frame. */
+  analysis: FrameAnalysis | null;
   showStars: boolean;
   onShowStars: (show: boolean) => void;
 }
@@ -29,9 +31,13 @@ const MIN_RADIUS = 9;
  * has arrived, and the zoom stays where the person left it, so a run of
  * exposures can be watched at one star.
  */
-export default function FrameViewer({ camera, name, run, frame, showStars, onShowStars }: FrameViewerProps) {
+export default function FrameViewer({ camera, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
   const src = frameUrl(camera, run, frame.sequence);
   const [shown, setShown] = useState<Picture | null>(null);
+  // The analysis of the frame on screen, kept while a newer frame's
+  // analysis comes before its picture.
+  const [kept, setKept] = useState<FrameAnalysis | null>(null);
+  if (analysis && analysis !== kept && analysis.sequence === shown?.frame.sequence) setKept(analysis);
   const [failed, setFailed] = useState<string | null>(null);
   // The bitmap's size: the frame's own, or smaller when the daemon binned it.
   const [bitmap, setBitmap] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -65,6 +71,8 @@ export default function FrameViewer({ camera, name, run, frame, showStars, onSho
   const drawn = shown && bitmap?.src === shown.src ? bitmap : null;
   // screen pixels to the frame's own
   const framePixels = drawn && shown ? shown.frame.width / drawn.width / scale : 1;
+
+  const stars = kept?.result === 'done' && kept.sequence === shown?.frame.sequence ? kept.stats.stars : null;
 
   return (
     <section className="frame-viewer" aria-label="Frame">
@@ -111,7 +119,7 @@ export default function FrameViewer({ camera, name, run, frame, showStars, onSho
             }}
           />
         )}
-        {shown && drawn && showStars && (
+        {shown && drawn && stars && showStars && (
           <svg
             className="frame-stars"
             data-testid="frame-stars"
@@ -124,7 +132,7 @@ export default function FrameViewer({ camera, name, run, frame, showStars, onSho
           >
             {/* A star's position counts pixel centres; the drawing counts
                 pixel edges. */}
-            {shown.frame.stars.map((star, index) => (
+            {stars.map((star, index) => (
               <circle
                 key={index}
                 cx={star.x + 0.5}

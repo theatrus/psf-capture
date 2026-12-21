@@ -86,10 +86,16 @@ export type CameraState = { width: number, height: number,
 /**
  * The newest frame, if one has been taken.
  */
-last_frame: FrameSummary | null, };
+last_frame: FrameSummary | null, 
+/**
+ * The last frame whose measuring has ended. While its sequence is not
+ * `last_frame`'s, the newest frame is still being measured. When
+ * frames come faster than they can be measured, some are not.
+ */
+last_analysis: FrameAnalysis | null, };
 
 /**
- * What the daemon measured on a frame.
+ * A frame a camera took.
  */
 export type FrameSummary = { 
 /**
@@ -109,7 +115,17 @@ started_at_ms: number, image_type: ImageType,
  * The file it was saved to, inside the image folder. None if it was
  * not to be saved, or could not be.
  */
-file: string | null, mean_adu: number, max_adu: number, 
+file: string | null, };
+
+/**
+ * How measuring a frame ended.
+ */
+export type FrameAnalysis = { "result": "done", sequence: number, stats: FrameStats, } | { "result": "failed", sequence: number, reason: string, };
+
+/**
+ * What was measured on a frame.
+ */
+export type FrameStats = { mean_adu: number, max_adu: number, 
 /**
  * Stars found by the guider's star finder (tomoshibi's port of
  * PHD2's), brightest first, at most a dozen.

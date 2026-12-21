@@ -7,7 +7,7 @@ import App from './App';
 import { RigStore } from './api/rig';
 import type { DeviceSummary, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
-import { camera, FakeEventSource, frame, stubEventSource, stubFetch } from './test/fakes';
+import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch } from './test/fakes';
 
 const focuser: DeviceSummary = {
   id: 'focuser',
@@ -174,7 +174,7 @@ describe('the console', () => {
     // React reports each crash on the console
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetch = stubFetch([]);
-    open('/image', [camera(frame(1, { stars: undefined }))]);
+    open('/image', [camera(frame(1), 'guide', analysis(1, { stars: undefined }))]);
     expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
@@ -184,7 +184,7 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByText('#2, 2 s')).toBeInTheDocument();
 
-    send({ type: 'device', device: camera(frame(3, { stars: undefined })) });
+    send({ type: 'device', device: camera(frame(3), 'guide', analysis(3, { stars: undefined })) });
     expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
     await userEvent.click(screen.getByRole('link', { name: 'Journal' }));
     expect(screen.queryByRole('alert')).toBeNull();
@@ -318,7 +318,8 @@ describe('the console', () => {
     load(picture()!, 640, 480);
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
 
-    send({ type: 'device', device: camera(frame(2, { stars: [] })) });
+    // measured before its picture came
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(2, { stars: [] })) });
     expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-2');
     expect(picture()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-1');
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
@@ -327,6 +328,34 @@ describe('the console', () => {
     load(picture()!, 640, 480);
     expect(picture()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-2');
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(0);
+  });
+
+  it('shows a frame before it has been measured', () => {
+    stubFetch([]);
+    open('/image', [camera(frame(1), 'guide', null)]);
+    load(probe(), 640, 480);
+    load(picture()!, 640, 480);
+    const fact = (name: string) => screen.queryByText(name, { selector: 'dt' })?.nextSibling?.textContent;
+    expect(fact('Measured')).toBe('Measuring');
+    expect(fact('Stars')).toBeUndefined();
+    expect(screen.queryByTestId('frame-stars')).toBeNull();
+
+    send({ type: 'device', device: camera(frame(1)) });
+    expect(fact('Measured')).toBeUndefined();
+    expect(fact('Stars')).toBe('1');
+    expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
+
+    // the next frame does not take the last one's stars
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(1)) });
+    load(probe(), 640, 480);
+    load(picture()!, 640, 480);
+    expect(fact('Measured')).toBe('Measuring, showing #1');
+    expect(screen.queryByTestId('frame-stars')).toBeNull();
+
+    const failed = { result: 'failed', sequence: 2, reason: 'The worker ended' } as const;
+    send({ type: 'device', device: camera(frame(2), 'guide', failed) });
+    expect(fact('Measured')).toBe('No. The worker ended');
+    expect(fact('Stars')).toBeUndefined();
   });
 
   it('draws stars in the frame’s own pixels over a binned picture', () => {

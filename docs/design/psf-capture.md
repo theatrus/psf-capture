@@ -691,7 +691,8 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   the rig's filter settings; PSF Guard reads it and the plugin does not
   write it.
 - **Built so far:** FITS files with headers. See
-  [Frames on the disk](#frames-on-the-disk).
+  [Frames on the disk](#frames-on-the-disk). Star measurement in
+  [the analysis worker](#the-analysis-worker).
 - **Analysis** never blocks the next exposure. Star count, HFR, background
   and noise arrive in rig state when ready and feed the autofocus and
   quality policies. Guiding RMS for the exposure comes from the guider's
@@ -1511,8 +1512,8 @@ Linux and macOS. Real hardware is still to do.
     stays lost until a supervisor restarts it, and there is no
     supervisor yet. The camera session reconnects by itself on the next
     exposure.
-  - Frames are measured on the owner thread, after one copy into 16-bit
-    pixels, until the analysis worker exists.
+  - *(Done after the FITS files.)* Frames were measured on the owner
+    thread. See [The analysis worker](#the-analysis-worker).
 - **Still to do:** a real camera, EAF and EFW on a rig, in a release
   build, on Windows and Linux.
 
@@ -1550,9 +1551,9 @@ daemon served loopback only at the time;
   A client that is slow to ask may find its frame replaced; it then
   shows the newer one.
 - **Measuring is the slow part.** The star finder took 0.9 s on the same
-  26 MP frame and 2.1 s on the 61 MP one, on the camera's owner thread.
-  A main camera needs the analysis worker, or a finder made for large
-  frames.
+  26 MP frame and 2.1 s on the 61 MP one, then on the camera's owner
+  thread. It has since moved to
+  [the analysis worker](#the-analysis-worker).
 - **Stop** is one request, `POST /api/v1/stop`. The daemon tells every
   mount, focuser and camera at once, and reports success only when all of
   them confirmed it. It halted a simulated slew partway, 46 ms after the
@@ -1645,8 +1646,8 @@ refuses to listen anywhere but loopback.
 #### Frames on the disk
 
 An exposure is done once its frame is on the disk. The camera's owner
-checks the disk, takes the frame, saves it, journals the file, and only
-then measures it.
+checks the disk, takes the frame, saves it and journals the file. The
+frame is measured after that, [elsewhere](#the-analysis-worker).
 
 - **Whole or absent.** The file is written under a temporary name in its
   own folder, flushed, and then renamed, so a crash leaves at most a
@@ -1673,12 +1674,45 @@ then measures it.
   it is regain's own time, taken as it starts the exposure it returns, so
   a retry does not shift it.
 - **Measured.** On a development computer a 61-megapixel frame, 122 MB,
-  was saved in 0.2 s, and finding its stars took 2.2 s. The next exposure
-  waits for both, which is why the analysis worker is next in line.
+  was saved in 0.2 s, and the next exposure waits for no more than that.
 - **Still to do:** a real camera; the site, telescope and object in the
   header; Director's `PG` keywords; a deadline for the write alone;
   another try for a frame that could not be saved; removing `.part`
   files after a crash; XISF; the upload queue.
+
+#### The analysis worker
+
+Finding the stars in a 61-megapixel frame takes about 2 s. That now
+happens in a process of its own, while the camera takes its next frame.
+
+- **One worker for each camera.** It is the daemon's own program, run as
+  `psf-capture worker` at the camera's first frame and kept for the next.
+  Frames go to it through a pipe and measurements come back as JSON. A
+  slow main-camera frame does not hold up the guide camera's.
+- **Only the newest frame waits.** When frames come faster than they can
+  be measured, those between are not measured. They are still saved.
+  Memory holds at most three frames for a camera: the newest, one being
+  measured, and one waiting.
+- **Results arrive by themselves.** A camera's state has `last_frame`, and
+  beside it `last_analysis`, which names the frame it is about. The
+  console shows "Measuring" until the two agree, and never draws one
+  frame's stars over another.
+- **A worker can fail without harm.** One that crashes costs the
+  measurements of the frame it had, and that frame says so. One that
+  takes longer than 10 s, plus 1 s for each megapixel, is killed. The next
+  frame starts a new one. A frame is not tried twice, since it may be the
+  cause.
+- **It ends with the daemon**, because its input does. On Windows it runs
+  at a lower priority than the daemon.
+- **Measured** in a release build, with 61-megapixel frames saved one
+  after another: an exposure of no length was done, and saved, every
+  0.25 s, against 2.4 s before. The first was measured 2.6 s after it
+  began, worker start included. Of six frames, the first and the last
+  were measured.
+- **Still to do:** solving and previews in the worker; HFR, background and
+  noise; measurements in the FITS header, which is now written before
+  they exist; a rule for operations that need every frame measured, as
+  autofocus does.
 
 ### Phase 1: the bench console
 

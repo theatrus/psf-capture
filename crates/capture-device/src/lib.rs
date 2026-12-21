@@ -13,6 +13,7 @@
 //! supervisor's job, which needs the driver in a process of its own; see
 //! the design record's *Processes*.
 
+pub mod analysis;
 pub mod bus;
 pub mod focuser;
 pub mod frame;
@@ -20,6 +21,7 @@ pub mod images;
 pub mod interrupt;
 pub mod owner;
 
+pub use analysis::{Analyst, Analysts, InProcess};
 pub use bus::{EventBus, Subscription};
 pub use focuser::{BacklashConfig, Compensated};
 pub use frame::{Frame, Sensor, Shot};
@@ -93,7 +95,7 @@ pub trait Driver: Send {
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError>;
     /// The newest frame, from a camera that has taken one. The owner saves
-    /// it and measures it; the driver need not.
+    /// it and has it measured; the driver need not.
     fn frame(&self) -> Option<Frame> {
         None
     }

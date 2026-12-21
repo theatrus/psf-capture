@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { DeviceSummary, FrameSummary, JournalEntry } from '../api/types';
+import type { FrameAnalysis, FrameStats, DeviceSummary, FrameSummary, JournalEntry } from '../api/types';
 
 /** An EventSource the test drives. */
 export class FakeEventSource {
@@ -65,20 +65,28 @@ export const frame = (sequence: number, change: Partial<FrameSummary> = {}): Fra
   started_at_ms: 1_700_000_000_000,
   image_type: 'light',
   file: null,
-  mean_adu: 610.4,
-  max_adu: 40_000,
-  stars: [{ x: 100, y: 50, hfd: 3.5, snr: 40 }],
   ...change,
 });
 
-export const camera = (last_frame: FrameSummary | null, id = 'guide'): DeviceSummary => ({
+export const analysis = (sequence: number, change: Partial<FrameStats> = {}): FrameAnalysis => ({
+  result: 'done',
+  sequence,
+  stats: { mean_adu: 610.4, max_adu: 40_000, stars: [{ x: 100, y: 50, hfd: 3.5, snr: 40 }], ...change },
+});
+
+/** A camera whose newest frame has been measured, unless told otherwise. */
+export const camera = (
+  last_frame: FrameSummary | null,
+  id = 'guide',
+  last_analysis: FrameAnalysis | null = last_frame && analysis(last_frame.sequence),
+): DeviceSummary => ({
   id,
   class: 'camera',
   name: `Camera ${id}`,
   backend: 'simulator',
   connection: { state: 'connected' },
   running: null,
-  state: { class: 'camera', width: 640, height: 480, last_frame },
+  state: { class: 'camera', width: 640, height: 480, last_frame, last_analysis },
   age_ms: 0,
 });
 

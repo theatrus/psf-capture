@@ -6,15 +6,17 @@
 //! rig's event bus.
 //!
 //! A frame that is to be saved is on the disk, and in the journal, before
-//! its exposure is done.
+//! its exposure is done. It is measured afterwards, at the camera's desk
+//! (see [`crate::analysis`]), while the owner goes on.
 
+use crate::analysis::{Analysts, Desk, InProcess};
 use crate::bus::EventBus;
 use crate::images::{Exposure, Images};
 use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
     Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary, EventKind,
-    FrameSummary, Health, JournalEntry, JournalRecord, Outcome,
+    FrameAnalysis, Health, JournalEntry, JournalRecord, Outcome,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -220,17 +222,61 @@ pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
     }
 }
 
+/// Where a device's snapshot is published, by its owner and, for a camera,
+/// by its desk. The lock is held from reading a snapshot to sending its
+/// event, so neither of them puts back what the other has replaced.
+struct Board {
+    id: DeviceId,
+    info: DriverInfo,
+    snapshot: watch::Sender<Snapshot>,
+    shared: Arc<Shared>,
+    analysis: Mutex<Option<FrameAnalysis>>,
+}
+
+impl Board {
+    fn lock(&self) -> MutexGuard<'_, Option<FrameAnalysis>> {
+        self.analysis.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Sends the snapshot as an event.
+    fn send(&self) {
+        let now = self.snapshot.borrow().clone();
+        self.shared.bus.publish(EventKind::Device {
+            device: summarize(&self.id, &self.info, &now),
+        });
+    }
+
+    /// Publishes a finished analysis, whatever the owner is doing.
+    fn analysed(&self, analysis: FrameAnalysis) {
+        if let FrameAnalysis::Failed { sequence, reason } = &analysis {
+            tracing::warn!(device = %self.id, sequence, reason, "frame not measured");
+        }
+        let mut kept = self.lock();
+        *kept = Some(analysis.clone());
+        self.snapshot.send_modify(|s| {
+            if let Some(DeviceState::Camera(camera)) = &mut s.state {
+                camera.last_analysis = Some(analysis);
+            }
+        });
+        self.send();
+    }
+}
+
 struct Owner {
     id: DeviceId,
     info: DriverInfo,
     driver: Box<dyn Driver>,
-    publish: watch::Sender<Snapshot>,
+    board: Arc<Board>,
     frame: watch::Sender<Option<Frame>>,
     interrupt: Interrupt,
     shared: Arc<Shared>,
     blocked: bool,
-    /// What was measured on the newest frame, and its file.
-    newest: Option<FrameSummary>,
+    /// The newest saved frame's sequence, and its file.
+    saved: Option<(u64, String)>,
+    /// A camera's desk, where its frames are measured.
+    desk: Option<Desk>,
+    /// A frame to leave there once it has been published.
+    unmeasured: Option<Frame>,
 }
 
 fn spawn(
@@ -238,6 +284,7 @@ fn spawn(
     driver: Box<dyn Driver>,
     config: OwnerConfig,
     shared: Arc<Shared>,
+    analysts: &Analysts,
 ) -> std::io::Result<(DeviceHandle, JoinHandle<()>)> {
     let info = driver.info();
     let (messages, inbox) = mpsc::channel();
@@ -248,18 +295,40 @@ fn spawn(
         read_at: None,
         motion_blocked: false,
     });
+    let board = Arc::new(Board {
+        id: id.clone(),
+        info: info.clone(),
+        snapshot: publish,
+        shared: shared.clone(),
+        analysis: Mutex::default(),
+    });
+    let desk = match info.class {
+        DeviceClass::Camera => {
+            let board = board.clone();
+            Some(Desk::open(
+                format!("analysis {id}"),
+                analysts(),
+                move |a| {
+                    board.analysed(a);
+                },
+            )?)
+        }
+        _ => None,
+    };
     let (frame_sender, frame) = watch::channel(None);
     let interrupt = Interrupt::default();
     let owner = Owner {
         id: id.clone(),
         info: info.clone(),
         driver,
-        publish,
+        board,
         frame: frame_sender,
         interrupt: interrupt.clone(),
         shared,
         blocked: false,
-        newest: None,
+        saved: None,
+        desk,
+        unmeasured: None,
     };
     let thread = std::thread::Builder::new()
         .name(format!("device {id}"))
@@ -382,8 +451,8 @@ impl Owner {
         result
     }
 
-    /// Saves the frame just taken, if it is to be saved, and then measures
-    /// it. A frame that could not be saved can still be seen.
+    /// Saves the frame just taken, if it is to be saved, and puts it by to
+    /// be measured. A frame that could not be saved can still be seen.
     fn keep(
         &mut self,
         images: Option<&dyn Images>,
@@ -395,17 +464,12 @@ impl Owner {
             .frame()
             .ok_or_else(|| DeviceError::Failed("The camera gave no frame".into()))?;
         let saved = images.map(|images| self.save(images, &frame, issued, before));
-        let mut summary = frame.measure();
-        let result = match saved {
-            Some(Ok(file)) => {
-                summary.file = Some(file);
-                Ok(())
-            }
-            Some(Err(e)) => Err(e),
-            None => Ok(()),
-        };
-        self.newest = Some(summary);
-        result
+        let sequence = frame.summary.sequence;
+        self.unmeasured = Some(frame);
+        if let Some(file) = saved.transpose()? {
+            self.saved = Some((sequence, file));
+        }
+        Ok(())
     }
 
     /// Saves a frame, journals its file, and returns the file's name.
@@ -440,13 +504,10 @@ impl Owner {
         Ok(saved.file)
     }
 
-    /// Fills in what was measured on a frame, and its file.
-    fn fill(&self, summary: &mut FrameSummary) {
-        if let Some(newest) = &self.newest
-            && newest.sequence == summary.sequence
-        {
-            *summary = newest.clone();
-        }
+    /// The file a frame was saved to. Only the newest frame's is kept.
+    fn file(&self, sequence: u64) -> Option<String> {
+        let (saved, file) = self.saved.as_ref()?;
+        (*saved == sequence).then(|| file.clone())
     }
 
     /// Publishes that a command is running. An abort is over at once.
@@ -454,25 +515,27 @@ impl Owner {
         if matches!(command, DeviceCommand::Abort {}) {
             return;
         }
-        self.publish
+        let _lock = self.board.lock();
+        self.board
+            .snapshot
             .send_modify(|s| s.running = Some(command.clone()));
-        let now = self.publish.borrow().clone();
-        self.shared.bus.publish(EventKind::Device {
-            device: summarize(&self.id, &self.info, &now),
-        });
+        self.board.send();
     }
 
     /// Reads the state, publishes it, and journals a connection change.
     fn refresh(&mut self) {
         let mut read = self.driver.state();
-        if let Ok(DeviceState::Camera(camera)) = &mut read
-            && let Some(frame) = &mut camera.last_frame
-        {
-            self.fill(frame);
+        let board = self.board.clone();
+        let analysis = board.lock();
+        if let Ok(DeviceState::Camera(camera)) = &mut read {
+            camera.last_analysis = analysis.clone();
+            if let Some(frame) = &mut camera.last_frame {
+                frame.file = self.file(frame.sequence);
+            }
         }
         // kept before the state that names it is published
         if let Some(mut frame) = self.driver.frame() {
-            self.fill(&mut frame.summary);
+            frame.summary.file = self.file(frame.summary.sequence);
             self.frame.send_if_modified(|kept| {
                 let newer = kept
                     .as_ref()
@@ -483,7 +546,7 @@ impl Owner {
                 newer
             });
         }
-        let before = self.publish.borrow().clone();
+        let before = board.snapshot.borrow().clone();
         let mut after = before.clone();
         match read {
             Ok(state) => {
@@ -524,11 +587,15 @@ impl Owner {
         {
             tracing::error!(device = %self.id, error = %e, "journal");
         }
-        self.publish.send_replace(after.clone());
+        board.snapshot.send_replace(after);
         if changed {
-            self.shared.bus.publish(EventKind::Device {
-                device: summarize(&self.id, &self.info, &after),
-            });
+            board.send();
+        }
+        drop(analysis);
+        // after the state that names it, so no analysis comes before its
+        // frame
+        if let (Some(frame), Some(desk)) = (self.unmeasured.take(), &self.desk) {
+            desk.put(frame);
         }
     }
 }
@@ -539,6 +606,7 @@ pub struct Rig {
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
     shared: Arc<Shared>,
+    analysts: Analysts,
 }
 
 impl Rig {
@@ -557,6 +625,7 @@ impl Rig {
             devices: Vec::new(),
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
+            analysts: Arc::new(|| Box::new(InProcess)),
             shared: Arc::new(Shared {
                 journal,
                 bus: EventBus::new(),
@@ -570,6 +639,12 @@ impl Rig {
     /// and dry runs.
     pub fn in_memory() -> Result<Self, StoreError> {
         Ok(Self::new(Arc::new(Journal::in_memory()?)))
+    }
+
+    /// Has the frames of cameras added from now on measured by `analysts`,
+    /// not in this process.
+    pub fn set_analysts(&mut self, analysts: Analysts) {
+        self.analysts = analysts;
     }
 
     /// Adds a device and starts its owner.
@@ -596,7 +671,7 @@ impl Rig {
                 },
             )
             .map_err(std::io::Error::other)?;
-        let (handle, thread) = spawn(id, driver, config, self.shared.clone())?;
+        let (handle, thread) = spawn(id, driver, config, self.shared.clone(), &self.analysts)?;
         self.shared.views().devices.insert(
             handle.id.clone(),
             (handle.info.clone(), handle.snapshot.clone()),
@@ -681,7 +756,7 @@ mod tests {
     use super::*;
     use crate::images::Saved;
     use crate::{Sensor, Shot};
-    use capture_types::{Backend, CameraState, ImageType, MountState, PositionState};
+    use capture_types::{Backend, CameraState, FrameStats, ImageType, MountState, PositionState};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -975,7 +1050,8 @@ mod tests {
         rig.shutdown(Duration::from_secs(1));
     }
 
-    /// A camera that takes a frame at once.
+    /// A camera that takes a frame at once, unless it is asked for a minute
+    /// or more: that takes until it is interrupted.
     struct FakeCamera(Option<Frame>);
 
     impl Driver for FakeCamera {
@@ -991,12 +1067,24 @@ mod tests {
                 width: 32,
                 height: 32,
                 last_frame: self.0.as_ref().map(|f| f.summary.clone()),
+                last_analysis: None,
             }))
         }
         fn frame(&self) -> Option<Frame> {
             self.0.clone()
         }
-        fn command(&mut self, _: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+        fn command(
+            &mut self,
+            command: &DeviceCommand,
+            interrupt: &Interrupt,
+        ) -> Result<(), DeviceError> {
+            if command.duration() >= Duration::from_secs(60) {
+                assert!(!interrupt.sleep(Duration::from_secs(20)), "never aborted");
+                return Err(DeviceError::Aborted("stopped".into()));
+            }
+            if matches!(command, DeviceCommand::Abort {}) {
+                return Ok(());
+            }
             let shot = Shot {
                 sequence: self.0.as_ref().map_or(1, |f| f.summary.sequence + 1),
                 seconds: 1.0,
@@ -1025,8 +1113,6 @@ mod tests {
             }
         }
         fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
-            // measuring can take seconds, or fail
-            assert!(exposure.frame.summary.max_adu == 0, "measured first");
             let saw = (exposure.before.len(), exposure.after.len());
             self.saw.lock().unwrap().push(saw);
             match self.fails.load(Ordering::SeqCst) {
@@ -1052,6 +1138,10 @@ mod tests {
             .unwrap();
         rig.set_light_path(id("c"), vec![id("m"), id("gone")]);
         let camera = rig.get("c").unwrap();
+        // the journal is read below, so nothing else may still write to it
+        for device in rig.devices() {
+            assert!(device.settled(Duration::from_secs(5)).await);
+        }
         let save = DeviceCommand::Expose {
             seconds: 1.0,
             image_type: ImageType::Light,
@@ -1063,7 +1153,6 @@ mod tests {
             };
             let frame = state.last_frame.expect("a frame");
             assert_eq!(camera.frame().unwrap().summary, frame);
-            assert_eq!(frame.max_adu, 100, "measured");
             (frame.sequence, frame.file)
         };
 
@@ -1108,5 +1197,114 @@ mod tests {
         let refused = rig.get("c").unwrap().command(save).await;
         assert!(matches!(refused, Err(DeviceError::Rejected(_))));
         rig.shutdown(Duration::from_secs(1));
+    }
+
+    /// An analyst that waits to be let go before each frame, and fails when
+    /// it is let go with `false`.
+    struct SlowAnalyst(mpsc::Receiver<bool>);
+
+    impl crate::Analyst for SlowAnalyst {
+        fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
+            match self.0.recv() {
+                Ok(true) => Ok(FrameStats {
+                    mean_adu: frame.summary.sequence as f64,
+                    max_adu: 0,
+                    stars: Vec::new(),
+                }),
+                _ => Err("no luck".into()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn frames_are_measured_while_the_camera_goes_on() {
+        let (go, wait) = mpsc::channel();
+        let wait = Mutex::new(Some(wait));
+        let mut rig = Rig::in_memory().unwrap();
+        rig.set_analysts(Arc::new(move || {
+            let wait = wait.lock().unwrap().take().expect("one camera");
+            Box::new(SlowAnalyst(wait))
+        }));
+        rig.add(
+            DeviceId::new("c"),
+            Box::new(FakeCamera(None)),
+            OwnerConfig {
+                command_deadline: Duration::from_secs(10),
+                ..fast()
+            },
+        )
+        .unwrap();
+        let camera = rig.get("c").unwrap();
+        let analysis = |s: &Snapshot| match &s.state {
+            Some(DeviceState::Camera(c)) => c.last_analysis.clone(),
+            _ => None,
+        };
+        let next = async |after: Option<FrameAnalysis>| {
+            let mut changes = camera.snapshot.clone();
+            let change = changes.wait_for(|s| analysis(s) != after);
+            let change = tokio::time::timeout(Duration::from_secs(5), change).await;
+            analysis(&change.expect("an analysis").unwrap())
+        };
+        let sequence = |a: &Option<FrameAnalysis>| match a {
+            Some(FrameAnalysis::Done { sequence, stats }) => {
+                assert_eq!(stats.mean_adu, *sequence as f64);
+                *sequence
+            }
+            other => panic!("{other:?}"),
+        };
+
+        // the camera takes four frames while the first is in hand
+        camera.command(DeviceCommand::look(1.0)).await.unwrap();
+        while !matches!(camera.frame(), Some(f) if f.summary.sequence == 1) {
+            tokio::task::yield_now().await;
+        }
+        // time for the analyst to pick it up
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..3 {
+            camera.command(DeviceCommand::look(1.0)).await.unwrap();
+        }
+        assert_eq!(analysis(&camera.snapshot()), None);
+
+        // and each result is published in the middle of a long exposure
+        let mut events = rig.bus().subscribe(None);
+        let long = camera.command(DeviceCommand::look(60.0));
+        let rest = async {
+            let mut running = camera.snapshot.clone();
+            running.wait_for(|s| s.running.is_some()).await.unwrap();
+            go.send(true).unwrap();
+            let first = next(None).await;
+            assert_eq!(sequence(&first), 1);
+            go.send(true).unwrap();
+            let last = next(first).await;
+            assert_eq!(sequence(&last), 4, "only the newest had waited");
+            assert!(camera.snapshot().running.is_some(), "still exposing");
+            camera.command(DeviceCommand::Abort {}).await.unwrap();
+            last
+        };
+        let (long, last) = tokio::join!(long, rest);
+        assert!(matches!(long, Err(DeviceError::Aborted(_))));
+        assert_eq!(analysis(&camera.snapshot()), last, "the owner kept it");
+        let mut told = Vec::new();
+        while let Ok(event) = events.receiver.try_recv() {
+            if let EventKind::Device { device } = &event.kind
+                && let Some(DeviceState::Camera(c)) = &device.state
+                && let Some(a) = &c.last_analysis
+                && told.last() != Some(a)
+            {
+                told.push(a.clone());
+            }
+        }
+        assert_eq!(told.len(), 2, "each once, and neither taken back");
+
+        camera.command(DeviceCommand::look(1.0)).await.unwrap();
+        go.send(false).unwrap();
+        assert_eq!(
+            next(last).await,
+            Some(FrameAnalysis::Failed {
+                sequence: 5,
+                reason: "no luck".into()
+            })
+        );
+        assert!(rig.shutdown(Duration::from_secs(1)).is_empty());
     }
 }

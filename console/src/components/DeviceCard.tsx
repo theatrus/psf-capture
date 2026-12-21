@@ -1,11 +1,16 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { DeviceState, DeviceSummary } from '../api/types';
+import type { CameraState, DeviceState, DeviceSummary } from '../api/types';
 import { commandText, dms, hms, words } from '../format';
 import DeviceControls from './DeviceControls';
 
 const yes = (value: boolean) => (value ? 'Yes' : 'No');
 const attention = (text: string) => <span className="attention">{text}</span>;
+
+function starCount({ last_frame, last_analysis }: CameraState): ReactNode {
+  if (last_analysis?.sequence !== last_frame?.sequence) return 'Measuring';
+  return last_analysis?.result === 'done' ? last_analysis.stats.stars.length : attention('Not measured');
+}
 
 function fields(id: string, state: DeviceState): [string, ReactNode][] {
   switch (state.class) {
@@ -34,7 +39,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
             'None yet'
           ),
         ],
-        ...(frame ? [['Stars', frame.stars.length] as [string, ReactNode]] : []),
+        ...(frame ? [['Stars', starCount(state)] as [string, ReactNode]] : []),
       ];
     }
     case 'focuser':

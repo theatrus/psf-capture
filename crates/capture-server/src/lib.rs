@@ -516,7 +516,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{v}");
         let frame = &v["data"]["state"]["last_frame"];
         assert_eq!(frame["sequence"], 1);
-        assert!(!frame["stars"].as_array().unwrap().is_empty());
+        // the measurements follow in their own time
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let analysis = loop {
+            let (_, v) = call(&app, "GET", "/api/v1/devices/guide", None).await;
+            let analysis = v["data"]["state"]["last_analysis"].clone();
+            if !analysis.is_null() {
+                break analysis;
+            }
+            assert!(std::time::Instant::now() < deadline, "{v}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(analysis["result"], "done");
+        assert_eq!(analysis["sequence"], 1);
+        assert!(!analysis["stats"]["stars"].as_array().unwrap().is_empty());
 
         let (status, v) = call(&app, "POST", uri, Some(json!({"command": "park"}))).await;
         assert_eq!(status, StatusCode::CONFLICT);

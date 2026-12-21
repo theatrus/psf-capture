@@ -1,10 +1,11 @@
 //! `psf-capture`: the daemon and its subcommands.
 
 use anyhow::{Context, Result, bail};
-use capture_device::{BacklashConfig, Compensated, Images, OwnerConfig, Rig};
+use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
 use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_imaging::ImageFolder;
+use capture_imaging::worker::{self, Worker};
 use capture_server::AppState;
 use capture_server::access::{Access, reach};
 use capture_server::accounts::{self, Account, Accounts};
@@ -36,6 +37,9 @@ struct Cli {
 enum Command {
     /// Runs the daemon.
     Run(Box<RunArgs>),
+    /// Measures frames for the daemon, which starts it.
+    #[command(hide = true)]
+    Worker,
     /// Manages the accounts that may sign in. A running daemon follows a
     /// change at once.
     Users {
@@ -385,9 +389,23 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
     Ok(())
 }
 
+/// Has each camera's frames measured by a worker process of its own.
+fn analysts() -> Result<Analysts> {
+    let program = std::env::current_exe().context("Could not find this program's own file")?;
+    Ok(Arc::new(move || {
+        let arguments = vec!["worker".into()];
+        Box::new(Worker::new(
+            program.clone(),
+            arguments,
+            worker::Deadline::default(),
+        ))
+    }))
+}
+
 fn build_rig(
     journal: Arc<Journal>,
     images: Option<Arc<dyn Images>>,
+    analysts: Option<Analysts>,
     simulate: bool,
     mount_state: Option<PathBuf>,
     regain: &RegainArgs,
@@ -396,6 +414,9 @@ fn build_rig(
         Some(images) => Rig::saving(journal, images),
         None => Rig::new(journal),
     };
+    if let Some(analysts) = analysts {
+        rig.set_analysts(analysts);
+    }
     if simulate {
         let path = |ids: &[&str]| ids.iter().copied().map(DeviceId::new).collect();
         rig.set_light_path(DeviceId::new("guide-camera"), path(&["mount"]));
@@ -507,6 +528,7 @@ async fn run(args: RunArgs) -> Result<()> {
     let rig = Arc::new(build_rig(
         journal,
         Some(Arc::new(images)),
+        Some(analysts()?),
         simulate,
         mount_state,
         &regain,
@@ -538,12 +560,18 @@ async fn run(args: RunArgs) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
-    match Cli::parse().command {
+    let command = Cli::parse().command;
+    let log = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+    );
+    // a worker's replies have its standard output to themselves
+    match command {
+        Command::Worker => log.with_writer(std::io::stderr).init(),
+        _ => log.init(),
+    }
+    match command {
+        Command::Worker => worker::serve(std::io::stdin().lock(), std::io::stdout().lock())
+            .context("The daemon's end of the pipe failed"),
         Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args)),
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
@@ -594,7 +622,7 @@ mod tests {
 
     #[test]
     fn the_simulated_rig_has_each_class_phase_0_needs() {
-        let rig = build_rig(memory(), None, true, None, &RegainArgs::default()).unwrap();
+        let rig = build_rig(memory(), None, None, true, None, &RegainArgs::default()).unwrap();
         let ids: Vec<_> = rig.devices().iter().map(|d| d.id().0.clone()).collect();
         assert_eq!(
             ids,
@@ -616,7 +644,7 @@ mod tests {
             .count();
         assert_eq!(added, 5);
         assert!(
-            build_rig(memory(), None, false, None, &RegainArgs::default())
+            build_rig(memory(), None, None, false, None, &RegainArgs::default())
                 .unwrap()
                 .devices()
                 .is_empty()
@@ -632,7 +660,7 @@ mod tests {
         };
         let images = Arc::new(args.open(dir.path()).unwrap());
         let regain = RegainArgs::default();
-        let rig = build_rig(memory(), Some(images), true, None, &regain).unwrap();
+        let rig = build_rig(memory(), Some(images), None, true, None, &regain).unwrap();
         for id in ["mount", "focuser", "filter-wheel"] {
             assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
         }
@@ -662,7 +690,7 @@ mod tests {
             regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
             ..RegainArgs::default()
         };
-        let Err(error) = build_rig(memory(), None, false, None, &regain) else {
+        let Err(error) = build_rig(memory(), None, None, false, None, &regain) else {
             panic!("a rig without its worker")
         };
         assert!(format!("{error:#}").contains("missing"), "{error:#}");

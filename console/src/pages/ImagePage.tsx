@@ -21,7 +21,10 @@ export default function ImagePage() {
     return <p className="empty">{loaded ? 'The rig has no camera.' : 'Waiting for the daemon.'}</p>;
   }
   const frame = camera?.state.last_frame;
-  const brightest = frame?.stars[0];
+  // While a frame is measured, the last one's values stay up, named as such.
+  const analysis = camera?.state.last_analysis ?? null;
+  const stats = analysis?.result === 'done' ? analysis.stats : null;
+  const brightest = stats?.stars[0];
   return (
     <div className="image-page">
       <div className="image-tools">
@@ -48,6 +51,7 @@ export default function ImagePage() {
           name={camera.name}
           run={run}
           frame={frame}
+          analysis={analysis}
           showStars={showStars}
           onShowStars={setShowStars}
         />
@@ -66,18 +70,35 @@ export default function ImagePage() {
             <dt>File</dt>
             <dd>{frame.file ? frame.file.split('/').pop() : 'Not saved'}</dd>
           </div>
-          <div>
-            <dt>Mean</dt>
-            <dd>{frame.mean_adu.toFixed(0)} ADU</dd>
-          </div>
-          <div>
-            <dt>Max</dt>
-            <dd>{frame.max_adu} ADU</dd>
-          </div>
-          <div>
-            <dt>Stars</dt>
-            <dd>{frame.stars.length}</dd>
-          </div>
+          {analysis?.sequence !== frame.sequence ? (
+            <div>
+              <dt>Measured</dt>
+              <dd>{stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</dd>
+            </div>
+          ) : (
+            analysis.result === 'failed' && (
+              <div>
+                <dt>Measured</dt>
+                <dd className="attention">No. {analysis.reason}</dd>
+              </div>
+            )
+          )}
+          {stats && (
+            <>
+              <div>
+                <dt>Mean</dt>
+                <dd>{stats.mean_adu.toFixed(0)} ADU</dd>
+              </div>
+              <div>
+                <dt>Max</dt>
+                <dd>{stats.max_adu} ADU</dd>
+              </div>
+              <div>
+                <dt>Stars</dt>
+                <dd>{stats.stars.length}</dd>
+              </div>
+            </>
+          )}
           {brightest && (
             <div>
               <dt>Brightest HFD</dt>

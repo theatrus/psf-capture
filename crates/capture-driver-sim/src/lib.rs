@@ -195,6 +195,7 @@ impl Driver for SimCamera {
             width: self.width as u32,
             height: self.height as u32,
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
+            last_analysis: None,
         }))
     }
 
@@ -394,10 +395,11 @@ impl Driver for SimFilterWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capture_types::FrameSummary;
+    use capture_types::FrameStats;
 
-    fn last(camera: &mut SimCamera) -> FrameSummary {
-        camera.frame().expect("a frame").measure()
+    fn last(camera: &mut SimCamera) -> FrameStats {
+        let frame = camera.frame().expect("a frame");
+        frame::measure(frame.width, frame.height, frame.pixels.to_vec()).unwrap()
     }
 
     #[test]
@@ -407,7 +409,7 @@ mod tests {
             .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
         let frame = last(&mut camera);
-        assert_eq!(frame.sequence, 1);
+        assert_eq!(camera.frame().unwrap().summary.sequence, 1);
         assert_eq!(camera.frame().unwrap().pixels.len(), 640 * 480);
         assert!(
             frame.mean_adu > 590.0 && frame.mean_adu < 700.0,
@@ -431,7 +433,7 @@ mod tests {
         camera
             .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
-        assert_eq!(last(&mut camera).sequence, 2);
+        assert_eq!(camera.frame().unwrap().summary.sequence, 2);
     }
 
     #[test]

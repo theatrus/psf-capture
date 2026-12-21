@@ -1,12 +1,11 @@
-//! A frame a camera driver took: its pixels, and what was measured on it.
+//! A frame a camera driver took, and how frames are measured.
 //!
-//! Every camera measures its frames the same way, with tomoshibi's port of
-//! PHD2's star finder, as the guider will. The owner does it once the frame
-//! is saved, on its own thread for now; the design record moves measurement into the analysis
-//! worker, so a large frame cannot hold up the owner.
+//! Every camera's frames are measured the same way, with tomoshibi's port
+//! of PHD2's star finder, as the guider will. See [`crate::analysis`] for
+//! where that happens.
 
 use crate::DeviceError;
-use capture_types::{FrameSummary, ImageType, StarSummary};
+use capture_types::{FrameStats, FrameSummary, ImageType, StarSummary};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tomoshibi::GuideFrame;
@@ -60,7 +59,7 @@ pub fn now_ms() -> u64 {
 }
 
 impl Frame {
-    /// A 16-bit frame, row by row, `width` × `height`, not yet measured.
+    /// A 16-bit frame, row by row, `width` × `height`.
     pub fn new(
         width: usize,
         height: usize,
@@ -86,48 +85,36 @@ impl Frame {
                 started_at_ms: shot.started_at_ms,
                 image_type: shot.image_type,
                 file: None,
-                mean_adu: 0.0,
-                max_adu: 0,
-                stars: Vec::new(),
             },
         })
     }
+}
 
-    /// The summary, with what can be measured on the frame. A large one
-    /// takes seconds.
-    pub fn measure(&self) -> FrameSummary {
-        let sum: f64 = self.pixels.iter().map(|&p| f64::from(p)).sum();
-        let mut summary = self.summary.clone();
-        summary.mean_adu = sum / self.pixels.len() as f64;
-        summary.max_adu = self.pixels.iter().copied().max().unwrap_or(0);
-        summary.stars = self.stars();
-        summary
-    }
-
-    fn stars(&self) -> Vec<StarSummary> {
-        let frame = match GuideFrame::new(self.width, self.height, self.pixels.to_vec()) {
-            Ok(frame) => frame,
-            Err(e) => {
-                tracing::warn!(error = ?e, "no stars could be looked for");
-                return Vec::new();
-            }
-        };
-        let params = AutoFindParams {
-            max_stars: MULTI_STAR_LIST_SIZE,
-            ..AutoFindParams::default()
-        };
-        auto_find(&frame, &params)
-            .map(|found| {
-                let stars = found.stars.iter().map(|f| StarSummary {
-                    x: f.star.x,
-                    y: f.star.y,
-                    hfd: f.star.hfd,
-                    snr: f.star.snr,
-                });
-                stars.collect()
-            })
-            .unwrap_or_default()
-    }
+/// Measures a 16-bit frame, row by row, `width` × `height`. A large one
+/// takes seconds.
+pub fn measure(width: usize, height: usize, pixels: Vec<u16>) -> Result<FrameStats, String> {
+    let sum: f64 = pixels.iter().map(|&p| f64::from(p)).sum();
+    let mean_adu = sum / pixels.len().max(1) as f64;
+    let max_adu = pixels.iter().copied().max().unwrap_or(0);
+    let frame = GuideFrame::new(width, height, pixels)
+        .map_err(|e| format!("The frame could not be measured: {e:?}"))?;
+    let params = AutoFindParams {
+        max_stars: MULTI_STAR_LIST_SIZE,
+        ..AutoFindParams::default()
+    };
+    // a frame with no star is not an error
+    let found = auto_find(&frame, &params).map(|f| f.stars);
+    let stars = found.unwrap_or_default().into_iter().map(|f| StarSummary {
+        x: f.star.x,
+        y: f.star.y,
+        hfd: f.star.hfd,
+        snr: f.star.snr,
+    });
+    Ok(FrameStats {
+        mean_adu,
+        max_adu,
+        stars: stars.collect(),
+    })
 }
 
 /// Reads little-endian 16-bit pixels, as regain's workers send them.
@@ -161,8 +148,8 @@ mod tests {
         let frame = Frame::new(64, 48, vec![1000; 64 * 48], shot()).unwrap();
         assert_eq!((frame.width, frame.height), (64, 48));
         assert_eq!(*frame.pixels, [1000; 64 * 48]);
-        let summary = frame.measure();
-        assert_eq!(summary.sequence, 3);
+        assert_eq!(frame.summary.sequence, 3);
+        let summary = measure(64, 48, frame.pixels.to_vec()).unwrap();
         assert_eq!(summary.mean_adu, 1000.0);
         assert_eq!(summary.max_adu, 1000);
         assert!(summary.stars.is_empty());

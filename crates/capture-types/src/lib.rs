@@ -202,9 +202,33 @@ pub struct CameraState {
     pub height: u32,
     /// The newest frame, if one has been taken.
     pub last_frame: Option<FrameSummary>,
+    /// The last frame whose measuring has ended. While its sequence is not
+    /// `last_frame`'s, the newest frame is still being measured. When
+    /// frames come faster than they can be measured, some are not.
+    pub last_analysis: Option<FrameAnalysis>,
 }
 
-/// What the daemon measured on a frame.
+/// How measuring a frame ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum FrameAnalysis {
+    Done { sequence: u64, stats: FrameStats },
+    Failed { sequence: u64, reason: String },
+}
+
+/// What was measured on a frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FrameStats {
+    pub mean_adu: f64,
+    pub max_adu: u16,
+    /// Stars found by the guider's star finder (tomoshibi's port of
+    /// PHD2's), brightest first, at most a dozen.
+    pub stars: Vec<StarSummary>,
+}
+
+/// A frame a camera took.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameSummary {
@@ -221,11 +245,6 @@ pub struct FrameSummary {
     /// The file it was saved to, inside the image folder. None if it was
     /// not to be saved, or could not be.
     pub file: Option<String>,
-    pub mean_adu: f64,
-    pub max_adu: u16,
-    /// Stars found by the guider's star finder (tomoshibi's port of
-    /// PHD2's), brightest first, at most a dozen.
-    pub stars: Vec<StarSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

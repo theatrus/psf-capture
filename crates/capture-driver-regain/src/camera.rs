@@ -270,6 +270,7 @@ impl Driver for RegainCamera {
             width: self.width,
             height: self.height,
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
+            last_analysis: None,
         }))
     }
 

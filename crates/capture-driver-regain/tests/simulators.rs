@@ -5,7 +5,9 @@ use capture_device::{BacklashConfig, Compensated, DeviceError, OwnerConfig, Rig}
 use capture_driver_regain::{
     CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser, Workers,
 };
-use capture_types::{Connection, DeviceCommand, DeviceId, DeviceState, FocusDirection};
+use capture_types::{
+    Connection, DeviceCommand, DeviceId, DeviceState, FocusDirection, FrameAnalysis,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -50,7 +52,19 @@ async fn the_simulated_camera_takes_frames() {
     let frame = camera.last_frame.expect("a frame");
     assert_eq!(frame.sequence, 2);
     assert_eq!(frame.exposure_seconds, 0.01);
-    assert!(frame.max_adu > 0, "{frame:?}");
+    // measured in its own time
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stats = loop {
+        let DeviceState::Camera(camera) = state(&rig, "camera") else {
+            panic!("not a camera")
+        };
+        if let Some(FrameAnalysis::Done { sequence: 2, stats }) = camera.last_analysis {
+            break stats;
+        }
+        assert!(Instant::now() < deadline, "{:?}", camera.last_analysis);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(stats.max_adu > 0, "{stats:?}");
     let age = capture_device::frame::now_ms().abs_diff(frame.started_at_ms);
     assert!(age < 60_000, "regain's start time, {age} ms ago");
     let sensor = handle.frame().unwrap().sensor;

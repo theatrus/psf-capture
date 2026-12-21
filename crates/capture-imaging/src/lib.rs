@@ -5,10 +5,12 @@
 //! is whole, whatever happened to the daemon or the power, and no file is
 //! ever replaced.
 //!
-//! The analysis worker, previews and the upload queue will join it here.
+//! [`worker`] measures frames in a process of its own. Previews and the
+//! upload queue will join them here.
 
 mod coordinates;
 mod header;
+pub mod worker;
 
 use capture_device::images::{Exposure, Images, Saved};
 use capture_types::ImageType;
