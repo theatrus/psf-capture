@@ -71,7 +71,17 @@ export const frame = (sequence: number, change: Partial<FrameSummary> = {}): Fra
 export const analysis = (sequence: number, change: Partial<FrameStats> = {}): FrameAnalysis => ({
   result: 'done',
   sequence,
-  stats: { mean_adu: 610.4, max_adu: 40_000, stars: [{ x: 100, y: 50, hfd: 3.5, snr: 40 }], ...change },
+  stats: {
+    mean_adu: 610.4,
+    max_adu: 40_000,
+    background_adu: 602.2,
+    noise_adu: 8.13,
+    star_count: 1,
+    saturated_count: 0,
+    hfr: { median: 1.75, spread: 0, stars: 1 },
+    stars: [{ x: 100, y: 50, hfr: 1.75, snr: 40, saturated: false }],
+    ...change,
+  },
 });
 
 export const solve = (sequence: number, change: Partial<PlateSolution> = {}): FrameSolve => ({

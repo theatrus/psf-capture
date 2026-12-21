@@ -131,10 +131,40 @@ export type FrameAnalysis = { "result": "done", sequence: number, stats: FrameSt
  */
 export type FrameStats = { mean_adu: number, max_adu: number, 
 /**
- * Stars found by the guider's star finder (tomoshibi's port of
- * PHD2's), brightest first, at most a dozen.
+ * The sky's level and the noise of one pixel, away from the stars.
+ */
+background_adu: number, noise_adu: number, 
+/**
+ * How many stars were found, by Seiza's port of Hocus Focus 4.
+ */
+star_count: number, 
+/**
+ * How many of them are saturated.
+ */
+saturated_count: number, 
+/**
+ * How large the stars are. None without a star.
+ */
+hfr: FrameHfr | null, 
+/**
+ * The brightest stars, brightest first, at most a hundred.
  */
 stars: Array<StarSummary>, };
+
+/**
+ * The size of a frame's stars, as their half-flux radius in the frame's
+ * own pixels. Saturated stars are left out while 3 others remain.
+ */
+export type FrameHfr = { median: number, 
+/**
+ * How much it differs between stars: 1.483 × the median absolute
+ * deviation, which is one standard deviation if they are normal.
+ */
+spread: number, 
+/**
+ * How many stars it comes from.
+ */
+stars: number, };
 
 /**
  * How solving a frame ended.
@@ -167,7 +197,11 @@ mirrored: boolean, matched_stars: number, rms_arcsec: number,
  */
 mount_offset_arcsec: number | null, };
 
-export type StarSummary = { x: number, y: number, hfd: number, snr: number, };
+export type StarSummary = { x: number, y: number, 
+/**
+ * The half-flux radius, in pixels.
+ */
+hfr: number, snr: number, saturated: boolean, };
 
 /**
  * What a frame is of.

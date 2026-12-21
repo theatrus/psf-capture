@@ -1,10 +1,9 @@
 //! Simulated devices.
 //!
 //! The camera draws a star field with tomoshibi's synthetic frames (stars
-//! with known positions, read and shot noise, a hot pixel) and measures
-//! each frame with tomoshibi's port of PHD2's star finder, as the guider
-//! will. A frame is returned at once; the exposure time is recorded, not
-//! waited for. Given a view of the sky, it draws that instead.
+//! with known positions, read and shot noise, a hot pixel). A frame is
+//! returned at once; the exposure time is recorded, not waited for. Given
+//! a view of the sky, it draws that instead.
 //!
 //! The focuser has a drive with real slack: the optics follow the motor
 //! only once the slack is taken up, so a position reached from the other
@@ -422,7 +421,7 @@ mod tests {
 
     fn last(camera: &mut SimCamera) -> FrameStats {
         let frame = camera.frame().expect("a frame");
-        frame::measure(frame.width, frame.height, frame.pixels.to_vec()).unwrap()
+        frame::measure(frame.width, frame.height, &frame.pixels, None).unwrap()
     }
 
     #[test]
@@ -444,7 +443,7 @@ mod tests {
             frame.stars
         );
         let brightest = &frame.stars[0];
-        assert!(brightest.hfd > 1.0 && brightest.hfd < 6.0, "{brightest:?}");
+        assert!(brightest.hfr > 1.0 && brightest.hfr < 3.0, "{brightest:?}");
         assert!(
             frame
                 .stars
@@ -586,12 +585,12 @@ mod tests {
         camera
             .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
-        let sharp = last(&mut camera).stars[0].hfd;
+        let sharp = last(&mut camera).hfr.unwrap().median;
         link.set(1250);
         camera
             .command(&DeviceCommand::look(2.0), &Interrupt::default())
             .unwrap();
-        let soft = last(&mut camera).stars[0].hfd;
+        let soft = last(&mut camera).hfr.unwrap().median;
         assert!(soft > sharp * 1.5, "{sharp} then {soft}");
         assert_eq!(camera.info().name, "Simulated main camera");
     }

@@ -57,7 +57,7 @@ pub struct InProcess;
 
 impl Analyst for InProcess {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
-        crate::frame::measure(frame.width, frame.height, frame.pixels.to_vec())
+        crate::frame::measure(frame.width, frame.height, &frame.pixels, frame.sensor.bayer)
     }
 }
 

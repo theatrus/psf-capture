@@ -11,9 +11,10 @@ publish.workspace = true
 [dependencies]
 capture-store.workspace = true
 capture-types.workspace = true
+seiza-fits.workspace = true
+seiza-stars.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tomoshibi.workspace = true
 tracing.workspace = true
 
 [lints]

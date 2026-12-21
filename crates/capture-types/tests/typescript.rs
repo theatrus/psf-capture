@@ -47,6 +47,7 @@ fn the_consoles_declarations_match_the_types() {
             FrameSummary,
             FrameAnalysis,
             FrameStats,
+            FrameHfr,
             FrameSolve,
             PlateSolution,
             StarSummary,

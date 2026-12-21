@@ -63,7 +63,6 @@ export default function ImagePage() {
   // While a frame is measured, the last one's values stay up, named as such.
   const analysis = camera?.state.last_analysis ?? null;
   const stats = analysis?.result === 'done' ? analysis.stats : null;
-  const brightest = stats?.stars[0];
   return (
     <div className="image-page">
       <div className="image-tools">
@@ -116,10 +115,21 @@ export default function ImagePage() {
             <>
               <Fact name="Mean">{stats.mean_adu.toFixed(0)} ADU</Fact>
               <Fact name="Max">{stats.max_adu} ADU</Fact>
-              <Fact name="Stars">{stats.stars.length}</Fact>
+              <Fact name="Background">
+                {stats.background_adu.toFixed(0)} ADU, noise {stats.noise_adu.toFixed(1)}
+              </Fact>
+              <Fact name="Stars">
+                {stats.star_count}
+                {stats.saturated_count > 0 && `, ${stats.saturated_count} saturated`}
+                {stats.star_count > stats.stars.length && `, brightest ${stats.stars.length} marked`}
+              </Fact>
             </>
           )}
-          {brightest && <Fact name="Brightest HFD">{brightest.hfd.toFixed(2)} px</Fact>}
+          {stats?.hfr && (
+            <Fact name="HFR">
+              {stats.hfr.median.toFixed(2)} ± {stats.hfr.spread.toFixed(2)} px
+            </Fact>
+          )}
           <Pointing frame={frame} solve={camera?.state.last_solve ?? null} />
         </dl>
       )}

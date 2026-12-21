@@ -343,6 +343,8 @@ describe('the console', () => {
     send({ type: 'device', device: camera(frame(1)) });
     expect(fact('Measured')).toBeUndefined();
     expect(fact('Stars')).toBe('1');
+    expect(fact('HFR')).toBe('1.75 ± 0.00 px');
+    expect(fact('Background')).toBe('602 ADU, noise 8.1');
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
 
     // the next frame does not take the last one's stars
@@ -351,6 +353,12 @@ describe('the console', () => {
     load(picture()!, 640, 480);
     expect(fact('Measured')).toBe('Measuring, showing #1');
     expect(screen.queryByTestId('frame-stars')).toBeNull();
+
+    // only the brightest of many are named one by one
+    const many = { star_count: 2819, saturated_count: 112, hfr: null };
+    send({ type: 'device', device: camera(frame(2), 'guide', analysis(2, many)) });
+    expect(fact('Stars')).toBe('2819, 112 saturated, brightest 1 marked');
+    expect(fact('HFR')).toBeUndefined();
 
     const failed = { result: 'failed', sequence: 2, reason: 'The worker ended' } as const;
     send({ type: 'device', device: camera(frame(2), 'guide', failed) });

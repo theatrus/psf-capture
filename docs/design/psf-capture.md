@@ -691,7 +691,8 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   the rig's filter settings; PSF Guard reads it and the plugin does not
   write it.
 - **Built so far:** FITS files with headers. See
-  [Frames on the disk](#frames-on-the-disk). Star measurement in
+  [Frames on the disk](#frames-on-the-disk).
+  [Star measurement](#measuring-stars) in
   [the analysis worker](#the-analysis-worker), and
   [solving](#solving-frames).
 - **Analysis** never blocks the next exposure. Star count, HFR, background
@@ -1683,7 +1684,7 @@ frame is measured after that, [elsewhere](#the-analysis-worker).
 
 #### The analysis worker
 
-Finding the stars in a 61-megapixel frame takes about 2 s. That now
+Finding the stars in a 61-megapixel frame takes more than a second. That
 happens in a process of its own, while the camera takes its next frame.
 
 - **One worker for each camera.** It is the daemon's own program, run as
@@ -1707,13 +1708,52 @@ happens in a process of its own, while the camera takes its next frame.
   at a lower priority than the daemon.
 - **Measured** in a release build, with 61-megapixel frames saved one
   after another: an exposure of no length was done, and saved, every
-  0.25 s, against 2.4 s before. The first was measured 2.6 s after it
-  began, worker start included. Of six frames, the first and the last
-  were measured.
-- **Still to do:** previews in the worker; HFR, background and noise;
-  measurements in the FITS header, which is now written before they
-  exist; a rule for operations that need every frame measured, as
-  autofocus does.
+  0.25 s, against 2.4 s before. Of six frames, the first and the last
+  were measured, then still with the guider's star finder.
+- **Still to do:** previews in the worker; measurements in the FITS
+  header, which is now written before they exist; a rule for operations
+  that need every frame measured, as autofocus does; a lower priority on
+  Linux.
+
+#### Measuring stars
+
+Frames are measured with Seiza's port of Hocus Focus 4's star detector,
+`seiza-stars` at the version PSF Guard uses, with the plugin's settings
+for a typical telescope. The guider's star finder did this at first; it is
+made for a dozen stars on a small sensor, and stays with the guider.
+
+- **What it gives:** the number of stars and of saturated ones, the
+  background, the noise of a pixel, and the stars' half-flux radius
+  (HFR). A frame's HFR is the median of its stars', with 1.483 × the
+  median absolute deviation as its spread. Saturated stars are left out
+  while 3 others remain. This is the statistic
+  [autofocus](#autofocus) asks for.
+- **A hundred stars are named one by one,** the brightest, with place,
+  HFR and signal. The console circles them. The counts and the HFR come
+  from all of them. The camera's state is sent at each change, and
+  thousands of stars would weigh it down.
+- **Colour frames** are turned into brightness first, as for solving. A
+  star is saturated if any of its colours is.
+- **Measured** in a release build, on two real 61-megapixel frames: 1.4 s
+  and 1.1 s, against 4.9 s for the guider's finder on the first. It found
+  2819 and 1275 stars, not 12, with an HFR of 1.84 and 1.85 px. The same
+  frames read as colour took as long. With 2 × 2 binning for detection it
+  took 0.4 s, but found a quarter of the stars or fewer and an HFR of 2.6
+  px, so it is off.
+- **What it measures well.** On synthetic stars of a known size, an HFR
+  from 1.9 to 3.8 px was right to 8%, and 39 of 40 stars were found.
+- **What it does not.** Smaller stars are mostly rejected, by the
+  detector's floor of 1.2 px, and those left read too large: an
+  undersampled guide camera may show few. Larger ones read too small: 6.3
+  px read as 5.5 and 10 px as 7.4, with fewer found, and none at 31 px.
+  Of 25 stars drawn as donuts, 7 were found at a radius of 4 px and none
+  from 8 px. So a frame far from focus can say that it has no stars. Near
+  focus, the simulated focuser's sweep gives a clean V, from 4.1 through
+  2.0 to 5.0 px. Autofocus needs the defocused stars, as
+  [its plan](#autofocus) says.
+- **Still to do:** the detector's settings for wide fields and long focal
+  lengths, once a rig says which it has. They change the HFR, so they are
+  not switched when a solve finds the scale.
 
 #### Solving frames
 
@@ -1742,9 +1782,8 @@ beside `last_analysis`, and it names its frame in the same way.
   be.
 - **Measured** in a release build. Two real 61-megapixel frames solved in
   0.11 s each, blind, with 573 and 580 stars matched. A hint in the wrong
-  part of the sky added about 3 s. Measuring the stars of those two
-  frames with the guider's star finder took over 5 s, against 0.02 s for
-  Seiza's detector, so main cameras should move to Seiza's.
+  part of the sky added about 3 s. Solving finds its stars with a detector
+  of its own, which takes 0.02 s and does not measure them.
 - **Small fields at the pole.** Of 60 simulated frames over the sky, 27′
   to 43′ wide, 57 solved blind, and all 60 with the scale and position
   known. Blind solves at the pole, where a mount starts, fail at some

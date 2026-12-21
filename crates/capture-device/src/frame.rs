@@ -1,15 +1,18 @@
 //! A frame a camera driver took, and how frames are measured.
 //!
-//! Every camera's frames are measured the same way, with tomoshibi's port
-//! of PHD2's star finder, as the guider will. See [`crate::analysis`] for
-//! where that happens.
+//! Every camera's frames are measured the same way, with Seiza's port of
+//! Hocus Focus 4's star detector at its settings for a typical telescope,
+//! as PSF Guard can. The guider has a star finder of its own. See
+//! [`crate::analysis`] for where that happens.
 
 use crate::DeviceError;
-use capture_types::{FrameStats, FrameSummary, ImageType, StarSummary};
+use capture_types::{FrameHfr, FrameStats, FrameSummary, ImageType, StarSummary};
+use seiza_fits::{BayerPattern, debayer_rgb16};
+use seiza_stars::hocus_focus_star_detection::{
+    HocusFocusParams, HocusFocusStar, detect_stars_hocus_focus,
+};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tomoshibi::GuideFrame;
-use tomoshibi::autofind::{AutoFindParams, MULTI_STAR_LIST_SIZE, auto_find};
 
 /// A 16-bit frame. Cloning it shares the pixels.
 #[derive(Debug, Clone)]
@@ -90,31 +93,127 @@ impl Frame {
     }
 }
 
-/// Measures a 16-bit frame, row by row, `width` × `height`. A large one
-/// takes seconds.
-pub fn measure(width: usize, height: usize, pixels: Vec<u16>) -> Result<FrameStats, String> {
-    let sum: f64 = pixels.iter().map(|&p| f64::from(p)).sum();
-    let mean_adu = sum / pixels.len().max(1) as f64;
-    let max_adu = pixels.iter().copied().max().unwrap_or(0);
-    let frame = GuideFrame::new(width, height, pixels)
-        .map_err(|e| format!("The frame could not be measured: {e:?}"))?;
-    let params = AutoFindParams {
-        max_stars: MULTI_STAR_LIST_SIZE,
-        ..AutoFindParams::default()
+/// The most stars named one by one. The camera's state carries them each
+/// time it changes, so a rich field's thousands would be too much.
+const NAMED_STARS: usize = 100;
+/// The fewest unsaturated stars worth leaving the saturated ones out for.
+const ENOUGH_STARS: usize = 3;
+
+/// Measures a 16-bit frame, row by row, `width` × `height`. `bayer` is a
+/// colour sensor's filter pattern, as [`Sensor`] has it. A large frame
+/// takes a second or two.
+pub fn measure(
+    width: usize,
+    height: usize,
+    pixels: &[u16],
+    bayer: Option<&str>,
+) -> Result<FrameStats, String> {
+    if pixels.is_empty() || width.checked_mul(height) != Some(pixels.len()) {
+        return Err(format!(
+            "The frame could not be measured: it has {} pixels, not {width} × {height}",
+            pixels.len()
+        ));
+    }
+    let sum: u64 = pixels.iter().map(|&p| u64::from(p)).sum();
+    // The filters over a colour sensor's pixels differ in brightness, which
+    // would pass for structure.
+    let luma = bayer
+        .and_then(BayerPattern::parse)
+        .map(|pattern| debayer_rgb16(pixels, width, height, pattern, 0, 0).to_luma_u16());
+    let params = HocusFocusParams::v4();
+    let full = params.saturation_threshold;
+    let mut found =
+        detect_stars_hocus_focus(luma.as_deref().unwrap_or(pixels), width, height, &params);
+    let sound = |s: &HocusFocusStar| {
+        [s.position.0, s.position.1, s.hfr, s.snr, s.flux]
+            .iter()
+            .all(|v| v.is_finite())
     };
-    // a frame with no star is not an error
-    let found = auto_find(&frame, &params).map(|f| f.stars);
-    let stars = found.unwrap_or_default().into_iter().map(|f| StarSummary {
-        x: f.star.x,
-        y: f.star.y,
-        hfd: f.star.hfd,
-        snr: f.star.snr,
-    });
+    found.stars.retain(sound);
+    if luma.is_some() {
+        // one saturated colour is lost in the mean of three
+        for star in &mut found.stars {
+            star.saturated |= f64::from(peak(width, height, pixels, star)) >= full;
+        }
+    }
+    found.stars.sort_by(|a, b| b.flux.total_cmp(&a.flux));
+    let hfr = summarize(&found.stars);
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let named = found.stars.iter().take(NAMED_STARS);
     Ok(FrameStats {
-        mean_adu,
-        max_adu,
-        stars: stars.collect(),
+        mean_adu: sum as f64 / pixels.len() as f64,
+        max_adu: pixels.iter().copied().max().unwrap_or(0),
+        background_adu: finite(found.background_mean),
+        noise_adu: finite(found.noise_sigma),
+        star_count: count(found.stars.len()),
+        saturated_count: count(found.stars.iter().filter(|s| s.saturated).count()),
+        hfr,
+        stars: named
+            .map(|s| StarSummary {
+                x: hundredths(s.position.0),
+                y: hundredths(s.position.1),
+                hfr: hundredths(s.hfr),
+                snr: hundredths(s.snr),
+                saturated: s.saturated,
+            })
+            .collect(),
     })
+}
+
+/// The brightest pixel within a star's half-flux radius.
+fn peak(width: usize, height: usize, pixels: &[u16], star: &HocusFocusStar) -> u16 {
+    let radius = star.hfr.max(1.0);
+    let span = |center: f64, size: usize| {
+        let first = (center - radius).floor().max(0.0) as usize;
+        first.min(size)..((center + radius).ceil().max(0.0) as usize + 1).min(size)
+    };
+    let columns = span(star.position.0, width);
+    span(star.position.1, height)
+        .flat_map(|y| &pixels[y * width..][columns.clone()])
+        .copied()
+        .max()
+        .unwrap_or(0)
+}
+
+/// The size of a frame's stars.
+fn summarize(stars: &[HocusFocusStar]) -> Option<FrameHfr> {
+    let open: Vec<f64> = stars
+        .iter()
+        .filter(|s| !s.saturated)
+        .map(|s| s.hfr)
+        .collect();
+    let mut sizes = match open.len() {
+        n if n >= ENOUGH_STARS => open,
+        _ => stars.iter().map(|s| s.hfr).collect(),
+    };
+    let median = median(&mut sizes)?;
+    let mut off: Vec<f64> = sizes.iter().map(|hfr| (hfr - median).abs()).collect();
+    Some(FrameHfr {
+        median,
+        spread: 1.483 * self::median(&mut off)?,
+        stars: u32::try_from(sizes.len()).unwrap_or(u32::MAX),
+    })
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    let upper = values.get(middle)?;
+    Some(match values.len() % 2 {
+        1 => *upper,
+        _ => (values[middle - 1] + upper) / 2.0,
+    })
+}
+
+/// JSON has no other numbers.
+fn finite(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// To the hundredth, which is as much as a star's values mean, and shorter
+/// to send.
+fn hundredths(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
 }
 
 /// Reads little-endian 16-bit pixels, as regain's workers send them.
@@ -149,10 +248,100 @@ mod tests {
         assert_eq!((frame.width, frame.height), (64, 48));
         assert_eq!(*frame.pixels, [1000; 64 * 48]);
         assert_eq!(frame.summary.sequence, 3);
-        let summary = measure(64, 48, frame.pixels.to_vec()).unwrap();
+        let summary = measure(64, 48, &frame.pixels, None).unwrap();
         assert_eq!(summary.mean_adu, 1000.0);
         assert_eq!(summary.max_adu, 1000);
-        assert!(summary.stars.is_empty());
+        assert_eq!((summary.background_adu, summary.star_count), (1000.0, 0));
+        assert_eq!((summary.hfr, summary.stars), (None, Vec::new()));
+    }
+
+    /// Stars of `sigma` pixels on a noisy sky, `peak` high.
+    fn sky(stars: &[(f64, f64, f64)], sigma: f64) -> Vec<u16> {
+        let mut seed = 1_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 16) / 65536.0 * 20.0
+        };
+        let mut pixels = Vec::new();
+        for y in 0..240 {
+            for x in 0..320 {
+                let light = stars.iter().map(|&(cx, cy, peak)| {
+                    let r2 = (f64::from(x) - cx).powi(2) + (f64::from(y) - cy).powi(2);
+                    peak * (-r2 / (2.0 * sigma * sigma)).exp()
+                });
+                pixels.push((600.0 + light.sum::<f64>() + noise()).min(65535.0) as u16);
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn stars_have_their_place_and_size() {
+        // the brightest is saturated, and larger for it
+        let stars = [
+            (60.0, 60.0, 3e5),
+            (150.25, 100.5, 20_000.0),
+            (250.0, 60.0, 15_000.0),
+            (80.0, 180.0, 10_000.0),
+            (240.0, 190.0, 5_000.0),
+        ];
+        let stats = measure(320, 240, &sky(&stars, 2.0), None).unwrap();
+        assert_eq!((stats.star_count, stats.saturated_count), (5, 1));
+        assert_eq!(stats.stars.len(), 5);
+        assert!((stats.background_adu - 610.0).abs() < 3.0, "{stats:?}");
+        assert!(stats.noise_adu > 3.0 && stats.noise_adu < 9.0, "{stats:?}");
+        for (found, &(x, y, peak)) in stats.stars.iter().zip(&stars) {
+            assert!((found.x - x).abs() < 0.1 && (found.y - y).abs() < 0.1);
+            assert_eq!(found.saturated, peak > 1e5);
+        }
+        // Hocus Focus's is the mean distance of the light, σ√(π/2)
+        let hfr = stats.hfr.unwrap();
+        assert_eq!(hfr.stars, 4);
+        assert!((hfr.median - 2.5).abs() < 0.2, "{hfr:?}");
+        assert!(hfr.spread < 0.2, "{hfr:?}");
+        assert!(stats.stars[0].hfr > hfr.median * 1.2, "{stats:?}");
+
+        // too few are left without it
+        let two = measure(320, 240, &sky(&stars[..2], 2.0), None).unwrap();
+        assert_eq!(two.hfr.unwrap().stars, 2);
+    }
+
+    #[test]
+    fn a_colour_frame_is_measured_as_a_plain_one() {
+        let stars = [
+            (60.0, 60.0, 3e5),
+            (150.0, 100.0, 20_000.0),
+            (250.0, 60.0, 15_000.0),
+            (80.0, 180.0, 10_000.0),
+        ];
+        // half the light through red, a quarter through blue
+        let mut pixels = sky(&stars, 2.5);
+        for (i, p) in pixels.iter_mut().enumerate() {
+            *p = match (i / 320 % 2, i % 320 % 2) {
+                (0, 0) => *p / 2,
+                (1, 1) => *p / 4,
+                _ => *p,
+            };
+        }
+        let stats = measure(320, 240, &pixels, Some("RGGB")).unwrap();
+        assert_eq!((stats.star_count, stats.saturated_count), (4, 1));
+        let hfr = stats.hfr.unwrap().median;
+        assert!((hfr - 3.1).abs() < 0.4, "{hfr}");
+    }
+
+    #[test]
+    fn a_strange_frame_is_no_harm() {
+        for (width, height) in [(1, 1), (2, 1), (1, 40), (7, 5), (33, 3)] {
+            for bayer in [None, Some("RGGB"), Some("nonsense")] {
+                let dark = vec![0; width * height];
+                let stats = measure(width, height, &dark, bayer).unwrap();
+                assert_eq!(stats.star_count, 0);
+                let white = vec![u16::MAX; width * height];
+                measure(width, height, &white, bayer).unwrap();
+            }
+        }
+        assert!(measure(3, 3, &[0; 8], None).is_err());
+        assert!(measure(0, 0, &[], None).is_err());
     }
 
     #[test]

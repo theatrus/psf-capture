@@ -255,14 +255,35 @@ pub enum FrameAnalysis {
 }
 
 /// What was measured on a frame.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameStats {
     pub mean_adu: f64,
     pub max_adu: u16,
-    /// Stars found by the guider's star finder (tomoshibi's port of
-    /// PHD2's), brightest first, at most a dozen.
+    /// The sky's level and the noise of one pixel, away from the stars.
+    pub background_adu: f64,
+    pub noise_adu: f64,
+    /// How many stars were found, by Seiza's port of Hocus Focus 4.
+    pub star_count: u32,
+    /// How many of them are saturated.
+    pub saturated_count: u32,
+    /// How large the stars are. None without a star.
+    pub hfr: Option<FrameHfr>,
+    /// The brightest stars, brightest first, at most a hundred.
     pub stars: Vec<StarSummary>,
+}
+
+/// The size of a frame's stars, as their half-flux radius in the frame's
+/// own pixels. Saturated stars are left out while 3 others remain.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FrameHfr {
+    pub median: f64,
+    /// How much it differs between stars: 1.483 × the median absolute
+    /// deviation, which is one standard deviation if they are normal.
+    pub spread: f64,
+    /// How many stars it comes from.
+    pub stars: u32,
 }
 
 /// A frame a camera took.
@@ -289,8 +310,10 @@ pub struct FrameSummary {
 pub struct StarSummary {
     pub x: f64,
     pub y: f64,
-    pub hfd: f64,
+    /// The half-flux radius, in pixels.
+    pub hfr: f64,
     pub snr: f64,
+    pub saturated: bool,
 }
 
 /// A command for one device. The daemon runs it through the device's

@@ -27,8 +27,7 @@ With `--simulate` the rig has:
 
 - a mount: regain's iOptron driver against its wire-level simulator,
   behind regain's position guard;
-- a guide camera: frames from tomoshibi's synthetic sky, measured with
-  tomoshibi's port of PHD2's star finder;
+- a guide camera: frames from tomoshibi's synthetic sky;
 - a main camera, whose stars blur as the focuser leaves best focus;
 - a focuser whose drive has 40 steps of slack, with backlash compensation
   set to approach outward with a 100-step overshoot;
@@ -102,6 +101,10 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
   free; `--keep-free` changes that. The daemon deletes nothing.
 - Its stars are found afterwards, while the camera takes the next frame.
   When frames come faster than that, some are saved but not measured.
+
+Each frame is measured with Seiza's port of Hocus Focus 4's star detector:
+how many stars it has, their half-flux radius (HFR) and how much that
+differs between them, the background and the noise.
 
 A light is also plate solved, with Seiza, and the console shows where it
 points, its scale and rotation, and how far off the mount was. This needs

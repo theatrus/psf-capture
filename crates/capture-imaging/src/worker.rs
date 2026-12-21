@@ -55,7 +55,11 @@ impl Default for Deadline {
 #[derive(Serialize, Deserialize)]
 enum Request {
     /// The frame's pixels follow.
-    Measure { width: usize, height: usize },
+    Measure {
+        width: usize,
+        height: usize,
+        bayer: Option<String>,
+    },
     /// Solves the frame measured last.
     Solve(Hint),
 }
@@ -218,6 +222,7 @@ impl Analyst for Worker {
         let request = Request::Measure {
             width: frame.width,
             height: frame.height,
+            bayer: frame.sensor.bayer.map(Into::into),
         };
         let within = self.within(frame);
         self.ask(running, &request, &frame.pixels, within)
@@ -258,7 +263,11 @@ pub fn serve(
     let mut last = None;
     while let Some(request) = read_json(&mut input)? {
         match request {
-            Request::Measure { width, height } => {
+            Request::Measure {
+                width,
+                height,
+                bayer,
+            } => {
                 // the last frame goes first: the next may be as large
                 drop(last.take());
                 let pixels = width
@@ -266,7 +275,10 @@ pub fn serve(
                     .filter(|&n| n > 0 && n <= MAX_PIXELS)
                     .ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a frame's size"))?;
                 let pixels = read_pixels(&mut input, pixels)?;
-                write_json(&mut output, &frame::measure(width, height, pixels.clone()))?;
+                write_json(
+                    &mut output,
+                    &frame::measure(width, height, &pixels, bayer.as_deref()),
+                )?;
                 last = Some((width, height, pixels));
             }
             Request::Solve(hint) => {
@@ -330,6 +342,7 @@ mod tests {
             let header = Request::Measure {
                 width: 64,
                 height: 48,
+                bayer: None,
             };
             write_json(&mut request, &header).unwrap();
             request.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
@@ -340,7 +353,7 @@ mod tests {
         type Answer = std::result::Result<FrameStats, String>;
         for _ in 0..2 {
             let answer: Answer = read_json(&mut reply).unwrap().unwrap();
-            assert_eq!(answer, frame::measure(64, 48, pixels.clone()));
+            assert_eq!(answer, frame::measure(64, 48, &pixels, None));
         }
         assert!(read_json::<Answer>(&mut reply).unwrap().is_none());
 
@@ -352,6 +365,7 @@ mod tests {
         let header = Request::Measure {
             width: usize::MAX,
             height: 2,
+            bayer: None,
         };
         write_json(&mut absurd, &header).unwrap();
         assert!(serve(absurd.as_slice(), Vec::new(), None).is_err());

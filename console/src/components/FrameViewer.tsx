@@ -137,7 +137,7 @@ export default function FrameViewer({ camera, name, run, frame, analysis, showSt
                 key={index}
                 cx={star.x + 0.5}
                 cy={star.y + 0.5}
-                r={Math.max(star.hfd * 1.5, MIN_RADIUS * framePixels)}
+                r={Math.max(star.hfr * 3, MIN_RADIUS * framePixels)}
               />
             ))}
           </svg>

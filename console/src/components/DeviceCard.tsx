@@ -9,7 +9,7 @@ const attention = (text: string) => <span className="attention">{text}</span>;
 
 function starCount({ last_frame, last_analysis }: CameraState): ReactNode {
   if (last_analysis?.sequence !== last_frame?.sequence) return 'Measuring';
-  return last_analysis?.result === 'done' ? last_analysis.stats.stars.length : attention('Not measured');
+  return last_analysis?.result === 'done' ? last_analysis.stats.star_count : attention('Not measured');
 }
 
 function fields(id: string, state: DeviceState): [string, ReactNode][] {

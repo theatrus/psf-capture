@@ -1242,8 +1242,7 @@ mod tests {
             match self.0.recv() {
                 Ok(true) => Ok(FrameStats {
                     mean_adu: frame.summary.sequence as f64,
-                    max_adu: 0,
-                    stars: Vec::new(),
+                    ..FrameStats::default()
                 }),
                 _ => Err("no luck".into()),
             }
@@ -1355,8 +1354,7 @@ mod tests {
                 3 => Err("no luck".into()),
                 _ => Ok(FrameStats {
                     mean_adu: 0.0,
-                    max_adu: 0,
-                    stars: Vec::new(),
+                    ..FrameStats::default()
                 }),
             }
         }

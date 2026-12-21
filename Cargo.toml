@@ -35,9 +35,8 @@ regain-core = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75
 regain-transport = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories"] }
 
-# tomoshibi, the guider (a Rust port of PHD2's core). Only its pure crates:
-# they open no device and read no clock.
-tomoshibi = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
+# tomoshibi, the guider (a Rust port of PHD2's core). Only its synthetic
+# frames so far.
 tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 
 anyhow = "1"
@@ -58,6 +57,8 @@ futures-util = "0.3"
 dirs = "7"
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "0.9.1"
+# Star measurement: Hocus Focus's detector, at the version PSF Guard uses.
+seiza-stars = "0.7.8"
 # Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's
 # astronomy for the header's J2000 coordinates, and the free space.
 seiza = "0.73.0"
@@ -85,6 +86,9 @@ argon2.opt-level = 3
 blake2.opt-level = 3
 # Every saved frame is hashed.
 sha2.opt-level = 3
+# Every frame is measured.
+seiza-stars.opt-level = 3
+seiza-imgproc.opt-level = 3
 # solving has a time limit, which a slow computer's tests must keep
 seiza.opt-level = 3
 seiza-core.opt-level = 3
