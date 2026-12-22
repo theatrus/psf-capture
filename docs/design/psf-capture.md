@@ -1253,10 +1253,16 @@ exposure, gain, offset and binning.
    - the spread is the scatter between stars, not the uncertainty of the
      median (about √N too large), so the fork's reduced χ² only compares
      runs with each other; Seiza reports the median's own uncertainty;
-   - defocused and donut stars: the detector says it has no defocus
-     options, and the fork's defocus-aware design is not ported. The
-     fork ships it off by default; it matters only for blind starts far
-     from focus;
+   - defocused and donut stars: written, on Seiza's `defocused-stars`
+     branch, and not released. It ports the fork's defocus-aware design
+     as `HocusFocusParams::defocus`, off by default as in the fork, and
+     adds one allowance the fork lacks: an evenly lit wide star is not
+     too flat. Without that, the brightest defocused stars were the ones
+     lost. On synthetic rings of 20 to 60 px radius it finds 96 of 96
+     bright stars, not 6, with an HFR within 1%. It is untested on a real
+     defocused frame, and reads low where a wide ring is much brighter on
+     one side. Autofocus turns it on; measuring lights does not, as it
+     loses 2 to 3% of the stars in focus;
    - a subframe path and timing targets for autofocus-sized frames;
    - presets for defocused frames; today's presets were tuned on in-focus
      frames for grading, and one turns off the blur that large defocus
