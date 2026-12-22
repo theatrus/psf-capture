@@ -1253,8 +1253,8 @@ exposure, gain, offset and binning.
    - the spread is the scatter between stars, not the uncertainty of the
      median (about √N too large), so the fork's reduced χ² only compares
      runs with each other; Seiza reports the median's own uncertainty;
-   - defocused and donut stars: written, on Seiza's `defocused-stars`
-     branch, and not released. It ports the fork's defocus-aware design
+   - defocused and donut stars: merged into Seiza (#638) after 0.73.1,
+     and not released yet. It ports the fork's defocus-aware design
      as `HocusFocusParams::defocus`, off by default as in the fork, and
      adds one allowance the fork lacks: an evenly lit wide star is not
      too flat. Without that, the brightest defocused stars were the ones
