@@ -152,6 +152,7 @@ impl Driver for Compensated {
         let mut state = self.inner.state()?;
         if let DeviceState::Focuser(f) = &mut state {
             f.last_direction = self.last;
+            f.approach = Some(self.config.approach);
             f.uncompensated = self.uncompensated;
         }
         Ok(state)

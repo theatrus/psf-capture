@@ -302,6 +302,7 @@ impl Driver for RegainFocuser {
             moving: status["moving"] == true,
             temperature_c: status["temperature_c"].as_f64(),
             last_direction: None,
+            approach: None,
             uncompensated: false,
         }))
     }

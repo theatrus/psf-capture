@@ -41,6 +41,8 @@ fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
         running: None,
         state: Some(state),
         age_ms: Some(0),
+        held_by: None,
+        looks_through: Vec::new(),
     }
 }
 
@@ -66,6 +68,7 @@ fn focuser(position: i32) -> DeviceSummary {
         moving: false,
         temperature_c: Some(4.5),
         last_direction: None,
+        approach: None,
         uncompensated: false,
     };
     device("focuser", DeviceClass::Focuser, DeviceState::Focuser(state))

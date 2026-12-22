@@ -1,4 +1,4 @@
-import type { DeviceCommand, JournalRecord } from './api/types';
+import type { AutofocusStage, DeviceCommand, JournalRecord } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -39,6 +39,31 @@ export function commandText(sent: DeviceCommand): string {
   return [words(command).toLowerCase(), ...list].join(', ');
 }
 
+export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'failed', 'cancelled', 'stopped'].includes(stage);
+
+/** Where an autofocus run stands, and the notice it deserves. */
+export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 'error' } {
+  const left = (position: number | null) => (position === null ? '' : ` The focuser is at ${position}.`);
+  switch (at.stage) {
+    case 'starting':
+      return { text: 'Measuring the stars where the focuser is' };
+    case 'measuring':
+      return { text: `Measuring the curve, at ${at.position}` };
+    case 'checking':
+      return { text: `Checking best focus, at ${at.position}` };
+    case 'returning':
+      return { text: 'Putting the focuser back where it started' };
+    case 'focused':
+      return { text: `In focus at ${at.position}, with stars of ${at.hfr.toFixed(2)} px`, tone: 'good' };
+    case 'failed':
+      return { text: `Autofocus failed. ${at.reason}.${left(at.position)}`, tone: 'error' };
+    case 'cancelled':
+      return { text: `Cancelled.${left(at.position)}` };
+    case 'stopped':
+      return { text: `Stopped before it was done, so focus may be off.${left(at.position)}`, tone: 'error' };
+  }
+}
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -64,6 +89,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return 'reason' in connection
         ? line(`${words(connection.state)}: ${connection.reason}`, true)
         : line(words(connection.state));
+    }
+    case 'autofocus_started':
+      return line(`Autofocus started, with ${record.focuser} at ${record.position}`);
+    case 'autofocus_finished': {
+      const { stage, points } = record.run;
+      const { text, tone } = focusStage(stage);
+      return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
     }
   }
 }

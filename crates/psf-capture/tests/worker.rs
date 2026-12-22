@@ -63,7 +63,7 @@ fn kill(process: u32) {
 #[test]
 fn a_worker_measures_as_the_daemon_would_and_is_replaced_when_it_dies() {
     let sky = sky();
-    let here = frame::measure(sky.width, sky.height, &sky.pixels, None).unwrap();
+    let here = frame::measure(sky.width, sky.height, &sky.pixels, None, false).unwrap();
     assert_eq!(here.stars.len(), 1, "{here:?}");
 
     let mut worker = worker(PROGRAM, &["worker"], Duration::from_secs(30));
@@ -194,6 +194,8 @@ fn a_worker_solves_the_frame_it_measured() {
                 running: None,
                 state: Some(DeviceState::Mount(mount)),
                 age_ms: Some(0),
+                held_by: None,
+                looks_through: Vec::new(),
             })
             .into_iter()
             .collect();

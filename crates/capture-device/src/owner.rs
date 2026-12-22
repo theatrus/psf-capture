@@ -11,6 +11,7 @@
 
 use crate::analysis::{Analysts, Desk, Finding, InProcess, Job};
 use crate::bus::EventBus;
+use crate::claim::Hold;
 use crate::images::{Exposure, Images};
 use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
@@ -23,7 +24,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 /// How an owner paces its device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,12 @@ pub struct Snapshot {
     /// An earlier motion command's outcome is uncertain; motion is refused
     /// until a state read answers.
     pub motion_blocked: bool,
+    /// The operation that has the device to itself.
+    pub held_by: Option<String>,
 }
+
+/// How many results of a camera's measurements a slow reader may be behind.
+const RESULTS: usize = 64;
 
 /// What the owners and the rig share: the journal and the bus.
 struct Shared {
@@ -88,13 +94,18 @@ impl Shared {
         self.views.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn looks_through(&self, camera: &DeviceId) -> Vec<DeviceId> {
+        let views = self.views();
+        views.light_paths.get(camera).cloned().unwrap_or_default()
+    }
+
     /// The devices in a camera's light path, as they stand.
     fn light_path(&self, camera: &DeviceId) -> Vec<DeviceSummary> {
         let views = self.views();
         let path = views.light_paths.get(camera).into_iter().flatten();
         path.filter_map(|id| {
             let (info, snapshot) = views.devices.get(id)?;
-            Some(summarize(id, info, &snapshot.borrow()))
+            Some(summarize(id, info, &snapshot.borrow(), Vec::new()))
         })
         .collect()
     }
@@ -117,6 +128,10 @@ pub struct DeviceHandle {
     snapshot: watch::Receiver<Snapshot>,
     frame: watch::Receiver<Option<Frame>>,
     interrupt: Interrupt,
+    board: Arc<Board>,
+    /// Kept locked while a command is sent, so none slips in as an
+    /// operation takes hold.
+    held: Mutex<Option<Hold>>,
 }
 
 impl DeviceHandle {
@@ -154,13 +169,69 @@ impl DeviceHandle {
     }
 
     pub fn summary(&self) -> DeviceSummary {
-        summarize(&self.id, &self.info, &self.snapshot())
+        let path = self.board.shared.looks_through(&self.id);
+        summarize(&self.id, &self.info, &self.snapshot(), path)
+    }
+
+    /// How measuring each frame ends, from now on. A frame that made way
+    /// for a newer one has no result; see [`crate::analysis`].
+    pub fn analyses(&self) -> broadcast::Receiver<FrameAnalysis> {
+        self.board.analyses.subscribe()
+    }
+
+    fn held(&self) -> MutexGuard<'_, Option<Hold>> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Lets an operation have the device to itself.
+    pub(crate) fn hold(&self, hold: Hold) -> Result<(), DeviceError> {
+        let mut held = self.held();
+        let name = &self.info.name;
+        if let Some(Hold { by, .. }) = &*held {
+            return Err(DeviceError::Rejected(format!("{by} is using {name}")));
+        }
+        if self.snapshot.borrow().running.is_some() {
+            return Err(DeviceError::Rejected(format!("{name} is busy")));
+        }
+        self.board.held(Some(hold.by.clone()));
+        *held = Some(hold);
+        Ok(())
+    }
+
+    pub(crate) fn release(&self) {
+        let mut held = self.held();
+        self.board.held(None);
+        *held = None;
     }
 
     /// Runs a command through the owner, within the deadline. An abort
     /// ends the command that is running and refuses those still waiting;
-    /// see [`crate::interrupt`].
+    /// see [`crate::interrupt`]. While an operation holds the device,
+    /// every other command is refused, and an abort ends the operation.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
+        let sent = {
+            let held = self.held();
+            if let Some(hold) = &*held {
+                if !matches!(command, DeviceCommand::Abort {}) {
+                    return Err(DeviceError::Rejected(format!(
+                        "{} is using {}. Wait for it, or stop it first",
+                        hold.by, self.info.name
+                    )));
+                }
+                hold.end.stop();
+            }
+            self.send(command)?
+        };
+        self.answer(sent).await
+    }
+
+    /// Runs a command for the operation that holds the device.
+    pub(crate) async fn run(&self, command: DeviceCommand) -> Result<(), DeviceError> {
+        let sent = self.send(command)?;
+        self.answer(sent).await
+    }
+
+    fn send(&self, command: DeviceCommand) -> Result<Sent, DeviceError> {
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.config.command_deadline + command.duration();
@@ -171,6 +242,19 @@ impl DeviceHandle {
         self.messages
             .send(Message::Run { command, reply })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
+        Ok(Sent {
+            answer,
+            deadline,
+            moves,
+        })
+    }
+
+    async fn answer(&self, sent: Sent) -> Result<(), DeviceError> {
+        let Sent {
+            answer,
+            deadline,
+            moves,
+        } = sent;
         match tokio::time::timeout(deadline, answer).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(DeviceError::Lost(
@@ -192,7 +276,19 @@ impl DeviceHandle {
     }
 }
 
-fn summarize(id: &DeviceId, info: &DriverInfo, s: &Snapshot) -> DeviceSummary {
+/// A command that is on its way.
+struct Sent {
+    answer: oneshot::Receiver<Result<(), DeviceError>>,
+    deadline: Duration,
+    moves: bool,
+}
+
+fn summarize(
+    id: &DeviceId,
+    info: &DriverInfo,
+    s: &Snapshot,
+    looks_through: Vec<DeviceId>,
+) -> DeviceSummary {
     DeviceSummary {
         id: id.clone(),
         class: info.class,
@@ -200,10 +296,12 @@ fn summarize(id: &DeviceId, info: &DriverInfo, s: &Snapshot) -> DeviceSummary {
         backend: info.backend,
         connection: s.connection.clone(),
         running: s.running.clone(),
+        held_by: s.held_by.clone(),
         state: s.state.clone(),
         age_ms: s
             .read_at
             .map(|t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        looks_through,
     }
 }
 
@@ -238,6 +336,7 @@ struct Board {
     snapshot: watch::Sender<Snapshot>,
     shared: Arc<Shared>,
     findings: Mutex<Findings>,
+    analyses: broadcast::Sender<FrameAnalysis>,
 }
 
 /// The last of each thing a camera's desk found.
@@ -262,9 +361,17 @@ impl Board {
     /// Sends the snapshot as an event.
     fn send(&self) {
         let now = self.snapshot.borrow().clone();
+        let path = self.shared.looks_through(&self.id);
         self.shared.bus.publish(EventKind::Device {
-            device: Box::new(summarize(&self.id, &self.info, &now)),
+            device: Box::new(summarize(&self.id, &self.info, &now, path)),
         });
+    }
+
+    /// Publishes which operation has the device to itself.
+    fn held(&self, by: Option<String>) {
+        let _lock = self.lock();
+        self.snapshot.send_modify(|s| s.held_by = by);
+        self.send();
     }
 
     /// Publishes what the desk found, whatever the owner is doing.
@@ -275,6 +382,8 @@ impl Board {
                 if let FrameAnalysis::Failed { sequence, reason } = &analysis {
                     tracing::warn!(device = %self.id, sequence, reason, "frame not measured");
                 }
+                // nobody may be waiting for it
+                let _ = self.analyses.send(analysis.clone());
                 findings.analysis = Some(analysis);
             }
             Finding::Solve(solve) => {
@@ -325,6 +434,7 @@ fn spawn(
         state: None,
         read_at: None,
         motion_blocked: false,
+        held_by: None,
     });
     let board = Arc::new(Board {
         id: id.clone(),
@@ -332,6 +442,7 @@ fn spawn(
         snapshot: publish,
         shared: shared.clone(),
         findings: Mutex::default(),
+        analyses: broadcast::channel(RESULTS).0,
     });
     let desk = match info.class {
         DeviceClass::Camera => {
@@ -352,7 +463,7 @@ fn spawn(
         id: id.clone(),
         info: info.clone(),
         driver,
-        board,
+        board: board.clone(),
         frame: frame_sender,
         interrupt: interrupt.clone(),
         shared,
@@ -373,6 +484,8 @@ fn spawn(
             snapshot,
             frame,
             interrupt,
+            board,
+            held: Mutex::new(None),
         },
         thread,
     ))
@@ -720,6 +833,12 @@ impl Rig {
     /// a mount, but not the main camera's filter.
     pub fn set_light_path(&mut self, camera: DeviceId, devices: Vec<DeviceId>) {
         self.shared.views().light_paths.insert(camera, devices);
+    }
+
+    /// The devices a camera looks through.
+    pub fn light_path(&self, camera: &DeviceId) -> Vec<&DeviceHandle> {
+        let ids = self.shared.looks_through(camera);
+        ids.iter().filter_map(|id| self.get(&id.0)).collect()
     }
 
     pub fn devices(&self) -> &[DeviceHandle] {

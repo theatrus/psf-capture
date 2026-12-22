@@ -10,10 +10,10 @@ export interface CommandFailure {
 
 /**
  * Sends a device its commands and keeps the last failure. `busy` while one
- * of them runs, and while the device runs one from anywhere else, since
- * another would only wait behind it.
+ * of them runs, while the device runs one from anywhere else, since another
+ * would only wait behind it, and while an operation has it to itself.
  */
-export function useCommand({ id, running }: Pick<DeviceSummary, 'id' | 'running'>) {
+export function useCommand({ id, running, held_by }: Pick<DeviceSummary, 'id' | 'running' | 'held_by'>) {
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<CommandFailure | null>(null);
 
@@ -35,5 +35,5 @@ export function useCommand({ id, running }: Pick<DeviceSummary, 'id' | 'running'
     [id],
   );
 
-  return { busy: sending || running !== null, failure, send };
+  return { busy: sending || running !== null || held_by !== null, failure, send };
 }

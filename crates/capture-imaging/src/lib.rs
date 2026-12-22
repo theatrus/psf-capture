@@ -163,8 +163,10 @@ fn name(exposure: &Exposure, local: NaiveDateTime) -> ([String; 2], String) {
         plain(&exposure.camera.0),
         kind.to_owned(),
     ];
-    if matches!(summary.image_type, ImageType::Light | ImageType::Flat)
-        && let Some((filter, _)) = header::filter(exposure)
+    if matches!(
+        summary.image_type,
+        ImageType::Light | ImageType::Focus | ImageType::Flat
+    ) && let Some((filter, _)) = header::filter(exposure)
     {
         parts.push(plain(filter));
     }

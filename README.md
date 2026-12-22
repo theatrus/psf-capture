@@ -19,6 +19,9 @@ curl -X POST -H 'content-type: application/json' \
 curl -X POST -H 'content-type: application/json' \
   -d '{"command":"expose","seconds":2,"image_type":"light"}' \
   http://127.0.0.1:7340/api/v1/devices/main-camera/commands
+curl -X POST -H 'content-type: application/json' \
+  -d '{"camera":"main-camera","seconds":2,"step":100}' \
+  http://127.0.0.1:7340/api/v1/autofocus
 curl -N http://127.0.0.1:7340/api/v1/events
 curl http://127.0.0.1:7340/api/v1/journal?limit=20
 ```
@@ -75,9 +78,9 @@ proxy or a VPN in front.
 
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
-the journal, and **Stop** on every page, which stops every mount and
-focuser and ends every exposure. A device that is running something also
-has its own **Abort**. The daemon also builds without it, and then serves
+autofocus with its curve, the journal, and **Stop** on every page, which
+stops every mount and focuser and ends every exposure. A device that is
+running something also has its own **Abort**. The daemon also builds without it, and then serves
 a page that says how to build it. To work on it, run the daemon and, in
 `console/`, `npm run dev`. Its types come from `capture-types`; after changing those:
 
@@ -112,6 +115,14 @@ Seiza's star catalog and blind index. They are found where Seiza or PSF
 Guard installed them, or in the folder `--catalogs` names. Nothing else
 has to be set: the first solve finds the image scale.
 
+**Autofocus** sweeps the focuser through focus, fits a curve to the stars'
+HFR as Hocus Focus does, and moves to its lowest point. Set the step so
+that the stars at the ends of the curve are 2 to 4 times larger than in
+focus. **Cancel** puts the focuser back where it started. **Stop** ends the
+run and leaves it where it is. While a run is under way, the camera,
+focuser and filter wheel take no other command but an abort. Its frames
+are not saved. It has only been tried on the simulated rig so far.
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
@@ -121,9 +132,11 @@ what it missed.
 | Crate | Holds |
 |---|---|
 | `capture-types` | Devices, their state, commands, the journal's records, events and health, shared with the console. TypeScript declarations behind the `ts` feature. |
-| `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, focuser backlash compensation, and the rig's event bus. |
+| `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, the claim that keeps devices for one operation, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
+| `capture-focus` | The autofocus run: what it moves, exposes and reports. |
+| `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |

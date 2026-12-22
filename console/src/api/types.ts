@@ -29,6 +29,11 @@ export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, ba
  */
 running: DeviceCommand | null, 
 /**
+ * The operation that has the device to itself, such as Autofocus.
+ * Every other command is refused until it ends. An abort ends it.
+ */
+held_by: string | null, 
+/**
  * The last state read, if any read has answered.
  */
 state: DeviceState | null, 
@@ -36,7 +41,12 @@ state: DeviceState | null,
  * How long ago `state` was read, in milliseconds. A state that stops
  * refreshing is stale, and a safety check counts it as unsafe.
  */
-age_ms: number | null, };
+age_ms: number | null, 
+/**
+ * For a camera, the devices it looks through: its mount, its focuser
+ * and its filter wheel, as far as it has them.
+ */
+looks_through: Array<DeviceId>, };
 
 export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState;
 
@@ -52,6 +62,11 @@ export type FocuserState = { position: number, max_position: number, moving: boo
  * slack in the drive is then on an unknown side.
  */
 last_direction: FocusDirection | null, 
+/**
+ * The direction moves end in, so the slack is always on one side.
+ * None if the rig has not chosen one.
+ */
+approach: FocusDirection | null, 
 /**
  * The last move could not take up backlash, because the overshoot
  * would have passed the end of travel.
@@ -206,7 +221,7 @@ hfr: number, snr: number, saturated: boolean, };
 /**
  * What a frame is of.
  */
-export type ImageType = "light" | "dark" | "flat" | "bias";
+export type ImageType = "light" | "focus" | "dark" | "flat" | "bias";
 
 /**
  * A command for one device. The daemon runs it through the device's
@@ -249,16 +264,121 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "connection_changed", connection: Connection, };
+sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, } | { "kind": "autofocus_finished", run: AutofocusRun, };
+
+/**
+ * A request to find best focus.
+ */
+export type AutofocusRequest = { camera: DeviceId, 
+/**
+ * How long each exposure is.
+ */
+seconds: number, 
+/**
+ * How many focuser steps lie between points.
+ */
+step: number, 
+/**
+ * How many points to measure on each side of best focus. 4, if not
+ * given.
+ */
+side: number, };
+
+/**
+ * An autofocus run, as far as it has come. Once it has ended, this is its
+ * report.
+ */
+export type AutofocusRun = { request: AutofocusRequest, focuser: DeviceId, 
+/**
+ * In milliseconds since the Unix epoch. No two runs share it.
+ */
+started_at_ms: number, stage: AutofocusStage, 
+/**
+ * Where the focuser was, and the size of the stars there, if any
+ * were seen.
+ */
+start_position: number, start_hfr: number | null, 
+/**
+ * The focuser's temperature and the filter, as the run began.
+ */
+temperature_c: number | null, filter: string | null, 
+/**
+ * In the order they were measured.
+ */
+points: Array<FocusPoint>, 
+/**
+ * The curve through the points so far.
+ */
+curve: FocusCurve | null, };
+
+export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
+
+/**
+ * One position an autofocus run measured.
+ */
+export type FocusPoint = { 
+/**
+ * As the focuser reported it.
+ */
+position: number, 
+/**
+ * None if there were too few stars to tell, or none were measured.
+ */
+hfr: FrameHfr | null, 
+/**
+ * Why there is no `hfr`.
+ */
+problem: string | null, 
+/**
+ * Why the curve does not use the point.
+ */
+left_out: LeftOut | null, };
+
+export type LeftOut = "outlier" | "far";
+
+/**
+ * Star size against focuser position, fitted to a run's points.
+ */
+export type FocusCurve = { 
+/**
+ * Best focus, where the curve is lowest, and its half-flux radius.
+ */
+position: number, hfr: number, 
+/**
+ * One standard deviation of `position`, in steps. None if the points
+ * do not say.
+ */
+position_error: number | null, 
+/**
+ * How much of the points' variation the curve explains, 1 at best.
+ */
+r_squared: number, 
+/**
+ * How far best focus moves when one point is left out: the standard
+ * deviation, in steps. None with fewer than 5 points.
+ */
+stability: number | null, 
+/**
+ * The curve itself, as (position, half-flux radius) along the points.
+ */
+line: Array<[number, number]>, };
 
 /**
  * What the event stream carries. Each event has the rig's version, which
  * rises by one with every event; a client that reconnects names the last
  * version it saw and gets what it missed, or a fresh snapshot.
  */
-export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Array<DeviceSummary>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, });
+export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Array<DeviceSummary>, 
+/**
+ * The autofocus run under way, or the last one.
+ */
+autofocus: AutofocusRun | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, });
 
-export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, };
+export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
+/**
+ * The autofocus run under way, or the last one.
+ */
+autofocus: AutofocusRun | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, };
 
 /**
  * The daemon's health.

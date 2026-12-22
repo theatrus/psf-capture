@@ -4,7 +4,9 @@
 //! where the owner leaves a frame once it is saved. The owner goes on to
 //! the next exposure at once. One frame waits at a desk; a newer one takes
 //! its place, so a run of short exposures is measured as often as the
-//! analyst can keep up and never piles up in memory.
+//! analyst can keep up and never piles up in memory. A focus frame alone
+//! keeps its place, since a focus curve needs every point. Whoever takes
+//! those must wait for their results.
 //!
 //! A light is solved once it is measured, unless another frame already
 //! waits: measurements matter more in a quick run, and a solve can take
@@ -18,6 +20,7 @@ use crate::images::Exposure;
 use capture_types::{
     DeviceId, DeviceSummary, FrameAnalysis, FrameSolve, FrameStats, ImageType, PlateSolution,
 };
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Whatever measures frames.
@@ -57,7 +60,13 @@ pub struct InProcess;
 
 impl Analyst for InProcess {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
-        crate::frame::measure(frame.width, frame.height, &frame.pixels, frame.sensor.bayer)
+        crate::frame::measure(
+            frame.width,
+            frame.height,
+            &frame.pixels,
+            frame.sensor.bayer,
+            frame.summary.image_type == ImageType::Focus,
+        )
     }
 }
 
@@ -73,7 +82,8 @@ struct Slot {
 
 #[derive(Default)]
 struct Waiting {
-    job: Option<Job>,
+    /// The next first.
+    jobs: VecDeque<Job>,
     closed: bool,
 }
 
@@ -86,18 +96,18 @@ impl Slot {
     fn next(&self) -> Option<Job> {
         let mut waiting = self
             .changed
-            .wait_while(self.lock(), |w| w.job.is_none() && !w.closed)
+            .wait_while(self.lock(), |w| w.jobs.is_empty() && !w.closed)
             .unwrap_or_else(|p| p.into_inner());
         match waiting.closed {
             true => None,
-            false => waiting.job.take(),
+            false => waiting.jobs.pop_front(),
         }
     }
 
     /// Whether there is something better to do than solve the last frame.
     fn busy(&self) -> bool {
         let waiting = self.lock();
-        waiting.job.is_some() || waiting.closed
+        !waiting.jobs.is_empty() || waiting.closed
     }
 }
 
@@ -143,9 +153,15 @@ impl Desk {
         Ok(Self(slot))
     }
 
-    /// Leaves a frame to be measured, in place of any still waiting.
+    /// Leaves a frame to be measured, in place of any still waiting but
+    /// focus frames.
     pub(crate) fn put(&self, job: Job) {
-        self.0.lock().job = Some(job);
+        let mut waiting = self.0.lock();
+        waiting
+            .jobs
+            .retain(|j| j.frame.summary.image_type == ImageType::Focus);
+        waiting.jobs.push_back(job);
+        drop(waiting);
         self.0.changed.notify_one();
     }
 }

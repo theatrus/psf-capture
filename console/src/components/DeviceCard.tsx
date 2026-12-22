@@ -59,7 +59,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
 }
 
 export default function DeviceCard({ device }: { device: DeviceSummary }) {
-  const { connection, running, state } = device;
+  const { connection, running, held_by, state } = device;
   return (
     <article className="card" aria-label={device.name}>
       <header>
@@ -69,6 +69,7 @@ export default function DeviceCard({ device }: { device: DeviceSummary }) {
       <p className="muted">
         {device.id} · {words(device.class)} · {words(device.backend)}
       </p>
+      {held_by && <p className="running">In use by {held_by}</p>}
       {running && (
         <p className="running" role="status">
           Running: {commandText(running)}

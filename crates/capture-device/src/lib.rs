@@ -5,7 +5,8 @@
 //! all block. Each device gets an owner thread ([`owner`]) that polls its
 //! state, runs its commands one at a time, and publishes what it read. The
 //! daemon's async code talks to a device only through its
-//! [`DeviceHandle`], and every call has a deadline.
+//! [`DeviceHandle`], and every call has a deadline. An operation that
+//! needs devices to itself holds them with a [`Claim`].
 //!
 //! A driver that hangs inside a call holds its owner thread, and the handle
 //! reports the call as uncertain (motion) or failed (anything else) when
@@ -15,6 +16,7 @@
 
 pub mod analysis;
 pub mod bus;
+pub mod claim;
 pub mod focuser;
 pub mod frame;
 pub mod images;
@@ -23,6 +25,7 @@ pub mod owner;
 
 pub use analysis::{Analyst, Analysts, InProcess};
 pub use bus::{EventBus, Subscription};
+pub use claim::{Claim, EndClaim, Ending};
 pub use focuser::{BacklashConfig, Compensated};
 pub use frame::{Frame, Sensor, Shot};
 pub use images::Images;

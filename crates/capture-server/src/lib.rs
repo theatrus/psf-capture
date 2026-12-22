@@ -16,12 +16,15 @@
 //! | `GET /api/v1/devices/{id}` | One device |
 //! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it |
 //! | `GET /api/v1/devices/{id}/frames/{run}-{sequence}` | A camera's newest frame, as a stretched JPEG |
+//! | `GET /api/v1/autofocus` | The autofocus run under way, or the last one |
+//! | `POST /api/v1/autofocus` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
 //! | `GET /` | The console |
 //!
-//! The event stream sends a snapshot of every device, then each change.
+//! The event stream sends a snapshot of the rig, then each change.
 //! Each event's ID is the rig's version; a client that reconnects with
 //! `Last-Event-ID` is sent what it missed, or a fresh snapshot if it fell
 //! too far behind.
@@ -47,9 +50,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
+use capture_focus::Autofocus;
 use capture_types::{
-    DeviceClass, DeviceCommand, DeviceId, DeviceSummary, EventKind, Health, JournalEntry, RigEvent,
-    Role, SignIn,
+    AutofocusRequest, AutofocusRun, DeviceClass, DeviceCommand, DeviceId, DeviceSummary, EventKind,
+    Health, JournalEntry, RigEvent, Role, SignIn,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -76,6 +80,7 @@ const SESSION_LOOK: std::time::Duration =
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
+    focus: Arc<Autofocus>,
     access: Arc<Access>,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
@@ -85,6 +90,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
         Self {
+            focus: Arc::new(Autofocus::new(rig.clone())),
             rig,
             version,
             access: Arc::new(access),
@@ -172,6 +178,8 @@ pub fn router(state: AppState) -> Router {
         .route("/devices/{id}", get(device))
         .route("/devices/{id}/commands", post(command))
         .route("/devices/{id}/frames/{frame}", get(frame))
+        .route("/autofocus", get(autofocus).post(start_autofocus))
+        .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/events", get(events))
@@ -264,11 +272,12 @@ async fn journal(
     Ok(ok(entries))
 }
 
-fn snapshot(rig: &Rig, version: u64) -> RigEvent {
+fn snapshot(rig: &Rig, focus: &Autofocus, version: u64) -> RigEvent {
     RigEvent {
         version,
         kind: EventKind::Snapshot {
             devices: rig.summaries(),
+            autofocus: focus.latest().map(Box::new),
         },
     }
 }
@@ -291,14 +300,15 @@ async fn events(
     let sub = s.rig.bus().subscribe(after);
     let first = match sub.replay {
         Some(missed) => missed,
-        None => vec![snapshot(&s.rig, sub.version)],
+        None => vec![snapshot(&s.rig, &s.focus, sub.version)],
     };
     let rig = s.rig.clone();
+    let focus = s.focus.clone();
     let ids = s.rig.clone();
     let live = BroadcastStream::new(sub.receiver).map(move |item| match item {
         Ok(event) => event,
         // too slow: start the client again from the state as it stands
-        Err(BroadcastStreamRecvError::Lagged(_)) => snapshot(&rig, rig.bus().version()),
+        Err(BroadcastStreamRecvError::Lagged(_)) => snapshot(&rig, &focus, rig.bus().version()),
     });
     let mut stopping = s.stopping.subscribe();
     let stop = async move {
@@ -347,6 +357,29 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     device.command(command).await.map_err(ApiError::Device)?;
     Ok(ok(device.summary()))
+}
+
+async fn autofocus(State(s): State<AppState>) -> ApiResponse<Option<AutofocusRun>> {
+    ok(s.focus.latest())
+}
+
+/// Answers once the run has started. Its end comes on the event stream.
+async fn start_autofocus(
+    State(s): State<AppState>,
+    body: Result<Json<AutofocusRequest>, JsonRejection>,
+) -> ApiResult<AutofocusRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    tracing::info!(?request, "autofocus");
+    Ok(ok(s.focus.start(request).map_err(ApiError::Device)?))
+}
+
+async fn cancel_autofocus(State(s): State<AppState>) -> ApiResult<()> {
+    if !s.focus.cancel() {
+        return Err(ApiError::Device(DeviceError::Rejected(
+            "No autofocus run is under way".into(),
+        )));
+    }
+    Ok(ok(()))
 }
 
 /// A preview of a camera's newest frame. The run in the name keeps a
@@ -866,6 +899,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn autofocus_starts_shows_its_progress_and_ends() {
+        use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFocuser};
+        let link = FocusLink::default();
+        let blur = Defocus {
+            link: link.clone(),
+            best: 5_000,
+            sigma_per_step: 0.01,
+        };
+        let mut rig = Rig::in_memory().unwrap();
+        let camera = SimCamera::new(320, 240).with_defocus("camera", blur);
+        let id = DeviceId::new;
+        rig.add(id("camera"), Box::new(camera), OwnerConfig::default())
+            .unwrap();
+        let focuser = SimFocuser::new(4_900, 10_000, 0, link);
+        rig.add(id("focuser"), Box::new(focuser), OwnerConfig::default())
+            .unwrap();
+        rig.set_light_path(id("camera"), vec![id("focuser")]);
+        for device in rig.devices() {
+            assert!(device.settled(std::time::Duration::from_secs(2)).await);
+        }
+        let rig = Arc::new(rig);
+        let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
+        let uri = "/api/v1/autofocus";
+        let (status, v) = call(&app, "GET", uri, None).await;
+        assert_eq!((status, &v["data"]), (StatusCode::OK, &Value::Null));
+        let cancel = "/api/v1/autofocus/cancel";
+        let (status, _) = call(&app, "POST", cancel, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "nothing to cancel");
+        let nonsense = json!({"camera": "camera", "seconds": 5.0, "step": 0});
+        let (status, v) = call(&app, "POST", uri, Some(nonsense)).await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::CONFLICT, &json!("rejected"))
+        );
+
+        let request = json!({"camera": "camera", "seconds": 5.0, "step": 100});
+        let (status, v) = call(&app, "POST", uri, Some(request)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["data"]["stage"]["stage"], "starting");
+        assert_eq!(v["data"]["request"]["side"], 4);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let run = loop {
+            let (_, v) = call(&app, "GET", uri, None).await;
+            if v["data"]["stage"]["stage"] == "focused" {
+                break v["data"].clone();
+            }
+            assert!(std::time::Instant::now() < deadline, "{v}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        let position = run["stage"]["position"].as_i64().unwrap();
+        assert!((position - 5_000).abs() < 25, "{run}");
+        // a console that opens now is told of it too
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        assert_eq!(first[0].1["autofocus"], run);
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
     async fn another_sites_page_cannot_command_the_rig() {
         let (app, rig) = app();
         let stop = |site: Option<&'static str>| {
@@ -931,6 +1022,8 @@ mod tests {
             ("GET", "/events"),
             ("GET", "/no-such-route"),
             ("POST", "/stop"),
+            ("GET", "/autofocus"),
+            ("POST", "/autofocus"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
         ] {

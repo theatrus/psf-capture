@@ -1,0 +1,180 @@
+//! Holding devices for one operation.
+//!
+//! Autofocus moves the focuser and exposes many times, and a command from
+//! anyone else in between would spoil the curve. So an operation holds the
+//! devices it works with: until it lets them go, every other command to
+//! them is refused, except an abort.
+//!
+//! An abort to any of them ends the whole operation, not only the command
+//! that is running, since whoever sent it wants the equipment still. A
+//! cancel ends it too, but leaves the operation to put things back.
+
+use crate::DeviceError;
+use crate::owner::{DeviceHandle, Rig};
+use capture_types::{DeviceCommand, DeviceId};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+/// How an operation is to end early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ending {
+    /// Not at all, so far.
+    None,
+    /// Put things back, then end.
+    Cancelled,
+    /// End at once and move nothing more.
+    Stopped,
+}
+
+/// Ends an operation from outside.
+#[derive(Debug, Clone)]
+pub struct EndClaim(Arc<watch::Sender<Ending>>);
+
+impl EndClaim {
+    fn new() -> Self {
+        Self(Arc::new(watch::channel(Ending::None).0))
+    }
+
+    pub fn cancel(&self) {
+        self.raise(Ending::Cancelled);
+    }
+
+    pub(crate) fn stop(&self) {
+        self.raise(Ending::Stopped);
+    }
+
+    fn raise(&self, to: Ending) {
+        self.0.send_if_modified(|now| {
+            let more = to > *now;
+            *now = to.max(*now);
+            more
+        });
+    }
+
+    fn now(&self) -> Ending {
+        *self.0.borrow()
+    }
+
+    /// Waits until the operation is to end, `at_least` this way.
+    async fn reached(&self, at_least: Ending) {
+        let mut changes = self.0.subscribe();
+        // the sender is this very value, so it outlives the wait
+        let _ = changes.wait_for(|now| *now >= at_least).await;
+    }
+}
+
+/// Who holds a device, as its handle knows it.
+#[derive(Debug, Clone)]
+pub(crate) struct Hold {
+    pub by: String,
+    pub end: EndClaim,
+}
+
+/// Devices held for one operation. Dropping it lets them go.
+pub struct Claim {
+    rig: Arc<Rig>,
+    devices: Vec<DeviceId>,
+    end: EndClaim,
+}
+
+impl Claim {
+    /// Holds `devices` for the operation named `by`, or none of them if one
+    /// is held already, busy or not in the rig.
+    pub fn take(rig: Arc<Rig>, devices: Vec<DeviceId>, by: &str) -> Result<Self, DeviceError> {
+        let mut claim = Self {
+            rig,
+            devices: Vec::new(),
+            end: EndClaim::new(),
+        };
+        for id in devices {
+            let hold = Hold {
+                by: by.into(),
+                end: claim.end.clone(),
+            };
+            claim.device(&id)?.hold(hold)?;
+            // an early return lets go of the ones so far
+            claim.devices.push(id);
+        }
+        Ok(claim)
+    }
+
+    fn device(&self, id: &DeviceId) -> Result<&DeviceHandle, DeviceError> {
+        self.rig
+            .get(&id.0)
+            .ok_or_else(|| DeviceError::Rejected(format!("The rig has no device {id}")))
+    }
+
+    /// What ends the operation from outside.
+    pub fn end(&self) -> EndClaim {
+        self.end.clone()
+    }
+
+    pub fn ending(&self) -> Ending {
+        self.end.now()
+    }
+
+    /// Runs a command on a held device. A cancel or an abort ends it.
+    pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
+        self.run(id, command, Ending::Cancelled).await
+    }
+
+    /// Runs a command that puts something back. A cancel does not end it,
+    /// but an abort does.
+    pub async fn restore(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
+        self.run(id, command, Ending::Stopped).await
+    }
+
+    /// Waits for something other than a command, until the operation is to
+    /// end.
+    pub async fn wait<T>(&self, until: impl Future<Output = T>) -> Result<T, DeviceError> {
+        tokio::select! {
+            biased;
+            () = self.end.reached(Ending::Cancelled) => Err(ended()),
+            done = until => Ok(done),
+        }
+    }
+
+    async fn run(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+        ends_at: Ending,
+    ) -> Result<(), DeviceError> {
+        debug_assert!(self.devices.contains(id), "{id} is not held");
+        if self.ending() >= ends_at {
+            return Err(ended());
+        }
+        let device = self.device(id)?;
+        let running = device.run(command);
+        tokio::pin!(running);
+        tokio::select! {
+            result = &mut running => result,
+            () = self.end.reached(ends_at) => {
+                // the abort may have been another device's
+                let (aborted, result) = tokio::join!(
+                    device.run(DeviceCommand::Abort {}),
+                    &mut running,
+                );
+                match (aborted, result) {
+                    // it is not known to have stopped
+                    (_, Err(e @ (DeviceError::Uncertain(_) | DeviceError::Lost(_)))) => Err(e),
+                    _ => Err(ended()),
+                }
+            }
+        }
+    }
+}
+
+fn ended() -> DeviceError {
+    DeviceError::Aborted("The operation was ended".into())
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        for id in &self.devices {
+            if let Some(device) = self.rig.get(&id.0) {
+                device.release();
+            }
+        }
+    }
+}

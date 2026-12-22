@@ -10,7 +10,7 @@
 //! that write them.
 
 use capture_types::{DeviceId, JournalEntry, JournalRecord};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Params, params};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -99,11 +99,26 @@ impl Journal {
         limit: usize,
     ) -> Result<Vec<JournalEntry>, StoreError> {
         let before = before.map_or(i64::MAX, |b| b as i64);
-        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-        let mut statement = db.prepare_cached(
+        self.read(
             "SELECT seq, at_ms, device, record FROM journal WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
+            params![before, limit as i64],
+        )
+    }
+
+    /// The newest entry of one kind, by the record's tag, such as
+    /// `autofocus_finished`.
+    pub fn last_of(&self, kind: &str) -> Result<Option<JournalEntry>, StoreError> {
+        let entries = self.read(
+            "SELECT seq, at_ms, device, record FROM journal WHERE kind = ?1 ORDER BY seq DESC LIMIT 1",
+            params![kind],
         )?;
-        let rows = statement.query_map(params![before, limit as i64], |r| {
+        Ok(entries.into_iter().next())
+    }
+
+    fn read(&self, query: &str, with: impl Params) -> Result<Vec<JournalEntry>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut statement = db.prepare_cached(query)?;
+        let rows = statement.query_map(with, |r| {
             Ok((
                 r.get::<_, i64>(0)? as u64,
                 r.get::<_, i64>(1)? as u64,
@@ -163,6 +178,7 @@ mod tests {
     fn entries_append_in_order_and_read_back_newest_first() {
         let journal = Journal::in_memory().unwrap();
         assert_eq!(journal.last_seq().unwrap(), None);
+        assert_eq!(journal.last_of("started").unwrap(), None);
         let focuser = DeviceId::new("focuser");
         let started = journal
             .append(

@@ -4,20 +4,22 @@ import CommandError from './CommandError';
 
 /** Whether an abort would end something. A filter wheel cannot stop
  *  between two slots. */
-function stoppable({ running, state }: DeviceSummary): boolean {
+function stoppable({ running, held_by, state }: DeviceSummary): boolean {
+  const used = running !== null || held_by !== null;
   switch (state?.class) {
     case 'mount':
-      return running !== null || state.slewing;
+      return used || state.slewing;
     case 'focuser':
-      return running !== null || state.moving;
+      return used || state.moving;
     case 'camera':
-      return running !== null;
+      return used;
     default:
       return false;
   }
 }
 
-/** Ends what one device is doing. Shown while there is something to end. */
+/** Ends what one device is doing, and the operation that has it. Shown
+ *  while there is something to end. */
 export default function AbortControl({ device }: { device: DeviceSummary }) {
   const { failure, send } = useCommand(device);
   return (

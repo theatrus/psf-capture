@@ -175,7 +175,8 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-guider-phd2` | A client of PHD2's event server, for comparison nights. |
 | `capture-astro` | Time, Earth orientation, coordinate transforms, refraction, twilight and horizons, at pointing accuracy. |
 | `capture-ops` | The operations engine, claims, the built-in operations and routines. |
-| `capture-focus` | The autofocus sweep and its reports. |
+| `capture-focus` | The autofocus run on the rig, and its report. |
+| `focus-curve` | Curve fitting and the rules of the sweep, ported from Hocus Focus under MPL-2.0. No device code. |
 | `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
 | `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
 | `capture-session` | The session executor on the Director shared core and ledger, the Director client, and ad hoc runs. |
@@ -1222,8 +1223,8 @@ below is a first-party module, tested with the rest.
 
 Seiza already holds the Hocus Focus star detector (versions 3 and 4), a
 N.I.N.A.-parity detector, Gaussian and Moffat fits, and tilt analysis.
-PSF Guard uses them to grade in-focus frames. Nothing in Rust yet fits a
-focus curve or drives a focuser. The goal is to match Hocus Focus on the
+PSF Guard uses them to grade in-focus frames. PSF Capture fits the curve
+and drives the focuser; [what is built](#autofocus-as-built) is below. The goal is to match Hocus Focus on the
 same frames first, then on the same rig.
 
 PSF Capture also owns what N.I.N.A. does around the plugin today:
@@ -1288,8 +1289,9 @@ exposure, gain, offset and binning.
      it falls inside the data, and the vertex is checked against the full
      measured range, not the trimmed window.
 
-   This is generic math with no device code. **Proposed:** it lives in a
-   Seiza crate so PSF Guard can show and replay a run.
+   This is generic math with no device code, in a crate of its own,
+   `focus-curve`. PSF Guard could show and replay a run with it; whether
+   it moves to Seiza for that is [open](#open-questions).
 4. **The sweep** in `capture-focus`:
    - step size from the driver or the recommender;
    - a blind start that walks until both sides of focus are covered,
@@ -1366,6 +1368,54 @@ Phase 5.
 Hocus Focus is MPL-2.0. Code ported from it keeps that licence file by
 file, so ported fits sit in a crate of their own, as PSF Guard keeps
 `ts-planner` apart.
+
+#### Autofocus as built
+
+A run can be started, watched, cancelled and stopped from the console's
+Focus page or the API.
+
+- **The curve** (step 3) is fitted by `focus-curve`: four hyperbolas,
+  Hocus Focus's choice between them, its outlier rule, and its window
+  around best focus. Its own classes were compiled and run on 25 curves,
+  one from a real report. On all of them `focus-curve` chooses the same
+  model and the same outliers, and best focus agrees to 0.002 of a step.
+  N.I.N.A.'s other curve settings, the parabola and the trend lines'
+  crossing, are not offered as answers.
+- **The sweep** (step 4) measures the stars where the focuser is, then
+  walks in the direction the focuser approaches from, so that only the
+  first move overshoots. It goes on until each side of focus has the
+  points asked for, moves to the curve's lowest point, and measures again.
+  If the stars there are more than 15% larger than at the start, or best
+  focus lies outside the points but within one span of them, it tries once
+  more around that place. It fails when R² is below 0.7, after 8 steps one
+  way without a smaller star in both directions, and after 60 points.
+- **Two ways to end it.** **Cancel** puts the focuser back where it
+  started, and so does any failure. **Stop**, or **Abort** on a device in
+  use, ends the run at once and leaves the focuser where it is, because
+  Stop means that nothing moves.
+- **It has its devices to itself.** The camera, focuser and filter wheel
+  refuse every other command but an abort, and say what is using them.
+  This is the first claim. `capture-ops` will take it over with the other
+  operations.
+- **Its frames** are of a type of their own, `focus`. They are measured
+  with the defocused-star settings, every one of them, and are neither
+  solved nor saved.
+- **Its report** is one record in the journal: the settings, every point,
+  which ones were left out and why, the curve and the outcome. It is there
+  after a restart. A run that the daemon did not live to finish is shown as
+  failed, with the position it started from; nothing moves by itself.
+- **Where it differs from Hocus Focus:** the sweep's direction; at the end
+  of travel it uses the points it has; the window around best focus is
+  chosen again from all points each time it is fitted; and the fits use a
+  least-squares solver of our own, not ALGLIB.
+- **Tried on the simulated rig only,** where it finds best focus within 25
+  steps from either side, with 40 steps of backlash, in both approach
+  directions. In a sweep of 100-step points there, HFR went from 3.77 to
+  1.90 px in 31 s, with exposures of 2 s. The simulated blur is Gaussian. No run has been made
+  with a real focuser or on real defocused stars.
+- **Still to do:** the replay corpus (step 1), saving a run's frames,
+  filter offsets and the autofocus filter, turning the focuser's own
+  temperature compensation off, pausing guiding, and steps 6 and 7.
 
 ## The console
 
@@ -1702,6 +1752,8 @@ happens in a process of its own, while the camera takes its next frame.
   slow main-camera frame does not hold up the guide camera's.
 - **Only the newest frame waits.** When frames come faster than they can
   be measured, those between are not measured. They are still saved.
+  Autofocus's frames are the exception: each is measured, and a run is
+  never more than one frame ahead.
   Memory holds at most three frames for a camera: the newest, one being
   measured, and one waiting.
 - **Results arrive by themselves.** A camera's state has `last_frame`, and
@@ -1720,8 +1772,7 @@ happens in a process of its own, while the camera takes its next frame.
   0.25 s, against 2.4 s before. Of six frames, the first and the last
   were measured, then still with the guider's star finder.
 - **Still to do:** previews in the worker; measurements in the FITS
-  header, which is now written before they exist; a rule for operations
-  that need every frame measured, as autofocus does; a lower priority on
+  header, which is now written before they exist; a lower priority on
   Linux.
 
 #### Measuring stars
@@ -1758,8 +1809,8 @@ made for a dozen stars on a small sensor, and stays with the guider.
   Of 25 stars drawn as donuts, 7 were found at a radius of 4 px and none
   from 8 px. So a frame far from focus can say that it has no stars. Near
   focus, the simulated focuser's sweep gives a clean V, from 4.1 through
-  2.0 to 5.0 px. Autofocus needs the defocused stars, as
-  [its plan](#autofocus) says.
+  2.0 to 5.0 px. Autofocus's frames are measured with the detector's
+  defocus settings, which find [the larger ones](#autofocus).
 - **Still to do:** the detector's settings for wide fields and long focal
   lengths, once a rig says which it has. They change the HFR, so they are
   not switched when a solve finds the scale.
@@ -1967,8 +2018,9 @@ tested on synthetic data in parallel with the rest of the work.
    regain's hub has that shape, but it has no telescope class and is
    still in acceptance. Spike 1 embedded `regain-core` with simulators;
    see [its result](#spike-1-result-regain).
-8. **Autofocus and guiding code.** Curve fitting in a Seiza crate under
-   MPL-2.0, or in PSF Capture? The guide star finder in tomoshibi
+8. **Autofocus and guiding code.** Curve fitting is in PSF Capture for
+   now, in an MPL-2.0 crate with no dependencies. Should it move to
+   Seiza, so that PSF Guard can use it? The guide star finder in tomoshibi
    beside the rest of the port (recommended), or in `seiza-stars` with
    Seiza's other detectors?
 9. **Standalone use.** Ad hoc runs only, or a local planner too?

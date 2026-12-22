@@ -20,6 +20,7 @@ const TEXT: usize = 60;
 pub fn image_type(image_type: ImageType) -> &'static str {
     match image_type {
         ImageType::Light => "LIGHT",
+        ImageType::Focus => "FOCUS",
         ImageType::Dark => "DARK",
         ImageType::Flat => "FLAT",
         ImageType::Bias => "BIAS",

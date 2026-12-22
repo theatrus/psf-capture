@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { DeviceSummary, Session } from './api/types';
+import type { AutofocusRun, DeviceSummary, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -23,16 +23,32 @@ const focuser: DeviceSummary = {
     moving: false,
     temperature_c: null,
     last_direction: null,
+    approach: 'outward',
     uncompensated: false,
   },
   age_ms: 0,
+  held_by: null,
+  looks_through: [],
 };
+
+const focusRun = (stage: AutofocusRun['stage']): AutofocusRun => ({
+  request: { camera: 'main', seconds: 3, step: 50, side: 4 },
+  focuser: 'focuser',
+  started_at_ms: 1_700_000_000_000,
+  stage,
+  start_position: 5000,
+  start_hfr: null,
+  temperature_c: null,
+  filter: 'L',
+  points: [],
+  curve: null,
+});
 
 let version = 0;
 const send = (event: Record<string, unknown>) =>
   act(() => FakeEventSource.last.send({ version: ++version, ...event }));
 
-function open(path: string, devices: DeviceSummary[]) {
+function open(path: string, devices: DeviceSummary[], autofocus: AutofocusRun | null = null) {
   const store = new RigStore();
   store.start();
   render(
@@ -43,7 +59,7 @@ function open(path: string, devices: DeviceSummary[]) {
     </RigContext>,
   );
   act(() => FakeEventSource.last.open());
-  send({ type: 'snapshot', devices });
+  send({ type: 'snapshot', devices, autofocus });
 }
 
 /** Gives a picture its size and says it has loaded. */
@@ -108,6 +124,72 @@ describe('the console', () => {
     await userEvent.type(card.getByLabelText('Position'), '99999');
     await userEvent.click(card.getByRole('button', { name: 'Move' }));
     expect(card.getByRole('alert')).toHaveTextContent('Outside its travel');
+  });
+
+  it('starts autofocus with the last run’s settings and draws the run as it comes', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'focuser'] };
+    open('/focus', [camera(null), main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
+    expect(screen.queryByLabelText('Camera')).toBeNull(); // only one has a focuser
+    expect(screen.getByText('Cancelled. The focuser is at 5000.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Autofocus' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/autofocus',
+      expect.objectContaining({ body: '{"camera":"main","seconds":3,"step":50,"side":4}' }),
+    );
+
+    const point = (position: number, median: number, left_out: 'far' | null = null) => ({
+      position,
+      hfr: { median, spread: 0.1, stars: 20 },
+      problem: null,
+      left_out,
+    });
+    const points = [
+      point(4900, 3.1),
+      point(4950, 2.2),
+      { position: 5000, hfr: null, problem: 'There were no stars', left_out: null },
+      point(5050, 3.2, 'far'),
+    ];
+    send({ type: 'autofocus', run: { ...focusRun({ stage: 'measuring', position: 5050 }), points } });
+    expect(screen.getByText('Measuring the curve, at 5050')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Autofocus' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel and go back' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/cancel', expect.objectContaining({ method: 'POST' }));
+
+    const chart = screen.getByRole('img', { name: /3 focuser positions/ });
+    expect(chart.querySelectorAll('circle')).toHaveLength(3);
+    expect(chart.querySelectorAll('.left-out')).toHaveLength(1);
+    chart.focus();
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}');
+    expect(screen.getByText('2.20 px')).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'There were no stars', hidden: true })).toBeInTheDocument();
+
+    const curve = {
+      position: 4961.4,
+      hfr: 2.1,
+      position_error: 1.24,
+      r_squared: 0.991,
+      stability: 1,
+      line: [
+        [4900, 3.1],
+        [5050, 3.2],
+      ],
+    };
+    send({
+      type: 'autofocus',
+      run: { ...focusRun({ stage: 'focused', position: 4961, hfr: 2.08 }), points, curve },
+    });
+    expect(screen.getByText('In focus at 4961, with stars of 2.08 px')).toBeInTheDocument();
+    expect(screen.getByText('4961 ± 1.2')).toBeInTheDocument();
+    expect(screen.getByText('Best focus 4,961')).toBeInTheDocument();
+  });
+
+  it('holds back a device that autofocus is using, but for Abort', () => {
+    stubFetch([]);
+    open('/devices', [{ ...focuser, held_by: 'Autofocus' }]);
+    expect(screen.getByText('In use by Autofocus')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Abort' })).toBeEnabled();
   });
 
   it('says a command may have run when no answer came', async () => {

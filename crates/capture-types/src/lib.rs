@@ -86,11 +86,17 @@ pub struct DeviceSummary {
     /// meanwhile. Another command waits for this one to end; an abort ends
     /// it early.
     pub running: Option<DeviceCommand>,
+    /// The operation that has the device to itself, such as Autofocus.
+    /// Every other command is refused until it ends. An abort ends it.
+    pub held_by: Option<String>,
     /// The last state read, if any read has answered.
     pub state: Option<DeviceState>,
     /// How long ago `state` was read, in milliseconds. A state that stops
     /// refreshing is stale, and a safety check counts it as unsafe.
     pub age_ms: Option<u64>,
+    /// For a camera, the devices it looks through: its mount, its focuser
+    /// and its filter wheel, as far as it has them.
+    pub looks_through: Vec<DeviceId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +148,9 @@ pub struct FocuserState {
     /// finished since the daemon connected, or after a move failed: the
     /// slack in the drive is then on an unknown side.
     pub last_direction: Option<FocusDirection>,
+    /// The direction moves end in, so the slack is always on one side.
+    /// None if the rig has not chosen one.
+    pub approach: Option<FocusDirection>,
     /// The last move could not take up backlash, because the overshoot
     /// would have passed the end of travel.
     pub uncompensated: bool,
@@ -371,6 +380,9 @@ pub enum ImageType {
     /// The sky.
     #[default]
     Light,
+    /// The sky, to focus on. Its stars may be far out of focus, and are
+    /// looked for as such. It is not solved.
+    Focus,
     /// No light, for as long as the lights.
     Dark,
     /// An evenly lit field.
@@ -473,6 +485,139 @@ pub enum JournalRecord {
     },
     /// The device's connection changed.
     ConnectionChanged { connection: Connection },
+    /// An autofocus run is about to start, with its focuser at `position`.
+    /// If the daemon stops during the run, that is where it was.
+    AutofocusStarted {
+        request: AutofocusRequest,
+        focuser: DeviceId,
+        position: i32,
+    },
+    /// A run ended. This is its report.
+    AutofocusFinished { run: Box<AutofocusRun> },
+}
+
+/// A request to find best focus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AutofocusRequest {
+    pub camera: DeviceId,
+    /// How long each exposure is.
+    pub seconds: f64,
+    /// How many focuser steps lie between points.
+    pub step: u32,
+    /// How many points to measure on each side of best focus. 4, if not
+    /// given.
+    #[serde(default = "four")]
+    pub side: u32,
+}
+
+fn four() -> u32 {
+    4
+}
+
+/// An autofocus run, as far as it has come. Once it has ended, this is its
+/// report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AutofocusRun {
+    pub request: AutofocusRequest,
+    pub focuser: DeviceId,
+    /// In milliseconds since the Unix epoch. No two runs share it.
+    pub started_at_ms: u64,
+    pub stage: AutofocusStage,
+    /// Where the focuser was, and the size of the stars there, if any
+    /// were seen.
+    pub start_position: i32,
+    pub start_hfr: Option<f64>,
+    /// The focuser's temperature and the filter, as the run began.
+    pub temperature_c: Option<f64>,
+    pub filter: Option<String>,
+    /// In the order they were measured.
+    pub points: Vec<FocusPoint>,
+    /// The curve through the points so far.
+    pub curve: Option<FocusCurve>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum AutofocusStage {
+    /// Measuring the stars where the focuser is.
+    Starting {},
+    /// Measuring the curve; now at, or on the way to, `position`.
+    Measuring { position: i32 },
+    /// Looking whether the stars are small at the curve's lowest point.
+    Checking { position: i32 },
+    /// Going back to where it started.
+    Returning { reason: String },
+    /// Done: the focuser is at best focus.
+    Focused { position: i32, hfr: f64 },
+    /// No best focus was found. `position` is where the focuser is now:
+    /// back where it started, unless `reason` says otherwise.
+    Failed {
+        reason: String,
+        position: Option<i32>,
+    },
+    /// Someone cancelled it, so the focuser was sent back.
+    Cancelled { position: Option<i32> },
+    /// Someone stopped the equipment. The focuser was left where it was.
+    Stopped { position: Option<i32> },
+}
+
+impl AutofocusStage {
+    pub fn ended(&self) -> bool {
+        matches!(
+            self,
+            Self::Focused { .. }
+                | Self::Failed { .. }
+                | Self::Cancelled { .. }
+                | Self::Stopped { .. }
+        )
+    }
+}
+
+/// One position an autofocus run measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FocusPoint {
+    /// As the focuser reported it.
+    pub position: i32,
+    /// None if there were too few stars to tell, or none were measured.
+    pub hfr: Option<FrameHfr>,
+    /// Why there is no `hfr`.
+    pub problem: Option<String>,
+    /// Why the curve does not use the point.
+    pub left_out: Option<LeftOut>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOut {
+    /// It does not fit any curve through the others.
+    Outlier,
+    /// It is too far from best focus to help.
+    Far,
+}
+
+/// Star size against focuser position, fitted to a run's points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FocusCurve {
+    /// Best focus, where the curve is lowest, and its half-flux radius.
+    pub position: f64,
+    pub hfr: f64,
+    /// One standard deviation of `position`, in steps. None if the points
+    /// do not say.
+    pub position_error: Option<f64>,
+    /// How much of the points' variation the curve explains, 1 at best.
+    pub r_squared: f64,
+    /// How far best focus moves when one point is left out: the standard
+    /// deviation, in steps. None with fewer than 5 points.
+    pub stability: Option<f64>,
+    /// The curve itself, as (position, half-flux radius) along the points.
+    pub line: Vec<(f64, f64)>,
 }
 
 /// What the event stream carries. Each event has the rig's version, which
@@ -490,13 +635,19 @@ pub struct RigEvent {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
-    /// Every device as it stands. Sent first, and again whenever the
+    /// The rig as it stands. Sent first, and again whenever the
     /// client fell too far behind to be sent what it missed.
-    Snapshot { devices: Vec<DeviceSummary> },
+    Snapshot {
+        devices: Vec<DeviceSummary>,
+        /// The autofocus run under way, or the last one.
+        autofocus: Option<Box<AutofocusRun>>,
+    },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
     /// An entry was added to the journal.
     Journal { entry: JournalEntry },
+    /// An autofocus run came further, or ended.
+    Autofocus { run: Box<AutofocusRun> },
 }
 
 /// The daemon's health.
@@ -571,6 +722,7 @@ mod tests {
                 reason: "no reply".into(),
             },
             running: None,
+            held_by: None,
             state: Some(DeviceState::Mount(MountState {
                 ra_hours: 5.5,
                 dec_degrees: -5.0,
@@ -583,6 +735,7 @@ mod tests {
                 fault: None,
             })),
             age_ms: Some(120),
+            looks_through: Vec::new(),
         };
         let v = serde_json::to_value(&summary).unwrap();
         assert_eq!(v["id"], "mount");

@@ -115,6 +115,8 @@ export const camera = (
   running: null,
   state: { class: 'camera', width: 640, height: 480, last_frame, last_analysis, last_solve },
   age_ms: 0,
+  held_by: null,
+  looks_through: [],
 });
 
 export const entry = (seq: number): JournalEntry => ({

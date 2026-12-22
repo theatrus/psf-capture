@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/capture-focus",
+    "crates/focus-curve",
     "crates/capture-types",
     "crates/capture-device",
     "crates/capture-store",
@@ -20,6 +22,8 @@ repository = "https://github.com/theatrus/psf-capture"
 publish = false
 
 [workspace.dependencies]
+capture-focus = { path = "crates/capture-focus" }
+focus-curve = { path = "crates/focus-curve" }
 capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
 capture-imaging = { path = "crates/capture-imaging" }

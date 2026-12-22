@@ -9,7 +9,7 @@ use crate::DeviceError;
 use capture_types::{FrameHfr, FrameStats, FrameSummary, ImageType, StarSummary};
 use seiza_fits::{BayerPattern, debayer_rgb16};
 use seiza_stars::hocus_focus_star_detection::{
-    HocusFocusParams, HocusFocusStar, detect_stars_hocus_focus,
+    DefocusOptions, HocusFocusParams, HocusFocusStar, detect_stars_hocus_focus,
 };
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -102,11 +102,15 @@ const ENOUGH_STARS: usize = 3;
 /// Measures a 16-bit frame, row by row, `width` × `height`. `bayer` is a
 /// colour sensor's filter pattern, as [`Sensor`] has it. A large frame
 /// takes a second or two.
+///
+/// `defocused` also looks for stars far out of focus, rings and all. It
+/// takes longer, and a galaxy may pass for one, so only focusing wants it.
 pub fn measure(
     width: usize,
     height: usize,
     pixels: &[u16],
     bayer: Option<&str>,
+    defocused: bool,
 ) -> Result<FrameStats, String> {
     if pixels.is_empty() || width.checked_mul(height) != Some(pixels.len()) {
         return Err(format!(
@@ -120,7 +124,10 @@ pub fn measure(
     let luma = bayer
         .and_then(BayerPattern::parse)
         .map(|pattern| debayer_rgb16(pixels, width, height, pattern, 0, 0).to_luma_u16());
-    let params = HocusFocusParams::v4();
+    let params = HocusFocusParams {
+        defocus: defocused.then(DefocusOptions::default),
+        ..HocusFocusParams::v4()
+    };
     let full = params.saturation_threshold;
     let mut found =
         detect_stars_hocus_focus(luma.as_deref().unwrap_or(pixels), width, height, &params);
@@ -248,7 +255,7 @@ mod tests {
         assert_eq!((frame.width, frame.height), (64, 48));
         assert_eq!(*frame.pixels, [1000; 64 * 48]);
         assert_eq!(frame.summary.sequence, 3);
-        let summary = measure(64, 48, &frame.pixels, None).unwrap();
+        let summary = measure(64, 48, &frame.pixels, None, false).unwrap();
         assert_eq!(summary.mean_adu, 1000.0);
         assert_eq!(summary.max_adu, 1000);
         assert_eq!((summary.background_adu, summary.star_count), (1000.0, 0));
@@ -285,7 +292,7 @@ mod tests {
             (80.0, 180.0, 10_000.0),
             (240.0, 190.0, 5_000.0),
         ];
-        let stats = measure(320, 240, &sky(&stars, 2.0), None).unwrap();
+        let stats = measure(320, 240, &sky(&stars, 2.0), None, false).unwrap();
         assert_eq!((stats.star_count, stats.saturated_count), (5, 1));
         assert_eq!(stats.stars.len(), 5);
         assert!((stats.background_adu - 610.0).abs() < 3.0, "{stats:?}");
@@ -302,7 +309,7 @@ mod tests {
         assert!(stats.stars[0].hfr > hfr.median * 1.2, "{stats:?}");
 
         // too few are left without it
-        let two = measure(320, 240, &sky(&stars[..2], 2.0), None).unwrap();
+        let two = measure(320, 240, &sky(&stars[..2], 2.0), None, false).unwrap();
         assert_eq!(two.hfr.unwrap().stars, 2);
     }
 
@@ -323,7 +330,7 @@ mod tests {
                 _ => *p,
             };
         }
-        let stats = measure(320, 240, &pixels, Some("RGGB")).unwrap();
+        let stats = measure(320, 240, &pixels, Some("RGGB"), false).unwrap();
         assert_eq!((stats.star_count, stats.saturated_count), (4, 1));
         let hfr = stats.hfr.unwrap().median;
         assert!((hfr - 3.1).abs() < 0.4, "{hfr}");
@@ -334,14 +341,14 @@ mod tests {
         for (width, height) in [(1, 1), (2, 1), (1, 40), (7, 5), (33, 3)] {
             for bayer in [None, Some("RGGB"), Some("nonsense")] {
                 let dark = vec![0; width * height];
-                let stats = measure(width, height, &dark, bayer).unwrap();
+                let stats = measure(width, height, &dark, bayer, false).unwrap();
                 assert_eq!(stats.star_count, 0);
                 let white = vec![u16::MAX; width * height];
-                measure(width, height, &white, bayer).unwrap();
+                measure(width, height, &white, bayer, true).unwrap();
             }
         }
-        assert!(measure(3, 3, &[0; 8], None).is_err());
-        assert!(measure(0, 0, &[], None).is_err());
+        assert!(measure(3, 3, &[0; 8], None, false).is_err());
+        assert!(measure(0, 0, &[], None, false).is_err());
     }
 
     #[test]

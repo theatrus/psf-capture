@@ -1,0 +1,16 @@
+[package]
+name = "focus-curve"
+description = "Focus curves: fits HFR against focuser position as Hocus Focus does, and decides where an autofocus sweep goes next"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not the workspace's: ported from Hocus Focus, file by file.
+license = "MPL-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

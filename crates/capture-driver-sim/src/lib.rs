@@ -165,15 +165,15 @@ impl SimCamera {
             .with_hot_pixel(17, 23, 65_000);
         let blur = self.blur();
         let stars = match (image_type, seen) {
-            (ImageType::Light, Some(seen)) => {
+            (ImageType::Light | ImageType::Focus, Some(seen)) => {
                 seen.into_iter().map(|(x, y, f)| (x, y, f, SHARP)).collect()
             }
-            (ImageType::Light, None) => self
+            (ImageType::Light | ImageType::Focus, None) => self
                 .stars
                 .iter()
                 .map(|&(x, y, flux, sigma)| (x + drift, y - drift * 0.5, flux, sigma))
                 .collect(),
-            // only a light looks at the sky
+            // the others do not look at the sky
             _ => Vec::new(),
         };
         for (x, y, flux, sigma) in stars {
@@ -327,6 +327,7 @@ impl Driver for SimFocuser {
             moving: false,
             temperature_c: Some(12.0),
             last_direction: None,
+            approach: None,
             uncompensated: false,
         }))
     }
@@ -421,7 +422,7 @@ mod tests {
 
     fn last(camera: &mut SimCamera) -> FrameStats {
         let frame = camera.frame().expect("a frame");
-        frame::measure(frame.width, frame.height, &frame.pixels, None).unwrap()
+        frame::measure(frame.width, frame.height, &frame.pixels, None, false).unwrap()
     }
 
     #[test]

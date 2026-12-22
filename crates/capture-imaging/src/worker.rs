@@ -16,7 +16,7 @@ use crate::header;
 use crate::solver::{Hint, Solver, separation_arcsec};
 use capture_device::images::Exposure;
 use capture_device::{Analyst, Frame, frame};
-use capture_types::{FrameStats, PlateSolution};
+use capture_types::{FrameStats, ImageType, PlateSolution};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -59,6 +59,8 @@ enum Request {
         width: usize,
         height: usize,
         bayer: Option<String>,
+        /// Look for stars far out of focus too.
+        defocused: bool,
     },
     /// Solves the frame measured last.
     Solve(Hint),
@@ -223,6 +225,7 @@ impl Analyst for Worker {
             width: frame.width,
             height: frame.height,
             bayer: frame.sensor.bayer.map(Into::into),
+            defocused: frame.summary.image_type == ImageType::Focus,
         };
         let within = self.within(frame);
         self.ask(running, &request, &frame.pixels, within)
@@ -267,6 +270,7 @@ pub fn serve(
                 width,
                 height,
                 bayer,
+                defocused,
             } => {
                 // the last frame goes first: the next may be as large
                 drop(last.take());
@@ -277,7 +281,7 @@ pub fn serve(
                 let pixels = read_pixels(&mut input, pixels)?;
                 write_json(
                     &mut output,
-                    &frame::measure(width, height, &pixels, bayer.as_deref()),
+                    &frame::measure(width, height, &pixels, bayer.as_deref(), defocused),
                 )?;
                 last = Some((width, height, pixels));
             }
@@ -343,6 +347,7 @@ mod tests {
                 width: 64,
                 height: 48,
                 bayer: None,
+                defocused: false,
             };
             write_json(&mut request, &header).unwrap();
             request.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
@@ -353,7 +358,7 @@ mod tests {
         type Answer = std::result::Result<FrameStats, String>;
         for _ in 0..2 {
             let answer: Answer = read_json(&mut reply).unwrap().unwrap();
-            assert_eq!(answer, frame::measure(64, 48, &pixels, None));
+            assert_eq!(answer, frame::measure(64, 48, &pixels, None, false));
         }
         assert!(read_json::<Answer>(&mut reply).unwrap().is_none());
 
@@ -366,6 +371,7 @@ mod tests {
             width: usize::MAX,
             height: 2,
             bayer: None,
+            defocused: false,
         };
         write_json(&mut absurd, &header).unwrap();
         assert!(serve(absurd.as_slice(), Vec::new(), None).is_err());
