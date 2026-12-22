@@ -1820,9 +1820,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "seiza"
-version = "0.73.0"
+version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62e5afabec7933d400fec7b6ab32bc5879f59c2840efd7d9b90e5b085a72817b"
+checksum = "8d3d828065e7616b9fc4797a28ff1cf0e2a91e227a31d1f980b06d14f725c8f3"
 dependencies = [
  "directories",
  "healpix",
@@ -1910,9 +1910,9 @@ dependencies = [
 
 [[package]]
 name = "seiza-stars"
-version = "0.7.8"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf75e19e0f9d0559e54102ae115506d4ae64b0fe37a27068b06d54aa9dd03986"
+checksum = "0a843811cecc07146e7214e1bdf91058d1903fc90c2f7d42b431b68ab1d937ea"
 dependencies = [
  "nalgebra",
  "rayon",

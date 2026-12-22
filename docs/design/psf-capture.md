@@ -98,7 +98,7 @@ These follow from the decisions and settle most later choices.
 | Director shared core | Which goal to shoot next and why. | Linked as a Rust crate. No sidecar and no FFI. |
 | Director N.I.N.A. plugin | Running a program through N.I.N.A. | Stays supported for N.I.N.A. rigs. PSF Capture is a second execution backend for the same contract. |
 | PSF Guard Sync plugin | Moving Target Scheduler rows and images for N.I.N.A. rigs. | Not used on a PSF Capture rig. PSF Capture delivers its own frames and status. |
-| Seiza | Plate solving, star measurement, FITS and XISF, stretching, stacking. | Consumed as published crates at the versions PSF Guard uses. |
+| Seiza | Plate solving, star measurement, FITS and XISF, stretching, stacking. | Consumed as published crates, at or just ahead of the versions PSF Guard uses. |
 | regain | Vendor drivers, each device in a supervised worker process. | The native device backend, embedded as a library. It gains mount drivers as part of this work. |
 | nina-field-kit | Safety, cloud and focus add-ons for N.I.N.A. rigs, and a design for mount recovery. | Its rules and defaults become built-in parts of PSF Capture, and its fault suite is the model for the tests. |
 | PHD2 | Guiding, beside N.I.N.A. | The source of PSF Capture's guider, which is a Rust port of PHD2's guiding engine. PHD2 itself stays usable as a comparison guider, driven over its event server. |
@@ -191,7 +191,10 @@ Shared code:
   engine. It opens no device and reads no clock; frames, pulse results
   and the time are inputs. See [Guiding](#guiding).
 - **Seiza** crates at the versions PSF Guard uses, written once under
-  `[workspace.dependencies]`, with a test that compares the lockfiles.
+  `[workspace.dependencies]`, with a test that compares the lockfiles
+  (still to write). `seiza` and `seiza-stars` are ahead for now: 0.73.2
+  and 0.8.0 here, 0.73.0 and 0.7.8 there. With the defocus options off,
+  both measure a frame the same.
 - **Director** crates from the PSF Guard repository:
   `psf-guard-director-core` (pure: no I/O, clock or hardware) and
   `psf-guard-director-ledger` (the durable execution store), plus
@@ -1253,8 +1256,8 @@ exposure, gain, offset and binning.
    - the spread is the scatter between stars, not the uncertainty of the
      median (about √N too large), so the fork's reduced χ² only compares
      runs with each other; Seiza reports the median's own uncertainty;
-   - defocused and donut stars: merged into Seiza (#638) after 0.73.1,
-     and not released yet. It ports the fork's defocus-aware design
+   - defocused and donut stars: released in Seiza 0.73.2
+     (`seiza-stars` 0.8.0), which PSF Capture now uses. It ports the fork's defocus-aware design
      as `HocusFocusParams::defocus`, off by default as in the fork, and
      adds one allowance the fork lacks: an evenly lit wide star is not
      too flat. Without that, the brightest defocused stars were the ones
@@ -1724,8 +1727,8 @@ happens in a process of its own, while the camera takes its next frame.
 #### Measuring stars
 
 Frames are measured with Seiza's port of Hocus Focus 4's star detector,
-`seiza-stars` at the version PSF Guard uses, with the plugin's settings
-for a typical telescope. The guider's star finder did this at first; it is
+`seiza-stars`, with the plugin's settings for a typical telescope and its
+defocus options off. The guider's star finder did this at first; it is
 made for a dozen stars on a small sensor, and stays with the guider.
 
 - **What it gives:** the number of stars and of saturated ones, the
@@ -1764,7 +1767,7 @@ made for a dozen stars on a small sensor, and stays with the guider.
 #### Solving frames
 
 Every light is solved after it is measured, in the same worker, with
-Seiza at the version PSF Guard uses. A camera's state has `last_solve`
+Seiza. A camera's state has `last_solve`
 beside `last_analysis`, and it names its frame in the same way.
 
 - **Nothing to configure.** The solver starts from the mount's position

@@ -57,11 +57,11 @@ futures-util = "0.3"
 dirs = "7"
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "0.9.1"
-# Star measurement: Hocus Focus's detector, at the version PSF Guard uses.
-seiza-stars = "0.7.8"
+# Star measurement: Hocus Focus's detector. 0.8 can find defocused stars.
+seiza-stars = "0.8.0"
 # Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's
 # astronomy for the header's J2000 coordinates, and the free space.
-seiza = "0.73.0"
+seiza = "0.73.2"
 seiza-fits = "=0.15.1"
 sofars = "0.6.3"
 fs4 = "0.13"
