@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { cancelCentering, startCentering } from '../api/client';
 import type { Centering, CenteringLook, DeviceSummary } from '../api/types';
+import AbortControl from '../components/AbortControl';
+import HomeControls from '../components/HomeControls';
 import TargetFields from '../components/TargetFields';
 import { angle, centeringEnded, centeringStage, dms, hms } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
@@ -137,6 +139,7 @@ function Report({ centering }: { centering: Centering }) {
 export default function MountPage() {
   const { devices, centering, loaded } = useRig();
   const mayOperate = useMayOperate();
+  const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
   const mounts = devices.filter((d) => d.class === 'mount').map((d) => d.id);
   const cameras = devices.filter((d) => d.looks_through.some((id) => mounts.includes(id)));
   if (!cameras.length && !centering) {
@@ -145,6 +148,22 @@ export default function MountPage() {
   const running = centering && !centeringEnded(centering.stage);
   return (
     <div className="focus-page">
+      {lost.map((mount) => (
+        <section key={mount.id} className="controls lost-mount" aria-label={mount.name}>
+          {mount.state?.class === 'mount' && mount.state.slewing ? (
+            <p className="notice focus-stage" role="status">
+              {mount.name} is searching for home
+            </p>
+          ) : (
+            <p className="notice notice-error" role="status">
+              {mount.name} has lost its position, so it goes nowhere until it is found again.
+            </p>
+          )}
+          {'reason' in mount.connection && <p className="attention">{mount.connection.reason}</p>}
+          {mayOperate && mount.state?.class === 'mount' && <HomeControls device={mount} state={mount.state} />}
+          {mayOperate && <AbortControl device={mount} />}
+        </section>
+      ))}
       {mayOperate &&
         (running ? (
           <Cancel />

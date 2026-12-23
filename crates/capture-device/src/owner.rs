@@ -18,7 +18,7 @@ use capture_store::{Journal, StoreError};
 use capture_types::{
     CameraState, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
     EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
-    PlateSolution,
+    PlateSolution, PositionState,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -850,6 +850,14 @@ impl Owner {
         {
             tracing::error!(device = %self.id, error = %e, "journal");
         }
+        if let Some(position_state) = trust_changed(before.state.as_ref(), after.state.as_ref())
+            && let Err(e) = self.shared.record(
+                Some(&self.id),
+                JournalRecord::PositionStateChanged { position_state },
+            )
+        {
+            tracing::error!(device = %self.id, error = %e, "journal");
+        }
         board.snapshot.send_replace(after);
         if changed {
             board.send();
@@ -1054,6 +1062,22 @@ impl Rig {
     }
 }
 
+/// A mount's position state, if it is news.
+fn trust_changed(
+    before: Option<&DeviceState>,
+    after: Option<&DeviceState>,
+) -> Option<PositionState> {
+    let of = |state: Option<&DeviceState>| match state {
+        Some(DeviceState::Mount(m)) => Some(m.position_state),
+        _ => None,
+    };
+    let now = of(after)?;
+    match of(before) {
+        Some(then) => (then != now).then_some(now),
+        None => (now == PositionState::Unknown).then_some(now),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1096,6 +1120,8 @@ mod tests {
                 slewing: false,
                 parked: false,
                 at_home: false,
+                homing: capture_types::Homing::Search,
+                can_set_home: true,
                 fault: None,
             }))
         }

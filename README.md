@@ -139,11 +139,36 @@ curl -X POST -H 'content-type: application/json' \
   idea of where it points is left as it was.
 - It turns tracking on. It does not unpark the mount, rotate the camera,
   or look a target up by its name.
-- A mount that has lost its position is refused. The daemon cannot search
-  for a mount's home yet: use the mount's own controls.
+- A mount that has lost its position is refused until it is found again,
+  as below.
 - Nothing here knows about your horizon, or about cables and piers. Only
   the mount's own limits stop a slew. It has only been tried on the
   simulated rig so far.
+
+Most mounts count their steps from where they stood when they were switched
+on. After a power cut away from home that count is wrong, and a slew could
+end in the pier. When the daemon sees this has happened, the mount's
+position is **Unknown**, and it is not slewed, parked or tracked. The Mount
+page and the mount's card then offer the ways back that the mount has:
+
+- **Find home** searches with the mount's home sensors, and its position is
+  known afterwards. The mount turns on its own from a place it does not
+  know, so see that it can turn freely. **Stop** ends the search. If it
+  fails, the card says why for half a minute, and the journal keeps it.
+- **Set home** takes where the mount stands as home. Put it there by hand
+  first: counterweight down, telescope at the pole.
+- **Confirm position** accepts what the mount reports. Take a light first,
+  and see on the Image page how far off the mount was.
+
+With the API they are the mount commands `find_home`, `set_home` and
+`confirm_position`. A mount that has not lost its position goes home with
+**Find home** too, with or without sensors. Nothing is homed by itself: a
+run that was under way stays paused until you resume it.
+
+To notice after a restart that the position was lost, the daemon needs a
+file to remember it in: `--mount-state FILE`. The only mount it can open so
+far is the simulated one. regain has the drivers for real ones, but there is
+no option to choose one yet.
 
 **Autofocus** sweeps the focuser through focus, fits a curve to the stars'
 HFR as Hocus Focus does, and moves to its lowest point. Set the step so

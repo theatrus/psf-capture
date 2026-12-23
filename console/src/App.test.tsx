@@ -344,6 +344,8 @@ describe('the console', () => {
       slewing: false,
       parked: false,
       at_home: false,
+      homing: 'search',
+      can_set_home: true,
       fault: null,
     },
   };
@@ -429,6 +431,57 @@ describe('the console', () => {
     const shown = within(screen.getByRole('region', { name: 'Run under way' }));
     expect(shown.getByRole('status')).toHaveTextContent('Slewing to the target');
     expect(shown.getByText(/on M 42$/)).toBeInTheDocument();
+  });
+
+  it('asks before a mount that is lost searches, and before it is believed', async () => {
+    const fetch = stubFetch([]);
+    const at = (to: Partial<Extract<DeviceSummary['state'], { class: 'mount' }>>): DeviceSummary => ({
+      ...mount,
+      state: { ...mount.state, ...to } as DeviceSummary['state'],
+    });
+    const sent = () => fetch.mock.calls.map(([, init]) => init?.body).filter(Boolean);
+    open('/devices', [mount]);
+    const card = within(screen.getByRole('article', { name: 'The mount' }));
+    // one that knows where it is goes home as it goes anywhere
+    expect(card.queryByRole('button', { name: 'Set home' })).toBeNull();
+    await userEvent.click(card.getByRole('button', { name: 'Find home' }));
+    expect(sent()).toEqual(['{"command":"find_home"}']);
+
+    send({ type: 'device', device: at({ position_state: 'unknown' }) });
+    await userEvent.click(card.getByRole('button', { name: 'Find home' }));
+    await userEvent.click(within(card.getByRole('group', { name: 'Find home' })).getByRole('button', { name: 'Not now' }));
+    await userEvent.click(card.getByRole('button', { name: 'Confirm position' }));
+    expect(sent()).toHaveLength(1);
+    // found from elsewhere: there is nothing left to confirm
+    send({ type: 'device', device: at({ position_state: 'assumed' }) });
+    expect(card.queryByRole('group', { name: 'Confirm position' })).toBeNull();
+    await userEvent.click(card.getByRole('button', { name: 'Set home' }));
+    expect(card.getByText(/counterweight down/)).toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: 'It stands at home' }));
+    expect(sent()).toEqual(['{"command":"find_home"}', '{"command":"set_home"}']);
+
+    // without home sensors, a lost mount cannot go home by itself
+    send({ type: 'device', device: at({ position_state: 'unknown', homing: 'go_to', can_set_home: false }) });
+    expect(card.queryByRole('button', { name: 'Find home' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'Set home' })).toBeNull();
+    expect(card.getByRole('button', { name: 'Confirm position' })).toBeEnabled();
+  });
+
+  it('says on the Mount page that the mount is lost, and finds it from there', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const lost = { ...mount, state: { ...mount.state, position_state: 'unknown' } as DeviceSummary['state'] };
+    open('/mount', [main, lost]);
+    const shown = within(screen.getByRole('region', { name: 'The mount' }));
+    expect(shown.getByRole('status')).toHaveTextContent('has lost its position');
+    await userEvent.click(shown.getByRole('button', { name: 'Find home' }));
+    await userEvent.click(shown.getByRole('button', { name: 'Search for home' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"find_home"}' }),
+    );
+    send({ type: 'device', device: mount });
+    expect(screen.queryByRole('region', { name: 'The mount' })).toBeNull();
   });
 
   it('offers no target to a camera without a mount', () => {

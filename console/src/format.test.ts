@@ -50,6 +50,10 @@ group('format', () => {
       'Sent: expose, seconds 300, dark, not saved',
     );
     expect(describe({ kind: 'command_issued', command: { command: 'park' } }).text).toBe('Sent: park');
+    expect(describe({ kind: 'position_state_changed', position_state: 'unknown' })).toEqual({
+      text: 'The mount has lost its position',
+      attention: true,
+    });
     expect(
       describe({ kind: 'command_finished', issued: 7, outcome: { result: 'uncertain', reason: 'no answer' } }),
     ).toEqual({ text: 'Uncertain (#7): no answer', attention: true });

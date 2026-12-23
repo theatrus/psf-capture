@@ -89,6 +89,11 @@ slots: Array<string>,
 current: number | null, moving: boolean, };
 
 /**
+ * What a mount does to find its home.
+ */
+export type Homing = "none" | "go_to" | "search";
+
+/**
  * How far a mount's reported position can be trusted. regain's mount
  * worker keeps it; see regain's `docs/mounts.md`.
  */
@@ -96,9 +101,14 @@ export type PositionState = "known" | "assumed" | "unknown";
 
 export type PierSide = "east" | "west";
 
-export type MountState = { ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, 
+export type MountState = { ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, homing: Homing, 
 /**
- * A fault the mount latched; motion is refused until it reconnects.
+ * Whether it can be told that it stands at home.
+ */
+can_set_home: boolean, 
+/**
+ * A fault the mount latched, after which motion is refused until it
+ * reconnects; or why the last home search failed, for a while.
  */
 fault: string | null, };
 
@@ -212,8 +222,8 @@ rotation_degrees: number,
  */
 mirrored: boolean, matched_stars: number, rms_arcsec: number, 
 /**
- * How far from here the camera's mount said it pointed. None if it
- * has no mount, or the mount's position was unknown.
+ * How far from here the camera's mount said it pointed, even if it had
+ * lost its position. None if it has no mount, or the mount moved.
  */
 mount_offset_arcsec: number | null, };
 
@@ -232,7 +242,7 @@ export type ImageType = "light" | "focus" | "dark" | "flat" | "bias";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "expose", seconds: number, 
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "expose", seconds: number, 
 /**
  * What the frame is of. A light, if not given.
  */
@@ -269,7 +279,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, 
+sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, 
 /**
  * Why it starts by itself. None if someone asked for it.
  */

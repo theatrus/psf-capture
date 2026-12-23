@@ -32,6 +32,8 @@ const MOUNT: MountState = MountState {
     slewing: false,
     parked: false,
     at_home: false,
+    homing: capture_types::Homing::Search,
+    can_set_home: true,
     fault: None,
 };
 

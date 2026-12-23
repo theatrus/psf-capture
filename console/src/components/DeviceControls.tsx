@@ -5,6 +5,7 @@ import { useMayOperate } from '../hooks/useRig';
 import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
+import HomeControls from './HomeControls';
 
 /** A field's number, or null while it holds none. */
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
@@ -54,6 +55,7 @@ function MountControls({ device, state }: { device: DeviceSummary; state: MountS
           Slew
         </button>
       </form>
+      <HomeControls device={device} state={state} />
       <AbortControl device={device} />
       <CommandError failure={failure} />
     </div>

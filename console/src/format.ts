@@ -237,6 +237,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`${words(connection.state)}: ${connection.reason}`, true)
         : line(words(connection.state));
     }
+    case 'position_state_changed': {
+      const state = record.position_state;
+      return state === 'unknown'
+        ? line('The mount has lost its position', true)
+        : line(`The mount’s position is ${state === 'known' ? 'known' : 'assumed to be right'}`);
+    }
     case 'autofocus_started': {
       const { focuser, position, reason } = record;
       const how = reason ? `started by itself, as ${focusReason(reason)}` : 'started';

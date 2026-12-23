@@ -1081,8 +1081,40 @@ Mount page and an exposure run use the same routine.
   where its mount says, and the second frame was within 1″.
 - **Still to do:** finding a target by its name in Seiza's catalog, the
   target's name in the FITS header, rotation, horizon and pier limits of
-  our own, a command to find a mount's home when it has lost its position,
-  and a sync where a mount needs one.
+  our own, and a sync where a mount needs one.
+
+#### Finding home as built
+
+regain's position guard knows when a mount's count can no longer be
+trusted, and refuses motion. PSF Capture adds the ways back, as three
+commands to the mount.
+
+- **`find_home`** searches with home sensors where the mount has them, even
+  if its position is known. Without them it goes to where the mount
+  believes home is, which the guard refuses once that is lost. The mount's
+  state says which of the two it does, so the console offers only what will
+  work.
+- **`set_home` and `confirm_position`** take a person's word. They make the
+  position assumed, not known. Confirming is all that a mount with neither
+  sensors nor a home to set has, a ZWO for one. A frame's solution
+  therefore shows how far off the mount was even when it is lost, though
+  such a mount guides no solve and writes no header.
+- **They are plain commands, not an operation.** Like a slew, they are done
+  once the mount has accepted them, and the state shows the rest. An abort
+  ends a search and proves nothing about the position.
+- **The console asks first** when the answer matters: before a lost mount
+  searches, since nothing knows what is in its way, and before either of
+  the others.
+- **The journal** says when a position is lost, and when it is trusted
+  again. A failed search is journaled with its reason, as a fault.
+- **Nothing homes by itself.** After a crash the run stays paused, and
+  resuming it is refused until the mount is found. Doing this unattended
+  belongs to the start-up routine and its policy.
+- **Tried on the simulated rig only.** Its daemon was killed in the middle
+  of a run and the mount came back lost. After a search the run was
+  resumed, centred its target again and took its missing frames.
+- **Still to do:** a search that knows where the pier is, a claim that keeps
+  the mount until it is home, and confirming by solving without a person.
 
 ### Policies, hooks and routines
 

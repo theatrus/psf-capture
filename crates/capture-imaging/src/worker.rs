@@ -251,7 +251,10 @@ impl Analyst for Worker {
         let mut solution: PlateSolution = self.ask(running, &Request::Solve(hint), &[], within)?;
         self.scale = Some((frame.width, solution.scale_arcsec));
         let center = (solution.ra_hours * 15.0, solution.dec_degrees);
-        solution.mount_offset_arcsec = mount.map(|m| separation_arcsec(m, center));
+        // a lost position guides no solve, but how far off it is tells
+        // whether it was lost after all
+        solution.mount_offset_arcsec =
+            header::reported(exposure).map(|at| separation_arcsec(at, center));
         Ok(solution)
     }
 }

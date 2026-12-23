@@ -192,6 +192,21 @@ pub enum PierSide {
     West,
 }
 
+/// What a mount does to find its home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Homing {
+    /// It cannot.
+    None,
+    /// It goes to where it believes home is, so it cannot while its
+    /// position is unknown.
+    GoTo,
+    /// It searches with home sensors, from wherever it stands. Its position
+    /// is known afterwards.
+    Search,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MountState {
@@ -203,7 +218,11 @@ pub struct MountState {
     pub slewing: bool,
     pub parked: bool,
     pub at_home: bool,
-    /// A fault the mount latched; motion is refused until it reconnects.
+    pub homing: Homing,
+    /// Whether it can be told that it stands at home.
+    pub can_set_home: bool,
+    /// A fault the mount latched, after which motion is refused until it
+    /// reconnects; or why the last home search failed, for a while.
     pub fault: Option<String>,
 }
 
@@ -252,8 +271,8 @@ pub struct PlateSolution {
     pub mirrored: bool,
     pub matched_stars: u32,
     pub rms_arcsec: f64,
-    /// How far from here the camera's mount said it pointed. None if it
-    /// has no mount, or the mount's position was unknown.
+    /// How far from here the camera's mount said it pointed, even if it had
+    /// lost its position. None if it has no mount, or the mount moved.
     pub mount_offset_arcsec: Option<f64>,
 }
 
@@ -349,6 +368,15 @@ pub enum DeviceCommand {
     },
     Park {},
     Unpark {},
+    /// Mount: go home, as its state's `homing` says. A search makes an
+    /// unknown position known.
+    FindHome {},
+    /// Mount: take where it stands as home, for a mount put there by hand.
+    /// Its position is assumed afterwards.
+    SetHome {},
+    /// Mount: the position it reports is right after all, as a solved frame
+    /// or its own hand controller showed. An unknown one becomes assumed.
+    ConfirmPosition {},
     /// Camera: take one frame.
     Expose {
         seconds: f64,
@@ -413,6 +441,8 @@ impl DeviceCommand {
                 | Self::Tracking { enabled: true }
                 | Self::Park {}
                 | Self::Unpark {}
+                | Self::FindHome {}
+                | Self::SetHome {}
                 | Self::MoveFocuser { .. }
                 | Self::SelectFilter { .. }
         )
@@ -488,6 +518,9 @@ pub enum JournalRecord {
     },
     /// The device's connection changed.
     ConnectionChanged { connection: Connection },
+    /// How far a mount's position can be trusted changed, or it was lost
+    /// as the daemon connected.
+    PositionStateChanged { position_state: PositionState },
     /// An autofocus run is about to start, with its focuser at `position`.
     /// If the daemon stops during the run, that is where it was.
     AutofocusStarted {
@@ -1041,6 +1074,8 @@ mod tests {
                 slewing: false,
                 parked: false,
                 at_home: false,
+                homing: Homing::Search,
+                can_set_home: true,
                 fault: None,
             })),
             age_ms: Some(120),
@@ -1085,6 +1120,10 @@ mod tests {
         assert_eq!(c, DeviceCommand::MoveFocuser { position: 1200 });
         assert!(c.moves());
         assert!(DeviceCommand::SelectFilter { slot: 2 }.moves());
+        assert!(DeviceCommand::FindHome {}.moves());
+        // it changes what every later move is counted from
+        assert!(DeviceCommand::SetHome {}.moves());
+        assert!(!DeviceCommand::ConfirmPosition {}.moves());
     }
 
     #[test]

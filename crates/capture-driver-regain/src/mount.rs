@@ -15,7 +15,7 @@
 use anyhow::Result;
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
-    Backend, DeviceClass, DeviceCommand, DeviceState, MountState, PierSide, PositionState,
+    Backend, DeviceClass, DeviceCommand, DeviceState, Homing, MountState, PierSide, PositionState,
 };
 use regain_mount::guard::Guarded;
 use regain_mount::{Equatorial, Mount};
@@ -86,6 +86,7 @@ impl Driver for RegainMount {
             .mount
             .status()
             .map_err(|e| DeviceError::Lost(format!("{e:#}")))?;
+        let can = self.mount.capabilities();
         Ok(DeviceState::Mount(MountState {
             ra_hours: s.position.ra_hours,
             dec_degrees: s.position.dec_degrees,
@@ -102,6 +103,12 @@ impl Driver for RegainMount {
             slewing: s.slewing,
             parked: s.parked,
             at_home: s.at_home,
+            homing: match (can.home_search, can.home) {
+                (true, _) => Homing::Search,
+                (_, true) => Homing::GoTo,
+                _ => Homing::None,
+            },
+            can_set_home: can.set_home,
             fault: s.fault,
         }))
     }
@@ -119,6 +126,12 @@ impl Driver for RegainMount {
             DeviceCommand::Tracking { enabled } => self.mount.set_tracking(enabled),
             DeviceCommand::Park {} => self.mount.park(),
             DeviceCommand::Unpark {} => self.mount.unpark(),
+            DeviceCommand::FindHome {} if self.mount.capabilities().home_search => {
+                self.mount.search_home()
+            }
+            DeviceCommand::FindHome {} => self.mount.find_home(),
+            DeviceCommand::SetHome {} => self.mount.set_home_here(),
+            DeviceCommand::ConfirmPosition {} => self.mount.confirm_position(),
             DeviceCommand::Expose { .. }
             | DeviceCommand::MoveFocuser { .. }
             | DeviceCommand::SelectFilter { .. } => {
@@ -139,7 +152,7 @@ impl Driver for RegainMount {
 mod tests {
     use super::*;
     use capture_device::{OwnerConfig, Rig};
-    use capture_types::{Connection, DeviceId};
+    use capture_types::{Connection, DeviceId, JournalRecord};
     use std::time::Duration;
 
     fn mount_state(rig: &Rig) -> MountState {
@@ -204,5 +217,163 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+    }
+
+    use regain_ioptron::simulation::{self, Shared};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    /// A rig with a mount that outlives it, as a real one does.
+    async fn connected(sim: &Shared, state: &std::path::Path) -> Rig {
+        let driver = regain_ioptron::IoptronMount::new(sim.clone()).unwrap();
+        let mount = RegainMount::new("Mount", Box::new(driver), Some(state.into())).unwrap();
+        let mut rig = Rig::in_memory().unwrap();
+        let config = OwnerConfig {
+            poll_interval: Duration::from_millis(50),
+            command_deadline: Duration::from_secs(5),
+        };
+        rig.add(DeviceId::new("mount"), Box::new(mount), config)
+            .unwrap();
+        assert!(
+            rig.get("mount")
+                .unwrap()
+                .settled(Duration::from_secs(5))
+                .await
+        );
+        rig
+    }
+
+    async fn until(rig: &Rig, what: &str, is: impl Fn(&MountState) -> bool) -> MountState {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = mount_state(rig);
+            if is(&now) {
+                return now;
+            }
+            assert!(Instant::now() < deadline, "never {what}: {now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    const AWAY: DeviceCommand = DeviceCommand::Slew {
+        ra_hours: 6.0,
+        dec_degrees: 60.0,
+    };
+
+    /// Slews away from home, then cuts the mount's power.
+    async fn lose_power_away(sim: &Shared, state: &std::path::Path) {
+        let rig = connected(sim, state).await;
+        let mount = rig.get("mount").unwrap();
+        mount.command(AWAY).await.unwrap();
+        until(&rig, "there", |m| !m.slewing && !m.at_home).await;
+        assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+        sim.0.lock().unwrap().mount.power_cycle(Instant::now());
+    }
+
+    fn simulated(code: &str) -> (Shared, tempfile::TempDir) {
+        let mut sim = simulation::new();
+        sim.code = code.into();
+        let folder = tempfile::tempdir().unwrap();
+        (Shared(Arc::new(Mutex::new(sim))), folder)
+    }
+
+    #[tokio::test]
+    async fn a_mount_that_lost_its_position_searches_for_home() {
+        let (sim, folder) = simulated("0040"); // a CEM40
+        let state = folder.path().join("mount.json");
+        lose_power_away(&sim, &state).await;
+
+        let rig = connected(&sim, &state).await;
+        let lost = mount_state(&rig);
+        assert_eq!(lost.position_state, PositionState::Unknown);
+        assert_eq!((lost.homing, lost.can_set_home), (Homing::Search, true));
+        let mount = rig.get("mount").unwrap();
+        let refused = mount.command(AWAY).await;
+        assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+
+        // one that is stopped proves nothing
+        mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        assert!(mount_state(&rig).slewing);
+        mount.command(DeviceCommand::Abort {}).await.unwrap();
+        let stopped = until(&rig, "still", |m| !m.slewing).await;
+        assert_eq!(stopped.position_state, PositionState::Unknown);
+
+        mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        let home = until(&rig, "home", |m| !m.slewing && m.at_home).await;
+        assert_eq!(home.position_state, PositionState::Known);
+        let changes: Vec<_> = rig
+            .journal()
+            .recent_of("position_state_changed", 10)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect();
+        let change = |position_state| JournalRecord::PositionStateChanged { position_state };
+        assert_eq!(
+            changes,
+            [change(PositionState::Known), change(PositionState::Unknown)],
+            "the newest first"
+        );
+        mount.command(AWAY).await.unwrap();
+        assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_search_that_fails_says_why_and_can_be_tried_again() {
+        let (sim, folder) = simulated("0040");
+        let state = folder.path().join("mount.json");
+        lose_power_away(&sim, &state).await;
+        let rig = connected(&sim, &state).await;
+        let mount = rig.get("mount").unwrap();
+        {
+            let mount = &mut sim.0.lock().unwrap().mount;
+            mount.position.dec_degrees = 0.0;
+            mount.at_home = false;
+        }
+        until(&rig, "at the equator", |m| m.dec_degrees < 1.0).await;
+        mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        // it jams on the way
+        until(&rig, "under way", |m| m.dec_degrees > 5.0).await;
+        sim.0.lock().unwrap().mount.abort(Instant::now());
+        let failed = until(&rig, "failed", |m| !m.slewing).await;
+        assert_eq!(failed.position_state, PositionState::Unknown);
+        let why = failed.fault.expect("a reason");
+        assert!(why.starts_with("Home search failed"), "{why}");
+        let connection = mount.summary().connection;
+        assert_eq!(connection, Connection::Faulted { reason: why });
+
+        mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        let home = until(&rig, "home", |m| !m.slewing && m.at_home).await;
+        assert_eq!(home.position_state, PositionState::Known);
+        assert_eq!(home.fault, None);
+        assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_mount_without_home_sensors_is_told_where_it_is() {
+        let (sim, folder) = simulated("0026"); // a CEM26
+        let state = folder.path().join("mount.json");
+        for told in [DeviceCommand::SetHome {}, DeviceCommand::ConfirmPosition {}] {
+            lose_power_away(&sim, &state).await;
+            let rig = connected(&sim, &state).await;
+            let lost = mount_state(&rig);
+            assert_eq!(lost.position_state, PositionState::Unknown);
+            assert_eq!(lost.homing, Homing::GoTo);
+            let mount = rig.get("mount").unwrap();
+            // it no longer knows where that is
+            let refused = mount.command(DeviceCommand::FindHome {}).await;
+            assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+
+            mount.command(told).await.unwrap();
+            until(&rig, "trusted", |m| {
+                m.position_state == PositionState::Assumed
+            })
+            .await;
+            mount.command(AWAY).await.unwrap();
+            until(&rig, "there", |m| !m.slewing && !m.at_home).await;
+            mount.command(DeviceCommand::FindHome {}).await.unwrap();
+            until(&rig, "home", |m| !m.slewing && m.at_home).await;
+            assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+        }
     }
 }

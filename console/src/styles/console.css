@@ -624,6 +624,16 @@ dd {
   overflow-wrap: anywhere;
 }
 
+/* Finding a mount's home, and what to be sure of first. */
+.home-check {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+
 /* A target: where it is, and how to look for it. */
 .target-fields {
   display: grid;

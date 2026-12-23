@@ -193,12 +193,22 @@ fn focuser(exposure: &Exposure, cards: &mut Cards) {
 }
 
 /// Where the mount pointed as the exposure started, in J2000 degrees, and
-/// its state then.
+/// its state then. None if it did not know, then or at the end.
 pub fn pointing<'a>(exposure: &Exposure<'a>) -> Option<((f64, f64), &'a MountState)> {
+    pointed(exposure, |m| m.position_state != PositionState::Unknown)
+}
+
+/// Where the mount said it pointed, whether or not it knew.
+pub fn reported(exposure: &Exposure) -> Option<(f64, f64)> {
+    pointed(exposure, |_| true).map(|(at, _)| at)
+}
+
+fn pointed<'a>(
+    exposure: &Exposure<'a>,
+    counts: impl Fn(&MountState) -> bool,
+) -> Option<((f64, f64), &'a MountState)> {
     let (_, mount, _) = steady(exposure, |s| match s {
-        DeviceState::Mount(s) if !s.slewing && s.position_state != PositionState::Unknown => {
-            Some(s)
-        }
+        DeviceState::Mount(s) if !s.slewing && counts(s) => Some(s),
         _ => None,
     })?;
     let at = exposure.frame.summary.started_at_ms;

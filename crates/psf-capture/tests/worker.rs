@@ -148,6 +148,8 @@ fn mount_at(ra_hours: f64, dec_degrees: f64) -> MountState {
         slewing: false,
         parked: false,
         at_home: false,
+        homing: capture_types::Homing::Search,
+        can_set_home: true,
         fault: None,
     }
 }
@@ -234,17 +236,16 @@ fn a_worker_solves_the_frame_it_measured() {
     right(&lost);
     assert!(lost.mount_offset_arcsec.unwrap() > 3600.0 * 60.0);
 
-    // one that does not know its place gives no hint, and no offset
+    // one that does not know its place gives no hint, but how far off it is
+    // may show that it was right after all
     let unknown = MountState {
         position_state: PositionState::Unknown,
         ..truth.clone()
     };
-    assert_eq!(
-        solve(&mut first, Some(unknown))
-            .unwrap()
-            .mount_offset_arcsec,
-        None
-    );
+    let doubted = solve(&mut first, Some(unknown)).unwrap();
+    right(&doubted);
+    let off = doubted.mount_offset_arcsec.unwrap();
+    assert!((off - 180.0).abs() < 6.0, "{off}");
 
     // where the whole sky cannot be searched, the mount's place will do
     std::fs::remove_file(folder.path().join("blind-gaia16.idx")).unwrap();

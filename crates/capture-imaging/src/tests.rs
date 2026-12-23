@@ -56,6 +56,8 @@ fn mount(position_state: PositionState) -> DeviceSummary {
         slewing: false,
         parked: false,
         at_home: false,
+        homing: capture_types::Homing::Search,
+        can_set_home: true,
         fault: None,
     };
     device("mount", DeviceClass::Mount, DeviceState::Mount(state))
@@ -187,6 +189,10 @@ fn what_changed_or_is_unknown_is_left_out() {
 
     let unknown = [mount(PositionState::Unknown), focuser(25_300), wheel(None)];
     assert_eq!(cards(&unknown, &unknown), [false, true, false]);
+    assert!(
+        !cards(&rig(), &unknown)[2],
+        "lost while the shutter was open"
+    );
 
     let mut busy = rig();
     for device in &mut busy {
