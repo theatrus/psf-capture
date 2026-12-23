@@ -5,6 +5,10 @@
 //! devices it works with: until it lets them go, every other command to
 //! them is refused, except an abort.
 //!
+//! Guiding holds its camera so, but shares its mount: nobody else may send
+//! guide pulses, and whatever else moves the mount goes ahead and ends the
+//! guiding.
+//!
 //! An abort to any of them ends the whole operation, not only the command
 //! that is running, since whoever sent it wants the equipment still. A
 //! cancel ends it too, but leaves the operation to put things back.
@@ -74,6 +78,9 @@ pub(crate) struct Hold {
 pub struct Claim {
     rig: Arc<Rig>,
     devices: Vec<DeviceId>,
+    /// The mount it guides.
+    guided: Option<DeviceId>,
+    by: String,
     end: EndClaim,
     folder: Option<String>,
 }
@@ -85,19 +92,34 @@ impl Claim {
         let mut claim = Self {
             rig,
             devices: Vec::new(),
+            guided: None,
+            by: by.into(),
             end: EndClaim::new(),
             folder: None,
         };
         for id in devices {
-            let hold = Hold {
-                by: by.into(),
-                end: claim.end.clone(),
-            };
+            let hold = claim.hold();
             claim.device(&id)?.hold(hold)?;
             // an early return lets go of the ones so far
             claim.devices.push(id);
         }
         Ok(claim)
+    }
+
+    fn hold(&self) -> Hold {
+        Hold {
+            by: self.by.clone(),
+            end: self.end.clone(),
+        }
+    }
+
+    /// Takes a mount's guide pulses too. Whatever else moves the mount
+    /// cancels the operation.
+    pub fn guide(&mut self, mount: DeviceId) -> Result<(), DeviceError> {
+        debug_assert!(self.guided.is_none(), "one mount at a time");
+        self.device(&mount)?.hold_pulses(self.hold())?;
+        self.guided = Some(mount);
+        Ok(())
     }
 
     fn device(&self, id: &DeviceId) -> Result<&DeviceHandle, DeviceError> {
@@ -130,6 +152,17 @@ impl Claim {
     /// but an abort does.
     pub async fn restore(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
         self.run(id, command, Ending::Stopped).await
+    }
+
+    /// Sends the guided mount a pulse. One under way when the operation
+    /// ends is let finish: it is short, and to abort it would abort what
+    /// the mount was given to do instead.
+    pub async fn pulse(&self, id: &DeviceId, pulse: DeviceCommand) -> Result<(), DeviceError> {
+        debug_assert!(self.guided.as_ref() == Some(id), "{id} is not guided");
+        if self.ending() > Ending::None {
+            return Err(ended());
+        }
+        self.device(id)?.run(pulse, None).await
     }
 
     /// Aborts what a held device is doing, however the operation is to end.
@@ -191,6 +224,9 @@ impl Drop for Claim {
             if let Some(device) = self.rig.get(&id.0) {
                 device.release();
             }
+        }
+        if let Some(mount) = self.guided.as_ref().and_then(|id| self.rig.get(&id.0)) {
+            mount.release_pulses();
         }
     }
 }

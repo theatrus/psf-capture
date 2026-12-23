@@ -58,6 +58,8 @@ fn mount(position_state: PositionState) -> DeviceSummary {
         at_home: false,
         homing: capture_types::Homing::Search,
         can_set_home: true,
+        can_guide: true,
+        guide_rate: None,
         fault: None,
     };
     device("mount", DeviceClass::Mount, DeviceState::Mount(state))

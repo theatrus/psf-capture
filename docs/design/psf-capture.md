@@ -177,6 +177,7 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-ops` | The operations engine, claims, the built-in operations and routines. |
 | `capture-focus` | The autofocus run on the rig, and its report. |
 | `capture-pointing` | Centring a target on the rig, and its report. |
+| `capture-guide` | Guiding: tomoshibi's session on the rig's guide camera and mount, its calibrations and logs. |
 | `focus-curve` | Curve fitting and the rules of the sweep, ported from Hocus Focus under MPL-2.0. No device code. |
 | `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
 | `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
@@ -925,6 +926,47 @@ without written permission. The guider is therefore not named after
 PHD2, and the documentation states its origin plainly: ported from PHD2.
 The repository is under the BSD 3-Clause licence, as PHD2 is.
 
+#### Guiding as built
+
+`capture-guide` runs tomoshibi's session on the rig. Its thread asks for a
+frame, looks at it and sends the pulses, all through the devices' owners.
+
+- **Two kinds of claim.** Guiding has the guide camera to itself. Of the
+  mount it has the guide pulses only: nobody else may send any, and every
+  other command goes ahead. One that may move the mount ends the guiding,
+  and so does an operation that claims the mount, such as centring. So a
+  person or a run never has to stop the guiding first.
+- **What the owner refuses.** A pulse of more than 3,000 ms, and any pulse
+  while the mount slews, is parked, does not track, does not know where it
+  is, or has not answered since something went wrong.
+- **The journal** has when guiding started, each new calibration, each
+  dither with the time it took to settle, and how it ended, with its RMS.
+  Pulses and guide frames are left out. They are the only commands that
+  are: at one or two a second they would bury the rest. The guide log in
+  PHD2's format has them.
+- **Settings** are PHD2's for a new rig, from the image scale and the
+  mount's guide rate, as its wizard makes them. The console asks for the
+  camera, the exposure, the scale and how to settle, and nothing else yet.
+- **The calibration** is kept for each guide camera, and tomoshibi adjusts
+  it for the declination and pier side. It is made anew when the mount, the
+  size of the frames or the guide rate is another, or when the scale is off
+  by more than 5%. A camera that was turned cannot be noticed.
+- **The star is lost:** it goes on looking for it. No star at the start, a
+  calibration that fails, five pulses in a row that fail, or a camera that
+  fails ends the guiding, with the reason.
+- **Not settled in time** is a warning, and guiding goes on. The next light
+  is taken: a night of slightly trailed frames shows more than none.
+- **East and north are positive** in the API, for errors and pulses alike,
+  so a correction has the other sign than its error.
+- **The simulated mount wanders** in both axes, for both cameras. Without
+  that a guider that does nothing would look perfect.
+- **Tried on the simulated rig only.**
+- **Still to do:** the RMS during a light in its header (`PGGRMS`), darks
+  for the guide camera, keeping the frames in which a star was lost, a
+  policy for a poor calibration, more of the settings, the star's image and
+  profile in the console, pausing for autofocus on a rig with an off-axis
+  guider, dithering without a guide camera, and the Guiding Assistant.
+
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.
 It serves the sky comparison in step 7. With the port a hard
@@ -1025,6 +1067,13 @@ once the executor exists.
   until it is done. They end a wait at once. **Stop**, or an abort of any
   device the run is using, loses the frame and pauses the run, since
   whoever sent it wants the equipment still.
+- **Guiding.** A run may guide, from before its first light until it pauses
+  or ends, and dither after every so many lights. It stops the guiding to
+  centre and starts it again afterwards. Each light waits until the guiding
+  has settled. A star that stays lost for a minute, or guiding that failed,
+  counts as a failed frame, and the next try starts the guiding anew. If a
+  person stops the guiding the run pauses. Guiding that someone else started
+  on the same camera is used, and left on.
 - **Tracking.** If the mount tracked when the run was started or resumed
   and no longer does, the run pauses before the next light. A mount that
   did not track from the start is left to the person: a bench has none.
@@ -1041,9 +1090,9 @@ once the executor exists.
   by a killed daemon and by Stop, resumed after each, and left 12 files.
 - **Still to do:** telling a frame during which the mount was moved from a
   good one, centring again when the lights' own solutions show a drift,
-  guiding and dithering between frames,
-  an end by time, altitude or dawn, a meridian flip, named and saved runs,
-  flats that find their exposure, and the Director's core and ledger.
+  ending a light early whose guide star is gone, an end by time, altitude or
+  dawn, a meridian flip, named and saved runs, flats that find their
+  exposure, and the Director's core and ledger.
 
 #### Centring as built
 

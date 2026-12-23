@@ -74,7 +74,7 @@ group('format', () => {
     expect(stepName({ ...step, filter: 'Ha' })).toBe('Ha, 60 s');
     expect(stepName({ ...step, filter: 'Ha', image_type: 'flat' })).toBe('Ha, Flat, 60 s');
     const run = (a: number, b: number): ExposureRun => ({
-      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2, center_on: null },
+      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2, center_on: null, guide: null },
       started_at_ms: 0,
       taken: [a, b],
       stage: { stage: 'paused', reason: 'The run crashed' },

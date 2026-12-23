@@ -7,7 +7,7 @@ import type {
   ExposureRun,
   ExposureStage,
   ExposureStep,
-  JournalRecord,
+  GuideStage, JournalRecord,
 } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -211,6 +211,34 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
   }
 }
 
+export const guideEnded = ({ stage }: GuideStage) => ['ended', 'stopped', 'failed'].includes(stage);
+
+/** Where guiding stands, and the notice it deserves. */
+export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'warning' | 'error' } {
+  switch (at.stage) {
+    case 'starting':
+      return { text: 'Looking for a guide star' };
+    case 'calibrating':
+      return { text: `Calibrating, moving ${at.direction}${at.step > 0 ? `, step ${at.step}` : ''}` };
+    case 'settling':
+      return { text: 'Guiding, and settling' };
+    case 'guiding':
+      return { text: 'Guiding', tone: 'good' };
+    case 'star_lost':
+      return { text: 'The guide star is lost. Looking for it', tone: 'warning' };
+    case 'ended':
+      return { text: 'Guiding was ended' };
+    case 'stopped':
+      return { text: 'Someone stopped the equipment, which ended the guiding' };
+    case 'failed':
+      return { text: `Guiding failed. ${at.reason}.`, tone: 'error' };
+  }
+}
+
+/** A distance on the guide camera: in arcseconds if its scale is known. */
+export const guideDistance = (pixels: number, scale: number | null): string =>
+  `${(pixels * (scale ?? 1)).toFixed(2)}${scale ? '″' : ' px'}`.replace('-', '−');
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -275,6 +303,25 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const { text, tone } = centeringStage(stage);
       const frames = `${looks.length} ${looks.length === 1 ? 'frame' : 'frames'}`;
       return line(`Centring: ${text} (${frames})`, tone === 'error');
+    }
+    case 'guiding_started':
+      return line(`Guiding started with ${record.request.settings.camera}`);
+    case 'guiding_calibrated': {
+      const { ra_rate, dec_rate, problem } = record.calibration;
+      const dec = dec_rate === null ? '' : `, Dec ${dec_rate.toFixed(2)} px/s`;
+      const poor = problem ? `. It may be poor: ${problem}` : '';
+      return line(`Guiding calibrated, RA ${ra_rate.toFixed(2)} px/s${dec}${poor}`, problem !== null);
+    }
+    case 'guiding_dithered': {
+      const { pixels, settled_seconds: settled } = record;
+      const how = settled === null ? 'and did not settle in time' : `and settled in ${settled.toFixed(0)} s`;
+      return line(`Dithered by ${pixels.toFixed(1)} px, ${how}`, settled === null);
+    }
+    case 'guiding_finished': {
+      const { stage, rms, request } = record.guiding;
+      const { text, tone } = guideStage(stage);
+      const error = rms ? ` (RMS error ${guideDistance(rms.total, request.settings.scale_arcsec)})` : '';
+      return line(`${text}${error}`, tone === 'error');
     }
     case 'exposure_run': {
       const { run } = record;

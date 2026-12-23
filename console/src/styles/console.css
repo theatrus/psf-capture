@@ -576,6 +576,89 @@ dd {
   stroke: var(--color-text-muted);
 }
 
+.focus-chart .curve.second {
+  stroke: var(--color-chart-line-second);
+}
+
+.focus-chart .mark {
+  fill: var(--color-chart-line);
+  stroke: var(--color-card-bg);
+  stroke-width: 2;
+}
+
+.focus-chart .mark.second {
+  fill: var(--color-chart-line-second);
+}
+
+.focus-chart .zero .grid {
+  stroke: var(--color-border-quaternary);
+}
+
+.focus-chart .unsettled {
+  fill: var(--color-primary-alpha-10);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  padding: 0.5rem 0.75rem 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+
+.chart-legend span::before {
+  display: inline-block;
+  width: 1rem;
+  height: 2px;
+  margin-right: 0.4rem;
+  background: var(--color-chart-line);
+  vertical-align: middle;
+  content: '';
+}
+
+.chart-legend .dec::before {
+  background: var(--color-chart-line-second);
+}
+
+.chart-legend .unsettled::before {
+  height: 0.8rem;
+  background: var(--color-primary-alpha-20);
+}
+
+/* How well it guides, large enough to read from across a dome. */
+.guide-rms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.25rem 1.75rem;
+}
+
+.guide-rms dt {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+
+.guide-rms dd {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.guide-rms > div:first-child dd {
+  font-size: 1.9rem;
+}
+
+.guide-settling summary {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  font-size: 0.85rem;
+}
+
+.guide-settling .row {
+  margin-top: 0.4rem;
+}
+
 .chart-tooltip {
   position: absolute;
   box-sizing: border-box;

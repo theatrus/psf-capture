@@ -107,6 +107,15 @@ export type MountState = { ra_hours: number, dec_degrees: number, position_state
  */
 can_set_home: boolean, 
 /**
+ * Whether it takes guide pulses.
+ */
+can_guide: boolean, 
+/**
+ * How fast a guide pulse moves it, as a fraction of the sidereal rate,
+ * if it says.
+ */
+guide_rate: number | null, 
+/**
  * A fault the mount latched, after which motion is refused until it
  * reconnects; or why the last home search failed, for a while.
  */
@@ -236,13 +245,18 @@ hfr: number, snr: number, saturated: boolean, };
 /**
  * What a frame is of.
  */
-export type ImageType = "light" | "focus" | "dark" | "flat" | "bias";
+export type ImageType = "light" | "focus" | "dark" | "flat" | "bias" | "guide";
+
+/**
+ * Which way a guide pulse moves the mount.
+ */
+export type GuideDirection = "north" | "south" | "east" | "west";
 
 /**
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "expose", seconds: number, 
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", seconds: number, 
 /**
  * What the frame is of. A light, if not given.
  */
@@ -283,7 +297,16 @@ sha256: string, } | { "kind": "connection_changed", connection: Connection, } | 
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "exposure_run", run: ExposureRun, };
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId, 
+/**
+ * How far, in the guide camera's pixels.
+ */
+pixels: number, 
+/**
+ * How long it took to settle. None if it did not in the time it
+ * had.
+ */
+settled_seconds: number | null, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, };
 
 /**
  * A request to find best focus.
@@ -520,6 +543,160 @@ export type CenteringResult = { "result": "solved", off_arcsec: number, solution
 export type CenteringStage = { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
 
 /**
+ * How a camera guides its mount. What is not here is as PHD2 has it.
+ */
+export type GuideSettings = { 
+/**
+ * The guide camera. The mount is the one it looks through.
+ */
+camera: DeviceId, 
+/**
+ * How long each of its exposures is.
+ */
+seconds: number, 
+/**
+ * Arcseconds for each of its pixels. The calibration's steps and the
+ * smallest correction follow from it. None takes PHD2's defaults.
+ */
+scale_arcsec: number | null, 
+/**
+ * It has settled once the star was this close, in pixels, 1.5 if not
+ * given,
+ */
+settle_pixels: number, 
+/**
+ * for this long, 10 seconds if not given.
+ */
+settle_seconds: number, 
+/**
+ * How long it has for that. A minute, if not given. It guides on if it
+ * has not settled by then.
+ */
+settle_within_seconds: number, };
+
+/**
+ * A request to guide.
+ */
+export type GuideRequest = { settings: GuideSettings, 
+/**
+ * Calibrate again, even if the last calibration still holds.
+ */
+recalibrate: boolean, };
+
+/**
+ * Guiding, as it stands.
+ */
+export type Guiding = { request: GuideRequest, mount: DeviceId, 
+/**
+ * In milliseconds since the Unix epoch. No two share it.
+ */
+started_at_ms: number, stage: GuideStage, 
+/**
+ * The calibration in use, once there is one.
+ */
+calibration: GuideCalibration | null, 
+/**
+ * How well it guided over `steps`.
+ */
+rms: GuideRms | null, 
+/**
+ * The last thing that went wrong without ending it.
+ */
+warning: string | null, 
+/**
+ * The newest corrections, at most [`GUIDE_STEPS`], the oldest first.
+ */
+steps: Array<GuideStep>, };
+
+export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "star_lost", } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+
+/**
+ * How a mount's guide pulses move the star on the guide camera.
+ */
+export type GuideCalibration = { 
+/**
+ * When it was made, in milliseconds since the Unix epoch. One from an
+ * earlier night is used again while it holds.
+ */
+made_at_ms: number, 
+/**
+ * Which way an east and a north pulse move the star across the frame,
+ * in degrees from right towards the last row.
+ */
+ra_degrees: number, dec_degrees: number, 
+/**
+ * How fast a pulse moves the star, in pixels a second. Right ascension
+ * slows down towards the pole. None if declination does not guide.
+ */
+ra_rate: number, dec_rate: number | null, 
+/**
+ * The declination it was made at, in degrees.
+ */
+declination: number | null, 
+/**
+ * Why it may be poor.
+ */
+problem: string | null, };
+
+/**
+ * One guide frame, and what was done about it.
+ */
+export type GuideStep = { 
+/**
+ * Counts the guide frames.
+ */
+frame: number, at_ms: number, 
+/**
+ * How far the star was from its place along each axis, in pixels. East
+ * and north are positive: the way such a pulse moves it.
+ */
+ra: number, dec: number, 
+/**
+ * The pulses sent, in milliseconds. East and north are positive, so
+ * they have the other sign than what they correct.
+ */
+ra_pulse_ms: number, dec_pulse_ms: number, snr: number, 
+/**
+ * The star's half-flux diameter, in pixels.
+ */
+hfd: number, 
+/**
+ * It was not settled, so the step does not count in the RMS.
+ */
+settling: boolean, };
+
+/**
+ * The root mean square of how far the star was from its place, in pixels.
+ */
+export type GuideRms = { ra: number, dec: number, total: number, 
+/**
+ * Over how many steps.
+ */
+steps: number, };
+
+/**
+ * Moving the guide star a little between frames.
+ */
+export type Dither = { 
+/**
+ * After every so many lights.
+ */
+every: number, 
+/**
+ * At most this far along each axis, in the guide camera's pixels.
+ */
+pixels: number, };
+
+/**
+ * How an exposure run guides.
+ */
+export type RunGuiding = { settings: GuideSettings, 
+/**
+ * None never dithers.
+ */
+dither: Dither | null, };
+
+/**
  * A list of frames for the daemon to take by itself.
  */
 export type ExposureRequest = { camera: DeviceId, 
@@ -536,7 +713,12 @@ rounds: number,
  * when the mount was sent elsewhere between two frames. None leaves
  * the mount where it is.
  */
-center_on: CenterOn | null, };
+center_on: CenterOn | null, 
+/**
+ * Guides from before the first light until the run pauses or ends.
+ * None leaves guiding as it is.
+ */
+guide: RunGuiding | null, };
 
 /**
  * Frames of one kind in a run. All of them are saved.
@@ -591,7 +773,11 @@ centering: Centering | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, });
+exposure_runs: Array<ExposureRun>, 
+/**
+ * The guiding under way, or the last one.
+ */
+guiding: Guiding | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -609,7 +795,11 @@ centering: Centering | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, };
+exposure_runs: Array<ExposureRun>, 
+/**
+ * The guiding under way, or the last one.
+ */
+guiding: Guiding | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.

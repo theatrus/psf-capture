@@ -1,0 +1,456 @@
+//! Guiding a simulated mount that drifts, whose pulses move the stars that
+//! the guide camera sees.
+
+use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, OwnerConfig, Rig, not_for};
+use capture_driver_sim::SimCamera;
+use capture_guide::Guider;
+use capture_types::*;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+fn id(id: &str) -> DeviceId {
+    DeviceId::new(id)
+}
+
+/// Pixels a pulse moves the star, for each millisecond: half the sidereal
+/// rate at 4″ a pixel.
+const RATE: f64 = 7.5 / 4.0 / 1000.0;
+/// How long a guide exposure is.
+const SECONDS: f64 = 0.01;
+/// How the camera is turned on the sky.
+const TURNED: f64 = 0.5;
+
+/// The sky, as the camera sees it.
+struct Sky {
+    /// Where the mount has moved the stars, in pixels west and north.
+    at: (f64, f64),
+    /// How far they drift with every frame.
+    drift: (f64, f64),
+    clouds: bool,
+    /// The mount ignores pulses.
+    stuck: bool,
+    guide_rate: f64,
+    longest: u32,
+}
+
+struct Mount {
+    sky: Arc<Mutex<Sky>>,
+    state: MountState,
+}
+
+impl Driver for Mount {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Mount,
+            name: "The mount".into(),
+            backend: Backend::Simulator,
+        }
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        self.state.guide_rate = Some(self.sky.lock().unwrap().guide_rate);
+        Ok(DeviceState::Mount(self.state.clone()))
+    }
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+        match *command {
+            // the pulse is over at once, so that the tests are too
+            DeviceCommand::PulseGuide {
+                direction,
+                milliseconds,
+            } => {
+                let mut sky = self.sky.lock().unwrap();
+                sky.longest = sky.longest.max(milliseconds);
+                if sky.stuck {
+                    return Ok(());
+                }
+                let far = f64::from(milliseconds) * RATE;
+                match direction {
+                    GuideDirection::West => sky.at.0 += far,
+                    GuideDirection::East => sky.at.0 -= far,
+                    GuideDirection::North => sky.at.1 += far,
+                    GuideDirection::South => sky.at.1 -= far,
+                }
+            }
+            DeviceCommand::Slew { .. } | DeviceCommand::Abort {} => {}
+            DeviceCommand::Tracking { enabled } => self.state.tracking = enabled,
+            DeviceCommand::Park {} => self.state.parked = true,
+            DeviceCommand::Unpark {} => self.state.parked = false,
+            _ => return Err(not_for(DeviceClass::Mount, command)),
+        }
+        Ok(())
+    }
+}
+
+struct Bench {
+    rig: Arc<Rig>,
+    guider: Guider,
+    sky: Arc<Mutex<Sky>>,
+}
+
+async fn bench() -> Bench {
+    let sky = Arc::new(Mutex::new(Sky {
+        at: (0.0, 0.0),
+        drift: (0.03, -0.02),
+        clouds: false,
+        stuck: false,
+        guide_rate: 0.5,
+        longest: 0,
+    }));
+    let seen = sky.clone();
+    let camera = SimCamera::new(320, 240)
+        .in_real_time()
+        .looking_at(Box::new(move || {
+            let mut sky = seen.lock().unwrap();
+            let drift = sky.drift;
+            sky.at.0 += drift.0;
+            sky.at.1 += drift.1;
+            if sky.clouds {
+                return Some(Vec::new());
+            }
+            let (sin, cos) = TURNED.sin_cos();
+            let (x, y) = sky.at;
+            let (dx, dy) = (x * cos - y * sin, x * sin + y * cos);
+            // the camera makes them fainter for a short exposure
+            let stars = [(150.0, 110.0, 60_000.0), (90.0, 160.0, 25_000.0)];
+            Some(
+                stars
+                    .map(|(x, y, flux)| (x + dx, y + dy, flux / SECONDS))
+                    .into(),
+            )
+        }));
+    let mount = Mount {
+        sky: sky.clone(),
+        state: MountState {
+            ra_hours: 1.0,
+            dec_degrees: 0.0,
+            position_state: PositionState::Assumed,
+            pier_side: Some(PierSide::West),
+            tracking: true,
+            slewing: false,
+            parked: false,
+            at_home: false,
+            homing: Homing::Search,
+            can_set_home: true,
+            can_guide: true,
+            guide_rate: None,
+            fault: None,
+        },
+    };
+    let mut rig = Rig::in_memory().unwrap();
+    let devices: [(&str, Box<dyn Driver>); 3] = [
+        ("camera", Box::new(camera)),
+        ("mount", Box::new(mount)),
+        ("other", Box::new(SimCamera::new(64, 48))),
+    ];
+    for (name, driver) in devices {
+        let config = OwnerConfig {
+            poll_interval: Duration::from_millis(5),
+            ..OwnerConfig::default()
+        };
+        rig.add(id(name), driver, config).unwrap();
+    }
+    rig.set_light_path(id("camera"), vec![id("mount")]);
+    for device in rig.devices() {
+        assert!(device.settled(Duration::from_secs(5)).await);
+    }
+    let rig = Arc::new(rig);
+    Bench {
+        guider: Guider::new(rig.clone()),
+        rig,
+        sky,
+    }
+}
+
+fn request() -> GuideRequest {
+    GuideRequest {
+        settings: GuideSettings {
+            scale_arcsec: Some(4.0),
+            settle_seconds: 0,
+            settle_within_seconds: 20,
+            ..GuideSettings::new(id("camera"), SECONDS)
+        },
+        recalibrate: false,
+    }
+}
+
+impl Bench {
+    /// Guides until it has settled.
+    async fn guiding(&self) -> Guiding {
+        self.guider.start(request()).unwrap();
+        let guiding = self.settled(0).await;
+        assert_eq!(guiding.stage, GuideStage::Guiding {}, "{guiding:?}");
+        guiding
+    }
+
+    async fn settled(&self, before: u64) -> Guiding {
+        let settled = self.guider.settled(before);
+        tokio::time::timeout(Duration::from_secs(60), settled)
+            .await
+            .expect("it settles or ends")
+            .unwrap()
+    }
+
+    /// Waits until it stands as `is` says.
+    async fn until(&self, is: impl Fn(&Guiding) -> bool) -> Guiding {
+        let look = async {
+            loop {
+                match self.guider.latest() {
+                    Some(guiding) if is(&guiding) => return guiding,
+                    _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), look)
+            .await
+            .unwrap_or_else(|_| panic!("{:?}", self.guider.latest()))
+    }
+
+    /// How it ended, with everything let go.
+    async fn over(&self) -> GuideStage {
+        let ended = self.until(|g| g.stage.ended()).await;
+        for device in self.rig.devices() {
+            assert_eq!(device.snapshot().held_by, None);
+        }
+        // and as the journal has it, without the steps
+        let journaled = Guider::new(self.rig.clone()).latest().unwrap();
+        assert_eq!((&journaled.stage, journaled.steps.len()), (&ended.stage, 0));
+        ended.stage
+    }
+
+    async fn mount(&self, command: DeviceCommand) {
+        let mount = self.rig.get("mount").unwrap();
+        mount.command(command).await.unwrap();
+    }
+
+    /// The journal's entries of one kind.
+    fn journaled(&self, is: impl Fn(&JournalRecord) -> bool) -> Vec<JournalRecord> {
+        let entries = self.rig.journal().recent(None, 500).unwrap();
+        entries
+            .into_iter()
+            .map(|entry| entry.record)
+            .filter(|record| is(record))
+            .collect()
+    }
+
+    fn calibrations(&self) -> usize {
+        self.journaled(|r| matches!(r, JournalRecord::GuidingCalibrated { .. }))
+            .len()
+    }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
+    match result {
+        Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn failed(stage: GuideStage, why: &str) {
+    match stage {
+        GuideStage::Failed { reason } => assert!(reason.contains(why), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// How many guide logs there are.
+fn logs(folder: &Path) -> usize {
+    std::fs::read_dir(folder.join("logs")).unwrap().count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_calibrates_once_and_holds_the_star() {
+    let bench = bench().await;
+    let folder = tempfile::tempdir().unwrap();
+    bench.guider.keep_in(folder.path().to_path_buf());
+    let guiding = bench.guiding().await;
+    let made = guiding.calibration.expect("it calibrated");
+    assert_eq!(made.problem, None);
+    let rate = RATE * 1000.0;
+    assert!((made.ra_rate / rate - 1.0).abs() < 0.1, "{made:?}");
+    assert!(
+        (made.dec_rate.unwrap() / rate - 1.0).abs() < 0.1,
+        "{made:?}"
+    );
+    // east is the other way than west
+    let turned = TURNED.to_degrees();
+    assert!((made.ra_degrees - turned + 180.0).abs() < 5.0, "{made:?}");
+    assert!((made.dec_degrees - turned - 90.0).abs() < 5.0, "{made:?}");
+
+    // it drifts by several pixels meanwhile, and is brought back
+    let guiding = bench
+        .until(|g| g.rms.is_some_and(|rms| rms.steps >= 100))
+        .await;
+    let rms = guiding.rms.unwrap();
+    assert!(rms.total < 0.5, "{rms:?}");
+    assert!(guiding.steps.len() <= GUIDE_STEPS);
+    let east = guiding.steps.iter().map(|s| s.ra_pulse_ms).sum::<i32>();
+    let north = guiding.steps.iter().map(|s| s.dec_pulse_ms).sum::<i32>();
+    assert!(east > 0 && north > 0, "it drifts the other way");
+    assert!(bench.sky.lock().unwrap().longest <= LONGEST_PULSE_MS);
+    refused(bench.guider.start(request()), "already");
+    assert!(bench.guider.stop());
+    assert_eq!(bench.over().await, GuideStage::Ended {});
+    assert!(!bench.guider.stop());
+    assert_eq!((bench.calibrations(), logs(folder.path())), (1, 1));
+
+    // another night, by another process
+    let other = Guider::new(bench.rig.clone());
+    other.keep_in(folder.path().to_path_buf());
+    let bench = Bench {
+        guider: other,
+        ..bench
+    };
+    let again = bench.guiding().await.calibration.unwrap();
+    assert_eq!(
+        (again.made_at_ms, bench.calibrations()),
+        (made.made_at_ms, 1)
+    );
+    bench.guider.stop();
+    bench.over().await;
+
+    // a mount set to another guide rate moves otherwise
+    bench.sky.lock().unwrap().guide_rate = 0.8;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    bench.guiding().await;
+    assert_eq!(bench.calibrations(), 2);
+    bench.guider.stop();
+    bench.over().await;
+    let recalibrate = GuideRequest {
+        recalibrate: true,
+        ..request()
+    };
+    bench.guider.start(recalibrate).unwrap();
+    bench.settled(0).await;
+    assert_eq!(bench.calibrations(), 3);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dither_moves_the_star_and_settles() {
+    let bench = bench().await;
+    refused(bench.guider.dither(3.0).await, "Nothing is guiding");
+    bench.guiding().await;
+    refused(bench.guider.dither(0.0).await, "pixels");
+    let was = bench.sky.lock().unwrap().at;
+    let mut settles = 0;
+    let mut moved: f64 = 0.0;
+    for _ in 0..3 {
+        settles = bench.guider.dither(6.0).await.unwrap();
+        let guiding = bench.settled(settles).await;
+        assert_eq!(guiding.stage, GuideStage::Guiding {});
+        let at = bench.sky.lock().unwrap().at;
+        moved = moved.max((at.0 - was.0).hypot(at.1 - was.1));
+    }
+    assert_eq!(settles, 3, "each is one more");
+    assert!(moved > 1.5, "{moved}");
+    let dithers = bench.journaled(|r| matches!(r, JournalRecord::GuidingDithered { .. }));
+    assert_eq!(dithers.len(), 3);
+    for dither in dithers {
+        let JournalRecord::GuidingDithered {
+            pixels,
+            settled_seconds,
+            ..
+        } = dither
+        else {
+            unreachable!();
+        };
+        assert!(pixels > 0.0 && settled_seconds.is_some());
+    }
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_moves_the_mount_ends_it() {
+    let bench = bench().await;
+    bench.guiding().await;
+    let slew = DeviceCommand::Slew {
+        ra_hours: 2.0,
+        dec_degrees: 10.0,
+    };
+    bench.mount(slew).await;
+    failed(bench.over().await, "something else to do");
+
+    // even while it calibrates
+    let recalibrate = GuideRequest {
+        recalibrate: true,
+        ..request()
+    };
+    bench.guider.start(recalibrate).unwrap();
+    bench
+        .until(|g| matches!(g.stage, GuideStage::Calibrating { .. }))
+        .await;
+    bench.mount(DeviceCommand::Abort {}).await;
+    assert_eq!(bench.over().await, GuideStage::Stopped {});
+    bench.guiding().await;
+    let camera = bench.rig.get("camera").unwrap();
+    refused(
+        camera.command(DeviceCommand::look(1.0)).await,
+        "Guiding is using",
+    );
+    camera.command(DeviceCommand::Abort {}).await.unwrap();
+    assert_eq!(bench.over().await, GuideStage::Stopped {});
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_star_is_waited_for_and_none_at_all_ends_it() {
+    let bench = bench().await;
+    bench.guiding().await;
+    bench.sky.lock().unwrap().clouds = true;
+    bench.until(|g| g.stage == GuideStage::StarLost {}).await;
+    bench.sky.lock().unwrap().clouds = false;
+    bench.until(|g| g.stage == GuideStage::Guiding {}).await;
+    bench.guider.stop();
+    bench.over().await;
+
+    bench.sky.lock().unwrap().clouds = true;
+    bench.guider.start(request()).unwrap();
+    failed(bench.over().await, "No star");
+
+    {
+        let mut sky = bench.sky.lock().unwrap();
+        (sky.clouds, sky.stuck, sky.drift) = (false, true, (0.0, 0.0));
+    }
+    let recalibrate = GuideRequest {
+        recalibrate: true,
+        ..request()
+    };
+    bench.guider.start(recalibrate).unwrap();
+    failed(bench.over().await, "See that the mount moves");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_work_is_refused() {
+    let bench = bench().await;
+    let start = |change: &dyn Fn(&mut GuideSettings)| {
+        let mut request = request();
+        change(&mut request.settings);
+        bench.guider.start(request)
+    };
+    refused(start(&|s| s.camera = id("mount")), "no camera");
+    refused(start(&|s| s.camera = id("other")), "no mount");
+    refused(start(&|s| s.seconds = f64::NAN), "exposure");
+    refused(start(&|s| s.scale_arcsec = Some(0.0)), "scale");
+    refused(start(&|s| s.settle_pixels = 0.0), "Settling");
+    refused(start(&|s| s.settle_seconds = 60), "Settling");
+    bench.mount(DeviceCommand::Park {}).await;
+    refused(start(&|_| {}), "parked");
+    bench.mount(DeviceCommand::Unpark {}).await;
+    let tracking = |enabled| DeviceCommand::Tracking { enabled };
+    bench.mount(tracking(false)).await;
+    refused(start(&|_| {}), "track");
+    assert_eq!(bench.guider.latest(), None);
+
+    // the daemon stopped before it could say how it ended
+    bench
+        .rig
+        .record(JournalRecord::GuidingStarted {
+            request: request(),
+            mount: id("mount"),
+        })
+        .unwrap();
+    let last = Guider::new(bench.rig.clone()).latest().unwrap();
+    failed(last.stage, "The daemon stopped");
+    bench.rig.shutdown(Duration::from_secs(5));
+}

@@ -24,6 +24,7 @@ pub fn image_type(image_type: ImageType) -> &'static str {
         ImageType::Dark => "DARK",
         ImageType::Flat => "FLAT",
         ImageType::Bias => "BIAS",
+        ImageType::Guide => "GUIDE",
     }
 }
 

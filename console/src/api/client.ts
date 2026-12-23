@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn, Target } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, SignIn, Target } from './types';
 
 const SESSION = '/session';
 
@@ -106,6 +106,26 @@ export const startCentering = (wanted: CenteringRequest) =>
 
 /** Ends the centring under way and stops the mount. */
 export const cancelCentering = () => request<null>('/centering/cancel', { method: 'POST' });
+
+/** Answers once it is about to look for a star; the stream carries the
+ *  rest. */
+export const startGuiding = (wanted: GuideRequest) =>
+  request<Guiding>('/guiding', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+export const stopGuiding = () => request<null>('/guiding/stop', { method: 'POST' });
+
+/** Moves the guide star's place at random, by up to so many pixels along
+ *  each axis. */
+export const dither = (pixels: number) =>
+  request<null>('/guiding/dither', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pixels }),
+  });
 
 /** Answers once the run has started; the stream carries the rest. */
 export const startExposures = (wanted: ExposureRequest) =>

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { AutofocusRun, FocusPoint } from '../api/types';
+import { ticks } from '../chart';
+import { useWidth } from '../hooks/useWidth';
 
 const HEIGHT = 300;
 const MARGIN = { top: 26, right: 16, bottom: 40, left: 44 };
@@ -8,29 +10,12 @@ const TOOLTIP = 150;
 type Measured = FocusPoint & { hfr: NonNullable<FocusPoint['hfr']> };
 const isMeasured = (point: FocusPoint): point is Measured => point.hfr !== null;
 
-/** Round values that cover `low` to `high` in about `count` steps. */
-function ticks(low: number, high: number, count: number): number[] {
-  const rough = (high - low) / count;
-  const power = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((n) => n * power).find((n) => n >= rough)!;
-  const first = Math.ceil(low / step);
-  return Array.from({ length: Math.floor(high / step) - first + 1 }, (_, i) => (first + i) * step);
-}
-
 const LEFT_OUT = { outlier: 'Left out: does not fit the others', far: 'Left out: too far from best focus' };
 
 /** Star size against focuser position, with the curve through it. */
 export default function FocusChart({ run }: { run: AutofocusRun }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(640);
+  const { box, width } = useWidth();
   const [near, setNear] = useState<number | null>(null);
-  useEffect(() => {
-    if (!box.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.max(240, entry.contentRect.width)));
-    observer.observe(box.current);
-    return () => observer.disconnect();
-  }, []);
-
   const { curve, start_position, request } = run;
   const points = run.points.filter(isMeasured).sort((a, b) => a.position - b.position);
   // Room for the points it will take at least, so the axis holds still.

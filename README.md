@@ -29,12 +29,18 @@ curl http://127.0.0.1:7340/api/v1/journal?limit=20
 With `--simulate` the rig has:
 
 - a mount: regain's iOptron driver against its wire-level simulator,
-  behind regain's position guard;
-- a guide camera: frames from tomoshibi's synthetic sky;
+  behind regain's position guard. It wanders as real ones do: 6″ to either
+  side in right ascension over 5 minutes, and 36″ north in an hour;
+- a guide camera;
 - a main camera, whose stars blur as the focuser leaves best focus;
 - a focuser whose drive has 40 steps of slack, with backlash compensation
   set to approach outward with a 100-step overshoot;
 - a filter wheel with L, R, G, B, Ha, OIII and SII.
+
+With Seiza's star catalog installed, both cameras see the stars where the
+mount points, so centring, solving and guiding work as on a real rig.
+Without it they see a made-up field that ignores the mount, and guiding
+cannot calibrate.
 
 regain's own devices run through `regain-device`, a worker that
 `cargo build` puts beside `psf-capture`. Build the workspace first:
@@ -78,7 +84,8 @@ proxy or a VPN in front.
 
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
-centring on a target, autofocus with its curve, exposure runs, the journal,
+centring on a target, autofocus with its curve, guiding with its graph,
+exposure runs, the journal,
 and **Stop** on every page, which stops every mount and focuser and ends every exposure. A device that is
 running something also has its own **Abort**. The daemon also builds without it, and then serves
 a page that says how to build it. To work on it, run the daemon and, in
@@ -217,6 +224,41 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
 - If the disk is full or fails, the run goes on without saving, and says
   so.
 
+**Guiding** keeps a star in its place with small moves of the mount, from
+the Guiding page or with the API:
+
+```sh
+curl -X POST -H 'content-type: application/json' \
+  -d '{"settings":{"camera":"guide-camera","seconds":2,"scale_arcsec":4}}' \
+  http://127.0.0.1:7340/api/v1/guiding
+curl -X POST -H 'content-type: application/json' -d '{"pixels":5}' \
+  http://127.0.0.1:7340/api/v1/guiding/dither
+curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
+```
+
+- The guider is [tomoshibi](https://github.com/theatrus/tomoshibi), a Rust
+  port of PHD2's guiding core. PHD2 itself is not needed.
+- `scale_arcsec` is the guide camera's scale, in arcseconds for each pixel.
+  The size of its corrections and calibration steps follows from it. To
+  find it, take a light with the guide camera: solving it tells. Without a
+  scale, PHD2's defaults are used and errors are shown in pixels.
+- It picks the star by itself, and uses several when it can. The first time
+  it calibrates, which takes a few minutes. Do that away from the pole,
+  where a mount's right ascension hardly moves a star.
+- The calibration is kept and used again, at any declination and on either
+  side of the pier. A new one is made if the scale, the size of the frames
+  or the mount's guide rate has changed. **Calibrate anew** makes one too;
+  do that after turning the guide camera.
+- **Dither** moves the star's place at random, by up to so many pixels along
+  each axis, and the mount follows.
+- A lost star is waited for. A slew, a centring or parking goes ahead and
+  ends the guiding, and so does **Stop**. Autofocus leaves it on.
+- Pulses and guide frames are not in the journal: there would be one every
+  second. It has when guiding began, was calibrated or dithered, and how it
+  ended. A log in PHD2's format, for the programs that read those, is in
+  `guiding/logs` in the data folder.
+- It has only been tried on the simulated rig so far.
+
 An **exposure run** takes a list of frames by itself, from the Runs page or
 with the API. This one takes 10 × 300 s in Ha, then 5 × 60 s in L, and
 all of that twice:
@@ -238,10 +280,17 @@ curl -X POST -H 'content-type: application/json' \
   centres before its first light, each time it is resumed, and when it
   finds the mount moved between two frames. A frame taken while someone
   moves the mount is spoiled, but it still counts.
+- With `"guide":{"settings":{…},"dither":{"every":3,"pixels":5}}`, where the
+  settings are those above, it guides from before its first light until it
+  pauses or ends, and dithers after every third light. Each light waits
+  until the guiding has settled, for a minute at most.
+- When guiding fails, or its star stays lost for a minute, the run starts it
+  anew. If you stop the guiding, the run pauses. Guiding that you started
+  on the same camera is used as it is, and left on.
 - A frame that fails is tried again five times, over about 9 minutes, and so
   is centring. Then the run pauses and says why. It also pauses if the mount stops tracking.
 - After a restart the run is there, paused. It goes on when you say so.
-- It does not guide, dither, or know when dawn comes.
+- It does not know when dawn comes.
 
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
@@ -258,12 +307,17 @@ what it missed.
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
 | `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
+| `capture-guide` | Guiding: runs tomoshibi on the rig's guide camera and mount, keeps its calibrations and logs. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |
 | `psf-capture` | The executable. |
+
+tomoshibi and PHD2 are under the BSD 3-Clause licence. A binary built from
+this repository has their code in it, so whoever passes one on has to add
+tomoshibi's `LICENSE`, `NOTICE.md` and `LICENSES`.
 
 regain and tomoshibi are pinned by git revision in the workspace
 `Cargo.toml`. The toolchain is PSF Guard's, from `rust-toolchain.toml`.

@@ -15,11 +15,13 @@
 use anyhow::Result;
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
-    Backend, DeviceClass, DeviceCommand, DeviceState, Homing, MountState, PierSide, PositionState,
+    Backend, DeviceClass, DeviceCommand, DeviceState, GuideDirection, Homing, MountState, PierSide,
+    PositionState,
 };
 use regain_mount::guard::Guarded;
 use regain_mount::{Equatorial, Mount};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// A regain mount driver behind regain's position guard.
 pub struct RegainMount {
@@ -46,6 +48,31 @@ impl RegainMount {
     pub fn simulated_ioptron(state: Option<PathBuf>) -> Result<Self> {
         let driver = regain_ioptron::IoptronMount::new(regain_ioptron::simulation::new())?;
         Self::new("Simulated mount", Box::new(driver), state)
+    }
+
+    /// Guides, until the pulse is over.
+    fn pulse(
+        &mut self,
+        direction: GuideDirection,
+        milliseconds: u32,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        let direction = match direction {
+            GuideDirection::North => regain_mount::GuideDirection::North,
+            GuideDirection::South => regain_mount::GuideDirection::South,
+            GuideDirection::East => regain_mount::GuideDirection::East,
+            GuideDirection::West => regain_mount::GuideDirection::West,
+        };
+        let sent = Instant::now();
+        if let Err(e) = self.mount.pulse_guide(direction, milliseconds) {
+            return Err(self.classify(e, false));
+        }
+        // most mounts time the pulse themselves, and answer before its end
+        let length = Duration::from_millis(milliseconds.into());
+        if !interrupt.sleep(length.saturating_sub(sent.elapsed())) {
+            return Err(DeviceError::Aborted("The guide pulse was aborted".into()));
+        }
+        Ok(())
     }
 
     /// Sorts a failed regain call into the five results. regain latches a
@@ -109,11 +136,17 @@ impl Driver for RegainMount {
                 _ => Homing::None,
             },
             can_set_home: can.set_home,
+            can_guide: can.pulse_guide,
+            guide_rate: s.guide_rate,
             fault: s.fault,
         }))
     }
 
-    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         let result = match *command {
             DeviceCommand::Slew {
                 ra_hours,
@@ -132,6 +165,10 @@ impl Driver for RegainMount {
             DeviceCommand::FindHome {} => self.mount.find_home(),
             DeviceCommand::SetHome {} => self.mount.set_home_here(),
             DeviceCommand::ConfirmPosition {} => self.mount.confirm_position(),
+            DeviceCommand::PulseGuide {
+                direction,
+                milliseconds,
+            } => return self.pulse(direction, milliseconds, interrupt),
             DeviceCommand::Expose { .. }
             | DeviceCommand::MoveFocuser { .. }
             | DeviceCommand::SelectFilter { .. } => {
@@ -153,7 +190,6 @@ mod tests {
     use super::*;
     use capture_device::{OwnerConfig, Rig};
     use capture_types::{Connection, DeviceId, JournalRecord};
-    use std::time::Duration;
 
     fn mount_state(rig: &Rig) -> MountState {
         match rig.get("mount").unwrap().summary().state {
@@ -198,6 +234,18 @@ mod tests {
         assert!((there.dec_degrees - 60.0).abs() < 0.1, "{there:?}");
         assert!(there.tracking);
 
+        assert!(there.can_guide && there.guide_rate == Some(0.5));
+        // half the sidereal rate for 2 s, 15" away in declination
+        let started = Instant::now();
+        let north = DeviceCommand::PulseGuide {
+            direction: GuideDirection::North,
+            milliseconds: 2_000,
+        };
+        m.command(north).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        let moved = (mount_state(&rig).dec_degrees - there.dec_degrees) * 3600.0;
+        assert!((moved - 15.0).abs() < 0.5, "{moved}");
+
         assert!(matches!(
             m.command(DeviceCommand::Slew {
                 ra_hours: 25.0,
@@ -221,7 +269,6 @@ mod tests {
 
     use regain_ioptron::simulation::{self, Shared};
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     /// A rig with a mount that outlives it, as a real one does.
     async fn connected(sim: &Shared, state: &std::path::Path) -> Rig {

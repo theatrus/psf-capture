@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
-import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, ImageType } from '../api/types';
+import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType, RunGuiding } from '../api/types';
+import GuideFields from '../components/GuideFields';
 import TargetFields from '../components/TargetFields';
-import { centeringEnded, centeringStage, dms, duration, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
+import { centeringEnded, centeringStage, dms, duration, guideEnded, guideStage, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
+import { guideCameras, guideDraft, settingsOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { filtersOf, mostEquipped } from '../rig';
@@ -36,19 +38,36 @@ function StartForm({
   filters,
   last,
   target,
+  guiders,
+  guided,
 }: {
   camera: string;
   filters: string[];
   last: ExposureRun | undefined;
   /** What was centred last. Undefined if the camera has no mount. */
   target: CenterOn | null | undefined;
+  /** The cameras that could guide it. */
+  guiders: DeviceSummary[];
+  /** How the mount was guided last. */
+  guided: GuideSettings | undefined;
 }) {
   // the last run's steps, since the next is often much like it
   const [steps, setSteps] = useState(() => last?.request.steps.map((s, key) => draft(key, s)) ?? [draft(0)]);
   const [rounds, setRounds] = useState(String(last?.request.rounds ?? 1));
   const [center, setCenter] = useState(!!last?.request.center_on);
   const [draftTarget, setDraftTarget] = useState(() => targetDraft(last?.request.center_on ?? target));
+  const [guides, setGuides] = useState(!!last?.request.guide);
+  const [draftGuide, setDraftGuide] = useState(() => guideDraft(guiders, last?.request.guide?.settings ?? guided));
+  const { dither: before } = last?.request.guide ?? {};
+  const [dithers, setDithers] = useState(before !== null);
+  const [every, setEvery] = useState(String(before?.every ?? 1));
+  const [pixels, setPixels] = useState(String(before?.pixels ?? 5));
   const { sending, error, send } = useSend();
+  const settings = guides ? settingsOf(draftGuide) : null;
+  const guide: RunGuiding | null = settings && {
+    settings,
+    dither: dithers ? { every: Number(every), pixels: Number(pixels) } : null,
+  };
   const change = (key: number, to: Partial<Draft>) =>
     setSteps((all) => all.map((s) => (s.key === key ? { ...s, ...to } : s)));
   const request = {
@@ -61,9 +80,11 @@ function StartForm({
     })),
     rounds: Number(rounds),
     center_on: center ? targetOf(draftTarget) : null,
+    guide,
   };
   const complete =
     (!center || request.center_on !== null) &&
+    (!guides || (guide !== null && (!guide.dither || (whole(guide.dither.every) && guide.dither.pixels > 0)))) &&
     whole(request.rounds) &&
     request.steps.every((s) => s.seconds > 0 && whole(s.count));
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
@@ -85,6 +106,39 @@ function StartForm({
       {center && (
         <div className="run-target">
           <TargetFields draft={draftTarget} filters={filters} onChange={setDraftTarget} />
+        </div>
+      )}
+      {(guiders.length > 0 || guides) && (
+        <label className="check">
+          <input type="checkbox" checked={guides} onChange={(e) => setGuides(e.target.checked)} />
+          Guide the lights
+        </label>
+      )}
+      {guides && (
+        <div className="run-target controls">
+          <GuideFields draft={draftGuide} cameras={guiders} onChange={setDraftGuide} />
+          <label className="check">
+            <input type="checkbox" checked={dithers} onChange={(e) => setDithers(e.target.checked)} />
+            Dither between lights
+          </label>
+          {dithers && (
+            <div className="row">
+              <label>
+                After every, lights
+                <input type="number" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} />
+              </label>
+              <label>
+                Up to, guide px
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  value={pixels}
+                  onChange={(e) => setPixels(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
       <ol className="run-steps">
@@ -217,9 +271,9 @@ function Controls({ run }: { run: ExposureRun }) {
 }
 
 function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) {
-  const { centering } = useRig();
+  const { centering, guiding } = useRig();
   const { request, taken } = run;
-  const { center_on: on } = request;
+  const { center_on: on, guide } = request;
   const ended = runEnded(run.stage);
   const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
   const { text, tone } = runStage(run.stage);
@@ -228,10 +282,18 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
   // autofocus before a light, or whoever else has the camera
   const waits = run.stage.stage === 'running' && camera.held_by;
   const centres = waits && on && centering?.request.camera === camera.id && !centeringEnded(centering.stage);
+  // between two lights, until the guiding is steady
+  const steadies =
+    run.stage.stage === 'running' &&
+    !camera.running &&
+    guide?.settings.camera === guiding?.request.settings.camera &&
+    guiding &&
+    guiding.stage.stage !== 'guiding' &&
+    !guideEnded(guiding.stage);
   return (
     <>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {centres ? centeringStage(centering.stage).text : waits ? `Waiting for ${camera.held_by}` : text}
+        {centres ? centeringStage(centering.stage).text : waits ? `Waiting for ${camera.held_by}` : steadies ? guideStage(guiding.stage).text : text}
       </p>
       <div className="run-progress">
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
@@ -261,6 +323,9 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
       <p className="muted">
         Started {new Date(run.started_at_ms).toLocaleString()}
         {request.rounds > 1 && `, ${request.rounds} rounds`}
+        {guide && `, guided by ${guide.settings.camera}`}
+        {guide?.dither &&
+          `, dithered after every ${guide.dither.every === 1 ? 'light' : `${guide.dither.every} lights`}`}
         {on && `, on ${on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}`}
       </p>
     </>
@@ -268,7 +333,7 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
 }
 
 export default function RunsPage() {
-  const { devices, exposureRuns, centering, loaded } = useRig();
+  const { devices, exposureRuns, centering, guiding, loaded } = useRig();
   const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
   const navigate = useNavigate();
@@ -312,6 +377,8 @@ export default function RunsPage() {
           filters={filtersOf(devices, camera.id)}
           last={run}
           target={mounted ? (centering?.request.on ?? null) : undefined}
+          guiders={mounted ? guideCameras(devices).filter((c) => c.id !== camera.id) : []}
+          guided={guiding?.request.settings}
         />
       )}
       {camera && run ? (

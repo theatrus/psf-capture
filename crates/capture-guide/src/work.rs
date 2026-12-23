@@ -1,0 +1,476 @@
+//! Guiding under way: sets tomoshibi up, and follows what it says until it
+//! is over.
+
+use crate::calibration::{Calibrations, Fits, Stored};
+use crate::clock::LocalClock;
+use crate::devices::{Camera, Devices, Mount};
+use crate::{Now, Shared, mount_state, plain, publish, settle};
+use capture_device::{Claim, DeviceError, Ending, Frame, Rig, frame::now_ms};
+use capture_types::{
+    EventKind, GUIDE_STEPS, GuideDirection, GuideRms, GuideStage, GuideStep, Guiding, JournalRecord,
+};
+use std::fs::{self, File};
+use std::io::Write;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::runtime::Handle;
+use tomoshibi::Direction;
+use tomoshibi::control::{ControlFailure, SettleDone};
+use tomoshibi::log_writer::{GuideLogWriter, LogSetup};
+use tomoshibi::mount::AxisMove;
+use tomoshibi::profile::RigProfile;
+use tomoshibi::saved_calibration::SavedCalibration;
+use tomoshibi::setup;
+use tomoshibi_runtime::clock::Clock;
+use tomoshibi_runtime::device::CameraProperties;
+use tomoshibi_runtime::event::{AlertKind, GuideStepEvent};
+use tomoshibi_runtime::{Command, Event, EventRecord, Runner, Session, SessionConfig};
+
+/// How often it looks whether it is to end, while the guider says nothing.
+const LOOK: Duration = Duration::from_millis(50);
+/// How many pulses in a row may fail.
+const PULSE_FAILURES: u32 = 5;
+/// The size of a pixel that the camera does not tell, in micrometres. Only
+/// the image scale matters, which comes from the settings.
+const PIXEL: f64 = 3.75;
+/// The sidereal rate, in arcseconds a second.
+const SIDEREAL: f64 = 15.041;
+
+pub(crate) struct Work {
+    rig: Arc<Rig>,
+    shared: Arc<Shared>,
+    calibrations: Arc<Calibrations>,
+    devices: Devices,
+    guiding: Guiding,
+    settles: u64,
+    settling: bool,
+    lost: bool,
+    /// The size of the guide frames.
+    frame: (usize, usize),
+    /// The calibration in use, as it is kept.
+    stored: Option<Stored>,
+    /// The next one to be saved is new.
+    fresh: bool,
+    /// How far the last dither went, and when, until it has settled.
+    dither: Option<(f64, Instant)>,
+}
+
+impl Work {
+    pub fn new(
+        rig: Arc<Rig>,
+        shared: Arc<Shared>,
+        calibrations: Arc<Calibrations>,
+        claim: Claim,
+        runtime: Handle,
+        guiding: Guiding,
+    ) -> Self {
+        let devices = Devices {
+            rig: rig.clone(),
+            claim: Arc::new(claim),
+            camera: guiding.request.settings.camera.clone(),
+            mount: guiding.mount.clone(),
+            runtime,
+            fault: Arc::new(Mutex::new(None)),
+        };
+        Self {
+            rig,
+            shared,
+            calibrations,
+            devices,
+            guiding,
+            settles: 0,
+            settling: true,
+            lost: false,
+            frame: (0, 0),
+            stored: None,
+            fresh: false,
+            dither: None,
+        }
+    }
+
+    /// Guides until something ends it. The devices are let go as it
+    /// returns.
+    pub fn go(mut self) -> GuideStage {
+        let clock = Arc::new(LocalClock::default());
+        let session = match self.set_up(&clock) {
+            Ok(session) => session,
+            Err(e) => return self.over(e.to_string()),
+        };
+        let runner = Runner::spawn(session, clock);
+        let guider = runner.handle();
+        let events = guider.subscribe().and_then(|events| {
+            guider.call(Command::Connect)?;
+            let settings = &self.guiding.request.settings;
+            guider.send(Command::Guide {
+                settle: settle(settings),
+                recalibrate: false,
+                roi: None,
+            })?;
+            Ok(events)
+        });
+        let stage = match events {
+            Ok(events) => {
+                if let Some(live) = self.shared.lock().as_mut() {
+                    live.guider = Some(guider);
+                }
+                self.follow(&events)
+            }
+            Err(e) => self.over(format!("The guider did not start: {e:?}")),
+        };
+        // ends the exposure under way, which nobody waits for now
+        self.devices.claim.end().cancel();
+        drop(runner.shutdown());
+        stage
+    }
+
+    /// Takes a first frame, to learn what the camera's are like, and makes
+    /// a session that fits.
+    fn set_up(&mut self, clock: &LocalClock) -> Result<Session, DeviceError> {
+        let settings = self.guiding.request.settings.clone();
+        let frame = self.devices.look(settings.seconds)?;
+        self.frame = (frame.width, frame.height);
+        let mount = self.rig.get(&self.guiding.mount.0);
+        let mount = mount_state(mount.expect("devices are never removed"))?;
+        if !self.guiding.request.recalibrate {
+            self.stored = self.calibrations.find(&Fits {
+                camera: &settings.camera,
+                mount: &self.guiding.mount,
+                scale_arcsec: settings.scale_arcsec,
+                frame: self.frame,
+                guide_rate: mount.guide_rate,
+            });
+        }
+        self.guiding.calibration = self.stored.as_ref().map(Stored::summary);
+        self.publish();
+
+        let mut profile = self.profile(&frame, mount.guide_rate, mount.dec_degrees);
+        profile.calibration = self.stored.as_ref().map(|s| s.saved.clone());
+        profile.auto_restore_calibration = Some(self.stored.is_some());
+        let log = self.log(clock, &profile, mount.guide_rate);
+        let properties = CameraProperties {
+            name: frame.sensor.model.clone(),
+            width: frame.width,
+            height: frame.height,
+            pixel_size_um: Some(profile.pixel_size_um),
+            gain: frame.sensor.gain.and_then(|gain| i32::try_from(gain).ok()),
+            has_shutter: false,
+        };
+        let config = SessionConfig {
+            stop_after_pulse_failures: Some(PULSE_FAILURES),
+            // so that no two nights dither along the same path
+            dither_seed: self.guiding.started_at_ms,
+            ..SessionConfig::new(profile)
+        };
+        let camera = Camera {
+            devices: self.devices.clone(),
+            properties,
+        };
+        let output = Mount(self.devices.clone());
+        let mut session =
+            Session::new(config, Box::new(camera), Box::new(output), Arc::new(*clock));
+        session.set_log(log);
+        Ok(session)
+    }
+
+    /// PHD2's settings for a new rig, as its wizard makes them from the
+    /// image scale.
+    fn profile(&self, frame: &Frame, guide_rate: Option<f64>, declination: f64) -> RigProfile {
+        let settings = &self.guiding.request.settings;
+        let name = settings.camera.0.clone();
+        let speed = guide_rate
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(setup::DEFAULT_GUIDE_SPEED);
+        let pixel = frame.sensor.pixel_um.unwrap_or(PIXEL);
+        let mut profile = match settings.scale_arcsec {
+            Some(scale) => {
+                // the focal length that makes the scale
+                let focal = (206.265 * pixel / scale).round().max(1.0) as u32;
+                let mut profile = setup::new_profile(&name, focal, pixel, 1, speed, false);
+                profile.calibration_step_ms = setup::calibration_step_ms(
+                    focal,
+                    pixel,
+                    1,
+                    speed,
+                    setup::DEFAULT_STEPS,
+                    declination,
+                    profile.calibration_distance,
+                );
+                profile
+            }
+            None => RigProfile {
+                name,
+                pixel_size_um: pixel,
+                guide_speed: speed,
+                multi_star: true,
+                ..RigProfile::default()
+            },
+        };
+        profile.exposure_ms = (settings.seconds * 1000.0).round() as u32;
+        profile.bayer = frame.sensor.bayer.is_some();
+        profile
+    }
+
+    /// Opens a log in PHD2's format, if they are kept.
+    fn log(
+        &self,
+        clock: &LocalClock,
+        profile: &RigProfile,
+        guide_rate: Option<f64>,
+    ) -> Option<GuideLogWriter<Box<dyn Write + Send>>> {
+        let folder = self.calibrations.folder()?.join("logs");
+        let now = clock.timestamp();
+        let stamp = now.replace(' ', "_").replace(':', "");
+        let camera = plain(&self.guiding.request.settings.camera);
+        let open = || {
+            fs::create_dir_all(&folder)?;
+            let file = File::create(folder.join(format!("GuideLog_{stamp}_{camera}.txt")))?;
+            let mount = self.rig.get(&self.guiding.mount.0);
+            let setup = LogSetup {
+                profile: profile.name.clone(),
+                pixel_scale: profile.pixel_scale().unwrap_or(1.0),
+                focal_length_mm: profile.focal_length_mm,
+                mount_name: mount.map(|m| m.info().name.clone()).unwrap_or_default(),
+                guide_speeds: guide_rate.map(|rate| (rate * SIDEREAL, rate * SIDEREAL)),
+                ..LogSetup::default()
+            };
+            let program = format!("psf-capture {} with tomoshibi", env!("CARGO_PKG_VERSION"));
+            GuideLogWriter::new(
+                Box::new(file) as Box<dyn Write + Send>,
+                setup,
+                &program,
+                &now,
+            )
+        };
+        open()
+            .inspect_err(|e| tracing::warn!(error = %e, "there is no guide log"))
+            .ok()
+    }
+
+    fn follow(&mut self, events: &Receiver<EventRecord>) -> GuideStage {
+        loop {
+            if self.devices.claim.ending() > Ending::None {
+                return self.over(String::new());
+            }
+            match events.recv_timeout(LOOK) {
+                Ok(event) => {
+                    if let Some(why) = self.hear(event) {
+                        return self.over(why);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return self.over("The guider crashed".into());
+                }
+            }
+        }
+    }
+
+    /// The stage it ends in: by someone's doing, or else because of `why`.
+    fn over(&self, why: String) -> GuideStage {
+        match self.devices.claim.ending() {
+            Ending::Stopped => GuideStage::Stopped {},
+            Ending::Cancelled if self.shared.asked() => GuideStage::Ended {},
+            Ending::Cancelled => GuideStage::Failed {
+                reason: "The mount was given something else to do".into(),
+            },
+            Ending::None => GuideStage::Failed { reason: why },
+        }
+    }
+
+    /// Why guiding stopped by itself.
+    fn fault(&self) -> String {
+        let fault = self.devices.fault.lock();
+        let fault = fault.unwrap_or_else(|p| p.into_inner()).take();
+        fault
+            .or_else(|| self.guiding.warning.clone())
+            .unwrap_or_else(|| "Guiding stopped by itself".into())
+    }
+
+    /// Takes in what the guider says. Returns why it is over, if it is.
+    fn hear(&mut self, record: EventRecord) -> Option<String> {
+        match record.event {
+            Event::StartCalibration => {
+                self.guiding.calibration = None;
+                self.stage(GuideStage::Calibrating {
+                    direction: GuideDirection::West,
+                    step: 0,
+                });
+            }
+            Event::Calibrating(step) => {
+                let direction = match step.direction.as_str() {
+                    "West" => GuideDirection::West,
+                    "East" => GuideDirection::East,
+                    "South" => GuideDirection::South,
+                    // it goes north to take up the slack in the gears, too
+                    _ => GuideDirection::North,
+                };
+                let step = u32::try_from(step.step).unwrap_or_default();
+                self.stage(GuideStage::Calibrating { direction, step });
+            }
+            Event::CalibrationComplete => self.fresh = true,
+            Event::CalibrationSaved(saved) => self.calibrated(*saved),
+            Event::CalibrationFailed(why) => {
+                return Some(format!(
+                    "{why}. See that the mount moves and the star is clear"
+                ));
+            }
+            Event::SettleBegin => {
+                self.settling = true;
+                self.stand();
+            }
+            Event::GuidingDithered { dx, dy } => {
+                self.dither = Some((dx.hypot(dy), Instant::now()));
+            }
+            Event::SettleDone(done) => return self.settle_done(done),
+            Event::GuideStep(step) => self.step(&step, record.unix_time),
+            Event::StarLost { .. } => {
+                self.lost = true;
+                self.stand();
+            }
+            Event::GuidingStopped => return Some(self.fault()),
+            Event::PulseFailed { error, .. } => {
+                self.warn(format!("A guide pulse failed: {error}"));
+            }
+            Event::Alert {
+                message,
+                kind: AlertKind::Warning | AlertKind::Error,
+            } => {
+                // the calibration's own summary says it better
+                if !message.starts_with("The calibration may be poor") {
+                    self.warn(message);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn settle_done(&mut self, done: SettleDone) -> Option<String> {
+        let settled = match done.error {
+            None => true,
+            Some(ControlFailure::SettleTimeout) => {
+                let within = self.guiding.request.settings.settle_within_seconds;
+                self.guiding.warning = Some(format!("It did not settle within {within} s"));
+                false
+            }
+            Some(ControlFailure::NoGuideStar) => {
+                return Some("No star to guide on was found".into());
+            }
+            Some(_) => return Some(self.fault()),
+        };
+        if let Some((pixels, since)) = self.dither.take() {
+            self.record(JournalRecord::GuidingDithered {
+                camera: self.devices.camera.clone(),
+                pixels,
+                settled_seconds: settled.then(|| since.elapsed().as_secs_f64()),
+            });
+        }
+        self.settling = false;
+        self.settles += 1;
+        self.stand();
+        None
+    }
+
+    fn calibrated(&mut self, saved: SavedCalibration) {
+        let fresh = std::mem::take(&mut self.fresh);
+        let made_at_ms = match &self.stored {
+            // the same one, adjusted for where the mount points now
+            Some(stored) if !fresh => stored.made_at_ms,
+            _ => now_ms(),
+        };
+        let stored = Stored {
+            camera: self.devices.camera.clone(),
+            mount: self.guiding.mount.clone(),
+            scale_arcsec: self.guiding.request.settings.scale_arcsec,
+            frame: self.frame,
+            made_at_ms,
+            saved,
+        };
+        self.calibrations.keep(&stored);
+        let calibration = stored.summary();
+        self.stored = Some(stored);
+        self.guiding.calibration = Some(calibration.clone());
+        if fresh {
+            self.record(JournalRecord::GuidingCalibrated {
+                camera: self.devices.camera.clone(),
+                calibration,
+            });
+        }
+        self.publish();
+    }
+
+    fn step(&mut self, event: &GuideStepEvent, unix_time: f64) {
+        if std::mem::take(&mut self.lost) {
+            self.stand();
+        }
+        let report = &event.report;
+        let (Some(step), Some(star)) = (&report.step, &report.star) else {
+            return;
+        };
+        // east and north are positive
+        let signed = |axis: &AxisMove| match axis.direction {
+            Direction::East | Direction::North => axis.duration_ms,
+            Direction::West | Direction::South => -axis.duration_ms,
+        };
+        let step = GuideStep {
+            frame: event.frame,
+            at_ms: (unix_time * 1000.0) as u64,
+            ra: step.mount_offset.x,
+            dec: step.mount_offset.y,
+            ra_pulse_ms: signed(&step.ra),
+            dec_pulse_ms: signed(&step.dec),
+            snr: star.snr,
+            hfd: star.hfd,
+            settling: self.settling,
+        };
+        let steps = &mut self.guiding.steps;
+        if steps.len() >= GUIDE_STEPS {
+            steps.remove(0);
+        }
+        steps.push(step.clone());
+        let rms = GuideRms::of(steps);
+        self.guiding.rms = rms;
+        self.keep();
+        self.rig.bus().publish(EventKind::GuideStep { step, rms });
+    }
+
+    fn warn(&mut self, warning: String) {
+        tracing::warn!(warning, "guiding");
+        self.guiding.warning = Some(warning);
+        self.publish();
+    }
+
+    /// The stage of guiding that has begun.
+    fn stand(&mut self) {
+        self.stage(match (self.lost, self.settling) {
+            (true, _) => GuideStage::StarLost {},
+            (_, true) => GuideStage::Settling {},
+            _ => GuideStage::Guiding {},
+        });
+    }
+
+    fn stage(&mut self, stage: GuideStage) {
+        self.guiding.stage = stage;
+        self.publish();
+    }
+
+    /// Lets whoever asks know how it stands.
+    fn keep(&self) {
+        self.shared.now.send_replace(Now {
+            guiding: Some(self.guiding.clone()),
+            settles: self.settles,
+        });
+    }
+
+    fn publish(&self) {
+        self.keep();
+        publish(&self.rig, &self.guiding);
+    }
+
+    fn record(&self, record: JournalRecord) {
+        if let Err(e) = self.rig.record(record) {
+            tracing::error!(error = %e, "journal");
+        }
+    }
+}

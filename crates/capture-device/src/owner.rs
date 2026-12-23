@@ -3,7 +3,8 @@
 //!
 //! The owner writes each command's intent to the journal before it sends
 //! the command, and its outcome after. Every change it reads goes on the
-//! rig's event bus.
+//! rig's event bus. Guide pulses and guide frames are left out of the
+//! journal; see [`DeviceCommand::routine`].
 //!
 //! A frame that is to be saved is on the disk, and in the journal, before
 //! its exposure is done. It is measured afterwards, at the camera's desk
@@ -17,8 +18,8 @@ use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
     CameraState, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
-    EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
-    PlateSolution, PositionState,
+    EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, LONGEST_PULSE_MS,
+    Outcome, PlateSolution, PositionState,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -122,6 +123,16 @@ enum Message {
     Stop,
 }
 
+/// Who has what of a device.
+#[derive(Default)]
+struct Holds {
+    /// An operation that has it to itself.
+    whole: Option<Hold>,
+    /// Whoever guides it, if it is a mount. Anything else may still use it,
+    /// which ends the guiding if it moves the mount.
+    pulses: Option<Hold>,
+}
+
 /// The daemon's way to one device.
 pub struct DeviceHandle {
     id: DeviceId,
@@ -134,7 +145,7 @@ pub struct DeviceHandle {
     board: Arc<Board>,
     /// Kept locked while a command is sent, so none slips in as an
     /// operation takes hold.
-    held: Mutex<Option<Hold>>,
+    held: Mutex<Holds>,
     /// How many aborts anyone has sent. Counted under the lock above.
     stops: watch::Sender<u64>,
 }
@@ -214,35 +225,64 @@ impl DeviceHandle {
         }
     }
 
-    fn held(&self) -> MutexGuard<'_, Option<Hold>> {
+    fn held(&self) -> MutexGuard<'_, Holds> {
         self.held.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Lets an operation have the device to itself.
-    pub(crate) fn hold(&self, hold: Hold) -> Result<(), DeviceError> {
-        let mut held = self.held();
+    /// Fails if an operation has the device, or it runs a command.
+    fn spare(&self, held: &Holds) -> Result<(), DeviceError> {
         let name = &self.info.name;
-        if let Some(Hold { by, .. }) = &*held {
+        if let Some(Hold { by, .. }) = &held.whole {
             return Err(DeviceError::Rejected(format!("{by} is using {name}")));
         }
         if self.snapshot.borrow().running.is_some() {
             return Err(DeviceError::Rejected(format!("{name} is busy")));
         }
+        Ok(())
+    }
+
+    /// Lets an operation have the device to itself. Ends guiding it.
+    pub(crate) fn hold(&self, hold: Hold) -> Result<(), DeviceError> {
+        let mut held = self.held();
+        self.spare(&held)?;
+        if let Some(guiding) = &held.pulses {
+            guiding.end.cancel();
+        }
         self.board.held(Some(hold.by.clone()));
-        *held = Some(hold);
+        held.whole = Some(hold);
+        Ok(())
+    }
+
+    /// Lets an operation, and nothing else, send the mount guide pulses.
+    pub(crate) fn hold_pulses(&self, hold: Hold) -> Result<(), DeviceError> {
+        let mut held = self.held();
+        self.spare(&held)?;
+        if let Some(Hold { by, .. }) = &held.pulses {
+            return Err(DeviceError::Rejected(format!(
+                "{by} is using {} already",
+                self.info.name
+            )));
+        }
+        held.pulses = Some(hold);
         Ok(())
     }
 
     pub(crate) fn release(&self) {
         let mut held = self.held();
         self.board.held(None);
-        *held = None;
+        held.whole = None;
+    }
+
+    pub(crate) fn release_pulses(&self) {
+        self.held().pulses = None;
     }
 
     /// Runs a command through the owner, within the deadline. An abort
     /// ends the command that is running and refuses those still waiting;
     /// see [`crate::interrupt`]. While an operation holds the device,
     /// every other command is refused, and an abort ends the operation.
+    /// Guiding a mount refuses only guide pulses, and whatever may move the
+    /// mount ends it.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
         self.command_if(command, None).await
     }
@@ -309,7 +349,7 @@ impl DeviceHandle {
                     self.info.name
                 )));
             }
-            if let Some(hold) = &*held {
+            if let Some(hold) = &held.whole {
                 if !matches!(command, DeviceCommand::Abort {}) {
                     return Err(DeviceError::Rejected(format!(
                         "{} is using {}. Wait for it, or stop it first",
@@ -317,6 +357,21 @@ impl DeviceHandle {
                     )));
                 }
                 hold.end.stop();
+            }
+            if let Some(guiding) = &held.pulses {
+                match command {
+                    DeviceCommand::PulseGuide { .. } => {
+                        return Err(DeviceError::Rejected(format!(
+                            "{} is using {}. Stop it first",
+                            guiding.by, self.info.name
+                        )));
+                    }
+                    DeviceCommand::Abort {} => guiding.end.stop(),
+                    // neither moves it
+                    DeviceCommand::ConfirmPosition {}
+                    | DeviceCommand::Tracking { enabled: true } => {}
+                    _ => guiding.end.cancel(),
+                }
             }
             self.send(command, None)?
         };
@@ -592,7 +647,7 @@ fn spawn(
             frame,
             interrupt,
             board,
-            held: Mutex::new(None),
+            held: Mutex::default(),
             stops: watch::Sender::new(0),
         },
         thread,
@@ -638,6 +693,17 @@ impl Owner {
         command: DeviceCommand,
         folder: Option<String>,
     ) -> Result<(), DeviceError> {
+        if command.routine() {
+            let result = self.interrupt.check();
+            let result = result.and_then(|()| self.guide(&command));
+            // An abort is how guiding ends.
+            if let Err(e) = &result
+                && !matches!(e, DeviceError::Aborted(_))
+            {
+                tracing::warn!(device = %self.id, ?command, error = %e, "guiding");
+            }
+            return result;
+        }
         let issued = match self.shared.record(
             Some(&self.id),
             JournalRecord::CommandIssued {
@@ -711,6 +777,47 @@ impl Owner {
         result
     }
 
+    /// Runs one of guiding's commands: a pulse, or a frame that is neither
+    /// saved nor measured.
+    fn guide(&mut self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        let refused = match command {
+            DeviceCommand::PulseGuide { milliseconds, .. } => self.no_pulse(*milliseconds),
+            DeviceCommand::Expose { save: true, .. } => Some("Guide frames are not saved".into()),
+            _ => None,
+        };
+        if let Some(why) = refused {
+            return Err(DeviceError::Rejected(why));
+        }
+        self.announce(command);
+        self.driver.command(command, &self.interrupt)
+    }
+
+    /// Why a pulse may not be sent, from the state last read.
+    fn no_pulse(&self, milliseconds: u32) -> Option<String> {
+        if !(1..=LONGEST_PULSE_MS).contains(&milliseconds) {
+            return Some(format!("A guide pulse takes 1 to {LONGEST_PULSE_MS} ms"));
+        }
+        let now = self.board.snapshot.borrow();
+        // other devices refuse it themselves
+        let Some(DeviceState::Mount(mount)) = &now.state else {
+            return None;
+        };
+        let why = if self.blocked || now.connection != Connection::Connected {
+            "The mount has not been heard from since something went wrong"
+        } else if mount.slewing {
+            "The mount is slewing"
+        } else if mount.parked {
+            "The mount is parked"
+        } else if !mount.tracking {
+            "The mount does not track"
+        } else if mount.position_state == PositionState::Unknown {
+            "The mount does not know where it points"
+        } else {
+            return None;
+        };
+        Some(why.into())
+    }
+
     /// Saves the frame just taken, if it is to be saved, and puts it by to
     /// be measured. A frame that could not be saved can still be seen.
     fn keep(
@@ -773,9 +880,13 @@ impl Owner {
         (*saved == sequence).then(|| file.clone())
     }
 
-    /// Publishes that a command is running. An abort is over at once.
+    /// Publishes that a command is running. An abort is over at once, and a
+    /// guide pulse would only make whoever watches the mount flicker.
     fn announce(&self, command: &DeviceCommand) {
-        if matches!(command, DeviceCommand::Abort {}) {
+        if matches!(
+            command,
+            DeviceCommand::Abort {} | DeviceCommand::PulseGuide { .. }
+        ) {
             return;
         }
         let _lock = self.board.lock();
@@ -1082,6 +1193,7 @@ fn trust_changed(
 mod tests {
     use super::*;
     use crate::images::Saved;
+    use crate::{Claim, Ending};
     use crate::{Sensor, Shot};
     use capture_types::{Backend, FrameStats, ImageType, MountState, PlateSolution, PositionState};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1095,6 +1207,8 @@ mod tests {
         closed: AtomicBool,
         /// A slew lasts until it is interrupted.
         endless: AtomicBool,
+        pulses: AtomicUsize,
+        still: AtomicBool,
     }
 
     struct Fake(Arc<Shared>);
@@ -1116,12 +1230,14 @@ mod tests {
                 dec_degrees: 0.0,
                 position_state: PositionState::Assumed,
                 pier_side: None,
-                tracking: false,
+                tracking: !self.0.still.load(Ordering::SeqCst),
                 slewing: false,
                 parked: false,
                 at_home: false,
                 homing: capture_types::Homing::Search,
                 can_set_home: true,
+                can_guide: true,
+                guide_rate: None,
                 fault: None,
             }))
         }
@@ -1145,7 +1261,11 @@ mod tests {
                     self.0.slews.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 }
-                DeviceCommand::Abort {} => Ok(()),
+                DeviceCommand::Abort {} | DeviceCommand::ConfirmPosition {} => Ok(()),
+                DeviceCommand::PulseGuide { .. } => {
+                    self.0.pulses.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
                 other => Err(crate::not_for(DeviceClass::Mount, other)),
             }
         }
@@ -1246,6 +1366,68 @@ mod tests {
             .filter(|e| matches!(e.kind, EventKind::Journal { .. }))
             .count();
         assert_eq!(journaled, 4, "two commands, issued and finished");
+    }
+
+    #[tokio::test]
+    async fn guiding_shares_the_mount_until_something_moves_it() {
+        let shared = Arc::new(Shared::default());
+        let rig = Arc::new(rig(&shared, fast()));
+        let (m, id) = (rig.get("m").unwrap(), DeviceId::new("m"));
+        assert!(m.settled(Duration::from_secs(1)).await);
+        let pulse = |milliseconds| DeviceCommand::PulseGuide {
+            direction: capture_types::GuideDirection::West,
+            milliseconds,
+        };
+        let journaled = || rig.journal().recent(None, 100).unwrap().len();
+        let before = journaled();
+        m.command(pulse(100)).await.expect("by hand");
+        for no in [0, LONGEST_PULSE_MS + 1] {
+            let refused = m.command(pulse(no)).await;
+            assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+        }
+        assert_eq!(journaled(), before, "pulses would bury the rest");
+
+        let guide = || {
+            let mut claim = Claim::take(rig.clone(), Vec::new(), "Guiding").unwrap();
+            claim.guide(id.clone()).map(|()| claim)
+        };
+        let guiding = guide().unwrap();
+        assert!(guide().is_err(), "one at a time");
+        guiding.pulse(&id, pulse(100)).await.unwrap();
+        let refused = m.command(pulse(100)).await;
+        assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+        // neither the mount's state nor a harmless command shows it
+        assert_eq!(m.snapshot().held_by, None);
+        m.command(DeviceCommand::ConfirmPosition {}).await.unwrap();
+        assert_eq!(guiding.ending(), Ending::None);
+
+        m.command(slew()).await.expect("a slew goes first");
+        assert_eq!(guiding.ending(), Ending::Cancelled);
+        let late = guiding.pulse(&id, pulse(100)).await;
+        assert!(matches!(late, Err(DeviceError::Aborted(_))));
+        drop(guiding);
+
+        let guiding = guide().unwrap();
+        let whole = Claim::take(rig.clone(), vec![id.clone()], "Centring").unwrap();
+        assert_eq!(guiding.ending(), Ending::Cancelled);
+        drop(guiding);
+        assert!(guide().is_err(), "it has the mount to itself");
+        drop(whole);
+
+        let guiding = guide().unwrap();
+        m.command(DeviceCommand::Abort {}).await.unwrap();
+        assert_eq!(guiding.ending(), Ending::Stopped);
+        drop(guiding);
+
+        shared.still.store(true, Ordering::SeqCst);
+        m.command(DeviceCommand::Abort {}).await.unwrap();
+        let refused = m.command(pulse(100)).await;
+        assert!(
+            matches!(refused, Err(DeviceError::Rejected(_))),
+            "not while it stands still"
+        );
+        assert_eq!(shared.pulses.load(Ordering::SeqCst), 2);
+        rig.shutdown(Duration::from_secs(1));
     }
 
     #[tokio::test]

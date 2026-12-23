@@ -1,0 +1,134 @@
+//! The calibrations guiding has made, kept from one night to the next.
+
+use crate::plain;
+use capture_types::{DeviceId, GuideCalibration};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use tomoshibi::calibration::CalibrationIssue;
+use tomoshibi::saved_calibration::{RestoreAdvisory, RestoreContext, SavedCalibration};
+
+/// How much the image scale may differ from a calibration's.
+const SAME_SCALE: f64 = 0.05;
+
+/// One camera's calibration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Stored {
+    pub camera: DeviceId,
+    pub mount: DeviceId,
+    pub scale_arcsec: Option<f64>,
+    /// Of the frames it was made on, in pixels.
+    pub frame: (usize, usize),
+    pub made_at_ms: u64,
+    pub saved: SavedCalibration,
+}
+
+/// What a calibration has to fit to be used again.
+pub(crate) struct Fits<'a> {
+    pub camera: &'a DeviceId,
+    pub mount: &'a DeviceId,
+    pub scale_arcsec: Option<f64>,
+    pub frame: (usize, usize),
+    pub guide_rate: Option<f64>,
+}
+
+impl Stored {
+    fn fits(&self, now: &Fits) -> bool {
+        let scale = match (self.scale_arcsec, now.scale_arcsec) {
+            (Some(then), Some(now)) => (then / now - 1.0).abs() <= SAME_SCALE,
+            (then, now) => then == now,
+        };
+        let context = RestoreContext {
+            guide_speeds: now.guide_rate.map(|rate| (rate, rate)),
+            ..RestoreContext::default()
+        };
+        let slower = |a: &RestoreAdvisory| matches!(a, RestoreAdvisory::GuideSpeedsChanged { .. });
+        scale
+            && self.mount == *now.mount
+            && self.frame == now.frame
+            && !self.saved.check(&context).iter().any(slower)
+    }
+
+    /// The calibration, for people.
+    pub fn summary(&self) -> GuideCalibration {
+        let c = &self.saved.calibration;
+        let problem = match self.saved.issue {
+            CalibrationIssue::None => None,
+            CalibrationIssue::Steps => Some("It took too few steps to be exact"),
+            CalibrationIssue::Orthogonality => Some("The two axes are not square to each other"),
+            CalibrationIssue::Rates => Some(
+                "Right ascension and declination do not move as they should at its declination",
+            ),
+            CalibrationIssue::Different => Some("It differs much from the one before"),
+        };
+        GuideCalibration {
+            made_at_ms: self.made_at_ms,
+            ra_degrees: c.x_angle.to_degrees(),
+            dec_degrees: c.y_angle.to_degrees(),
+            ra_rate: c.x_rate * 1000.0,
+            dec_rate: c.has_dec().then_some(c.y_rate * 1000.0),
+            declination: c.declination.map(f64::to_degrees),
+            problem: problem.map(Into::into),
+        }
+    }
+}
+
+/// Each guide camera's last calibration.
+#[derive(Default)]
+pub(crate) struct Calibrations {
+    folder: OnceLock<PathBuf>,
+    known: Mutex<BTreeMap<DeviceId, Stored>>,
+}
+
+impl Calibrations {
+    pub fn keep_in(&self, folder: PathBuf) {
+        let _ = self.folder.set(folder);
+    }
+
+    /// Where the guide logs go.
+    pub fn folder(&self) -> Option<&PathBuf> {
+        self.folder.get()
+    }
+
+    fn file(&self, camera: &DeviceId) -> Option<PathBuf> {
+        let folder = self.folder.get()?;
+        Some(folder.join(format!("calibration-{}.json", plain(camera))))
+    }
+
+    /// The camera's calibration, if it still holds.
+    pub fn find(&self, fits: &Fits) -> Option<Stored> {
+        let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        let known = known.get(fits.camera).cloned();
+        let stored = known.or_else(|| {
+            let text = fs::read(self.file(fits.camera)?).ok()?;
+            serde_json::from_slice::<Stored>(&text)
+                .inspect_err(|e| tracing::warn!(error = %e, "a calibration cannot be read"))
+                .ok()
+        })?;
+        // two names may make the same file
+        (stored.camera == *fits.camera && stored.fits(fits)).then_some(stored)
+    }
+
+    /// Keeps a calibration in place of the camera's last one.
+    pub fn keep(&self, stored: &Stored) {
+        let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
+        known.insert(stored.camera.clone(), stored.clone());
+        let Some(file) = self.file(&stored.camera) else {
+            return;
+        };
+        let write = || -> std::io::Result<()> {
+            if let Some(folder) = file.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            // one that is cut short must not take the old one's place
+            let new = file.with_extension("new");
+            fs::write(&new, serde_json::to_vec_pretty(stored)?)?;
+            fs::rename(&new, &file)
+        };
+        if let Err(e) = write() {
+            tracing::warn!(file = %file.display(), error = %e, "the calibration could not be kept");
+        }
+    }
+}

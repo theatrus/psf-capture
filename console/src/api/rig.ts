@@ -1,5 +1,5 @@
 import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, JournalEntry, RigEvent, Session, SignIn } from './types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Guiding, JournalEntry, RigEvent, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -22,11 +22,15 @@ export interface RigState {
   centering: Centering | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   exposureRuns: readonly ExposureRun[];
+  /** The guiding under way, or the last one. */
+  guiding: Guiding | null;
   /** Newest first. */
   journal: readonly JournalEntry[];
 }
 
 export const JOURNAL_KEPT = 300;
+/** As many as the daemon keeps. */
+const STEPS_KEPT = 120;
 const RETRY_MS = 3000;
 /** A phone that slept this long may hold a stream that is dead but still
  *  reads as open. */
@@ -42,6 +46,7 @@ const EMPTY: RigState = {
   triggers: [],
   centering: null,
   exposureRuns: [],
+  guiding: null,
   journal: [],
 };
 
@@ -158,8 +163,8 @@ export class RigStore {
       this.addEntries([event.entry]);
     } else if (event.type === 'snapshot') {
       this.version = event.version;
-      const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns });
+      const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding } = event;
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, guiding });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -174,6 +179,14 @@ export class RigStore {
       } else if (event.type === 'exposure_run') {
         const others = this.state.exposureRuns.filter((r) => r.request.camera !== event.run.request.camera);
         this.set({ exposureRuns: [...others, event.run] });
+      } else if (event.type === 'guiding') {
+        this.set({ guiding: event.guiding });
+      } else if (event.type === 'guide_step') {
+        const { guiding } = this.state;
+        if (guiding) {
+          const steps = [...guiding.steps, event.step].slice(-STEPS_KEPT);
+          this.set({ guiding: { ...guiding, steps, rms: event.rms } });
+        }
       } else {
         const { device } = event;
         const known = this.state.devices.some((d) => d.id === device.id);

@@ -1,0 +1,167 @@
+import { useState } from 'react';
+import { dither, startGuiding, stopGuiding } from '../api/client';
+import type { DeviceSummary, Guiding } from '../api/types';
+import GuideChart, { GuideTable } from '../components/GuideChart';
+import GuideFields from '../components/GuideFields';
+import { guideDistance, guideEnded, guideStage } from '../format';
+import { guideCameras, guideDraft, settingsOf } from '../guide';
+import { useMayOperate, useRig } from '../hooks/useRig';
+import { useSend } from '../hooks/useSend';
+
+function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | null }) {
+  const [draft, setDraft] = useState(() => guideDraft(cameras, last?.request.settings));
+  const [recalibrate, setRecalibrate] = useState(false);
+  const { sending, error, send } = useSend();
+  const settings = settingsOf(draft);
+  return (
+    <form
+      className="controls"
+      aria-label="Guide"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (settings) void send(() => startGuiding({ settings, recalibrate }));
+      }}
+    >
+      <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
+      <label className="check">
+        <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
+        Calibrate anew
+      </label>
+      <div className="row">
+        <button type="submit" className="primary" disabled={sending || !settings}>
+          Start guiding
+        </button>
+      </div>
+      <p className="muted">
+        The first time, it calibrates: it moves the mount in small steps to see which way the star goes. That calibration
+        is used again while it holds.
+      </p>
+      {error && (
+        <p className="command-error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function Controls({ guiding }: { guiding: Guiding }) {
+  const [pixels, setPixels] = useState('5');
+  const { sending, error, send } = useSend();
+  const steady = guiding.stage.stage === 'guiding';
+  return (
+    <div className="controls">
+      <div className="row">
+        <button type="button" disabled={sending} onClick={() => void send(stopGuiding)}>
+          Stop guiding
+        </button>
+        <label>
+          Up to, px
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            value={pixels}
+            onChange={(e) => setPixels(e.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          disabled={sending || !steady || !(Number(pixels) > 0)}
+          onClick={() => void send(() => dither(Number(pixels)))}
+        >
+          Dither
+        </button>
+      </div>
+      {error && (
+        <p className="command-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Report({ guiding, devices }: { guiding: Guiding; devices: readonly DeviceSummary[] }) {
+  const { stage, rms, steps, calibration, warning, request, started_at_ms } = guiding;
+  const { camera, scale_arcsec: scale } = request.settings;
+  const { text, tone } = guideStage(stage);
+  const last = steps[steps.length - 1];
+  return (
+    <section className="focus-run" aria-label={guideEnded(stage) ? 'Last guiding' : 'Guiding under way'}>
+      <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
+        {text}
+      </p>
+      {warning && !guideEnded(stage) && <p className="attention">{warning}</p>}
+      {rms && (
+        <dl className="guide-rms" aria-label="RMS error">
+          <div>
+            <dt>RMS error</dt>
+            <dd>{guideDistance(rms.total, scale)}</dd>
+          </div>
+          <div>
+            <dt>RA</dt>
+            <dd>{guideDistance(rms.ra, scale)}</dd>
+          </div>
+          <div>
+            <dt>Dec</dt>
+            <dd>{guideDistance(rms.dec, scale)}</dd>
+          </div>
+        </dl>
+      )}
+      {steps.length > 0 && <GuideChart steps={steps} scale={scale} />}
+      <dl className="frame-facts">
+        <div>
+          <dt>Camera</dt>
+          <dd>
+            {devices.find((d) => d.id === camera)?.name ?? camera}, {request.settings.seconds} s
+          </dd>
+        </div>
+        <div>
+          <dt>Started</dt>
+          <dd>{new Date(started_at_ms).toLocaleString()}</dd>
+        </div>
+        {last && (
+          <div>
+            <dt>Star</dt>
+            <dd>
+              SNR {last.snr.toFixed(0)}, HFD {last.hfd.toFixed(1)} px
+            </dd>
+          </div>
+        )}
+        {calibration && (
+          <div>
+            <dt>Calibrated</dt>
+            <dd>
+              {new Date(calibration.made_at_ms).toLocaleString()}, RA {calibration.ra_rate.toFixed(2)} px/s
+              {calibration.dec_rate !== null && `, Dec ${calibration.dec_rate.toFixed(2)} px/s`}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {calibration?.problem && <p className="attention">The calibration may be poor. {calibration.problem}.</p>}
+      {steps.length > 0 && <GuideTable steps={steps} scale={scale} />}
+    </section>
+  );
+}
+
+export default function GuidingPage() {
+  const { devices, guiding, loaded } = useRig();
+  const mayOperate = useMayOperate();
+  const cameras = guideCameras(devices);
+  if (!cameras.length && !guiding) {
+    return <p className="empty">{loaded ? 'The rig has no camera on a mount.' : 'Waiting for the daemon.'}</p>;
+  }
+  const running = guiding && !guideEnded(guiding.stage);
+  return (
+    <div className="focus-page">
+      {mayOperate &&
+        (running ? (
+          <Controls guiding={guiding} />
+        ) : (
+          cameras.length > 0 && <StartForm key={guiding?.started_at_ms} cameras={cameras} last={guiding} />
+        ))}
+      {guiding ? <Report guiding={guiding} devices={devices} /> : <p className="empty">Nothing has guided yet.</p>}
+    </div>
+  );
+}

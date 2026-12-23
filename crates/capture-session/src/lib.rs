@@ -9,6 +9,11 @@
 //! the first light, each time the run is resumed, and when it was moved
 //! between two frames.
 //!
+//! A run can guide, from before its first light until it pauses or ends, and
+//! dither between lights. It waits for the guiding to settle before each
+//! light. Guiding that someone else started on the same camera will do, and
+//! is left on.
+//!
 //! A run holds no device. Between two of its frames anyone may use the
 //! equipment, and the run waits until they are done. An abort pauses it,
 //! since whoever sent that wants the equipment still.
@@ -20,12 +25,13 @@
 use capture_astro::{Place, j2000, separation_arcsec};
 use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
 use capture_focus::Autofocus;
+use capture_guide::Guider;
 use capture_pointing::Pointing;
 use capture_store::StoreError;
 use capture_types::{
     CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
-    DeviceState, EventKind, ExposureRequest, ExposureRun, ExposureStage, ExposureStep, ImageType,
-    JournalRecord, MountState,
+    DeviceState, EventKind, ExposureRequest, ExposureRun, ExposureStage, ExposureStep,
+    GuideRequest, GuideStage, Guiding, ImageType, JournalRecord, MountState, RunGuiding,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -45,6 +51,8 @@ const WAITS: [Duration; 5] = [
     Duration::from_secs(120),
     Duration::from_secs(300),
 ];
+/// How long to wait for a lost guide star before guiding starts anew.
+const LOST: Duration = Duration::from_secs(60);
 /// How far a mount may be from where it was centred, in arcseconds, by its
 /// own account, before it is centred again. Guiding moves it by less.
 const MOVED: f64 = 300.0;
@@ -75,8 +83,10 @@ pub struct ExposureRuns {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
+    guider: Arc<Guider>,
     runs: Arc<Mutex<Runs>>,
     waits: Arc<[Duration]>,
+    lost: Duration,
     /// Turns true when the daemon stops.
     closing: watch::Sender<bool>,
 }
@@ -91,16 +101,24 @@ fn rejected(why: impl Into<String>) -> DeviceError {
 
 impl ExposureRuns {
     /// Reads each camera's last run back from the journal.
-    pub fn new(rig: Arc<Rig>, focus: Arc<Autofocus>, pointing: Arc<Pointing>) -> Self {
-        Self::with_waits(rig, focus, pointing, &WAITS)
+    pub fn new(
+        rig: Arc<Rig>,
+        focus: Arc<Autofocus>,
+        pointing: Arc<Pointing>,
+        guider: Arc<Guider>,
+    ) -> Self {
+        Self::with_waits(rig, focus, pointing, guider, &WAITS, LOST)
     }
 
-    /// With other waits after failures, for tests.
+    /// With other waits, after failures and for a lost guide star, for
+    /// tests.
     pub fn with_waits(
         rig: Arc<Rig>,
         focus: Arc<Autofocus>,
         pointing: Arc<Pointing>,
+        guider: Arc<Guider>,
         waits: &[Duration],
+        lost: Duration,
     ) -> Self {
         let runs = last_runs(&rig).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the past exposure runs cannot be read");
@@ -110,8 +128,10 @@ impl ExposureRuns {
             rig,
             focus,
             pointing,
+            guider,
             runs: Arc::new(Mutex::new(runs)),
             waits: waits.into(),
+            lost,
             closing: watch::Sender::new(false),
         }
     }
@@ -235,7 +255,11 @@ impl ExposureRuns {
             rig: self.rig.clone(),
             focus: self.focus.clone(),
             pointing: self.pointing.clone(),
+            guider: self.guider.clone(),
+            lost: self.lost,
             centered_at: None,
+            guided: None,
+            undithered: 0,
             runs: self.runs.clone(),
             waits: self.waits.clone(),
             wanted: kept.wanted.subscribe(),
@@ -263,6 +287,7 @@ impl ExposureRuns {
             steps,
             rounds,
             center_on,
+            guide,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -290,6 +315,25 @@ impl ExposureRuns {
         }
         if let Some(on) = center_on {
             self.pointing.check(&centering(camera, on))?;
+        }
+        if let Some(guide) = guide {
+            let (guided_by, mount) = self.guider.check(&guide.settings)?;
+            if guided_by.id() == camera {
+                return Err(rejected("The run's own camera cannot guide it"));
+            }
+            let own = self.rig.behind(camera, DeviceClass::Mount);
+            if own.is_none_or(|own| own.id() != mount.id()) {
+                return Err(rejected(format!(
+                    "{} is not on {camera}'s mount",
+                    guided_by.id()
+                )));
+            }
+            if let Some(dither) = &guide.dither {
+                Guider::check_dither(dither.pixels)?;
+                if dither.every == 0 {
+                    return Err(rejected("Dithering is after every so many lights"));
+                }
+            }
         }
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
@@ -387,8 +431,10 @@ struct Worker {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
+    guider: Arc<Guider>,
     runs: Arc<Mutex<Runs>>,
     waits: Arc<[Duration]>,
+    lost: Duration,
     wanted: watch::Receiver<Wanted>,
     closing: watch::Receiver<bool>,
     camera: DeviceId,
@@ -398,6 +444,10 @@ struct Worker {
     tracked: bool,
     /// Where the mount said it pointed once it had been centred.
     centered_at: Option<Place>,
+    /// The guiding this run started, by when it did.
+    guided: Option<u64>,
+    /// The lights taken since the last dither.
+    undithered: u32,
 }
 
 impl Worker {
@@ -407,8 +457,27 @@ impl Worker {
             biased;
             // left in the journal as it was, so a restart finds it paused
             _ = closing.wait_for(|closing| *closing) => {}
-            () = self.take_all() => {}
+            () = async {
+                self.take_all().await;
+                self.stop_guiding().await;
+            } => {}
         }
+    }
+
+    /// The guiding under way, if this run started it.
+    fn own_guiding(&self) -> Option<Guiding> {
+        let guiding = self.guider.latest()?;
+        (Some(guiding.started_at_ms) == self.guided).then_some(guiding)
+    }
+
+    /// Stops what guiding this run started.
+    async fn stop_guiding(&mut self) {
+        if self.own_guiding().is_some_and(|g| !g.stage.ended()) {
+            self.guider.stop();
+            self.guider.ended().await;
+        }
+        // so that its end is not taken for a person's doing
+        self.guided = None;
     }
 
     async fn take_all(&mut self) {
@@ -510,9 +579,11 @@ impl Worker {
         }
     }
 
-    fn center_on(&self) -> Option<CenterOn> {
+    /// The run's target, and how it guides.
+    fn plan(&self) -> (Option<CenterOn>, Option<RunGuiding>) {
         let runs = lock(&self.runs);
-        runs.get(&self.camera)?.run.request.center_on.clone()
+        let run = runs.get(&self.camera).map(|kept| &kept.run.request);
+        run.map_or((None, None), |r| (r.center_on.clone(), r.guide.clone()))
     }
 
     /// Whether the mount has yet to be centred, or was moved since.
@@ -551,6 +622,85 @@ impl Worker {
         Ok(())
     }
 
+    /// Has the run's guide camera guide, and dithers if that is due. `true`
+    /// once it has settled, `false` if a person wanted something else
+    /// meanwhile.
+    async fn guide(&mut self, plan: &RunGuiding) -> Result<bool, Miss> {
+        let camera = &plan.settings.camera;
+        if let Some(own) = self.own_guiding() {
+            match own.stage {
+                GuideStage::Ended {} => {
+                    return Err(Miss::Pause("Someone stopped the guiding".into()));
+                }
+                GuideStage::Stopped {} => {
+                    return Err(Miss::Pause("Someone stopped the equipment".into()));
+                }
+                _ => {}
+            }
+        }
+        match self.guider.latest().filter(|g| !g.stage.ended()) {
+            Some(now) if now.request.settings.camera == *camera => {}
+            Some(now) => {
+                let other = now.request.settings.camera;
+                return Err(Miss::Failed(rejected(format!("{other} is guiding"))));
+            }
+            None => {
+                let started = self.guider.start(GuideRequest {
+                    settings: plan.settings.clone(),
+                    recalibrate: false,
+                })?;
+                self.guided = Some(started.started_at_ms);
+            }
+        }
+        if !self.settle(0).await? {
+            return Ok(false);
+        }
+        let due = |every: u32| self.undithered >= every;
+        if let Some(dither) = plan.dither.as_ref().filter(|d| due(d.every)) {
+            let before = self.guider.dither(dither.pixels).await?;
+            self.undithered = 0;
+            return self.settle(before).await;
+        }
+        Ok(true)
+    }
+
+    /// Waits until guiding has settled more than `before` times. `false` if
+    /// a person wants something else.
+    async fn settle(&mut self, before: u64) -> Result<bool, Miss> {
+        let failed = |why: String| Miss::Failed(DeviceError::Failed(why));
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        loop {
+            let guiding = tokio::select! {
+                biased;
+                () = camera.stopped(self.stops) => {
+                    return Err(Miss::Pause("Someone stopped the equipment".into()));
+                }
+                _ = self.wanted.wait_for(|wanted| *wanted != Wanted::Frames) => return Ok(false),
+                guiding = self.guider.settled(before) => guiding,
+                () = tokio::time::sleep(self.lost) => self.guider.latest(),
+            };
+            return match guiding.map(|g| g.stage) {
+                Some(GuideStage::Guiding {}) => Ok(true),
+                Some(GuideStage::StarLost {}) => {
+                    // the next try may find another star
+                    self.stop_guiding().await;
+                    Err(failed("The guide star is lost".into()))
+                }
+                Some(GuideStage::Failed { reason }) => {
+                    Err(failed(format!("Guiding failed: {reason}")))
+                }
+                Some(GuideStage::Ended {}) => {
+                    Err(Miss::Pause("Someone stopped the guiding".into()))
+                }
+                Some(GuideStage::Stopped {}) => {
+                    Err(Miss::Pause("Someone stopped the equipment".into()))
+                }
+                // calibrating or settling takes longer
+                _ => continue,
+            };
+        }
+    }
+
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
@@ -572,7 +722,7 @@ impl Worker {
             () = free => {}
         }
         if step.image_type == ImageType::Light {
-            let on = self.center_on();
+            let (on, guide) = self.plan();
             let centered = on.is_none() || self.centered_at.is_some();
             if centered && self.tracked && path.iter().any(|d| tracks(d) == Some(false)) {
                 return Err(Miss::Pause("The mount no longer tracks".into()));
@@ -580,11 +730,18 @@ impl Worker {
             if let Some(on) = on
                 && self.astray()
             {
+                // the mount is about to move
+                self.stop_guiding().await;
                 self.center(&on).await?;
                 // a person may have paused it meanwhile
                 if *self.wanted.borrow() != Wanted::Frames {
                     return Ok(false);
                 }
+            }
+            if let Some(plan) = guide
+                && !self.guide(&plan).await?
+            {
+                return Ok(false);
             }
         }
         if let Some(filter) = &step.filter {
@@ -602,6 +759,9 @@ impl Worker {
             .focus
             .command_unless_stopped(&self.camera, expose, self.stops);
         taken.await?;
+        if step.image_type == ImageType::Light {
+            self.undithered += 1;
+        }
         Ok(true)
     }
 }

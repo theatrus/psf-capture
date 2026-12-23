@@ -1,5 +1,6 @@
 //! The analysis worker as its own process, through the real executable.
 
+use capture_astro::j2000;
 use capture_device::images::Exposure;
 use capture_device::{Analyst, Driver, Frame, Interrupt, Sensor, Shot, frame};
 use capture_driver_sim::SimCamera;
@@ -150,6 +151,8 @@ fn mount_at(ra_hours: f64, dec_degrees: f64) -> MountState {
         at_home: false,
         homing: capture_types::Homing::Search,
         can_set_home: true,
+        can_guide: true,
+        guide_rate: None,
         fault: None,
     }
 }
@@ -164,13 +167,13 @@ fn a_worker_solves_the_frame_it_measured() {
         worker(PROGRAM, &arguments, Duration::from_secs(60))
     };
 
-    // 3′ north of where the mount says
+    // 3′ north and 1.5′ east of where the mount says
     let (size, scale) = ((900, 700), 3.8);
     let truth = mount_at(10.0, 40.0);
     let sky = Sky::open(Some(folder.path())).unwrap();
     let seen = truth.clone();
     let view = move || {
-        let stars = sky.stars(&seen, frame::now_ms(), 180.0, scale, size);
+        let stars = sky.stars(&seen, frame::now_ms(), (90.0, 180.0), scale, size);
         let flux = |m: f64| 1e6 * 10_f64.powf(-0.4 * (m - 8.0));
         Some(
             stars
@@ -227,7 +230,12 @@ fn a_worker_solves_the_frame_it_measured() {
     let hinted = solve(&mut first, Some(truth.clone())).unwrap();
     right(&hinted);
     let off = hinted.mount_offset_arcsec.unwrap();
-    assert!((off - 180.0).abs() < 6.0, "{off}");
+    assert!((off - 90_f64.hypot(180.0)).abs() < 6.0, "{off}");
+    let says = j2000(truth.ra_hours, truth.dec_degrees, frame::now_ms());
+    let north = (hinted.dec_degrees - says.1) * 3600.0;
+    let east = (hinted.ra_hours * 15.0 - says.0) * says.1.to_radians().cos() * 3600.0;
+    assert!((north - 180.0).abs() < 6.0, "{north}");
+    assert!((east - 90.0).abs() < 6.0, "{east}");
     assert!((hinted.ra_hours - blind.ra_hours).abs() < 1e-3);
     assert!((hinted.dec_degrees - blind.dec_degrees).abs() < 1e-2);
 
@@ -245,7 +253,7 @@ fn a_worker_solves_the_frame_it_measured() {
     let doubted = solve(&mut first, Some(unknown)).unwrap();
     right(&doubted);
     let off = doubted.mount_offset_arcsec.unwrap();
-    assert!((off - 180.0).abs() < 6.0, "{off}");
+    assert!((off - 90_f64.hypot(180.0)).abs() < 6.0, "{off}");
 
     // where the whole sky cannot be searched, the mount's place will do
     std::fs::remove_file(folder.path().join("blind-gaia16.idx")).unwrap();

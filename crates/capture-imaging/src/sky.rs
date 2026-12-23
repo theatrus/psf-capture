@@ -31,23 +31,25 @@ impl Sky {
     }
 
     /// The stars in a frame of `width` × `height` pixels, `scale_arcsec`
-    /// each, with north up. Its middle is `off_arcsec` north of where the
-    /// mount says it points at `at_ms`.
+    /// each, with north up. Its middle is `off_arcsec` east and north of
+    /// where the mount says it points at `at_ms`.
     pub fn stars(
         &self,
         mount: &MountState,
         at_ms: u64,
-        off_arcsec: f64,
+        off_arcsec: (f64, f64),
         scale_arcsec: f64,
         (width, height): (u32, u32),
     ) -> Vec<SkyStar> {
         let (ra, dec) = j2000(mount.ra_hours, mount.dec_degrees, at_ms);
         // a tangent plane's own centre, so that it works at a pole too
         let (x, y) = seiza::image_center(width, height);
-        let crpix = (x, y - off_arcsec / scale_arcsec);
+        // west is to the right, and south further down
+        let (east, north) = off_arcsec;
+        let crpix = (x + east / scale_arcsec, y + north / scale_arcsec);
         let wcs = Wcs::from_center_scale_rotation((ra, dec), crpix, scale_arcsec, 0.0, false);
         let (x, y) = (f64::from(width), f64::from(height));
-        let radius = (x.hypot(y) / 2.0 * scale_arcsec + off_arcsec.abs()) / 3600.0;
+        let radius = (x.hypot(y) / 2.0 * scale_arcsec + east.hypot(north)) / 3600.0;
         self.0
             .cone_search(ra, dec, radius, MAX_STARS)
             .iter()

@@ -165,10 +165,10 @@ impl SimCamera {
             .with_hot_pixel(17, 23, 65_000);
         let blur = self.blur();
         let stars = match (image_type, seen) {
-            (ImageType::Light | ImageType::Focus, Some(seen)) => {
+            (ImageType::Light | ImageType::Focus | ImageType::Guide, Some(seen)) => {
                 seen.into_iter().map(|(x, y, f)| (x, y, f, SHARP)).collect()
             }
-            (ImageType::Light | ImageType::Focus, None) => self
+            (ImageType::Light | ImageType::Focus | ImageType::Guide, None) => self
                 .stars
                 .iter()
                 .map(|&(x, y, flux, sigma)| (x + drift, y - drift * 0.5, flux, sigma))

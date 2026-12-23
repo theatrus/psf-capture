@@ -25,6 +25,10 @@
 //! | `GET /api/v1/centering` | The centring under way, or the last one |
 //! | `POST /api/v1/centering` | Centre a target; the event stream carries its progress |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
+//! | `GET /api/v1/guiding` | The guiding under way, or the last one, with its newest steps |
+//! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
+//! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
+//! | `POST /api/v1/guiding/stop` | End it |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
@@ -63,12 +67,13 @@ use axum::{Json, Router};
 use capture_astro::Names;
 use capture_device::{DeviceError, Rig};
 use capture_focus::Autofocus;
+use capture_guide::Guider;
 use capture_pointing::Pointing;
 use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
-    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, Health,
-    JournalEntry, RigEvent, Role, SignIn, Target,
+    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, GuideRequest,
+    Guiding, Health, JournalEntry, RigEvent, Role, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -91,6 +96,9 @@ pub const JOURNAL_PAGE_MAX: usize = 1000;
 /// The longest target name to look for, in bytes.
 const LONGEST_NAME: usize = 100;
 
+/// How long guiding has to end when the daemon stops.
+const GUIDING_END: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How often an open event stream checks that its session still holds.
 const SESSION_LOOK: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
@@ -101,6 +109,7 @@ pub struct AppState {
     pub version: &'static str,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
+    guider: Arc<Guider>,
     exposures: Arc<ExposureRuns>,
     names: Arc<Names>,
     access: Arc<Access>,
@@ -113,11 +122,14 @@ impl AppState {
     pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
         let focus = Arc::new(Autofocus::new(rig.clone()));
         let pointing = Arc::new(Pointing::new(rig.clone()));
-        let exposures = ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone());
+        let guider = Arc::new(Guider::new(rig.clone()));
+        let exposures =
+            ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone(), guider.clone());
         Self {
             exposures: Arc::new(exposures),
             focus,
             pointing,
+            guider,
             names: Arc::new(Names::new(None)),
             rig,
             version,
@@ -130,6 +142,12 @@ impl AppState {
     /// one installed.
     pub fn with_catalogs(mut self, folder: Option<PathBuf>) -> Self {
         self.names = Arc::new(Names::new(folder));
+        self
+    }
+
+    /// Keeps guiding's calibrations and logs in `folder`.
+    pub fn with_guiding_in(self, folder: PathBuf) -> Self {
+        self.guider.keep_in(folder);
         self
     }
 }
@@ -219,6 +237,9 @@ pub fn router(state: AppState) -> Router {
         .route("/targets", get(targets))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
+        .route("/guiding", get(guiding).post(start_guiding))
+        .route("/guiding/dither", post(dither))
+        .route("/guiding/stop", post(stop_guiding))
         .route("/exposures", get(exposures).post(start_exposures))
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
@@ -324,6 +345,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             triggers: s.focus.triggers(),
             centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
+            guiding: s.guider.latest().map(Box::new),
         },
     }
 }
@@ -494,6 +516,46 @@ async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
     Ok(ok(()))
 }
 
+async fn guiding(State(s): State<AppState>) -> ApiResponse<Option<Guiding>> {
+    ok(s.guider.latest())
+}
+
+/// Answers once it is about to look for a star. The rest comes on the event
+/// stream.
+async fn start_guiding(
+    State(s): State<AppState>,
+    body: Result<Json<GuideRequest>, JsonRejection>,
+) -> ApiResult<Guiding> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    tracing::info!(?request, "guiding");
+    Ok(ok(s.guider.start(request).map_err(ApiError::Device)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DitherBody {
+    pixels: f64,
+}
+
+/// Answers once the star has its new place. The mount follows.
+async fn dither(
+    State(s): State<AppState>,
+    body: Result<Json<DitherBody>, JsonRejection>,
+) -> ApiResult<()> {
+    let Json(DitherBody { pixels }) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    s.guider.dither(pixels).await.map_err(ApiError::Device)?;
+    Ok(ok(()))
+}
+
+async fn stop_guiding(State(s): State<AppState>) -> ApiResult<()> {
+    if !s.guider.stop() {
+        return Err(ApiError::Device(DeviceError::Rejected(
+            "Nothing is guiding".into(),
+        )));
+    }
+    Ok(ok(()))
+}
+
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
     ok(s.exposures.latest())
 }
@@ -597,7 +659,8 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
-    let exposures = state.exposures.clone();
+    let (exposures, guider) = (state.exposures.clone(), state.guider.clone());
+    let guiding = guider.clone();
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;
@@ -606,8 +669,12 @@ pub async fn serve(
             // and take no light that would wait for a whole run first
             focus.close();
             exposures.close();
+            guiding.stop();
         })
-        .await
+        .await?;
+    // its devices are about to go
+    let _ = tokio::time::timeout(GUIDING_END, guider.ended()).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1115,6 +1182,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guiding_says_why_it_cannot_start() {
+        let (app, rig) = app();
+        let uri = "/api/v1/guiding";
+        let (status, v) = call(&app, "GET", uri, None).await;
+        assert_eq!((status, &v["data"]), (StatusCode::OK, &Value::Null));
+        let refused = |(status, v): (StatusCode, Value), why: &str| {
+            assert_eq!(status, StatusCode::CONFLICT, "{v}");
+            assert_eq!(v["error"], why);
+        };
+        let stop = call(&app, "POST", "/api/v1/guiding/stop", None).await;
+        refused(stop, "Nothing is guiding");
+        let pixels = Some(json!({"pixels": 5}));
+        let dither = call(&app, "POST", "/api/v1/guiding/dither", pixels).await;
+        refused(dither, "Nothing is guiding");
+        let settings = json!({"camera": "guide"});
+        let (status, _) = call(&app, "POST", uri, Some(json!({"settings": settings}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "no exposure time");
+        let settings = json!({"camera": "guide", "seconds": 2});
+        let start = call(&app, "POST", uri, Some(json!({"settings": settings}))).await;
+        refused(start, "guide has no mount");
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        assert_eq!(first[0].1["guiding"], Value::Null);
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
     async fn an_exposure_run_starts_pauses_goes_on_and_ends() {
         use capture_driver_sim::SimCamera;
         let dir = tempfile::tempdir().unwrap();
@@ -1348,6 +1441,10 @@ mod tests {
             ("GET", "/centering"),
             ("POST", "/centering"),
             ("POST", "/centering/cancel"),
+            ("GET", "/guiding"),
+            ("POST", "/guiding"),
+            ("POST", "/guiding/dither"),
+            ("POST", "/guiding/stop"),
             ("GET", "/exposures"),
             ("POST", "/exposures"),
             ("POST", "/exposures/guide/pause"),

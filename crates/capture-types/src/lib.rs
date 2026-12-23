@@ -221,6 +221,11 @@ pub struct MountState {
     pub homing: Homing,
     /// Whether it can be told that it stands at home.
     pub can_set_home: bool,
+    /// Whether it takes guide pulses.
+    pub can_guide: bool,
+    /// How fast a guide pulse moves it, as a fraction of the sidereal rate,
+    /// if it says.
+    pub guide_rate: Option<f64>,
     /// A fault the mount latched, after which motion is refused until it
     /// reconnects; or why the last home search failed, for a while.
     pub fault: Option<String>,
@@ -377,6 +382,12 @@ pub enum DeviceCommand {
     /// Mount: the position it reports is right after all, as a solved frame
     /// or its own hand controller showed. An unknown one becomes assumed.
     ConfirmPosition {},
+    /// Mount: move slightly, at the guide rate, for so long. At most
+    /// [`LONGEST_PULSE_MS`]. It is done when the pulse is over.
+    PulseGuide {
+        direction: GuideDirection,
+        milliseconds: u32,
+    },
     /// Camera: take one frame.
     Expose {
         seconds: f64,
@@ -397,6 +408,20 @@ pub enum DeviceCommand {
     SelectFilter {
         slot: u32,
     },
+}
+
+/// The longest guide pulse, in milliseconds.
+pub const LONGEST_PULSE_MS: u32 = 3_000;
+
+/// Which way a guide pulse moves the mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum GuideDirection {
+    North,
+    South,
+    East,
+    West,
 }
 
 fn yes() -> bool {
@@ -420,6 +445,9 @@ pub enum ImageType {
     Flat,
     /// No light, for as short as the camera goes.
     Bias,
+    /// The sky, to guide on. It is neither saved nor measured, except by
+    /// the guider.
+    Guide,
 }
 
 impl DeviceCommand {
@@ -448,7 +476,22 @@ impl DeviceCommand {
         )
     }
 
-    /// How long the command takes by its nature: an exposure's length.
+    /// Commands that guiding sends every few seconds. They are left out of
+    /// the journal, where they would bury everything else; guiding has
+    /// entries of its own.
+    pub fn routine(&self) -> bool {
+        matches!(
+            self,
+            Self::PulseGuide { .. }
+                | Self::Expose {
+                    image_type: ImageType::Guide,
+                    ..
+                }
+        )
+    }
+
+    /// How long the command takes by its nature: an exposure's length, or a
+    /// guide pulse's.
     /// A device's deadline for the command is this plus its usual
     /// allowance. An exposure time that is not a finite positive number
     /// counts as none; the driver rejects it.
@@ -456,6 +499,9 @@ impl DeviceCommand {
         match *self {
             Self::Expose { seconds, .. } => {
                 std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default()
+            }
+            Self::PulseGuide { milliseconds, .. } => {
+                std::time::Duration::from_millis(milliseconds.into())
             }
             _ => std::time::Duration::ZERO,
         }
@@ -550,6 +596,28 @@ pub enum JournalRecord {
     },
     /// A centring ended. This is its report.
     CenteringFinished { centering: Box<Centering> },
+    /// Guiding is about to start.
+    GuidingStarted {
+        request: GuideRequest,
+        mount: DeviceId,
+    },
+    /// Guiding measured how the mount's pulses move the star.
+    GuidingCalibrated {
+        camera: DeviceId,
+        calibration: GuideCalibration,
+    },
+    /// The guide star was moved a little, so that the next frames fall on
+    /// other pixels.
+    GuidingDithered {
+        camera: DeviceId,
+        /// How far, in the guide camera's pixels.
+        pixels: f64,
+        /// How long it took to settle. None if it did not in the time it
+        /// had.
+        settled_seconds: Option<f64>,
+    },
+    /// Guiding ended. This is how it stood, without its steps.
+    GuidingFinished { guiding: Box<Guiding> },
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
     ExposureRun { run: Box<ExposureRun> },
@@ -865,6 +933,221 @@ impl CenteringStage {
     }
 }
 
+/// How a camera guides its mount. What is not here is as PHD2 has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct GuideSettings {
+    /// The guide camera. The mount is the one it looks through.
+    pub camera: DeviceId,
+    /// How long each of its exposures is.
+    pub seconds: f64,
+    /// Arcseconds for each of its pixels. The calibration's steps and the
+    /// smallest correction follow from it. None takes PHD2's defaults.
+    #[serde(default)]
+    pub scale_arcsec: Option<f64>,
+    /// It has settled once the star was this close, in pixels, 1.5 if not
+    /// given,
+    #[serde(default = "settle_pixels")]
+    pub settle_pixels: f64,
+    /// for this long, 10 seconds if not given.
+    #[serde(default = "settle_seconds")]
+    pub settle_seconds: u32,
+    /// How long it has for that. A minute, if not given. It guides on if it
+    /// has not settled by then.
+    #[serde(default = "settle_within_seconds")]
+    pub settle_within_seconds: u32,
+}
+
+fn settle_pixels() -> f64 {
+    1.5
+}
+
+fn settle_seconds() -> u32 {
+    10
+}
+
+fn settle_within_seconds() -> u32 {
+    60
+}
+
+impl GuideSettings {
+    /// The usual settings, for a camera and an exposure.
+    pub fn new(camera: DeviceId, seconds: f64) -> Self {
+        Self {
+            camera,
+            seconds,
+            scale_arcsec: None,
+            settle_pixels: settle_pixels(),
+            settle_seconds: settle_seconds(),
+            settle_within_seconds: settle_within_seconds(),
+        }
+    }
+}
+
+/// A request to guide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct GuideRequest {
+    pub settings: GuideSettings,
+    /// Calibrate again, even if the last calibration still holds.
+    #[serde(default)]
+    pub recalibrate: bool,
+}
+
+/// Guiding, as it stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Guiding {
+    pub request: GuideRequest,
+    pub mount: DeviceId,
+    /// In milliseconds since the Unix epoch. No two share it.
+    pub started_at_ms: u64,
+    pub stage: GuideStage,
+    /// The calibration in use, once there is one.
+    pub calibration: Option<GuideCalibration>,
+    /// How well it guided over `steps`.
+    pub rms: Option<GuideRms>,
+    /// The last thing that went wrong without ending it.
+    pub warning: Option<String>,
+    /// The newest corrections, at most [`GUIDE_STEPS`], the oldest first.
+    #[serde(default)]
+    pub steps: Vec<GuideStep>,
+}
+
+/// How many of its last steps guiding keeps.
+pub const GUIDE_STEPS: usize = 120;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum GuideStage {
+    /// Looking for a star.
+    Starting {},
+    /// Moving the mount in small steps, to see which way the star goes.
+    Calibrating {
+        direction: GuideDirection,
+        step: u32,
+    },
+    /// Guiding, but not settled yet: it has just begun, or was dithered.
+    Settling {},
+    Guiding {},
+    /// The star is gone. It goes on looking for it.
+    StarLost {},
+    /// Someone ended it.
+    Ended {},
+    /// Someone stopped the equipment.
+    Stopped {},
+    /// It ended by itself.
+    Failed {
+        reason: String,
+    },
+}
+
+impl GuideStage {
+    pub fn ended(&self) -> bool {
+        matches!(
+            self,
+            Self::Ended {} | Self::Stopped {} | Self::Failed { .. }
+        )
+    }
+}
+
+/// How a mount's guide pulses move the star on the guide camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideCalibration {
+    /// When it was made, in milliseconds since the Unix epoch. One from an
+    /// earlier night is used again while it holds.
+    pub made_at_ms: u64,
+    /// Which way an east and a north pulse move the star across the frame,
+    /// in degrees from right towards the last row.
+    pub ra_degrees: f64,
+    pub dec_degrees: f64,
+    /// How fast a pulse moves the star, in pixels a second. Right ascension
+    /// slows down towards the pole. None if declination does not guide.
+    pub ra_rate: f64,
+    pub dec_rate: Option<f64>,
+    /// The declination it was made at, in degrees.
+    pub declination: Option<f64>,
+    /// Why it may be poor.
+    pub problem: Option<String>,
+}
+
+/// One guide frame, and what was done about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideStep {
+    /// Counts the guide frames.
+    pub frame: u32,
+    pub at_ms: u64,
+    /// How far the star was from its place along each axis, in pixels. East
+    /// and north are positive: the way such a pulse moves it.
+    pub ra: f64,
+    pub dec: f64,
+    /// The pulses sent, in milliseconds. East and north are positive, so
+    /// they have the other sign than what they correct.
+    pub ra_pulse_ms: i32,
+    pub dec_pulse_ms: i32,
+    pub snr: f64,
+    /// The star's half-flux diameter, in pixels.
+    pub hfd: f64,
+    /// It was not settled, so the step does not count in the RMS.
+    pub settling: bool,
+}
+
+/// The root mean square of how far the star was from its place, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideRms {
+    pub ra: f64,
+    pub dec: f64,
+    pub total: f64,
+    /// Over how many steps.
+    pub steps: u32,
+}
+
+impl GuideRms {
+    /// Of the steps that were settled.
+    pub fn of(steps: &[GuideStep]) -> Option<Self> {
+        let settled: Vec<_> = steps.iter().filter(|s| !s.settling).collect();
+        let count = u32::try_from(settled.len()).ok().filter(|&n| n > 0)?;
+        let mean = |square: fn(&GuideStep) -> f64| {
+            settled.iter().map(|s| square(s)).sum::<f64>() / f64::from(count)
+        };
+        let (ra, dec) = (mean(|s| s.ra * s.ra), mean(|s| s.dec * s.dec));
+        Some(Self {
+            ra: ra.sqrt(),
+            dec: dec.sqrt(),
+            total: (ra + dec).sqrt(),
+            steps: count,
+        })
+    }
+}
+
+/// How an exposure run guides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct RunGuiding {
+    pub settings: GuideSettings,
+    /// None never dithers.
+    #[serde(default)]
+    pub dither: Option<Dither>,
+}
+
+/// Moving the guide star a little between frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct Dither {
+    /// After every so many lights.
+    pub every: u32,
+    /// At most this far along each axis, in the guide camera's pixels.
+    pub pixels: f64,
+}
+
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -881,6 +1164,10 @@ pub struct ExposureRequest {
     /// the mount where it is.
     #[serde(default)]
     pub center_on: Option<CenterOn>,
+    /// Guides from before the first light until the run pauses or ends.
+    /// None leaves guiding as it is.
+    #[serde(default)]
+    pub guide: Option<RunGuiding>,
 }
 
 /// Frames of one kind in a run. All of them are saved.
@@ -995,6 +1282,8 @@ pub enum EventKind {
         centering: Option<Box<Centering>>,
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
+        /// The guiding under way, or the last one.
+        guiding: Option<Box<Guiding>>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -1008,6 +1297,13 @@ pub enum EventKind {
     Centering { centering: Box<Centering> },
     /// An exposure run came further, paused, went on or ended.
     ExposureRun { run: Box<ExposureRun> },
+    /// Guiding came to another stage, or ended.
+    Guiding { guiding: Box<Guiding> },
+    /// Guiding took another step, to go after the ones it has.
+    GuideStep {
+        step: GuideStep,
+        rms: Option<GuideRms>,
+    },
 }
 
 /// The daemon's health.
@@ -1094,6 +1390,8 @@ mod tests {
                 at_home: false,
                 homing: Homing::Search,
                 can_set_home: true,
+                can_guide: true,
+                guide_rate: Some(0.5),
                 fault: None,
             })),
             age_ms: Some(120),
@@ -1179,6 +1477,7 @@ mod tests {
                 steps: vec![step(2), step(1), step(3)],
                 rounds: 2,
                 center_on: None,
+                guide: None,
             },
             started_at_ms: 0,
             taken: vec![0; 3],
@@ -1207,7 +1506,47 @@ mod tests {
         // a run from before there were targets
         let run = serde_json::json!({"camera": "c", "steps": []});
         let run: ExposureRequest = serde_json::from_value(run).unwrap();
-        assert_eq!(run.center_on, None);
+        assert_eq!((run.center_on, run.guide), (None, None));
+    }
+
+    #[test]
+    fn guiding_says_what_it_leaves_out() {
+        let request: GuideRequest = serde_json::from_value(json!({
+            "settings": {"camera": "g", "seconds": 2.0}
+        }))
+        .unwrap();
+        let usual = GuideSettings::new(DeviceId::new("g"), 2.0);
+        assert_eq!((request.settings, request.recalibrate), (usual, false));
+        let pulse: DeviceCommand = serde_json::from_value(
+            json!({"command": "pulse_guide", "direction": "west", "milliseconds": 1500}),
+        )
+        .unwrap();
+        assert!(pulse.routine() && !pulse.moves());
+        assert_eq!(pulse.duration().as_millis(), 1500);
+        assert!(!DeviceCommand::look(1.0).routine());
+    }
+
+    #[test]
+    fn the_rms_leaves_out_what_had_not_settled() {
+        let step = |ra, dec, settling| GuideStep {
+            frame: 1,
+            at_ms: 0,
+            ra,
+            dec,
+            ra_pulse_ms: 0,
+            dec_pulse_ms: 0,
+            snr: 20.0,
+            hfd: 3.0,
+            settling,
+        };
+        assert_eq!(GuideRms::of(&[step(9.0, 9.0, true)]), None);
+        let steps = [
+            step(9.0, 9.0, true),
+            step(3.0, -4.0, false),
+            step(-3.0, 4.0, false),
+        ];
+        let rms = GuideRms::of(&steps).unwrap();
+        assert_eq!((rms.ra, rms.dec, rms.total, rms.steps), (3.0, 4.0, 5.0, 2));
     }
 
     #[test]

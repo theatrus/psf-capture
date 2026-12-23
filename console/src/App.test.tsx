@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Session, Target } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Guiding, GuideStep, Session, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -59,6 +59,7 @@ function open(
   triggers: AutofocusTriggers[] = [],
   exposure_runs: ExposureRun[] = [],
   centering: Centering | null = null,
+  guiding: Guiding | null = null,
 ) {
   const store = new RigStore();
   store.start();
@@ -70,7 +71,7 @@ function open(
     </RigContext>,
   );
   act(() => FakeEventSource.last.open());
-  send({ type: 'snapshot', devices, autofocus, triggers, exposure_runs, centering });
+  send({ type: 'snapshot', devices, autofocus, triggers, exposure_runs, centering, guiding });
 }
 
 /** Gives a picture its size and says it has loaded. */
@@ -286,6 +287,7 @@ describe('the console', () => {
       ],
       rounds: 2,
       center_on: null,
+        guide: null,
     };
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/exposures',
@@ -346,6 +348,8 @@ describe('the console', () => {
       at_home: false,
       homing: 'search',
       can_set_home: true,
+      can_guide: true,
+      guide_rate: 0.5,
       fault: null,
     },
   };
@@ -479,6 +483,120 @@ describe('the console', () => {
     const shown = within(screen.getByRole('region', { name: 'Run under way' }));
     expect(shown.getByRole('status')).toHaveTextContent('Slewing to the target');
     expect(shown.getByText(/on M 42$/)).toBeInTheDocument();
+  });
+
+  const guideCamera = { ...camera(null, 'guide'), name: 'Guide camera', looks_through: ['mount'] };
+  const settings = {
+    camera: 'guide',
+    seconds: 2,
+    scale_arcsec: 4,
+    settle_pixels: 1.5,
+    settle_seconds: 10,
+    settle_within_seconds: 60,
+  };
+  const guiding = (stage: Guiding['stage'], more: Partial<Guiding> = {}): Guiding => ({
+    request: { settings, recalibrate: false },
+    mount: 'mount',
+    started_at_ms: 1_700_000_000_000,
+    stage,
+    calibration: null,
+    rms: null,
+    warning: null,
+    steps: [],
+    ...more,
+  });
+  const guideStep = (frame: number, more: Partial<GuideStep> = {}): GuideStep => ({
+    frame,
+    at_ms: 1_700_000_000_000 + frame * 2000,
+    ra: 0.25,
+    dec: -0.5,
+    ra_pulse_ms: -120,
+    dec_pulse_ms: 0,
+    snr: 40,
+    hfd: 3.1,
+    settling: false,
+    ...more,
+  });
+
+  it('guides with the camera that has least before it, and shows each step', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    open('/guiding', [main, guideCamera, mount]);
+    const form = within(screen.getByRole('form', { name: 'Guide' }));
+    expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
+    await userEvent.type(form.getByLabelText('Scale, ″/px'), '4');
+    const go = form.getByRole('button', { name: 'Start guiding' });
+    await userEvent.clear(form.getByLabelText('Guide exposure, s'));
+    expect(go).toBeDisabled();
+    await userEvent.type(form.getByLabelText('Guide exposure, s'), '2');
+    await userEvent.click(go);
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/guiding',
+      expect.objectContaining({ body: JSON.stringify({ settings, recalibrate: false }) }),
+    );
+
+    send({ type: 'guiding', guiding: guiding({ stage: 'calibrating', direction: 'west', step: 3 }) });
+    expect(screen.queryByRole('form', { name: 'Guide' })).toBeNull();
+    const shown = within(screen.getByRole('region', { name: 'Guiding under way' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Calibrating, moving west, step 3');
+    expect(screen.getByRole('button', { name: 'Dither' })).toBeDisabled();
+
+    send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
+    send({ type: 'guide_step', step: guideStep(1, { settling: true }), rms: null });
+    send({ type: 'guide_step', step: guideStep(2), rms: { ra: 0.25, dec: 0.5, total: 0.559, steps: 1 } });
+    expect(shown.getByText('2.24″')).toBeInTheDocument();
+    const chart = shown.getByRole('img', { name: /over the last 2 steps/ });
+    fireEvent.keyDown(chart, { key: 'ArrowRight' });
+    const rows = shown.getAllByRole('row', { hidden: true });
+    expect(rows[1]).toHaveTextContent('1.00″−2.00″120 ms westnone40');
+    expect(rows[2]).toHaveTextContent('Settling');
+    await userEvent.click(screen.getByRole('button', { name: 'Dither' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/guiding/dither',
+      expect.objectContaining({ body: JSON.stringify({ pixels: 5 }) }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Stop guiding' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/guiding/stop', { method: 'POST' });
+
+    // over: the form is back, with the settings it had
+    send({ type: 'guiding', guiding: guiding({ stage: 'failed', reason: 'No star to guide on was found' }) });
+    const last = within(screen.getByRole('region', { name: 'Last guiding' }));
+    expect(last.getByRole('status')).toHaveTextContent('No star to guide on was found');
+    expect(screen.getByLabelText('Scale, ″/px')).toHaveValue(4);
+  });
+
+  it('starts a run that guides and dithers, and says what it waits for', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    open('/runs', [guideCamera, main, mount], null, [], [], null, guiding({ stage: 'ended' }));
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    await userEvent.click(form.getByLabelText('Guide the lights'));
+    expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
+    const every = form.getByLabelText('After every, lights');
+    await userEvent.clear(every);
+    expect(form.getByRole('button', { name: 'Start' })).toBeDisabled();
+    await userEvent.type(every, '3');
+    await userEvent.click(form.getByRole('button', { name: 'Start' }));
+    const request = {
+      camera: 'main',
+      steps: [{ filter: null, seconds: 60, image_type: 'light', count: 10 }],
+      rounds: 1,
+      center_on: null,
+      guide: { settings, dither: { every: 3, pixels: 5 } },
+    } satisfies ExposureRun['request'];
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/exposures',
+      expect.objectContaining({ body: JSON.stringify(request) }),
+    );
+
+    const run = { request, started_at_ms: 1, taken: [0], stage: { stage: 'running' } };
+    send({ type: 'exposure_run', run });
+    send({ type: 'guiding', guiding: guiding({ stage: 'settling' }) });
+    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Guiding, and settling');
+    expect(shown.getByText(/guided by guide, dithered after every 3 lights/)).toBeInTheDocument();
+    send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
+    expect(shown.getByRole('status')).toHaveTextContent('Taking frames');
   });
 
   it('asks before a mount that is lost searches, and before it is believed', async () => {

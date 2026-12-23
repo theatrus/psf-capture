@@ -4,6 +4,7 @@ members = [
     "crates/capture-astro",
     "crates/capture-pointing",
     "crates/capture-focus",
+    "crates/capture-guide",
     "crates/capture-session",
     "crates/focus-curve",
     "crates/capture-types",
@@ -28,6 +29,7 @@ publish = false
 capture-astro = { path = "crates/capture-astro" }
 capture-pointing = { path = "crates/capture-pointing" }
 capture-focus = { path = "crates/capture-focus" }
+capture-guide = { path = "crates/capture-guide" }
 capture-session = { path = "crates/capture-session" }
 focus-curve = { path = "crates/focus-curve" }
 capture-types = { path = "crates/capture-types" }
@@ -45,8 +47,10 @@ regain-core = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75
 regain-transport = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories"] }
 
-# tomoshibi, the guider (a Rust port of PHD2's core). Only its synthetic
-# frames so far.
+# tomoshibi, the guider: a Rust port of PHD2's core, under its BSD 3-Clause
+# licence. Its synthetic frames are what the simulated cameras see.
+tomoshibi = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46", features = ["serde"] }
+tomoshibi-runtime = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 
 anyhow = "1"
@@ -99,6 +103,9 @@ sha2.opt-level = 3
 # Every frame is measured.
 seiza-stars.opt-level = 3
 seiza-imgproc.opt-level = 3
+# the guider looks at every guide frame
+tomoshibi.opt-level = 3
+tomoshibi-synth.opt-level = 3
 # solving has a time limit, which a slow computer's tests must keep
 seiza.opt-level = 3
 seiza-core.opt-level = 3

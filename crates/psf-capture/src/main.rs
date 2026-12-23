@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -70,8 +70,9 @@ struct RunArgs {
     /// with its focus.
     #[arg(long)]
     simulate: bool,
-    /// Where the daemon keeps its journal and accounts. Defaults to a psf-capture
-    /// folder in the user's local application data.
+    /// Where the daemon keeps its journal and accounts, and guiding its
+    /// calibrations and logs. Defaults to a psf-capture folder in the user's
+    /// local application data.
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// Where the mount keeps its position state between runs.
@@ -423,16 +424,42 @@ const SIM_MAIN_SCALE: f64 = 2.5;
 /// How far north of where the simulated mount says the cameras point, in
 /// arcseconds. A real mount is off too.
 const SIM_POINTING_ERROR: f64 = 180.0;
+/// How far a turn of its worm takes the mount to either side in right
+/// ascension, in arcseconds, and how long the turn takes, in seconds.
+const SIM_PERIODIC_ERROR: f64 = 6.0;
+const SIM_WORM_PERIOD: f64 = 300.0;
+/// How fast it drifts north, in arcseconds a second, as one does that is
+/// not quite aligned with the pole.
+const SIM_DRIFT: f64 = 0.01;
+
+/// How far the cameras point from where the simulated mount says, in
+/// arcseconds east and north, once it has run for so long. It gives guiding
+/// something to correct.
+fn wander(run: Duration) -> (f64, f64) {
+    let seconds = run.as_secs_f64();
+    let turn = std::f64::consts::TAU * seconds / SIM_WORM_PERIOD;
+    (
+        SIM_PERIODIC_ERROR * turn.sin(),
+        SIM_POINTING_ERROR + SIM_DRIFT * seconds,
+    )
+}
 
 /// The real sky where the simulated mount points, for a simulated camera.
-fn sky_behind(rig: &Rig, sky: &Arc<Sky>, scale: f64, size: (u32, u32)) -> Option<View> {
+/// The mount wanders from `since` on.
+fn sky_behind(
+    rig: &Rig,
+    sky: &Arc<Sky>,
+    since: Instant,
+    scale: f64,
+    size: (u32, u32),
+) -> Option<View> {
     let mount = rig.get("mount")?.view();
     let sky = sky.clone();
     Some(Box::new(move || {
         let Some(DeviceState::Mount(mount)) = mount().state else {
             return None;
         };
-        let stars = sky.stars(&mount, now_ms(), SIM_POINTING_ERROR, scale, size);
+        let stars = sky.stars(&mount, now_ms(), wander(since.elapsed()), scale, size);
         // a magnitude 8 star gives four million a second, enough to solve a
         // short exposure
         let flux = |magnitude: f64| 4e6 * 10_f64.powf(-0.4 * (magnitude - 8.0));
@@ -471,10 +498,10 @@ fn build_rig(
             )?),
             OwnerConfig::default(),
         )?;
-        let sky = sky.map(Arc::new);
+        let (sky, since) = (sky.map(Arc::new), Instant::now());
         let look = |camera: SimCamera, scale: f64, size: (u32, u32)| {
             let sky = sky.as_ref();
-            match sky.and_then(|sky| sky_behind(&rig, sky, scale, size)) {
+            match sky.and_then(|sky| sky_behind(&rig, sky, since, scale, size)) {
                 Some(view) => camera.looking_at(view),
                 None => camera,
             }
@@ -599,8 +626,9 @@ async fn run(args: RunArgs) -> Result<()> {
             "On your phone, open http://{address}/. Nothing encrypts it, so use a network you trust"
         );
     }
-    let state =
-        AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?).with_catalogs(catalogs);
+    let state = AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?)
+        .with_catalogs(catalogs)
+        .with_guiding_in(folder.join("guiding"));
     capture_server::serve(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("stopping");

@@ -353,6 +353,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "capture-guide"
+version = "0.1.0"
+dependencies = [
+ "capture-device",
+ "capture-driver-sim",
+ "capture-store",
+ "capture-types",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tomoshibi",
+ "tomoshibi-runtime",
+ "tracing",
+]
+
+[[package]]
 name = "capture-imaging"
 version = "0.1.0"
 dependencies = [
@@ -395,6 +413,7 @@ dependencies = [
  "capture-device",
  "capture-driver-sim",
  "capture-focus",
+ "capture-guide",
  "capture-imaging",
  "capture-pointing",
  "capture-session",
@@ -424,6 +443,7 @@ dependencies = [
  "capture-device",
  "capture-driver-sim",
  "capture-focus",
+ "capture-guide",
  "capture-imaging",
  "capture-pointing",
  "capture-store",
@@ -1600,6 +1620,7 @@ name = "psf-capture"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "capture-astro",
  "capture-device",
  "capture-driver-regain",
  "capture-driver-sim",
@@ -2419,6 +2440,23 @@ dependencies = [
  "futures-util",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "tomoshibi"
+version = "0.1.0"
+source = "git+https://github.com/theatrus/tomoshibi?rev=0c361f0cf285d3939f00d429ce4ad242ffc57b46#0c361f0cf285d3939f00d429ce4ad242ffc57b46"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "tomoshibi-runtime"
+version = "0.1.0"
+source = "git+https://github.com/theatrus/tomoshibi?rev=0c361f0cf285d3939f00d429ce4ad242ffc57b46#0c361f0cf285d3939f00d429ce4ad242ffc57b46"
+dependencies = [
+ "tomoshibi",
+ "tomoshibi-synth",
 ]
 
 [[package]]

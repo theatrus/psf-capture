@@ -7,21 +7,25 @@ use capture_device::{
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_focus::Autofocus;
+use capture_guide::Guider;
 use capture_imaging::ImageFolder;
 use capture_pointing::{Patience, Pointing};
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn id(id: &str) -> DeviceId {
     DeviceId::new(id)
 }
 
+/// How far guide pulses have moved the guide camera's stars, in pixels.
+type Shift = Arc<Mutex<(f64, f64)>>;
+
 /// A mount that says it is where it was sent, at once.
-struct Mount(MountState);
+struct Mount(MountState, Shift);
 
 const MOUNT: MountState = MountState {
     ra_hours: 5.0,
@@ -34,6 +38,8 @@ const MOUNT: MountState = MountState {
     at_home: false,
     homing: capture_types::Homing::Search,
     can_set_home: true,
+    can_guide: true,
+    guide_rate: None,
     fault: None,
 };
 
@@ -57,6 +63,20 @@ impl Driver for Mount {
             DeviceCommand::Tracking { enabled } => self.0.tracking = enabled,
             DeviceCommand::Park {} => self.0.parked = true,
             DeviceCommand::Abort {} => {}
+            DeviceCommand::PulseGuide {
+                direction,
+                milliseconds,
+            } => {
+                let far = f64::from(milliseconds) * 7.5 / 4.0 / 1000.0;
+                let across = far * self.0.dec_degrees.to_radians().cos();
+                let mut shift = self.1.lock().unwrap();
+                match direction {
+                    GuideDirection::West => shift.0 += across,
+                    GuideDirection::East => shift.0 -= across,
+                    GuideDirection::North => shift.1 -= far,
+                    GuideDirection::South => shift.1 += far,
+                }
+            }
             _ => return Err(not_for(DeviceClass::Mount, command)),
         }
         Ok(())
@@ -123,7 +143,9 @@ struct Bench {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
+    guider: Arc<Guider>,
     runs: ExposureRuns,
+    /// Neither the frames to centre with nor the guide camera see stars.
     clouds: Arc<AtomicBool>,
     /// Where the frames go.
     dir: tempfile::TempDir,
@@ -138,6 +160,8 @@ fn pointing(rig: &Arc<Rig>) -> Pointing {
 }
 
 const SOON: [Duration; 2] = [Duration::from_millis(20); 2];
+/// How long a run waits for a lost guide star.
+const LOST: Duration = Duration::from_millis(300);
 
 /// A rig whose exposures take their time if `real_time`, and whose disk
 /// fails for the first `failures` frames.
@@ -157,30 +181,52 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
     }
     let focuser = SimFocuser::new(4_900, 10_000, 0, link).with_step_time(Duration::from_nanos(100));
     let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
-    let devices: [(&str, Box<dyn Driver>); 5] = [
+    let clouds = Arc::new(AtomicBool::new(false));
+    let (shift, sky) = (Shift::default(), clouds.clone());
+    let seen = shift.clone();
+    let guide = SimCamera::new(320, 240)
+        .in_real_time()
+        .looking_at(Box::new(move || {
+            if sky.load(Ordering::SeqCst) {
+                return Some(Vec::new());
+            }
+            let (x, y) = *seen.lock().unwrap();
+            Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
+        }));
+    let devices: [(&str, Box<dyn Driver>); 6] = [
         ("camera", Box::new(camera)),
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
-        ("mount", Box::new(Mount(MOUNT))),
+        ("mount", Box::new(Mount(MOUNT, shift))),
+        ("guide", Box::new(guide)),
         ("other", Box::new(SimCamera::new(320, 240))),
     ];
     let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
-    let clouds = Arc::new(AtomicBool::new(false));
     let sky = clouds.clone();
     rig.set_analysts(Arc::new(move || Box::new(Solves(sky.clone()))));
     for (name, driver) in devices {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
     }
     rig.set_light_path(id("camera"), vec![id("mount"), id("focuser"), id("wheel")]);
+    rig.set_light_path(id("guide"), vec![id("mount")]);
     for device in rig.devices() {
         assert!(device.settled(Duration::from_secs(5)).await);
     }
     let rig = Arc::new(rig);
     let focus = Arc::new(Autofocus::new(rig.clone()));
     let pointing = Arc::new(pointing(&rig));
+    let guider = Arc::new(Guider::new(rig.clone()));
     Bench {
-        runs: ExposureRuns::with_waits(rig.clone(), focus.clone(), pointing.clone(), waits),
+        runs: ExposureRuns::with_waits(
+            rig.clone(),
+            focus.clone(),
+            pointing.clone(),
+            guider.clone(),
+            waits,
+            LOST,
+        ),
         pointing,
+        guider,
         clouds,
         rig,
         focus,
@@ -255,6 +301,7 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         steps,
         rounds,
         center_on: None,
+        guide: None,
     }
 }
 
@@ -331,7 +378,13 @@ async fn a_run_that_cannot_work_is_refused() {
     let rig = Arc::new(Rig::in_memory().unwrap());
     let focus = Arc::new(Autofocus::new(rig.clone()));
     refused(
-        ExposureRuns::new(rig.clone(), focus, Arc::new(pointing(&rig))).start(of("camera")),
+        ExposureRuns::new(
+            rig.clone(),
+            focus,
+            Arc::new(pointing(&rig)),
+            Arc::new(Guider::new(rig.clone())),
+        )
+        .start(of("camera")),
         "no camera",
     );
     bench.rig.shutdown(Duration::from_secs(5));
@@ -517,7 +570,9 @@ async fn a_restart_finds_it_paused_where_it_was() {
         bench.rig.clone(),
         bench.focus.clone(),
         bench.pointing.clone(),
+        bench.guider.clone(),
         &SOON,
+        LOST,
     );
     let bench = Bench {
         runs: again,
@@ -535,6 +590,7 @@ async fn a_restart_finds_it_paused_where_it_was() {
         bench.rig.clone(),
         bench.focus.clone(),
         bench.pointing.clone(),
+        bench.guider.clone(),
     );
     assert_eq!(again.latest(), bench.runs.latest());
     bench.rig.shutdown(Duration::from_secs(5));
@@ -749,5 +805,174 @@ async fn it_takes_no_light_until_its_target_is_centred() {
     refused(bench.runs.resume(&camera), "parked");
     assert_eq!(bench.run("camera").unwrap().taken, [0]);
     assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+/// How long a guide exposure is.
+const GUIDE_SECONDS: f64 = 0.01;
+
+fn guiding() -> GuideSettings {
+    GuideSettings {
+        scale_arcsec: Some(4.0),
+        settle_seconds: 0,
+        settle_within_seconds: 20,
+        ..GuideSettings::new(id("guide"), GUIDE_SECONDS)
+    }
+}
+
+/// Lights that are guided, and dithered after every so many.
+fn guided(count: u32, every: Option<u32>) -> ExposureRequest {
+    ExposureRequest {
+        guide: Some(RunGuiding {
+            settings: guiding(),
+            dither: every.map(|every| Dither { every, pixels: 4.0 }),
+        }),
+        ..target(vec![step(None, 0.2, count)])
+    }
+}
+
+impl Bench {
+    /// What the journal says of guiding and centring, oldest first.
+    fn story(&self) -> Vec<&'static str> {
+        let entries = self.rig.journal().recent(None, 1000).unwrap();
+        let mut story: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.record {
+                JournalRecord::CenteringFinished { .. } => Some("centred"),
+                JournalRecord::GuidingStarted { .. } => Some("guides"),
+                JournalRecord::GuidingDithered { .. } => Some("dithered"),
+                JournalRecord::GuidingFinished { guiding } => Some(match guiding.stage {
+                    GuideStage::Ended {} => "ended",
+                    GuideStage::Stopped {} => "stopped",
+                    _ => "failed",
+                }),
+                JournalRecord::ExposureRun { run } if run.taken[0] > 0 => {
+                    (run.stage == (ExposureStage::Running {})).then_some("light")
+                }
+                _ => None,
+            })
+            .collect();
+        story.reverse();
+        story
+    }
+
+    async fn no_guiding(&self) {
+        tokio::time::timeout(Duration::from_secs(20), self.guider.ended())
+            .await
+            .expect("it ends");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_guides_its_lights_and_dithers_between_them() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.runs.start(guided(5, Some(2))).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![5]));
+    bench.no_guiding().await;
+    let story = [
+        "centred", "guides", "light", "light", "dithered", "light", "light", "dithered", "light",
+        "ended",
+    ];
+    let told = bench.story();
+    assert_eq!(told, story, "{told:?}");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guiding_that_ends_is_started_again_unless_a_person_ended_it() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    bench.runs.start(guided(8, None)).unwrap();
+    bench.until(|run| run.taken == [1]).await;
+    assert!(bench.guider.stop());
+    let (_, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("stopped the guiding"));
+
+    // the mount goes elsewhere, and is brought back
+    bench.runs.resume(&camera).unwrap();
+    bench.until(|run| run.taken[0] >= 3).await;
+    let away = DeviceCommand::Slew {
+        ra_hours: 9.0,
+        dec_degrees: 40.0,
+    };
+    let centred = bench.centerings().len();
+    bench.command("mount", away).await;
+    let had = bench.run("camera").unwrap().taken[0];
+    bench.until(|run| run.taken[0] >= had + 2).await;
+    assert_eq!(bench.centerings().len(), centred + 1);
+
+    // an abort to the guide camera is one to the run
+    bench.command("guide", DeviceCommand::Abort {}).await;
+    let (_, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("stopped the equipment"));
+
+    // a run that a person pauses lets go of the guiding
+    bench.runs.resume(&camera).unwrap();
+    let had = bench.run("camera").unwrap().taken[0];
+    bench.until(|run| run.taken[0] > had).await;
+    bench.runs.pause(&camera).unwrap();
+    bench.paused().await;
+    bench.no_guiding().await;
+    assert_eq!(bench.story().last(), Some(&"ended"));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_guide_star_holds_the_next_light_up() {
+    let bench = bench(true, 0, &SOON).await;
+    let steps = vec![step(None, 0.2, 9)];
+    let request = ExposureRequest {
+        center_on: None,
+        ..guided(9, None)
+    };
+    bench
+        .runs
+        .start(ExposureRequest { steps, ..request })
+        .unwrap();
+    bench.until(|run| run.taken == [1]).await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    let (run, reason) = bench.paused().await;
+    let reason = reason.unwrap();
+    assert!(reason.contains("No star"), "{reason}");
+    assert!(run.taken[0] <= 2, "{run:?}");
+    bench.clouds.store(false, Ordering::SeqCst);
+    bench.runs.resume(&id("camera")).unwrap();
+    bench.until(|r| r.taken[0] > run.taken[0]).await;
+    bench.runs.end(&id("camera")).unwrap();
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_elses_guiding_will_do_and_is_left_on() {
+    let bench = bench(true, 0, &SOON).await;
+    let refuse = |change: &dyn Fn(&mut RunGuiding), why| {
+        let mut request = guided(1, Some(1));
+        change(request.guide.as_mut().unwrap());
+        refused(bench.runs.start(request), why);
+    };
+    refuse(&|g| g.settings.camera = id("other"), "no mount");
+    refuse(&|g| g.settings.camera = id("camera"), "own camera");
+    refuse(&|g| g.dither.as_mut().unwrap().every = 0, "Dithering");
+    refuse(&|g| g.dither.as_mut().unwrap().pixels = 0.0, "dither");
+
+    let own = GuideRequest {
+        settings: guiding(),
+        recalibrate: false,
+    };
+    bench.guider.start(own).unwrap();
+    let request = ExposureRequest {
+        center_on: None,
+        ..guided(2, None)
+    };
+    bench.runs.start(request).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert_eq!(bench.story(), ["guides", "light", "light"]);
+    let guiding = bench.guider.latest().unwrap();
+    assert_eq!(guiding.stage, GuideStage::Guiding {});
+    bench.guider.stop();
+    bench.no_guiding().await;
     bench.rig.shutdown(Duration::from_secs(5));
 }
