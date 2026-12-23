@@ -78,7 +78,7 @@ proxy or a VPN in front.
 
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
-autofocus with its curve, the journal, and **Stop** on every page, which
+autofocus with its curve, exposure runs, the journal, and **Stop** on every page, which
 stops every mount and focuser and ends every exposure. A device that is
 running something also has its own **Abort**. The daemon also builds without it, and then serves
 a page that says how to build it. To work on it, run the daemon and, in
@@ -156,6 +156,28 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
 - If the disk is full or fails, the run goes on without saving, and says
   so.
 
+An **exposure run** takes a list of frames by itself, from the Runs page or
+with the API. This one takes 10 × 300 s in Ha, then 5 × 60 s in L, and
+all of that twice:
+
+```sh
+curl -X POST -H 'content-type: application/json' \
+  -d '{"camera":"main-camera","rounds":2,"steps":[
+       {"filter":"Ha","seconds":300,"count":10},
+       {"filter":"L","seconds":60,"count":5}]}' \
+  http://127.0.0.1:7340/api/v1/exposures
+```
+
+- It goes on with every console closed. Each camera can have one run.
+- Its lights are ordinary ones, so autofocus starts before them when it is
+  set to.
+- **Pause** and **End run** let the frame under way finish. **Stop** ends
+  the frame at once and pauses the run.
+- A frame that fails is tried again five times, over about 9 minutes. Then
+  the run pauses and says why. It also pauses if the mount stops tracking.
+- After a restart the run is there, paused. It goes on when you say so.
+- It does not point the mount, guide, dither, or know when dawn comes.
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
@@ -169,6 +191,7 @@ what it missed.
 | `capture-store` | The journal. |
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
+| `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |

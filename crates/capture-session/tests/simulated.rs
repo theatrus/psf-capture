@@ -1,0 +1,544 @@
+//! Exposure runs on a simulated rig.
+
+use capture_device::images::{Exposure, Saved};
+use capture_device::{
+    DeviceError, Driver, DriverInfo, Images, Interrupt, OwnerConfig, Rig, not_for,
+};
+use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
+use capture_focus::Autofocus;
+use capture_imaging::ImageFolder;
+use capture_session::ExposureRuns;
+use capture_store::Journal;
+use capture_types::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+fn id(id: &str) -> DeviceId {
+    DeviceId::new(id)
+}
+
+/// A mount that only tracks, or does not.
+struct Mount(bool);
+
+impl Driver for Mount {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Mount,
+            name: "A mount".into(),
+            backend: Backend::Simulator,
+        }
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        Ok(DeviceState::Mount(MountState {
+            ra_hours: 5.0,
+            dec_degrees: 20.0,
+            position_state: PositionState::Assumed,
+            pier_side: None,
+            tracking: self.0,
+            slewing: false,
+            parked: false,
+            at_home: false,
+            fault: None,
+        }))
+    }
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+        match *command {
+            DeviceCommand::Tracking { enabled } => self.0 = enabled,
+            DeviceCommand::Abort {} => {}
+            _ => return Err(not_for(DeviceClass::Mount, command)),
+        }
+        Ok(())
+    }
+}
+
+/// An image folder whose disk fails for the first few frames.
+struct Failing(ImageFolder, AtomicUsize);
+
+impl Images for Failing {
+    fn ready(&self) -> Result<(), String> {
+        self.0.ready()
+    }
+    fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
+        let left = self
+            .1
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        match left {
+            Ok(_) => Err("The disk went away".into()),
+            Err(_) => self.0.save(exposure),
+        }
+    }
+    fn new_folder(&self, camera: &DeviceId, kind: ImageType, at: u64) -> Result<String, String> {
+        self.0.new_folder(camera, kind, at)
+    }
+    fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String> {
+        self.0.save_beside(folder, name, bytes)
+    }
+}
+
+struct Bench {
+    rig: Arc<Rig>,
+    focus: Arc<Autofocus>,
+    runs: ExposureRuns,
+    /// Where the frames go.
+    dir: tempfile::TempDir,
+}
+
+const SOON: [Duration; 2] = [Duration::from_millis(20); 2];
+
+/// A rig whose exposures take their time if `real_time`, and whose disk
+/// fails for the first `failures` frames.
+async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = ImageFolder::open(dir.path(), 0).unwrap();
+    let images = Failing(folder, AtomicUsize::new(failures));
+    let link = FocusLink::default();
+    let defocus = Defocus {
+        link: link.clone(),
+        best: 5_000,
+        sigma_per_step: 0.01,
+    };
+    let mut camera = SimCamera::new(320, 240).with_defocus("camera", defocus);
+    if real_time {
+        camera = camera.in_real_time();
+    }
+    let focuser = SimFocuser::new(4_900, 10_000, 0, link).with_step_time(Duration::from_nanos(100));
+    let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
+    let devices: [(&str, Box<dyn Driver>); 5] = [
+        ("camera", Box::new(camera)),
+        ("focuser", Box::new(focuser)),
+        ("wheel", Box::new(wheel)),
+        ("mount", Box::new(Mount(true))),
+        ("other", Box::new(SimCamera::new(320, 240))),
+    ];
+    let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
+    for (name, driver) in devices {
+        rig.add(id(name), driver, OwnerConfig::default()).unwrap();
+    }
+    rig.set_light_path(id("camera"), vec![id("mount"), id("focuser"), id("wheel")]);
+    for device in rig.devices() {
+        assert!(device.settled(Duration::from_secs(5)).await);
+    }
+    let rig = Arc::new(rig);
+    let focus = Arc::new(Autofocus::new(rig.clone()));
+    Bench {
+        runs: ExposureRuns::with_waits(rig.clone(), focus.clone(), waits),
+        rig,
+        focus,
+        dir,
+    }
+}
+
+impl Bench {
+    fn run(&self, camera: &str) -> Option<ExposureRun> {
+        let mut all = self.runs.latest().into_iter();
+        all.find(|r| r.request.camera.0 == camera)
+    }
+
+    /// Waits for the main camera's run to be as `is` says.
+    async fn until(&self, is: impl Fn(&ExposureRun) -> bool) -> ExposureRun {
+        for _ in 0..12_000 {
+            if let Some(run) = self.run("camera").filter(&is) {
+                return run;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("never: {:?}", self.run("camera"));
+    }
+
+    async fn paused(&self) -> (ExposureRun, Option<String>) {
+        let run = self
+            .until(|run| matches!(run.stage, ExposureStage::Paused { .. }))
+            .await;
+        match run.stage.clone() {
+            ExposureStage::Paused { reason } => (run, reason),
+            _ => unreachable!(),
+        }
+    }
+
+    async fn command(&self, device: &str, command: DeviceCommand) {
+        let device = self.rig.get(device).unwrap();
+        device.command(command).await.unwrap();
+    }
+
+    /// The names of the files that were saved, oldest first.
+    fn files(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.dir.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "fits") {
+                    found.push(path.file_stem().unwrap().to_str().unwrap().to_owned());
+                }
+            }
+        }
+        // by the frame's number, which ends the name
+        found.sort_by_key(|name| name.rsplit('_').next().unwrap().to_owned());
+        found
+    }
+}
+
+fn step(filter: Option<&str>, seconds: f64, count: u32) -> ExposureStep {
+    ExposureStep {
+        filter: filter.map(Into::into),
+        seconds,
+        image_type: ImageType::Light,
+        count,
+    }
+}
+
+fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
+    ExposureRequest {
+        camera: id("camera"),
+        steps,
+        rounds,
+    }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
+    match result {
+        Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_takes_every_frame_in_order() {
+    let bench = bench(false, 0, &SOON).await;
+    let steps = vec![step(Some("Ha"), 3.0, 2), step(Some("L"), 1.0, 1)];
+    let run = bench.runs.start(request(steps, 2)).unwrap();
+    assert_eq!(
+        (run.taken, run.stage),
+        (vec![0, 0], ExposureStage::Running {})
+    );
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert_eq!(run.taken, [4, 2]);
+    let filters: Vec<_> = bench
+        .files()
+        .iter()
+        .map(|f| f.split('_').nth_back(2).unwrap().to_owned())
+        .collect();
+    assert_eq!(filters, ["Ha", "Ha", "L", "Ha", "Ha", "L"]);
+
+    // over, so nothing more can be asked of it, and another can start
+    refused(bench.runs.pause(&id("camera")), "no run");
+    refused(bench.runs.resume(&id("camera")), "no run");
+    refused(bench.runs.end(&id("camera")), "no run");
+    let again = bench.runs.start(request(vec![step(None, 1.0, 1)], 1));
+    again.unwrap();
+    bench
+        .until(|run| run.stage.ended() && run.taken == [1])
+        .await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_cannot_work_is_refused() {
+    let bench = bench(false, 0, &SOON).await;
+    let refuse = |request, why| refused(bench.runs.start(request), why);
+    let one = || vec![step(None, 1.0, 1)];
+    let of = |camera: &str| ExposureRequest {
+        camera: id(camera),
+        ..request(one(), 1)
+    };
+    refuse(of("nobody"), "no camera");
+    refuse(of("wheel"), "no camera");
+    refuse(request(vec![], 1), "1 to 50 steps");
+    refuse(request(one(), 0), "1 to 10000 frames");
+    refuse(request(vec![step(None, 1.0, u32::MAX)], u32::MAX), "frames");
+    refuse(request(vec![step(None, 1.0, 0)], 1), "at least one");
+    for seconds in [0.0, -1.0, f64::NAN, 3_601.0] {
+        refuse(request(vec![step(None, seconds, 1)], 1), "3600 s");
+    }
+    refuse(request(vec![step(Some("Hb"), 1.0, 1)], 1), "no filter Hb");
+    let focus = ExposureStep {
+        image_type: ImageType::Focus,
+        ..step(None, 1.0, 1)
+    };
+    refuse(request(vec![focus], 1), "autofocus");
+    let filtered = ExposureRequest {
+        camera: id("other"),
+        ..request(vec![step(Some("L"), 1.0, 1)], 1)
+    };
+    refuse(filtered, "no filter wheel");
+    assert!(bench.runs.latest().is_empty());
+    assert!(bench.files().is_empty());
+
+    let rig = Arc::new(Rig::in_memory().unwrap());
+    let focus = Arc::new(Autofocus::new(rig.clone()));
+    refused(
+        ExposureRuns::new(rig, focus).start(of("camera")),
+        "no camera",
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_can_pause_it_go_on_and_end_it() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let long = || request(vec![step(None, 0.2, 100)], 1);
+    bench.runs.start(long()).unwrap();
+    refused(bench.runs.start(long()), "already has a run");
+    // another camera has its own
+    let other = ExposureRequest {
+        camera: id("other"),
+        ..request(vec![step(None, 0.1, 1)], 1)
+    };
+    bench.runs.start(other).unwrap();
+
+    bench.until(|run| run.taken == [1]).await;
+    let run = bench.runs.pause(&camera).unwrap();
+    assert_eq!(run.stage, ExposureStage::Pausing {});
+    let (run, reason) = bench.paused().await;
+    assert_eq!(reason, None);
+    // the frame under way was finished, not lost
+    let taken = run.taken[0] as usize;
+    assert!(taken >= 2, "{run:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bench.run("camera").unwrap(), run, "nothing goes on");
+    refused(bench.runs.pause(&camera), "paused already");
+
+    bench.runs.resume(&camera).unwrap();
+    bench.until(|run| run.taken[0] as usize > taken).await;
+    // a pause can be taken back
+    bench.runs.pause(&camera).unwrap();
+    let run = bench.runs.resume(&camera).unwrap();
+    assert_eq!(run.stage, ExposureStage::Running {});
+    let more = run.taken[0] + 2;
+    bench.until(|run| run.taken[0] >= more).await;
+
+    let run = bench.runs.end(&camera).unwrap();
+    assert_eq!(run.stage, ExposureStage::Ending {});
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.stage, ExposureStage::Ended {});
+    let lights = bench
+        .files()
+        .iter()
+        .filter(|f| f.contains("camera"))
+        .count();
+    assert_eq!(lights, run.taken[0] as usize);
+    assert_eq!(bench.run("other").unwrap().stage, ExposureStage::Done {});
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_pauses_it() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    bench
+        .runs
+        .start(request(vec![step(None, 30.0, 2)], 1))
+        .unwrap();
+    let handle = bench.rig.get("camera").unwrap();
+    while handle.snapshot().running.is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    bench.command("camera", DeviceCommand::Abort {}).await;
+    let (run, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("stopped the equipment"));
+    assert_eq!(run.taken, [0], "a stopped frame does not count");
+    assert!(bench.files().is_empty());
+    // it can be ended there and then
+    let run = bench.runs.end(&camera).unwrap();
+    assert_eq!(run.stage, ExposureStage::Ended {});
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_that_fails_is_taken_again() {
+    let bench = bench(false, 2, &SOON).await;
+    let steps = vec![step(None, 1.0, 3)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![3]));
+    assert_eq!(bench.files().len(), 3);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_pauses_when_every_try_fails() {
+    let bench = bench(false, 3, &SOON).await;
+    let steps = vec![step(None, 1.0, 1)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    let (run, reason) = bench.paused().await;
+    let reason = reason.unwrap();
+    assert!(reason.contains("went away"), "{reason}");
+    assert!(reason.contains("failure 3 in a row"), "{reason}");
+    assert_eq!(run.taken, [0]);
+    // the disk is back
+    bench.runs.resume(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![1]));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_or_a_stop_cuts_a_wait_short() {
+    let camera = id("camera");
+    let retrying = |run: &ExposureRun| matches!(run.stage, ExposureStage::Retrying { .. });
+    let bench = bench(false, 4, &[Duration::from_secs(3_600); 9]).await;
+    let one = || request(vec![step(None, 1.0, 1)], 1);
+    let began = std::time::Instant::now();
+    bench.runs.start(one()).unwrap();
+
+    let run = bench.until(retrying).await;
+    let ExposureStage::Retrying { reason, at_ms } = run.stage else {
+        unreachable!()
+    };
+    assert!(reason.contains("went away"), "{reason}");
+    assert!(at_ms > run.started_at_ms + 3_500_000);
+    bench.runs.pause(&camera).unwrap();
+    assert_eq!(bench.paused().await.1, None);
+
+    bench.runs.resume(&camera).unwrap();
+    bench.until(retrying).await;
+    bench.command("camera", DeviceCommand::Abort {}).await;
+    assert!(bench.paused().await.1.unwrap().contains("stopped"));
+
+    // resume tries again at once: two more failures, then it works
+    bench.runs.resume(&camera).unwrap();
+    while !bench.run("camera").unwrap().stage.ended() {
+        if bench.run("camera").is_some_and(|run| retrying(&run)) {
+            bench.runs.resume(&camera).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(bench.run("camera").unwrap().taken, [1]);
+    assert!(began.elapsed() < Duration::from_secs(60));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_does_not_take_lights_once_the_mount_stands_still() {
+    let bench = bench(true, 0, &SOON).await;
+    let steps = vec![step(None, 0.2, 50)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    bench.until(|run| run.taken[0] >= 1).await;
+    let track = |enabled| DeviceCommand::Tracking { enabled };
+    bench.command("mount", track(false)).await;
+    let (run, reason) = bench.paused().await;
+    assert_eq!(reason.as_deref(), Some("The mount no longer tracks"));
+    // nor does it on being told to go on
+    bench.runs.resume(&id("camera")).unwrap();
+    let (still, _) = bench.paused().await;
+    assert_eq!(still.taken, run.taken);
+    bench.command("mount", track(true)).await;
+    bench.runs.resume(&id("camera")).unwrap();
+    bench.until(|now| now.taken[0] > run.taken[0]).await;
+    bench.runs.close();
+    bench.rig.shutdown(Duration::from_secs(5));
+
+    // a mount that stood still from the start is left to the person
+    let bench = self::bench(false, 0, &SOON).await;
+    bench.command("mount", track(false)).await;
+    let steps = vec![step(None, 1.0, 2)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.taken, [2]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_finds_it_paused_where_it_was() {
+    let bench = bench(true, 0, &SOON).await;
+    let steps = vec![step(Some("R"), 0.2, 4)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    bench.until(|run| run.taken == [2]).await;
+    bench.runs.close();
+    bench.rig.get("camera").unwrap().free().await;
+    let left = bench.run("camera").unwrap();
+
+    let again = ExposureRuns::with_waits(bench.rig.clone(), bench.focus.clone(), &SOON);
+    let bench = Bench {
+        runs: again,
+        ..bench
+    };
+    let (run, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("daemon stopped"));
+    assert_eq!(run.taken, left.taken);
+    bench.runs.resume(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4]));
+
+    // and one that is over stays so
+    let again = ExposureRuns::new(bench.rig.clone(), bench.focus.clone());
+    assert_eq!(again.latest(), bench.runs.latest());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn its_lights_are_focused_first_when_that_is_due() {
+    let bench = bench(false, 0, &SOON).await;
+    let triggers = AutofocusTriggers {
+        request: AutofocusRequest {
+            camera: id("camera"),
+            seconds: 5.0,
+            step: 100,
+            side: 4,
+            save: false,
+        },
+        filter: true,
+        degrees: None,
+        minutes: None,
+        hfr_percent: None,
+    };
+    bench.focus.set_triggers(triggers).unwrap();
+    let steps = vec![step(Some("L"), 5.0, 2), step(Some("Ha"), 5.0, 2)];
+    bench.runs.start(request(steps, 1)).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![2, 2]));
+    let mut focused = bench
+        .rig
+        .journal()
+        .recent_of("autofocus_finished", 9)
+        .unwrap();
+    focused.reverse();
+    let filters: Vec<_> = focused
+        .iter()
+        .map(|entry| match &entry.record {
+            JournalRecord::AutofocusFinished { run } => run.filter.clone().unwrap(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(filters, ["L", "Ha"]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_waits_for_whoever_has_the_equipment() {
+    let bench = bench(true, 0, &SOON).await;
+    let focus = AutofocusRequest {
+        camera: id("camera"),
+        seconds: 0.2,
+        step: 100,
+        side: 4,
+        save: false,
+    };
+    bench.focus.start(focus).unwrap();
+    bench
+        .runs
+        .start(request(vec![step(None, 0.1, 1)], 1))
+        .unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![1]));
+    assert!(bench.focus.latest().unwrap().stage.ended());
+
+    // and one that waits can be ended at once
+    let focus = bench.focus.latest().unwrap().request;
+    bench.focus.start(focus).unwrap();
+    bench
+        .runs
+        .start(request(vec![step(None, 0.1, 1)], 1))
+        .unwrap();
+    bench.runs.end(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Ended {}, vec![0]));
+    assert!(!bench.focus.latest().unwrap().stage.ended());
+    bench.focus.cancel();
+    bench.rig.shutdown(Duration::from_secs(5));
+}

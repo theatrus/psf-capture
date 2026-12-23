@@ -1,4 +1,13 @@
-import type { AutofocusReason, AutofocusStage, AutofocusTriggers, DeviceCommand, JournalRecord } from './api/types';
+import type {
+  AutofocusReason,
+  AutofocusStage,
+  AutofocusTriggers,
+  DeviceCommand,
+  ExposureRun,
+  ExposureStage,
+  ExposureStep,
+  JournalRecord,
+} from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -92,6 +101,62 @@ export function triggerList({ filter, degrees, minutes, hfr_percent }: Autofocus
     .join(', ');
 }
 
+/** A time to wait or work, such as `45 s`, `12 min` or `1 h 40 min`. */
+export function duration(seconds: number): string {
+  if (seconds < 90) return `${Number(seconds.toFixed(1))} s`;
+  const minutes = Math.round(seconds / 60);
+  const [h, min] = [Math.floor(minutes / 60), minutes % 60];
+  return [h > 0 && `${h} h`, min > 0 && `${min} min`].filter(Boolean).join(' ');
+}
+
+export const runEnded = ({ stage }: ExposureStage) => stage === 'done' || stage === 'ended';
+
+/** How many frames a run has on the disk. */
+export const runTaken = ({ taken }: Pick<ExposureRun, 'taken'>) => taken.reduce((sum, n) => sum + n, 0);
+
+/** The frames a run still has to take, and how long they expose for. */
+export function runLeft({ request: { steps, rounds }, taken }: Pick<ExposureRun, 'request' | 'taken'>) {
+  const left = steps.map((s, i) => s.count * rounds - taken[i]);
+  return {
+    frames: left.reduce((sum, n) => sum + n, 0),
+    seconds: steps.reduce((sum, s, i) => sum + s.seconds * left[i], 0),
+  };
+}
+
+/** The step a run's next frame is of, as the daemon goes through them. */
+export function nextStep(run: ExposureRun): number | null {
+  const { steps } = run.request;
+  let left = runTaken(run) % steps.reduce((sum, s) => sum + s.count, 0);
+  if (runLeft(run).frames === 0) return null;
+  return steps.findIndex((s) => (left -= s.count) < 0);
+}
+
+/** A run's step, such as `Ha, 300 s` or `Dark, 60 s`. */
+export const stepName = ({ filter, seconds, image_type }: ExposureStep) =>
+  [filter, image_type === 'light' && filter ? null : words(image_type), `${seconds} s`].filter(Boolean).join(', ');
+
+/** Where an exposure run stands, and the notice it deserves. */
+export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'warning' } {
+  switch (at.stage) {
+    case 'running':
+      return { text: 'Taking frames' };
+    case 'pausing':
+      return { text: 'Pausing after this frame' };
+    case 'ending':
+      return { text: 'Ending after this frame' };
+    case 'retrying': {
+      const when = new Date(at.at_ms).toLocaleTimeString();
+      return { text: `A frame failed, and is tried again at ${when}. ${at.reason}`, tone: 'warning' };
+    }
+    case 'paused':
+      return at.reason === null ? { text: 'Paused' } : { text: `Paused. ${at.reason}`, tone: 'warning' };
+    case 'done':
+      return { text: 'Every frame is taken', tone: 'good' };
+    case 'ended':
+      return { text: 'Ended early' };
+  }
+}
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -140,6 +205,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const { stage, points } = record.run;
       const { text, tone } = focusStage(stage);
       return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
+    }
+    case 'exposure_run': {
+      const { run } = record;
+      const left = runLeft(run).frames;
+      const { text, tone } = runStage(run.stage);
+      const count = `${runTaken(run)} of ${runTaken(run) + left} frames`;
+      return line(`Run on ${run.request.camera}, ${count}: ${text}`, tone === 'warning');
     }
   }
 }

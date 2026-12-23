@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, DeviceSummary, Session } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, DeviceSummary, ExposureRun, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -57,6 +57,7 @@ function open(
   devices: DeviceSummary[],
   autofocus: AutofocusRun | null = null,
   triggers: AutofocusTriggers[] = [],
+  exposure_runs: ExposureRun[] = [],
 ) {
   const store = new RigStore();
   store.start();
@@ -68,7 +69,7 @@ function open(
     </RigContext>,
   );
   act(() => FakeEventSource.last.open());
-  send({ type: 'snapshot', devices, autofocus, triggers });
+  send({ type: 'snapshot', devices, autofocus, triggers, exposure_runs });
 }
 
 /** Gives a picture its size and says it has loaded. */
@@ -246,6 +247,84 @@ describe('the console', () => {
     expect(screen.getByText(/A light waits for this run/)).toBeInTheDocument();
     send({ type: 'autofocus', run: { ...focusRun({ stage: 'focused', position: 5010, hfr: 2 }), reason } });
     expect(screen.queryByText(/A light waits/)).toBeNull();
+  });
+
+  it('starts a run of exposures, shows how far it is, and pauses and ends it', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    const wheel: DeviceSummary = {
+      ...focuser,
+      id: 'wheel',
+      class: 'filter_wheel',
+      state: { class: 'filter_wheel', slots: ['L', 'Ha'], current: 0, moving: false },
+    };
+    open('/runs', [{ ...camera(null), looks_through: ['mount'] }, main, wheel]);
+    expect(screen.getByLabelText('Camera')).toHaveValue('main'); // the one with a telescope
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    const start = form.getByRole('button', { name: 'Start' });
+    const first = within(form.getByRole('listitem', { name: 'Step 1' }));
+    expect(first.queryByRole('button', { name: 'Remove' })).toBeNull();
+    await userEvent.selectOptions(first.getByLabelText('Filter'), 'Ha');
+    await userEvent.clear(first.getByLabelText('Seconds'));
+    expect(start).toBeDisabled();
+    await userEvent.type(first.getByLabelText('Seconds'), '300');
+    await userEvent.click(form.getByRole('button', { name: 'Add a step' }));
+    const second = within(form.getByRole('listitem', { name: 'Step 2' }));
+    await userEvent.selectOptions(second.getByLabelText('Filter'), 'L');
+    await userEvent.clear(second.getByLabelText('Frames'));
+    await userEvent.type(second.getByLabelText('Frames'), '2');
+    await userEvent.clear(form.getByLabelText('Rounds'));
+    await userEvent.type(form.getByLabelText('Rounds'), '2');
+    expect(form.getByText(/^24 frames, 2 h of exposure/)).toBeInTheDocument();
+    await userEvent.click(start);
+    const request: ExposureRun['request'] = {
+      camera: 'main',
+      steps: [
+        { filter: 'Ha', seconds: 300, image_type: 'light', count: 10 },
+        { filter: 'L', seconds: 300, image_type: 'light', count: 2 },
+      ],
+      rounds: 2,
+    };
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/exposures',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(request) }),
+    );
+
+    const run = (stage: ExposureRun['stage'], taken = [10, 1]): ExposureRun => ({
+      request,
+      started_at_ms: 1_700_000_000_000,
+      taken,
+      stage,
+    });
+    const now = (stage: ExposureRun['stage'], taken?: number[]) =>
+      send({ type: 'exposure_run', run: run(stage, taken) });
+    now({ stage: 'running' });
+    expect(screen.queryByRole('form', { name: 'New run' })).toBeNull();
+    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
+    expect(shown.getByText('11 of 24, 1 h 5 min of exposure left')).toBeInTheDocument();
+    expect(shown.getByRole('row', { current: 'step' })).toHaveTextContent('L, 300 s1 of 4');
+    await userEvent.click(shown.getByRole('button', { name: 'Pause' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/pause', { method: 'POST' });
+
+    send({ type: 'device', device: { ...main, held_by: 'Autofocus' } });
+    expect(shown.getByRole('status')).toHaveTextContent('Waiting for Autofocus');
+    now({ stage: 'retrying', reason: 'The disk is full', at_ms: 1_700_000_100_000 });
+    expect(shown.getByRole('status')).toHaveTextContent('The disk is full');
+    await userEvent.click(shown.getByRole('button', { name: 'Try now' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/resume', { method: 'POST' });
+    now({ stage: 'paused', reason: 'The mount no longer tracks' });
+    expect(shown.getByRole('status')).toHaveTextContent('Paused. The mount no longer tracks');
+    expect(shown.getByRole('button', { name: 'Resume' })).toBeEnabled();
+    await userEvent.click(shown.getByRole('button', { name: 'End run' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/end', { method: 'POST' });
+
+    // over: the next starts from its steps
+    now({ stage: 'done' }, [20, 4]);
+    expect(within(screen.getByRole('region', { name: 'Last run' })).getByText('24 of 24')).toBeInTheDocument();
+    const again = within(screen.getByRole('form', { name: 'New run' }));
+    expect(again.getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.click(within(again.getByRole('listitem', { name: 'Step 1' })).getByRole('button', { name: 'Remove' }));
+    expect(again.getByLabelText('Filter')).toHaveValue('L');
   });
 
   it('holds back a device that autofocus is using, but for Abort', () => {

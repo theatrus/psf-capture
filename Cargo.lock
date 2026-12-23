@@ -370,6 +370,9 @@ dependencies = [
  "capture-device",
  "capture-driver-sim",
  "capture-focus",
+ "capture-imaging",
+ "capture-session",
+ "capture-store",
  "capture-types",
  "futures-util",
  "http-body-util",
@@ -383,6 +386,21 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tower",
+ "tracing",
+]
+
+[[package]]
+name = "capture-session"
+version = "0.1.0"
+dependencies = [
+ "capture-device",
+ "capture-driver-sim",
+ "capture-focus",
+ "capture-imaging",
+ "capture-store",
+ "capture-types",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

@@ -21,6 +21,11 @@
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
+//! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
+//! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
+//! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
+//! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
@@ -53,9 +58,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
 use capture_focus::Autofocus;
+use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceClass, DeviceCommand, DeviceId,
-    DeviceSummary, EventKind, Health, JournalEntry, RigEvent, Role, SignIn,
+    DeviceSummary, EventKind, ExposureRequest, ExposureRun, Health, JournalEntry, RigEvent, Role,
+    SignIn,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -83,6 +90,7 @@ pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
     focus: Arc<Autofocus>,
+    exposures: Arc<ExposureRuns>,
     access: Arc<Access>,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
@@ -91,8 +99,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
+        let focus = Arc::new(Autofocus::new(rig.clone()));
         Self {
-            focus: Arc::new(Autofocus::new(rig.clone())),
+            exposures: Arc::new(ExposureRuns::new(rig.clone(), focus.clone())),
+            focus,
             rig,
             version,
             access: Arc::new(access),
@@ -183,6 +193,10 @@ pub fn router(state: AppState) -> Router {
         .route("/autofocus", get(autofocus).post(start_autofocus))
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
+        .route("/exposures", get(exposures).post(start_exposures))
+        .route("/exposures/{camera}/pause", post(pause_exposures))
+        .route("/exposures/{camera}/resume", post(resume_exposures))
+        .route("/exposures/{camera}/end", post(end_exposures))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/events", get(events))
@@ -275,13 +289,14 @@ async fn journal(
     Ok(ok(entries))
 }
 
-fn snapshot(rig: &Rig, focus: &Autofocus, version: u64) -> RigEvent {
+fn snapshot(s: &AppState, version: u64) -> RigEvent {
     RigEvent {
         version,
         kind: EventKind::Snapshot {
-            devices: rig.summaries(),
-            autofocus: focus.latest().map(Box::new),
-            triggers: focus.triggers(),
+            devices: s.rig.summaries(),
+            autofocus: s.focus.latest().map(Box::new),
+            triggers: s.focus.triggers(),
+            exposure_runs: s.exposures.latest(),
         },
     }
 }
@@ -304,15 +319,14 @@ async fn events(
     let sub = s.rig.bus().subscribe(after);
     let first = match sub.replay {
         Some(missed) => missed,
-        None => vec![snapshot(&s.rig, &s.focus, sub.version)],
+        None => vec![snapshot(&s, sub.version)],
     };
-    let rig = s.rig.clone();
-    let focus = s.focus.clone();
+    let state = s.clone();
     let ids = s.rig.clone();
     let live = BroadcastStream::new(sub.receiver).map(move |item| match item {
         Ok(event) => event,
         // too slow: start the client again from the state as it stands
-        Err(BroadcastStreamRecvError::Lagged(_)) => snapshot(&rig, &focus, rig.bus().version()),
+        Err(BroadcastStreamRecvError::Lagged(_)) => snapshot(&state, state.rig.bus().version()),
     });
     let mut stopping = s.stopping.subscribe();
     let stop = async move {
@@ -408,6 +422,41 @@ async fn set_triggers(
         .map_err(ApiError::Device)?))
 }
 
+async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
+    ok(s.exposures.latest())
+}
+
+/// Answers once the run has started.
+async fn start_exposures(
+    State(s): State<AppState>,
+    body: Result<Json<ExposureRequest>, JsonRejection>,
+) -> ApiResult<ExposureRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    tracing::info!(?request, "exposure run");
+    Ok(ok(s.exposures.start(request).map_err(ApiError::Device)?))
+}
+
+async fn pause_exposures(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s.exposures.pause(&camera).map_err(ApiError::Device)?))
+}
+
+async fn resume_exposures(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s.exposures.resume(&camera).map_err(ApiError::Device)?))
+}
+
+async fn end_exposures(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s.exposures.end(&camera).map_err(ApiError::Device)?))
+}
+
 /// A preview of a camera's newest frame. The run in the name keeps a
 /// browser from showing a frame it kept from before a restart.
 async fn frame(
@@ -476,6 +525,7 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
+    let exposures = state.exposures.clone();
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;
@@ -483,6 +533,7 @@ pub async fn serve(
             stopping.send_replace(true);
             // and take no light that would wait for a whole run first
             focus.close();
+            exposures.close();
         })
         .await
 }
@@ -927,6 +978,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_exposure_run_starts_pauses_goes_on_and_ends() {
+        use capture_driver_sim::SimCamera;
+        let dir = tempfile::tempdir().unwrap();
+        let images = capture_imaging::ImageFolder::open(dir.path(), 0).unwrap();
+        let journal = capture_store::Journal::in_memory().unwrap();
+        let mut rig = Rig::saving(Arc::new(journal), Arc::new(images));
+        let camera = SimCamera::new(320, 240).in_real_time();
+        let id = DeviceId::new("camera");
+        rig.add(id, Box::new(camera), OwnerConfig::default())
+            .unwrap();
+        let ready = std::time::Duration::from_secs(2);
+        assert!(rig.get("camera").unwrap().settled(ready).await);
+        let rig = Arc::new(rig);
+        let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
+        let uri = "/api/v1/exposures";
+        let (status, v) = call(&app, "GET", uri, None).await;
+        assert_eq!((status, &v["data"]), (StatusCode::OK, &json!([])));
+        let step = json!({"seconds": 0.1, "count": 500});
+        for (body, status) in [
+            (json!({"steps": [step]}), StatusCode::BAD_REQUEST),
+            // a misspelt filter must not pass for none
+            (
+                json!({"camera": "camera", "steps": [{"seconds": 0.1, "count": 1, "fliter": "Ha"}]}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                json!({"camera": "camera", "steps": []}),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            assert_eq!(call(&app, "POST", uri, Some(body)).await.0, status);
+        }
+        let of = |what: &str| format!("{uri}/camera/{what}");
+        let (status, _) = call(&app, "POST", &of("pause"), None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "nothing to pause");
+
+        let request = json!({"camera": "camera", "steps": [step]});
+        let (status, v) = call(&app, "POST", uri, Some(request)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["data"]["stage"]["stage"], "running");
+        assert_eq!(v["data"]["request"]["rounds"], 1);
+        assert_eq!(v["data"]["request"]["steps"][0]["image_type"], "light");
+        // a console that opens now is told of it
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        assert_eq!(
+            first[0].1["exposure_runs"][0]["request"],
+            v["data"]["request"]
+        );
+
+        let until = async |stage: &str| {
+            for _ in 0..1_000 {
+                let (_, v) = call(&app, "GET", uri, None).await;
+                if v["data"][0]["stage"]["stage"] == stage {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("never {stage}");
+        };
+        for (what, says, then) in [
+            ("pause", "pausing", "paused"),
+            ("resume", "running", "running"),
+            ("end", "ending", "ended"),
+        ] {
+            let (status, v) = call(&app, "POST", &of(what), None).await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            assert_eq!(v["data"]["stage"]["stage"], says);
+            until(then).await;
+        }
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
     async fn autofocus_starts_shows_its_progress_and_ends() {
         use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFocuser};
         let link = FocusLink::default();
@@ -1083,6 +1207,11 @@ mod tests {
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
             ("PUT", "/autofocus/triggers"),
+            ("GET", "/exposures"),
+            ("POST", "/exposures"),
+            ("POST", "/exposures/guide/pause"),
+            ("POST", "/exposures/guide/resume"),
+            ("POST", "/exposures/guide/end"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
         ] {

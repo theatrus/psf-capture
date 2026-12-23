@@ -1,5 +1,6 @@
 import { describe as group, expect, it } from 'vitest';
-import { angle, describe, dms, hms } from './format';
+import type { ExposureRun } from './api/types';
+import { angle, describe, dms, duration, hms, nextStep, stepName } from './format';
 
 group('format', () => {
   it('writes angles as an observer reads them', () => {
@@ -24,6 +25,41 @@ group('format', () => {
     expect(
       describe({ kind: 'command_finished', issued: 7, outcome: { result: 'uncertain', reason: 'no answer' } }),
     ).toEqual({ text: 'Uncertain (#7): no answer', attention: true });
+  });
+
+  it('writes how long a run takes, its steps and how far it is', () => {
+    expect([0, 0.25, 45, 89, 600, 3600, 6000].map(duration)).toEqual([
+      '0 s',
+      '0.3 s',
+      '45 s',
+      '89 s',
+      '10 min',
+      '1 h',
+      '1 h 40 min',
+    ]);
+    const step = { filter: null, seconds: 60, image_type: 'light', count: 2 } as const;
+    expect(stepName(step)).toBe('Light, 60 s');
+    expect(stepName({ ...step, filter: 'Ha' })).toBe('Ha, 60 s');
+    expect(stepName({ ...step, filter: 'Ha', image_type: 'flat' })).toBe('Ha, Flat, 60 s');
+    const run = (a: number, b: number): ExposureRun => ({
+      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2 },
+      started_at_ms: 0,
+      taken: [a, b],
+      stage: { stage: 'paused', reason: 'The run crashed' },
+    });
+    const taken: [number, number][] = [
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [2, 1],
+      [4, 1],
+      [4, 2],
+    ];
+    expect(taken.map(([a, b]) => nextStep(run(a, b)))).toEqual([0, 0, 1, 0, 1, null]);
+    expect(describe({ kind: 'exposure_run', run: run(2, 1) })).toEqual({
+      text: 'Run on main, 3 of 6 frames: Paused. The run crashed',
+      attention: true,
+    });
   });
 
   it('says when autofocus starts by itself, and why it did or could not', () => {

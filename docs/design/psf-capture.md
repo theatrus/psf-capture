@@ -992,10 +992,49 @@ limits.
 An **ad hoc run** ("20 × 300 s of H-alpha here, now") is a small local
 program given to the same executor with a local ledger. It needs no PSF
 Guard. **Proposed:** that is the whole of standalone use; planning stays
-in PSF Guard.
+in PSF Guard. A simple form of it exists: see
+[Exposure runs as built](#exposure-runs-as-built).
 
 PSF Guard sends a rig no hardware commands today, by design. That stays.
 The console is the control surface, and PSF Guard links to it.
+
+#### Exposure runs as built
+
+`capture-session` begins with runs of exposures: steps of a filter, an
+exposure, a type and a count, gone through round by round. It uses neither
+the Director core nor its ledger yet. It will become a program for them
+once the executor exists.
+
+- **It runs in the daemon.** The console starts it and shows it; closing
+  the console changes nothing. Each camera can have one run at a time.
+- **Each frame is an ordinary command,** so all that holds for a single
+  light holds here: autofocus runs first when it is due, a full disk
+  refuses the exposure, and the frame is measured and solved.
+- **It claims no device.** Between two frames anyone may use the
+  equipment, and the run waits until they are done. It then selects its
+  filter again. It does not notice that the mount now points elsewhere.
+- **A frame counts once it is on the disk.** The journal has the whole run
+  after each one, which is how a restart knows where it was. If the daemon
+  dies between the two, that frame is taken once more; none is missing.
+- **Failures.** A frame that fails is tried again after 10 s, 30 s, 1, 2
+  and 5 minutes. That is long enough for a device to reconnect. After the
+  sixth failure in a row the run pauses and says why. Any frame that works
+  starts the count anew.
+- **Pause and End** wait for the frame under way, and can be taken back
+  until it is done. They end a wait at once. **Stop**, or an abort of any
+  device the run is using, loses the frame and pauses the run, since
+  whoever sent it wants the equipment still.
+- **Tracking.** If the mount tracked when the run was started or resumed
+  and no longer does, the run pauses before the next light. A mount that
+  did not track from the start is left to the person: a bench has none.
+- **A restart leaves it paused.** Nothing exposes because a computer
+  started. The rig's start-up routine may decide otherwise, once there is
+  one.
+- **Tried on the simulated rig only.** A run of 12 frames was interrupted
+  by a killed daemon and by Stop, resumed after each, and left 12 files.
+- **Still to do:** centring first, guiding and dithering between frames,
+  an end by time, altitude or dawn, a meridian flip, named and saved runs,
+  flats that find their exposure, and the Director's core and ledger.
 
 ### Policies, hooks and routines
 
@@ -1958,7 +1997,8 @@ rig's own PHD2 logs.
 - The session executor and Director client: pairing, equipment reports,
   program, workloads, receipts, check-in, status and uploads; offline
   work; reconcile.
-- Hooks and routines, ad hoc runs, flats and darks.
+- Hooks and routines, ad hoc runs on the executor, flats and darks. A
+  simple exposure run [exists already](#exposure-runs-as-built).
 - The guider: predictive PEC with its tests, and the guiding assistant.
 
 Exit: the Director plugin's 13-scenario host matrix passes against PSF

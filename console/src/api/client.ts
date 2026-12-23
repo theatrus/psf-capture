@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
 
 const SESSION = '/session';
 
@@ -92,6 +92,26 @@ export const setTriggers = (wanted: AutofocusTriggers) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+/** Answers once the run has started; the stream carries the rest. */
+export const startExposures = (wanted: ExposureRequest) =>
+  request<ExposureRun>('/exposures', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+const exposures = (camera: DeviceId, what: 'pause' | 'resume' | 'end') =>
+  request<ExposureRun>(`/exposures/${encodeURIComponent(camera)}/${what}`, { method: 'POST' });
+
+/** Pauses a camera's run once the frame under way is done. */
+export const pauseExposures = (camera: DeviceId) => exposures(camera, 'pause');
+
+/** Goes on with a run, or takes back a pause or an end that has yet to come. */
+export const resumeExposures = (camera: DeviceId) => exposures(camera, 'resume');
+
+/** Ends a camera's run once the frame under way is done. */
+export const endExposures = (camera: DeviceId) => exposures(camera, 'end');
 
 /** Stops every mount and focuser and ends every exposure. Fails unless all
  *  of those devices confirmed it. */

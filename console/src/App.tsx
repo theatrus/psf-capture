@@ -1,4 +1,4 @@
-import { Camera, Cpu, Focus, ScrollText } from 'lucide-react';
+import { Camera, Cpu, Focus, Layers, ScrollText } from 'lucide-react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Crashed from './components/Crashed';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -9,12 +9,14 @@ import FocusPage from './pages/FocusPage';
 import ImagePage from './pages/ImagePage';
 import JournalPage from './pages/JournalPage';
 import PairPage from './pages/PairPage';
+import RunsPage from './pages/RunsPage';
 import SignInPage from './pages/SignInPage';
 
 const PAGES = [
   { to: '/devices', label: 'Devices', icon: Cpu },
   { to: '/image', label: 'Image', icon: Camera },
   { to: '/focus', label: 'Focus', icon: Focus },
+  { to: '/runs', label: 'Runs', icon: Layers },
   { to: '/journal', label: 'Journal', icon: ScrollText },
 ];
 
@@ -73,6 +75,7 @@ function Console() {
             <Route path="/devices" element={<DevicesPage />} />
             <Route path="/image/:camera?" element={<ImagePage />} />
             <Route path="/focus" element={<FocusPage />} />
+            <Route path="/runs/:camera?" element={<RunsPage />} />
             <Route path="/journal" element={<JournalPage />} />
             <Route path="*" element={<Navigate to="/devices" replace />} />
           </Routes>

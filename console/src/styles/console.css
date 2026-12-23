@@ -624,6 +624,57 @@ dd {
   overflow-wrap: anywhere;
 }
 
+/* Runs: the steps to take, and how far they have come. */
+.run-steps {
+  display: grid;
+  gap: 0.6rem;
+  list-style: none;
+}
+
+.run-steps li {
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--color-row-divider);
+}
+
+.controls .run-steps input {
+  width: 5rem;
+}
+
+.run-progress {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-progress progress {
+  width: 100%;
+  height: 0.6rem;
+  accent-color: var(--color-primary);
+}
+
+.run-table {
+  max-width: 28rem;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.run-table :is(th, td) {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--color-row-divider);
+  text-align: left;
+}
+
+.run-table :is(th, td):last-child {
+  text-align: right;
+}
+
+.run-table tr[aria-current] {
+  background: var(--color-primary-alpha-10);
+  font-weight: 600;
+}
+
 .focus-table summary {
   cursor: pointer;
 }

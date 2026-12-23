@@ -510,6 +510,9 @@ pub enum JournalRecord {
         reason: AutofocusReason,
         problem: String,
     },
+    /// An exposure run as it stands: when it starts, after each frame, and
+    /// when it pauses, goes on or ends.
+    ExposureRun { run: Box<ExposureRun> },
 }
 
 /// A request to find best focus.
@@ -708,6 +711,104 @@ pub struct FocusCurve {
     pub line: Vec<(f64, f64)>,
 }
 
+/// A list of frames for the daemon to take by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ExposureRequest {
+    pub camera: DeviceId,
+    /// Taken in this order.
+    pub steps: Vec<ExposureStep>,
+    /// How often to go through the steps. Once, if not given.
+    #[serde(default = "one")]
+    pub rounds: u32,
+}
+
+/// Frames of one kind in a run. All of them are saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ExposureStep {
+    /// The filter, by its name. None leaves whichever is there.
+    #[serde(default)]
+    pub filter: Option<String>,
+    pub seconds: f64,
+    /// A light, if not given.
+    #[serde(default)]
+    pub image_type: ImageType,
+    /// How many frames in each round.
+    pub count: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl ExposureRequest {
+    /// How many frames it has in all.
+    pub fn frames(&self) -> u64 {
+        let round: u64 = self.steps.iter().map(|s| u64::from(s.count)).sum();
+        round.saturating_mul(u64::from(self.rounds))
+    }
+}
+
+/// An exposure run, as far as it has come.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ExposureRun {
+    pub request: ExposureRequest,
+    /// In milliseconds since the Unix epoch.
+    pub started_at_ms: u64,
+    /// How many frames of each step are on the disk, over all rounds.
+    pub taken: Vec<u32>,
+    pub stage: ExposureStage,
+}
+
+impl ExposureRun {
+    /// The step the next frame is of. None once all are taken.
+    pub fn next_step(&self) -> Option<usize> {
+        let taken: u64 = self.taken.iter().map(|&n| u64::from(n)).sum();
+        if taken >= self.request.frames() {
+            return None;
+        }
+        let round = self.request.frames() / u64::from(self.request.rounds);
+        let mut left = taken % round;
+        self.request.steps.iter().position(|step| {
+            let here = left < u64::from(step.count);
+            left = left.saturating_sub(u64::from(step.count));
+            here
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum ExposureStage {
+    /// Taking frames, or waiting for whoever is using the equipment.
+    Running {},
+    /// Someone paused it. The frame under way is finished first.
+    Pausing {},
+    /// Someone ended it. The frame under way is finished first.
+    Ending {},
+    /// A frame failed. It is tried again at `at_ms`, in milliseconds since
+    /// the Unix epoch.
+    Retrying { reason: String, at_ms: u64 },
+    /// Taking nothing until someone resumes it. `reason` is None if
+    /// someone paused it.
+    Paused { reason: Option<String> },
+    /// Every frame is taken.
+    Done {},
+    /// Someone ended it before that.
+    Ended {},
+}
+
+impl ExposureStage {
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Done {} | Self::Ended {})
+    }
+}
+
 /// What the event stream carries. Each event has the rig's version, which
 /// rises by one with every event; a client that reconnects names the last
 /// version it saw and gets what it missed, or a fresh snapshot.
@@ -731,6 +832,8 @@ pub enum EventKind {
         autofocus: Option<Box<AutofocusRun>>,
         /// When autofocus starts by itself.
         triggers: Vec<AutofocusTriggers>,
+        /// Each camera's exposure run: the one under way, or the last one.
+        exposure_runs: Vec<ExposureRun>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -740,6 +843,8 @@ pub enum EventKind {
     Autofocus { run: Box<AutofocusRun> },
     /// Someone changed when autofocus starts by itself.
     AutofocusTriggers { triggers: Vec<AutofocusTriggers> },
+    /// An exposure run came further, paused, went on or ended.
+    ExposureRun { run: Box<ExposureRun> },
 }
 
 /// The daemon's health.
@@ -889,6 +994,34 @@ mod tests {
         assert_eq!((run.folder, run.not_saved), (None, None));
         assert!(run.request.save, "as a request that does not say");
         assert_eq!(run.reason, None);
+    }
+
+    #[test]
+    fn a_run_goes_through_its_steps_round_by_round() {
+        let step = |count| ExposureStep {
+            filter: None,
+            seconds: 1.0,
+            image_type: ImageType::Light,
+            count,
+        };
+        let mut run = ExposureRun {
+            request: ExposureRequest {
+                camera: DeviceId::new("c"),
+                steps: vec![step(2), step(1), step(3)],
+                rounds: 2,
+            },
+            started_at_ms: 0,
+            taken: vec![0; 3],
+            stage: ExposureStage::Running {},
+        };
+        let mut order = Vec::new();
+        while let Some(next) = run.next_step() {
+            order.push(next);
+            run.taken[next] += 1;
+        }
+        assert_eq!(order, [0, 0, 1, 2, 2, 2, 0, 0, 1, 2, 2, 2]);
+        assert_eq!(run.taken, [4, 2, 6]);
+        assert_eq!(run.request.frames(), 12);
     }
 
     #[test]

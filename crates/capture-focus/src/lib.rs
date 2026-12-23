@@ -206,9 +206,24 @@ impl Autofocus {
     /// light out of focus is worth more than none. Only an abort, which
     /// ends the run at once, refuses the light too.
     pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
+        let stops = self.rig.get(&id.0).map_or(0, DeviceHandle::stops);
+        self.command_unless_stopped(id, command, stops).await
+    }
+
+    /// As [`Autofocus::command`], unless someone has aborted the device
+    /// since its [`DeviceHandle::stops`] was `stops`.
+    pub async fn command_unless_stopped(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+        stops: u64,
+    ) -> Result<(), DeviceError> {
         let Some(device) = self.rig.get(&id.0) else {
             return Err(DeviceError::Rejected(format!("The rig has no device {id}")));
         };
+        if matches!(command, DeviceCommand::Abort {}) {
+            return device.command(command).await;
+        }
         let light = match command {
             DeviceCommand::Expose {
                 seconds,
@@ -218,13 +233,12 @@ impl Autofocus {
             _ => None,
         };
         let (Some(seconds), Some(gate)) = (light, self.gates.get(id)) else {
-            return device.command(command).await;
+            return device.command_unless_stopped(command, stops).await;
         };
         if self.triggers_of(id).is_none() {
-            return device.command(command).await;
+            return device.command_unless_stopped(command, stops).await;
         }
 
-        let stops = device.stops();
         let ready = async {
             let mut measured = gate.lock().await;
             self.focus_first(device, &mut measured, stops).await?;

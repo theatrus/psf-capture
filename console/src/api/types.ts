@@ -273,7 +273,7 @@ sha256: string, } | { "kind": "connection_changed", connection: Connection, } | 
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, };
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "exposure_run", run: ExposureRun, };
 
 /**
  * A request to find best focus.
@@ -430,6 +430,51 @@ stability: number | null,
 line: Array<[number, number]>, };
 
 /**
+ * A list of frames for the daemon to take by itself.
+ */
+export type ExposureRequest = { camera: DeviceId, 
+/**
+ * Taken in this order.
+ */
+steps: Array<ExposureStep>, 
+/**
+ * How often to go through the steps. Once, if not given.
+ */
+rounds: number, };
+
+/**
+ * Frames of one kind in a run. All of them are saved.
+ */
+export type ExposureStep = { 
+/**
+ * The filter, by its name. None leaves whichever is there.
+ */
+filter: string | null, seconds: number, 
+/**
+ * A light, if not given.
+ */
+image_type: ImageType, 
+/**
+ * How many frames in each round.
+ */
+count: number, };
+
+/**
+ * An exposure run, as far as it has come.
+ */
+export type ExposureRun = { request: ExposureRequest, 
+/**
+ * In milliseconds since the Unix epoch.
+ */
+started_at_ms: number, 
+/**
+ * How many frames of each step are on the disk, over all rounds.
+ */
+taken: Array<number>, stage: ExposureStage, };
+
+export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
+
+/**
  * What the event stream carries. Each event has the rig's version, which
  * rises by one with every event; a client that reconnects names the last
  * version it saw and gets what it missed, or a fresh snapshot.
@@ -442,7 +487,11 @@ autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, });
+triggers: Array<AutofocusTriggers>, 
+/**
+ * Each camera's exposure run: the one under way, or the last one.
+ */
+exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "exposure_run", run: ExposureRun, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -452,7 +501,11 @@ autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, };
+triggers: Array<AutofocusTriggers>, 
+/**
+ * Each camera's exposure run: the one under way, or the last one.
+ */
+exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "exposure_run", run: ExposureRun, };
 
 /**
  * The daemon's health.

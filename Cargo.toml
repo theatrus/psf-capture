@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/capture-focus",
+    "crates/capture-session",
     "crates/focus-curve",
     "crates/capture-types",
     "crates/capture-device",
@@ -23,6 +24,7 @@ publish = false
 
 [workspace.dependencies]
 capture-focus = { path = "crates/capture-focus" }
+capture-session = { path = "crates/capture-session" }
 focus-curve = { path = "crates/focus-curve" }
 capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }

@@ -20,7 +20,6 @@ use capture_types::{
     EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -136,7 +135,7 @@ pub struct DeviceHandle {
     /// operation takes hold.
     held: Mutex<Option<Hold>>,
     /// How many aborts anyone has sent. Counted under the lock above.
-    stops: AtomicU64,
+    stops: watch::Sender<u64>,
 }
 
 impl DeviceHandle {
@@ -220,7 +219,24 @@ impl DeviceHandle {
     /// How many times someone has aborted the device, for
     /// [`DeviceHandle::command_unless_stopped`].
     pub fn stops(&self) -> u64 {
-        self.stops.load(Ordering::Relaxed)
+        *self.stops.borrow()
+    }
+
+    /// Waits until someone aborts the device, since
+    /// [`DeviceHandle::stops`] was `stops`.
+    pub async fn stopped(&self, stops: u64) {
+        let mut changes = self.stops.subscribe();
+        // the sender is `self`, so the wait cannot fail
+        let _ = changes.wait_for(|now| *now != stops).await;
+    }
+
+    /// Waits until no operation has the device to itself and it runs no
+    /// command, as far as [`DeviceHandle::idle`] waits.
+    pub async fn free(&self) {
+        let mut changes = self.snapshot.clone();
+        // the owner's end leaves nothing to wait for
+        let _ = changes.wait_for(|s| s.held_by.is_none()).await;
+        self.idle().await;
     }
 
     /// Runs a command that had to wait for something first, unless someone
@@ -254,7 +270,7 @@ impl DeviceHandle {
         let sent = {
             let held = self.held();
             if matches!(command, DeviceCommand::Abort {}) {
-                self.stops.fetch_add(1, Ordering::Relaxed);
+                self.stops.send_modify(|stops| *stops += 1);
             }
             if stops.is_some_and(|stops| stops != self.stops()) {
                 return Err(DeviceError::Aborted(format!(
@@ -546,7 +562,7 @@ fn spawn(
             interrupt,
             board,
             held: Mutex::new(None),
-            stops: AtomicU64::new(0),
+            stops: watch::Sender::new(0),
         },
         thread,
     ))
@@ -984,7 +1000,7 @@ mod tests {
     use crate::images::Saved;
     use crate::{Sensor, Shot};
     use capture_types::{Backend, FrameStats, ImageType, MountState, PlateSolution, PositionState};
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
     struct Shared {
@@ -1257,7 +1273,9 @@ mod tests {
         let m = rig.get("m").unwrap();
         let stops = m.stops();
         m.command_unless_stopped(slew(), stops).await.unwrap();
-        m.command(DeviceCommand::Abort {}).await.unwrap();
+        tokio::join!(m.stopped(stops), async {
+            m.command(DeviceCommand::Abort {}).await.unwrap();
+        });
         assert!(matches!(
             m.command_unless_stopped(slew(), stops).await,
             Err(DeviceError::Aborted(_))
