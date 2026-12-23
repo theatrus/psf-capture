@@ -123,6 +123,24 @@ run and leaves it where it is. While a run is under way, the camera,
 focuser and filter wheel take no other command but an abort. It has only
 been tried on the simulated rig so far.
 
+It can also **start by itself**, set on the Focus page or with the API:
+
+```sh
+curl -X PUT -H 'content-type: application/json' \
+  -d '{"request":{"camera":"main-camera","seconds":2,"step":100},
+       "filter":true,"degrees":2,"hfr_percent":15,"minutes":60}' \
+  http://127.0.0.1:7340/api/v1/autofocus/triggers
+```
+
+- It is looked at before each light that is saved, and at no other time.
+  The light waits for the run, so its command takes that much longer.
+- Any one is enough: another filter than at the last run, a focuser this
+  much warmer or colder, stars this much larger than just after the last
+  run, or this long since. Leave one out to turn it off.
+- When the run fails or is cancelled, the light is taken all the same, at
+  the old focus. **Stop** ends the run and refuses the light.
+- The settings are kept across restarts.
+
 A run's frames are saved in a folder of its own, unless **Save frames** is
 off or the request says `"save": false`:
 
@@ -150,7 +168,7 @@ what it missed.
 | `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, the claim that keeps devices for one operation, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
-| `capture-focus` | The autofocus run: what it moves, exposes and reports. |
+| `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |

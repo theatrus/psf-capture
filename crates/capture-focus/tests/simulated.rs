@@ -298,6 +298,7 @@ async fn a_run_the_daemon_did_not_finish_has_failed() {
         request: request(2.0, 100),
         focuser: id("focuser"),
         position: 4_700,
+        reason: None,
     };
     bench.rig.record(record).unwrap();
     let run = Autofocus::new(bench.rig.clone()).latest().unwrap();
@@ -541,4 +542,288 @@ async fn a_disk_that_fails_does_not_stop_the_run() {
     let saved = report.frames.iter().filter(|f| f.file.is_some());
     assert_eq!(saved.count(), 2);
     assert!(report.frames.iter().all(|f| f.stats.is_some()));
+}
+
+fn triggers() -> AutofocusTriggers {
+    AutofocusTriggers {
+        request: request(5.0, 100),
+        filter: false,
+        degrees: None,
+        minutes: None,
+        hfr_percent: None,
+    }
+}
+
+/// A light that is to be saved.
+fn light(seconds: f64) -> DeviceCommand {
+    DeviceCommand::Expose {
+        seconds,
+        image_type: ImageType::Light,
+        save: true,
+    }
+}
+
+/// A bench that saves its frames, and where.
+async fn saving_bench(real_time: bool) -> (Bench, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let images = Arc::new(ImageFolder::open(dir.path(), 0).unwrap());
+    let setup = Setup {
+        images: Some(images),
+        real_time,
+        ..Setup::default()
+    };
+    (setup.build().await, dir)
+}
+
+impl Bench {
+    async fn command(&self, device: &str, command: DeviceCommand) -> Result<(), DeviceError> {
+        self.focus.command(&id(device), command).await
+    }
+
+    /// Takes a light, waits for its measurements, and says why it was
+    /// focused first, if it was.
+    async fn light(&self) -> Option<AutofocusReason> {
+        let before = self.focus.latest().map(|run| run.started_at_ms);
+        self.command("camera", light(5.0)).await.unwrap();
+        for _ in 0..4_000 {
+            let camera = self.camera();
+            let frame = camera.last_frame.unwrap();
+            assert_eq!(frame.image_type, ImageType::Light);
+            assert!(frame.file.is_some());
+            match camera.last_analysis {
+                Some(FrameAnalysis::Done { sequence, .. }) if sequence == frame.sequence => {
+                    let run = self.focus.latest();
+                    let new = run.filter(|run| Some(run.started_at_ms) != before);
+                    return new.map(|run| run.reason.expect("nobody asked for it"));
+                }
+                _ => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+        panic!("never measured");
+    }
+
+    fn camera(&self) -> CameraState {
+        match self.rig.get("camera").unwrap().snapshot().state {
+            Some(DeviceState::Camera(camera)) => camera,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_light_is_focused_first_when_that_is_due() {
+    let (bench, _dir) = saving_bench(false).await;
+    let look = DeviceCommand::look(5.0);
+    let select = |slot| DeviceCommand::SelectFilter { slot };
+    // nobody has asked for it
+    assert_eq!(bench.light().await, None);
+
+    let on = AutofocusTriggers {
+        filter: true,
+        hfr_percent: Some(15.0),
+        ..triggers()
+    };
+    let kept = bench.focus.set_triggers(on.clone()).unwrap();
+    assert_eq!(kept, std::slice::from_ref(&on));
+    // only a light that is kept is worth it
+    bench.command("camera", look).await.unwrap();
+    assert!(bench.focus.latest().is_none());
+    assert_eq!(bench.light().await, Some(AutofocusReason::NoRun {}));
+    let run = bench.focus.latest().unwrap();
+    assert!(
+        matches!(run.stage, AutofocusStage::Focused { .. }),
+        "{run:?}"
+    );
+    assert!((bench.link.optics() - BEST).abs() < 25);
+    assert_eq!(bench.light().await, None);
+
+    bench.command("wheel", select(1)).await.unwrap();
+    assert!(bench.free(), "a filter alone starts nothing");
+    assert_eq!(
+        bench.light().await,
+        Some(AutofocusReason::Filter {
+            from: Some("L".into()),
+            to: "R".into()
+        })
+    );
+
+    // stars that have grown, as when the tube has cooled
+    for _ in 0..3 {
+        assert_eq!(bench.light().await, None);
+    }
+    let away = DeviceCommand::MoveFocuser {
+        position: BEST + 200,
+    };
+    bench.command("focuser", away).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(bench.light().await, None);
+    }
+    let Some(AutofocusReason::Hfr { from, to }) = bench.light().await else {
+        panic!("{:?}", bench.focus.latest())
+    };
+    assert!(to > 1.15 * from, "{from} {to}");
+    assert!((bench.link.optics() - BEST).abs() < 25);
+
+    // a restart knows the settings and the last run
+    let again = Autofocus::new(bench.rig.clone());
+    assert_eq!(again.triggers(), [on]);
+    let before = again.latest();
+    again.command(&id("camera"), light(5.0)).await.unwrap();
+    assert_eq!(again.latest(), before);
+    bench.command("wheel", select(0)).await.unwrap();
+    again.command(&id("camera"), light(5.0)).await.unwrap();
+    assert_ne!(again.latest(), before);
+
+    // and with all of them off it is left alone
+    bench.focus.set_triggers(triggers()).unwrap();
+    bench.command("wheel", select(1)).await.unwrap();
+    assert_eq!(bench.light().await, None);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_finds_no_focus_is_not_tried_before_every_light() {
+    let (bench, _dir) = saving_bench(false).await;
+    let blind = AutofocusTriggers {
+        request: request(0.000_1, 100),
+        filter: true,
+        ..triggers()
+    };
+    bench.focus.set_triggers(blind).unwrap();
+    // the light is taken all the same
+    assert_eq!(bench.light().await, Some(AutofocusReason::NoRun {}));
+    let run = bench.focus.latest().unwrap();
+    assert!(matches!(run.stage, AutofocusStage::Failed { .. }));
+    assert_eq!(bench.light().await, None);
+
+    // one the daemon did not live to finish does not count as a run
+    let started = JournalRecord::AutofocusStarted {
+        request: request(5.0, 100),
+        focuser: id("focuser"),
+        position: 4_700,
+        reason: None,
+    };
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    bench.rig.record(started).unwrap();
+    let again = Autofocus::new(bench.rig.clone());
+    again.command(&id("camera"), light(5.0)).await.unwrap();
+    let reason = again.latest().unwrap().reason;
+    assert_eq!(reason, Some(AutofocusReason::NoRun {}));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_light_goes_ahead_when_autofocus_cannot_start() {
+    let (bench, _dir) = saving_bench(false).await;
+    let far = AutofocusTriggers {
+        request: request(5.0, 20_000),
+        filter: true,
+        ..triggers()
+    };
+    bench.focus.set_triggers(far).unwrap();
+    assert_eq!(bench.light().await, None);
+    let skipped = bench.rig.journal().last_of("autofocus_skipped").unwrap();
+    let Some(JournalRecord::AutofocusSkipped {
+        reason, problem, ..
+    }) = skipped.map(|e| e.record)
+    else {
+        panic!("not in the journal")
+    };
+    assert_eq!(reason, AutofocusReason::NoRun {});
+    assert!(problem.contains("travel"), "{problem}");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lights_wait_their_turn_and_stop_refuses_them() {
+    let (bench, _dir) = saving_bench(true).await;
+    let on = AutofocusTriggers {
+        request: request(0.3, 100),
+        filter: true,
+        ..triggers()
+    };
+    bench.focus.set_triggers(on).unwrap();
+    let ask = || {
+        let focus = bench.focus.clone();
+        tokio::spawn(async move { focus.command(&id("camera"), light(0.3)).await })
+    };
+
+    // stopped, neither the light that waits nor the one behind it is taken
+    let waiting = [ask(), ask()];
+    bench.until(|run| !run.points.is_empty()).await;
+    let abort = DeviceCommand::Abort {};
+    bench.command("camera", abort).await.unwrap();
+    for light in waiting {
+        let result = light.await.unwrap();
+        assert!(matches!(result, Err(DeviceError::Aborted(_))), "{result:?}");
+    }
+    let last = bench.camera().last_frame.unwrap();
+    assert_eq!(last.image_type, ImageType::Focus);
+
+    // it left the focuser partway, so the next lights need another run.
+    // Cancelled, they are taken, and one run was enough for both
+    let waiting = [ask(), ask()];
+    let run = |run: &AutofocusRun| !run.stage.ended() && !run.points.is_empty();
+    let started = bench.until(run).await.started_at_ms;
+    assert!(bench.focus.cancel());
+    for light in waiting {
+        light.await.unwrap().unwrap();
+    }
+    let run = bench.focus.latest().unwrap();
+    assert!(matches!(run.stage, AutofocusStage::Cancelled { .. }));
+    assert_eq!(run.started_at_ms, started);
+    assert_eq!(run.reason, Some(AutofocusReason::NoRun {}));
+    let last = bench.camera().last_frame.unwrap();
+    assert_eq!(last.image_type, ImageType::Light);
+
+    // and a daemon that stops does not wait for the run
+    let select = DeviceCommand::SelectFilter { slot: 1 };
+    bench.command("wheel", select).await.unwrap();
+    let light = ask();
+    bench.until(|run| !run.stage.ended()).await;
+    bench.focus.close();
+    let result = tokio::time::timeout(Duration::from_secs(1), light).await;
+    let result = result.expect("at once").unwrap();
+    assert!(matches!(result, Err(DeviceError::Aborted(_))), "{result:?}");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn triggers_that_make_no_sense_are_refused() {
+    let bench = Setup::default().build().await;
+    let nobody = AutofocusRequest {
+        camera: id("other"),
+        ..request(5.0, 100)
+    };
+    let bad = [
+        AutofocusTriggers {
+            request: nobody,
+            ..triggers()
+        },
+        AutofocusTriggers {
+            degrees: Some(0.0),
+            ..triggers()
+        },
+        AutofocusTriggers {
+            degrees: Some(f64::NAN),
+            ..triggers()
+        },
+        AutofocusTriggers {
+            hfr_percent: Some(-5.0),
+            ..triggers()
+        },
+        AutofocusTriggers {
+            minutes: Some(0),
+            ..triggers()
+        },
+    ];
+    for triggers in bad {
+        let result = bench.focus.set_triggers(triggers.clone());
+        assert!(
+            matches!(result, Err(DeviceError::Rejected(_))),
+            "{triggers:?}"
+        );
+    }
+    assert!(bench.focus.triggers().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
 }

@@ -47,7 +47,7 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
           Save
         </label>
         <button type="submit" className="primary" disabled={busy || !(value > 0)}>
-          {busy ? 'Exposing' : 'Expose'}
+          {camera.held_by ? `Waiting for ${camera.held_by}` : busy ? 'Exposing' : 'Expose'}
         </button>
         <AbortControl device={camera} />
       </div>

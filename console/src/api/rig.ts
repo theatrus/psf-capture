@@ -1,5 +1,5 @@
 import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
-import type { AutofocusRun, DeviceSummary, JournalEntry, RigEvent, Session, SignIn } from './types';
+import type { AutofocusRun, AutofocusTriggers, DeviceSummary, JournalEntry, RigEvent, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -16,6 +16,8 @@ export interface RigState {
   devices: readonly DeviceSummary[];
   /** The run under way, or the last one. */
   autofocus: AutofocusRun | null;
+  /** When runs start by themselves, for each camera that has any. */
+  triggers: readonly AutofocusTriggers[];
   /** Newest first. */
   journal: readonly JournalEntry[];
 }
@@ -26,7 +28,16 @@ const RETRY_MS = 3000;
  *  reads as open. */
 const SLEPT_MS = 10_000;
 
-const EMPTY: RigState = { session: null, link: 'connecting', run: '', loaded: false, devices: [], autofocus: null, journal: [] };
+const EMPTY: RigState = {
+  session: null,
+  link: 'connecting',
+  run: '',
+  loaded: false,
+  devices: [],
+  autofocus: null,
+  triggers: [],
+  journal: [],
+};
 
 /**
  * The rig as the daemon's event stream tells it: a snapshot, then each
@@ -141,7 +152,7 @@ export class RigStore {
       this.addEntries([event.entry]);
     } else if (event.type === 'snapshot') {
       this.version = event.version;
-      this.set({ run, loaded: true, devices: event.devices, autofocus: event.autofocus });
+      this.set({ run, loaded: true, devices: event.devices, autofocus: event.autofocus, triggers: event.triggers });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -149,6 +160,8 @@ export class RigStore {
       // may still carry changes older than the snapshot.
       if (event.type === 'autofocus') {
         this.set({ autofocus: event.run });
+      } else if (event.type === 'autofocus_triggers') {
+        this.set({ triggers: event.triggers });
       } else {
         const { device } = event;
         const known = this.state.devices.some((d) => d.id === device.id);

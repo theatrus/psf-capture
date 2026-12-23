@@ -1,4 +1,4 @@
-import type { AutofocusStage, DeviceCommand, JournalRecord } from './api/types';
+import type { AutofocusReason, AutofocusStage, AutofocusTriggers, DeviceCommand, JournalRecord } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -64,6 +64,34 @@ export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 
   }
 }
 
+/** Why a run started by itself, to follow "as". */
+export function focusReason(why: AutofocusReason): string {
+  switch (why.reason) {
+    case 'no_run':
+      return 'no finished run is known';
+    case 'filter':
+      return why.from === null ? `the filter is now ${why.to}` : `the filter changed from ${why.from} to ${why.to}`;
+    case 'temperature':
+      return `the focuser went from ${why.from.toFixed(1)} to ${why.to.toFixed(1)} °C`;
+    case 'time':
+      return `the last run ended ${why.minutes} minutes before`;
+    case 'hfr':
+      return `the stars grew from ${why.from.toFixed(2)} to ${why.to.toFixed(2)} px`;
+  }
+}
+
+/** What starts a run by itself, as a list. Empty if nothing does. */
+export function triggerList({ filter, degrees, minutes, hfr_percent }: AutofocusTriggers): string {
+  return [
+    filter && 'a new filter',
+    degrees !== null && `${degrees} °C`,
+    minutes !== null && `${minutes} minutes`,
+    hfr_percent !== null && `stars ${hfr_percent}% larger`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -90,8 +118,24 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`${words(connection.state)}: ${connection.reason}`, true)
         : line(words(connection.state));
     }
-    case 'autofocus_started':
-      return line(`Autofocus started, with ${record.focuser} at ${record.position}`);
+    case 'autofocus_started': {
+      const { focuser, position, reason } = record;
+      const how = reason ? `started by itself, as ${focusReason(reason)}` : 'started';
+      return line(`Autofocus ${how}, with ${focuser} at ${position}`);
+    }
+    case 'autofocus_triggers_set': {
+      const on = record.triggers.map((t) => [t.request.camera, triggerList(t)]).filter(([, list]) => list);
+      return line(
+        on.length
+          ? `Autofocus set to start by itself, ${on.map(([camera, list]) => `for ${camera}: ${list}`).join('; ')}`
+          : 'Autofocus set to start only when asked',
+      );
+    }
+    case 'autofocus_skipped':
+      return line(
+        `Autofocus was due for ${record.camera}, as ${focusReason(record.reason)}, but could not start: ${record.problem}`,
+        true,
+      );
     case 'autofocus_finished': {
       const { stage, points } = record.run;
       const { text, tone } = focusStage(stage);

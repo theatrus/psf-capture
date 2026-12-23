@@ -20,6 +20,7 @@ use capture_types::{
     EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -134,6 +135,8 @@ pub struct DeviceHandle {
     /// Kept locked while a command is sent, so none slips in as an
     /// operation takes hold.
     held: Mutex<Option<Hold>>,
+    /// How many aborts anyone has sent. Counted under the lock above.
+    stops: AtomicU64,
 }
 
 impl DeviceHandle {
@@ -211,8 +214,54 @@ impl DeviceHandle {
     /// see [`crate::interrupt`]. While an operation holds the device,
     /// every other command is refused, and an abort ends the operation.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
+        self.command_if(command, None).await
+    }
+
+    /// How many times someone has aborted the device, for
+    /// [`DeviceHandle::command_unless_stopped`].
+    pub fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Relaxed)
+    }
+
+    /// Runs a command that had to wait for something first, unless someone
+    /// has aborted the device meanwhile, since [`DeviceHandle::stops`] was
+    /// `stops`. An abort refuses the commands waiting in the queue; this
+    /// has it refuse one that was still on its way there.
+    pub async fn command_unless_stopped(
+        &self,
+        command: DeviceCommand,
+        stops: u64,
+    ) -> Result<(), DeviceError> {
+        self.command_if(command, Some(stops)).await
+    }
+
+    /// Waits until the device runs no command, or until the one it runs
+    /// has had its time.
+    pub async fn idle(&self) {
+        let mut changes = self.snapshot.clone();
+        let running = changes.borrow().running.clone();
+        let Some(running) = running else { return };
+        let most = self.config.command_deadline + running.duration();
+        let idle = changes.wait_for(|s| s.running.is_none());
+        let _ = tokio::time::timeout(most, idle).await;
+    }
+
+    async fn command_if(
+        &self,
+        command: DeviceCommand,
+        stops: Option<u64>,
+    ) -> Result<(), DeviceError> {
         let sent = {
             let held = self.held();
+            if matches!(command, DeviceCommand::Abort {}) {
+                self.stops.fetch_add(1, Ordering::Relaxed);
+            }
+            if stops.is_some_and(|stops| stops != self.stops()) {
+                return Err(DeviceError::Aborted(format!(
+                    "{} was stopped before the command was sent to it",
+                    self.info.name
+                )));
+            }
             if let Some(hold) = &*held {
                 if !matches!(command, DeviceCommand::Abort {}) {
                     return Err(DeviceError::Rejected(format!(
@@ -497,6 +546,7 @@ fn spawn(
             interrupt,
             board,
             held: Mutex::new(None),
+            stops: AtomicU64::new(0),
         },
         thread,
     ))
@@ -934,7 +984,7 @@ mod tests {
     use crate::images::Saved;
     use crate::{Sensor, Shot};
     use capture_types::{Backend, FrameStats, ImageType, MountState, PlateSolution, PositionState};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     #[derive(Default)]
     struct Shared {
@@ -1197,6 +1247,54 @@ mod tests {
         assert_eq!(shared.slews.load(Ordering::SeqCst), 1);
         assert_eq!(m.snapshot().running, None);
         assert!(started.elapsed() < Duration::from_secs(5));
+        rig.shutdown(Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn an_abort_refuses_a_command_that_was_still_on_its_way() {
+        let shared = Arc::new(Shared::default());
+        let rig = rig(&shared, fast());
+        let m = rig.get("m").unwrap();
+        let stops = m.stops();
+        m.command_unless_stopped(slew(), stops).await.unwrap();
+        m.command(DeviceCommand::Abort {}).await.unwrap();
+        assert!(matches!(
+            m.command_unless_stopped(slew(), stops).await,
+            Err(DeviceError::Aborted(_))
+        ));
+        assert_eq!(shared.slews.load(Ordering::SeqCst), 1);
+        m.command_unless_stopped(slew(), m.stops()).await.unwrap();
+        rig.shutdown(Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_device_ends_with_its_command() {
+        let shared = Arc::new(Shared::default());
+        shared.endless.store(true, Ordering::SeqCst);
+        let config = OwnerConfig {
+            command_deadline: Duration::from_secs(10),
+            ..fast()
+        };
+        let rig = rig(&shared, config);
+        let m = rig.get("m").unwrap();
+        m.idle().await;
+        let (slewed, waited, ()) = tokio::join!(
+            m.command(slew()),
+            async {
+                running(m).await;
+                let started = Instant::now();
+                m.idle().await;
+                started.elapsed()
+            },
+            async {
+                running(m).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                m.command(DeviceCommand::Abort {}).await.unwrap();
+            },
+        );
+        assert!(slewed.is_err());
+        assert!(waited >= Duration::from_millis(80), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
         rig.shutdown(Duration::from_secs(1));
     }
 

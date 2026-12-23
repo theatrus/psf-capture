@@ -494,9 +494,22 @@ pub enum JournalRecord {
         request: AutofocusRequest,
         focuser: DeviceId,
         position: i32,
+        /// Why it starts by itself. None if someone asked for it.
+        #[serde(default)]
+        reason: Option<AutofocusReason>,
     },
     /// A run ended. This is its report.
     AutofocusFinished { run: Box<AutofocusRun> },
+    /// Someone changed when autofocus starts by itself. These are the
+    /// settings of every camera that has any.
+    AutofocusTriggersSet { triggers: Vec<AutofocusTriggers> },
+    /// A run was due before a light, but could not start. The light was
+    /// taken without it.
+    AutofocusSkipped {
+        camera: DeviceId,
+        reason: AutofocusReason,
+        problem: String,
+    },
 }
 
 /// A request to find best focus.
@@ -521,6 +534,63 @@ pub struct AutofocusRequest {
 
 fn four() -> u32 {
     4
+}
+
+/// When autofocus starts by itself for one camera. Each trigger is looked
+/// at before a light that is to be saved, and at no other time, so nothing
+/// moves while nobody takes lights. All of them count from the camera's
+/// last run, also if that failed or was cancelled. One that was stopped,
+/// or that could not put the focuser back, does not count: the next light
+/// starts another.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AutofocusTriggers {
+    /// The run they start, and the camera they are for.
+    pub request: AutofocusRequest,
+    /// When the light goes through another filter than the last run did.
+    #[serde(default)]
+    pub filter: bool,
+    /// When the focuser's temperature has changed by this many degrees
+    /// Celsius, either way.
+    #[serde(default)]
+    pub degrees: Option<f64>,
+    /// When the last run ended this many minutes ago.
+    #[serde(default)]
+    pub minutes: Option<u32>,
+    /// When the stars of the last three lights are larger than those of
+    /// the first three after the run, by this many percent. Lights are
+    /// compared with ones of the same filter and exposure.
+    #[serde(default)]
+    pub hfr_percent: Option<f64>,
+}
+
+impl AutofocusTriggers {
+    /// Whether any of them is on.
+    pub fn any(&self) -> bool {
+        self.filter
+            || self.degrees.is_some()
+            || self.minutes.is_some()
+            || self.hfr_percent.is_some()
+    }
+}
+
+/// Why a run started by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum AutofocusReason {
+    /// The camera has no earlier run, or its last one did not finish and
+    /// may have left it out of focus.
+    NoRun {},
+    /// The filter changed. `from` is None if the last run's is not known.
+    Filter { from: Option<String>, to: String },
+    /// The focuser's temperature changed, in degrees Celsius.
+    Temperature { from: f64, to: f64 },
+    /// So many minutes went by.
+    Time { minutes: u32 },
+    /// The stars' half-flux radius grew, in pixels.
+    Hfr { from: f64, to: f64 },
 }
 
 /// An autofocus run, as far as it has come. Once it has ended, this is its
@@ -552,6 +622,9 @@ pub struct AutofocusRun {
     /// The run goes on without it.
     #[serde(default)]
     pub not_saved: Option<String>,
+    /// Why it started by itself. None if someone asked for it.
+    #[serde(default)]
+    pub reason: Option<AutofocusReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -656,6 +729,8 @@ pub enum EventKind {
         devices: Vec<DeviceSummary>,
         /// The autofocus run under way, or the last one.
         autofocus: Option<Box<AutofocusRun>>,
+        /// When autofocus starts by itself.
+        triggers: Vec<AutofocusTriggers>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -663,6 +738,8 @@ pub enum EventKind {
     Journal { entry: JournalEntry },
     /// An autofocus run came further, or ended.
     Autofocus { run: Box<AutofocusRun> },
+    /// Someone changed when autofocus starts by itself.
+    AutofocusTriggers { triggers: Vec<AutofocusTriggers> },
 }
 
 /// The daemon's health.
@@ -811,6 +888,7 @@ mod tests {
         .unwrap();
         assert_eq!((run.folder, run.not_saved), (None, None));
         assert!(run.request.save, "as a request that does not say");
+        assert_eq!(run.reason, None);
     }
 
     #[test]

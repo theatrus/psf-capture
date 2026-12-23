@@ -14,11 +14,13 @@
 //! | `GET /api/v1/health` | Version, uptime and device count |
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
-//! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it |
+//! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it. A light may have to wait for autofocus first |
 //! | `GET /api/v1/devices/{id}/frames/{run}-{sequence}` | A camera's newest frame, as a stretched JPEG |
 //! | `GET /api/v1/autofocus` | The autofocus run under way, or the last one |
 //! | `POST /api/v1/autofocus` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
+//! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
+//! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
@@ -52,8 +54,8 @@ use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
 use capture_focus::Autofocus;
 use capture_types::{
-    AutofocusRequest, AutofocusRun, DeviceClass, DeviceCommand, DeviceId, DeviceSummary, EventKind,
-    Health, JournalEntry, RigEvent, Role, SignIn,
+    AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceClass, DeviceCommand, DeviceId,
+    DeviceSummary, EventKind, Health, JournalEntry, RigEvent, Role, SignIn,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -180,6 +182,7 @@ pub fn router(state: AppState) -> Router {
         .route("/devices/{id}/frames/{frame}", get(frame))
         .route("/autofocus", get(autofocus).post(start_autofocus))
         .route("/autofocus/cancel", post(cancel_autofocus))
+        .route("/autofocus/triggers", get(triggers).put(set_triggers))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/events", get(events))
@@ -278,6 +281,7 @@ fn snapshot(rig: &Rig, focus: &Autofocus, version: u64) -> RigEvent {
         kind: EventKind::Snapshot {
             devices: rig.summaries(),
             autofocus: focus.latest().map(Box::new),
+            triggers: focus.triggers(),
         },
     }
 }
@@ -355,7 +359,13 @@ async fn command(
     let device = find(&s, &id)?;
     let Json(command) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(device = %id, ?command, "command");
-    device.command(command).await.map_err(ApiError::Device)?;
+    // in a task of its own: a client that goes away does not take back a
+    // command that is running, so it does not take back one that waits
+    let (focus, id) = (s.focus.clone(), device.id().clone());
+    tokio::spawn(async move { focus.command(&id, command).await })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::Device)?;
     Ok(ok(device.summary()))
 }
 
@@ -380,6 +390,22 @@ async fn cancel_autofocus(State(s): State<AppState>) -> ApiResult<()> {
         )));
     }
     Ok(ok(()))
+}
+
+async fn triggers(State(s): State<AppState>) -> ApiResponse<Vec<AutofocusTriggers>> {
+    ok(s.focus.triggers())
+}
+
+async fn set_triggers(
+    State(s): State<AppState>,
+    body: Result<Json<AutofocusTriggers>, JsonRejection>,
+) -> ApiResult<Vec<AutofocusTriggers>> {
+    let Json(triggers) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    tracing::info!(?triggers, "autofocus triggers");
+    Ok(ok(s
+        .focus
+        .set_triggers(triggers)
+        .map_err(ApiError::Device)?))
 }
 
 /// A preview of a camera's newest frame. The run in the name keeps a
@@ -449,12 +475,14 @@ pub async fn serve(
     state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    let stopping = state.stopping.clone();
+    let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;
             // end the event streams, or the server would wait on them
             stopping.send_replace(true);
+            // and take no light that would wait for a whole run first
+            focus.close();
         })
         .await
 }
@@ -953,6 +981,36 @@ mod tests {
         // a console that opens now is told of it too
         let first = read_events(open_stream(&app, None).await, 1).await;
         assert_eq!(first[0].1["autofocus"], run);
+        assert_eq!(first[0].1["triggers"], json!([]));
+
+        // from now on it starts by itself
+        let uri = "/api/v1/autofocus/triggers";
+        let request = json!({"camera": "camera", "seconds": 5.0, "step": 100});
+        let (status, v) = call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"request": request, "minutes": 0})),
+        )
+        .await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::CONFLICT, &json!("rejected"))
+        );
+        let (status, v) = call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"request": request, "filter": true, "minutes": 60})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let (_, kept) = call(&app, "GET", uri, None).await;
+        assert_eq!(kept["data"], v["data"]);
+        assert_eq!(kept["data"][0]["minutes"], 60);
+        assert_eq!(kept["data"][0]["degrees"], Value::Null);
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        assert_eq!(first[0].1["triggers"], kept["data"]);
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 
@@ -1024,6 +1082,7 @@ mod tests {
             ("POST", "/stop"),
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
+            ("PUT", "/autofocus/triggers"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
         ] {

@@ -57,6 +57,8 @@ fn the_consoles_declarations_match_the_types() {
             JournalEntry,
             JournalRecord,
             AutofocusRequest,
+            AutofocusTriggers,
+            AutofocusReason,
             AutofocusRun,
             AutofocusStage,
             FocusPoint,

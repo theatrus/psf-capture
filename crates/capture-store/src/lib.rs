@@ -108,11 +108,15 @@ impl Journal {
     /// The newest entry of one kind, by the record's tag, such as
     /// `autofocus_finished`.
     pub fn last_of(&self, kind: &str) -> Result<Option<JournalEntry>, StoreError> {
-        let entries = self.read(
-            "SELECT seq, at_ms, device, record FROM journal WHERE kind = ?1 ORDER BY seq DESC LIMIT 1",
-            params![kind],
-        )?;
-        Ok(entries.into_iter().next())
+        Ok(self.recent_of(kind, 1)?.into_iter().next())
+    }
+
+    /// The newest entries of one kind, newest first, at most `limit`.
+    pub fn recent_of(&self, kind: &str, limit: usize) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq, at_ms, device, record FROM journal WHERE kind = ?1 ORDER BY seq DESC LIMIT ?2",
+            params![kind, limit as i64],
+        )
     }
 
     fn read(&self, query: &str, with: impl Params) -> Result<Vec<JournalEntry>, StoreError> {
@@ -211,6 +215,7 @@ mod tests {
         let all = journal.recent(None, 10).unwrap();
         assert_eq!(all, vec![finished.clone(), issued.clone(), started.clone()]);
         assert_eq!(journal.recent(Some(3), 1).unwrap(), vec![issued]);
+        assert_eq!(journal.recent_of("started", 5).unwrap(), vec![started]);
         assert_eq!(journal.last_seq().unwrap(), Some(3));
     }
 

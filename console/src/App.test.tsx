@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, DeviceSummary, Session } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, DeviceSummary, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -45,13 +45,19 @@ const focusRun = (stage: AutofocusRun['stage']): AutofocusRun => ({
   curve: null,
   folder: null,
   not_saved: null,
+  reason: null,
 });
 
 let version = 0;
 const send = (event: Record<string, unknown>) =>
   act(() => FakeEventSource.last.send({ version: ++version, ...event }));
 
-function open(path: string, devices: DeviceSummary[], autofocus: AutofocusRun | null = null) {
+function open(
+  path: string,
+  devices: DeviceSummary[],
+  autofocus: AutofocusRun | null = null,
+  triggers: AutofocusTriggers[] = [],
+) {
   const store = new RigStore();
   store.start();
   render(
@@ -62,7 +68,7 @@ function open(path: string, devices: DeviceSummary[], autofocus: AutofocusRun | 
     </RigContext>,
   );
   act(() => FakeEventSource.last.open());
-  send({ type: 'snapshot', devices, autofocus });
+  send({ type: 'snapshot', devices, autofocus, triggers });
 }
 
 /** Gives a picture its size and says it has loaded. */
@@ -199,6 +205,47 @@ describe('the console', () => {
     expect(screen.getByText('In focus at 4961, with stars of 2.08 px')).toBeInTheDocument();
     expect(screen.getByText('4961 ± 1.2')).toBeInTheDocument();
     expect(screen.getByText('Best focus 4,961')).toBeInTheDocument();
+  });
+
+  it('sets when autofocus starts by itself, and says why it did', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['focuser'] };
+    open('/focus', [main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
+    const form = within(screen.getByRole('form', { name: 'Start by itself' }));
+    const save = form.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled(); // nothing to change yet
+    expect(form.queryByLabelText('The filter changed')).toBeNull(); // no wheel
+    expect(form.getByLabelText('Minutes')).toBeDisabled();
+    await userEvent.click(form.getByLabelText('Time passed'));
+    expect(save).toBeEnabled();
+    await userEvent.clear(form.getByLabelText('Minutes'));
+    expect(save).toBeDisabled();
+    await userEvent.type(form.getByLabelText('Minutes'), '45');
+    await userEvent.click(form.getByLabelText('Temperature changed'));
+    expect(form.getByText(/reports no temperature/)).toBeInTheDocument();
+    await userEvent.click(form.getByLabelText('Temperature changed'));
+    await userEvent.click(save);
+    const request = { camera: 'main', seconds: 3, step: 50, side: 4, save: true };
+    const wanted = { request, filter: false, degrees: null, minutes: 45, hfr_percent: null };
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/autofocus/triggers',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify(wanted) }),
+    );
+
+    // someone, here or elsewhere, has saved it, with a run of their own
+    send({ type: 'autofocus_triggers', triggers: [{ ...wanted, request: { ...request, step: 80 }, hfr_percent: 20 }] });
+    const now = within(screen.getByRole('form', { name: 'Start by itself' }));
+    expect(now.getByLabelText('Stars grew')).toBeChecked();
+    expect(now.getByLabelText('Percent')).toHaveValue(20);
+    expect(now.getByText(/^These runs use 3 s, step 80, 4 points each side/)).toBeInTheDocument();
+    expect(now.getByRole('button', { name: 'Save' })).toBeEnabled();
+
+    const reason = { reason: 'filter', from: 'L', to: 'Ha' } as const;
+    send({ type: 'autofocus', run: { ...focusRun({ stage: 'starting' }), reason } });
+    expect(screen.getByText('the filter changed from L to Ha')).toBeInTheDocument();
+    expect(screen.getByText(/A light waits for this run/)).toBeInTheDocument();
+    send({ type: 'autofocus', run: { ...focusRun({ stage: 'focused', position: 5010, hfr: 2 }), reason } });
+    expect(screen.queryByText(/A light waits/)).toBeNull();
   });
 
   it('holds back a device that autofocus is using, but for Abort', () => {

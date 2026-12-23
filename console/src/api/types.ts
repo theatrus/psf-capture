@@ -269,7 +269,11 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, } | { "kind": "autofocus_finished", run: AutofocusRun, };
+sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, 
+/**
+ * Why it starts by itself. None if someone asked for it.
+ */
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, };
 
 /**
  * A request to find best focus.
@@ -293,6 +297,44 @@ side: number,
  * given.
  */
 save: boolean, };
+
+/**
+ * When autofocus starts by itself for one camera. Each trigger is looked
+ * at before a light that is to be saved, and at no other time, so nothing
+ * moves while nobody takes lights. All of them count from the camera's
+ * last run, also if that failed or was cancelled. One that was stopped,
+ * or that could not put the focuser back, does not count: the next light
+ * starts another.
+ */
+export type AutofocusTriggers = { 
+/**
+ * The run they start, and the camera they are for.
+ */
+request: AutofocusRequest, 
+/**
+ * When the light goes through another filter than the last run did.
+ */
+filter: boolean, 
+/**
+ * When the focuser's temperature has changed by this many degrees
+ * Celsius, either way.
+ */
+degrees: number | null, 
+/**
+ * When the last run ended this many minutes ago.
+ */
+minutes: number | null, 
+/**
+ * When the stars of the last three lights are larger than those of
+ * the first three after the run, by this many percent. Lights are
+ * compared with ones of the same filter and exposure.
+ */
+hfr_percent: number | null, };
+
+/**
+ * Why a run started by itself.
+ */
+export type AutofocusReason = { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, };
 
 /**
  * An autofocus run, as far as it has come. Once it has ended, this is its
@@ -329,7 +371,11 @@ folder: string | null,
  * Why something that was to be saved was not: the last such problem.
  * The run goes on without it.
  */
-not_saved: string | null, };
+not_saved: string | null, 
+/**
+ * Why it started by itself. None if someone asked for it.
+ */
+reason: AutofocusReason | null, };
 
 export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
 
@@ -392,13 +438,21 @@ export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Ar
 /**
  * The autofocus run under way, or the last one.
  */
-autofocus: AutofocusRun | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, });
+autofocus: AutofocusRun | null, 
+/**
+ * When autofocus starts by itself.
+ */
+triggers: Array<AutofocusTriggers>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
  * The autofocus run under way, or the last one.
  */
-autofocus: AutofocusRun | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, };
+autofocus: AutofocusRun | null, 
+/**
+ * When autofocus starts by itself.
+ */
+triggers: Array<AutofocusTriggers>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, };
 
 /**
  * The daemon's health.

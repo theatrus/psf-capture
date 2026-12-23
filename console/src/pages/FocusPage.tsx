@@ -2,26 +2,10 @@ import { useState } from 'react';
 import { cancelAutofocus, startAutofocus } from '../api/client';
 import type { AutofocusRequest, AutofocusRun, DeviceSummary } from '../api/types';
 import FocusChart, { FocusTable } from '../components/FocusChart';
-import { focusStage, focusEnded } from '../format';
+import FocusTriggers from '../components/FocusTriggers';
+import { focusReason, focusStage, focusEnded } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
-
-/** Sends one request at a time and keeps why the last one failed. */
-function useSend() {
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const send = async (request: () => Promise<unknown>) => {
-    setSending(true);
-    setError(null);
-    try {
-      await request();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  };
-  return { sending, error, send };
-}
+import { useSend } from '../hooks/useSend';
 
 function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: AutofocusRequest | undefined }) {
   // the last run's settings, since they belong to the telescope
@@ -36,62 +20,65 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
   const whole = Number.isInteger(request.step) && Number.isInteger(request.side);
   const complete = whole && request.seconds > 0 && request.step > 0 && request.side > 0;
   return (
-    <form
-      className="controls"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void send(() => startAutofocus(request));
-      }}
-    >
-      <div className="row">
-        {cameras.length > 1 && (
+    <>
+      <form
+        className="controls"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send(() => startAutofocus(request));
+        }}
+      >
+        <div className="row">
+          {cameras.length > 1 && (
+            <label>
+              Camera
+              <select value={camera} onChange={(e) => setCamera(e.target.value)}>
+                {cameras.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
-            Camera
-            <select value={camera} onChange={(e) => setCamera(e.target.value)}>
-              {cameras.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+            Seconds
+            <input
+              type="number"
+              inputMode="decimal"
+              step="any"
+              value={seconds}
+              onChange={(e) => setSeconds(e.target.value)}
+            />
           </label>
-        )}
-        <label>
-          Seconds
-          <input
-            type="number"
-            inputMode="decimal"
-            step="any"
-            value={seconds}
-            onChange={(e) => setSeconds(e.target.value)}
-          />
-        </label>
-        <label>
-          Step
-          <input type="number" inputMode="numeric" value={step} onChange={(e) => setStep(e.target.value)} />
-        </label>
-        <label>
-          Points each side
-          <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-          Save frames
-        </label>
-        <button type="submit" className="primary" disabled={sending || !complete}>
-          Autofocus
-        </button>
-      </div>
-      <p className="muted">
-        Step is how far the focuser moves between points. The stars at the ends of the curve should be 2 to 4 times
-        larger than in focus.
-      </p>
-      {error && (
-        <p className="command-error" role="alert">
-          {error}
+          <label>
+            Step
+            <input type="number" inputMode="numeric" value={step} onChange={(e) => setStep(e.target.value)} />
+          </label>
+          <label>
+            Points each side
+            <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+            Save frames
+          </label>
+          <button type="submit" className="primary" disabled={sending || !complete}>
+            Autofocus
+          </button>
+        </div>
+        <p className="muted">
+          Step is how far the focuser moves between points. The stars at the ends of the curve should be 2 to 4 times
+          larger than in focus.
         </p>
-      )}
-    </form>
+        {error && (
+          <p className="command-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+      <FocusTriggers key={camera} request={request} complete={complete} />
+    </>
   );
 }
 
@@ -114,10 +101,11 @@ function Cancel() {
 }
 
 function Report({ run }: { run: AutofocusRun }) {
-  const { curve, start_hfr, filter, temperature_c, stage, folder, not_saved } = run;
+  const { curve, start_hfr, filter, temperature_c, stage, folder, not_saved, reason } = run;
   const started = new Date(run.started_at_ms);
   const facts: [string, string][] = [
     ['Started', `${started.toLocaleString()}, at ${run.start_position}`],
+    ...(reason ? [['By itself, as', focusReason(reason)] as [string, string]] : []),
     ...(start_hfr !== null ? [['HFR at the start', `${start_hfr.toFixed(2)} px`] as [string, string]] : []),
     ...(stage.stage === 'focused' ? [['HFR now', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
     ...(curve
@@ -140,6 +128,9 @@ function Report({ run }: { run: AutofocusRun }) {
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {reason && !focusEnded(stage) && (
+        <p className="muted">A light waits for this run. If you cancel the run, the light is taken at the old focus.</p>
+      )}
       {not_saved && (
         <p className="notice notice-error" role="status">
           Not every frame or report was saved. {not_saved}.

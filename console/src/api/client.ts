@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceCommand, DeviceId, DeviceSummary, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
 
 const SESSION = '/session';
 
@@ -84,6 +84,14 @@ export const startAutofocus = (wanted: AutofocusRequest) =>
 
 /** Ends the run and has the focuser go back to where it started. */
 export const cancelAutofocus = () => request<null>('/autofocus/cancel', { method: 'POST' });
+
+/** Sets when one camera's runs start by themselves. Returns every camera's. */
+export const setTriggers = (wanted: AutofocusTriggers) =>
+  request<AutofocusTriggers[]>('/autofocus/triggers', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
 
 /** Stops every mount and focuser and ends every exposure. Fails unless all
  *  of those devices confirmed it. */

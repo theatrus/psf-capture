@@ -1414,6 +1414,32 @@ Focus page or the API.
   full or fails, the run goes on and says what was not saved.
 - **PSF Guard's importer** takes only lights, so focus frames in the image
   folder do not reach it.
+- **It can start by itself** (part of step 6), for each camera that has it
+  set. Four triggers: another filter than the last run's; the focuser this
+  many degrees warmer or colder; the lights' HFR this many percent larger;
+  so many minutes since the last run.
+  - *When.* They are looked at before each light that is to be saved, and
+    at no other time. Nothing moves while nobody takes lights, and a client
+    that loops exposures needs to know nothing: its light waits. This is
+    the session's boundary check, in the exposure command until there is a
+    session. Lights wait one at a time, in order.
+  - *HFR.* The median of the last three lights against that of the first
+    three after the run, so one bad frame starts nothing. Only lights of
+    one filter and exposure are compared, from at least 5 stars. A light
+    still being measured counts for the next one. A restart begins with
+    new first lights.
+  - *After a run without a result.* The light is taken at the old focus,
+    and the triggers count from that run too, or a cloud would start one
+    before every light. A run that was stopped, or could not put the
+    focuser back, does not count, since focus is off: the next light
+    starts another.
+  - *Stop* refuses the light that waits, and those behind it. **Cancel**
+    only ends the run.
+  - *A run that cannot start*, for example with the focuser disconnected,
+    is written to the journal, and the light is taken without it.
+  - *Settings.* They hold the run's own settings, not the last run's, so
+    an experiment by hand does not change the night. The journal keeps
+    them until the rig has [its settings file](#rig-state-events-and-the-journal).
 - **Its report** is one record in the journal: the settings, every point,
   which ones were left out and why, the curve and the outcome. It is there
   after a restart. A run that the daemon did not live to finish is shown as
@@ -1430,7 +1456,8 @@ Focus page or the API.
 - **Still to do:** the replay corpus and the replay tool (step 1),
   deleting old runs' frames, filter offsets and the autofocus filter,
   turning the focuser's own temperature compensation off, pausing
-  guiding, and steps 6 and 7.
+  guiding, the rest of step 6 (the HFR ceiling, temperature compensation
+  and the saved reference), and step 7.
 
 ## The console
 

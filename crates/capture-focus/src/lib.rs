@@ -17,23 +17,33 @@
 //! Its frames are saved in a folder of the run's own, with a [`Report`], so
 //! that the run can be gone through again without the telescope. Focus
 //! matters more than the files: a run goes on when they cannot be written.
+//!
+//! A run can also start by itself, before a light that is to be saved, if
+//! the camera's [`AutofocusTriggers`] say it is due. The light waits for it
+//! in [`Autofocus::command`].
 
 mod report;
+mod triggers;
 
 pub use report::{Purpose, Report, ReportFrame};
 
-use capture_device::{Claim, DeviceError, EndClaim, Ending, Images, Rig, frame::now_ms};
+use capture_device::{
+    Claim, DeviceError, DeviceHandle, EndClaim, Ending, Images, Rig, frame::now_ms,
+};
 use capture_store::StoreError;
 use capture_types::{
-    AutofocusRequest, AutofocusRun, AutofocusStage, Connection, DeviceClass, DeviceCommand,
-    DeviceId, DeviceState, EventKind, FocusCurve, FocusDirection, FocusPoint, FocuserState,
-    FrameAnalysis, FrameHfr, FrameSummary, ImageType, JournalEntry, JournalRecord, LeftOut,
+    AutofocusReason, AutofocusRequest, AutofocusRun, AutofocusStage, AutofocusTriggers, Connection,
+    DeviceClass, DeviceCommand, DeviceId, DeviceState, EventKind, FocusCurve, FocusDirection,
+    FocusPoint, FocuserState, FrameAnalysis, FrameHfr, FrameSummary, ImageType, JournalEntry,
+    JournalRecord, LeftOut,
 };
 use focus_curve::{Curve, GiveUp, Next, Point, Rules, Walk, WalkConfig, best_focus};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
+use triggers::{Conditions, Watch};
 
 /// What holds the devices, as others are told.
 pub const NAME: &str = "Autofocus";
@@ -59,11 +69,18 @@ const FILED_WITHIN: Duration = Duration::from_secs(10);
 const LONGEST: f64 = 60.0;
 /// How many points draw the curve.
 const LINE: i32 = 60;
+/// How many past runs are read back, to find each camera's last one.
+const PAST_RUNS: usize = 32;
 
 /// The rig's autofocus. One run goes at a time.
 pub struct Autofocus {
     rig: Arc<Rig>,
     latest: Arc<Mutex<Latest>>,
+    /// Where the lights of each camera with a focuser wait for focus, one
+    /// at a time, and hear how the ones before were measured.
+    gates: HashMap<DeviceId, tokio::sync::Mutex<broadcast::Receiver<FrameAnalysis>>>,
+    /// Turns true when the daemon stops.
+    closing: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -71,6 +88,11 @@ struct Latest {
     run: Option<AutofocusRun>,
     /// Ends the run under way.
     end: Option<EndClaim>,
+    /// When runs start by themselves, for the cameras that anyone has set
+    /// it for.
+    triggers: Vec<AutofocusTriggers>,
+    /// What changed since each camera's last run.
+    watches: HashMap<DeviceId, Watch>,
 }
 
 fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
@@ -78,16 +100,41 @@ fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
 }
 
 impl Autofocus {
-    /// Reads the last run back from the journal.
+    /// Reads the last runs and the triggers back from the journal.
     pub fn new(rig: Arc<Rig>) -> Self {
         let run = last_run(&rig).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the last autofocus run cannot be read");
             None
         });
+        let watches = past_runs(&rig, run.as_ref()).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the past autofocus runs cannot be read");
+            HashMap::new()
+        });
+        let triggers = last_triggers(&rig).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "autofocus will not start by itself: its settings cannot be read");
+            Vec::new()
+        });
+        let cameras = rig.devices().iter().filter(|d| {
+            d.info().class == DeviceClass::Camera
+                && behind(&rig, d.id(), DeviceClass::Focuser).is_some()
+        });
+        let gates = cameras.map(|c| (c.id().clone(), tokio::sync::Mutex::new(c.analyses())));
         Self {
+            gates: gates.collect(),
             rig,
-            latest: Arc::new(Mutex::new(Latest { run, end: None })),
+            latest: Arc::new(Mutex::new(Latest {
+                run,
+                end: None,
+                triggers,
+                watches,
+            })),
+            closing: watch::Sender::new(false),
         }
+    }
+
+    /// Refuses the lights that wait for focus, as the daemon stops.
+    pub fn close(&self) {
+        self.closing.send_replace(true);
     }
 
     /// The run under way, or the last one.
@@ -105,9 +152,200 @@ impl Autofocus {
         latest.end.is_some()
     }
 
+    /// When runs start by themselves, for each camera that anyone has set
+    /// it for.
+    pub fn triggers(&self) -> Vec<AutofocusTriggers> {
+        lock(&self.latest).triggers.clone()
+    }
+
+    /// Sets when runs start by themselves for one camera. Returns the
+    /// settings of every camera that has any.
+    pub fn set_triggers(
+        &self,
+        triggers: AutofocusTriggers,
+    ) -> Result<Vec<AutofocusTriggers>, DeviceError> {
+        let rejected = |why: &str| Err(DeviceError::Rejected(why.into()));
+        let within = |value: Option<f64>, most: f64| value.is_none_or(|v| v > 0.0 && v <= most);
+        self.check(&triggers.request)?;
+        if !within(triggers.degrees, 100.0) {
+            return rejected("The change in temperature must be more than 0 °C, and at most 100");
+        }
+        if !within(triggers.hfr_percent, 1000.0) {
+            return rejected("The stars' growth must be more than 0%, and at most 1000");
+        }
+        if triggers.minutes == Some(0) {
+            return rejected("The time between runs must be at least a minute");
+        }
+        // locked until it is sent, so two changes are recorded, kept and
+        // sent in the same order
+        let mut latest = lock(&self.latest);
+        let mut all = latest.triggers.clone();
+        all.retain(|t| t.request.camera != triggers.request.camera);
+        all.push(triggers);
+        self.rig
+            .record(JournalRecord::AutofocusTriggersSet {
+                triggers: all.clone(),
+            })
+            .map_err(|e| {
+                DeviceError::Failed(format!(
+                    "The journal could not record the settings, so they were not changed: {e}"
+                ))
+            })?;
+        latest.triggers = all.clone();
+        self.rig.bus().publish(EventKind::AutofocusTriggers {
+            triggers: all.clone(),
+        });
+        Ok(all)
+    }
+
+    /// Runs a command for one device. A light that is to be saved gets its
+    /// camera focused first, if that is due; everything else goes straight
+    /// to the device.
+    ///
+    /// The light is taken however the run ends, even cancelled, since a
+    /// light out of focus is worth more than none. Only an abort, which
+    /// ends the run at once, refuses the light too.
+    pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
+        let Some(device) = self.rig.get(&id.0) else {
+            return Err(DeviceError::Rejected(format!("The rig has no device {id}")));
+        };
+        let light = match command {
+            DeviceCommand::Expose {
+                seconds,
+                image_type: ImageType::Light,
+                save: true,
+            } if seconds.is_finite() && seconds > 0.0 => Some(seconds),
+            _ => None,
+        };
+        let (Some(seconds), Some(gate)) = (light, self.gates.get(id)) else {
+            return device.command(command).await;
+        };
+        if self.triggers_of(id).is_none() {
+            return device.command(command).await;
+        }
+
+        let stops = device.stops();
+        let ready = async {
+            let mut measured = gate.lock().await;
+            self.focus_first(device, &mut measured, stops).await?;
+            Ok(measured)
+        };
+        let mut closing = self.closing.subscribe();
+        // held until the light is taken, so that lights go one at a time
+        let _gate = tokio::select! {
+            biased;
+            _ = closing.wait_for(|closing| *closing) => {
+                return Err(DeviceError::Aborted("The daemon is stopping".into()));
+            }
+            ready = ready => ready?,
+        };
+        let filter = filter_behind(&self.rig, id);
+        device.command_unless_stopped(command, stops).await?;
+        if let Some(DeviceState::Camera(camera)) = device.snapshot().state
+            && let Some(frame) = camera.last_frame
+        {
+            let mut latest = lock(&self.latest);
+            let watch = latest.watches.entry(id.clone()).or_default();
+            watch.took(frame.sequence, filter, seconds);
+        }
+        Ok(())
+    }
+
+    /// A camera's triggers, if any is on.
+    fn triggers_of(&self, camera: &DeviceId) -> Option<AutofocusTriggers> {
+        let latest = lock(&self.latest);
+        let mut of = latest.triggers.iter();
+        of.find(|t| t.request.camera == *camera && t.any()).cloned()
+    }
+
+    /// Runs autofocus if it is due, and returns once it has ended. Fails if
+    /// the camera was stopped meanwhile.
+    async fn focus_first(
+        &self,
+        camera: &DeviceHandle,
+        measured: &mut broadcast::Receiver<FrameAnalysis>,
+        stops: u64,
+    ) -> Result<(), DeviceError> {
+        let id = camera.id();
+        // what is under way may change what is due, and a run needs all of
+        // them
+        camera.idle().await;
+        for class in [DeviceClass::Focuser, DeviceClass::FilterWheel] {
+            if let Some(device) = behind(&self.rig, id, class) {
+                device.idle().await;
+            }
+        }
+        // nothing can be exposed now, so the camera itself may say why
+        let now = camera.snapshot();
+        if now.held_by.is_some() || now.connection != Connection::Connected {
+            return Ok(());
+        }
+        if camera.stops() != stops {
+            return Err(stopped());
+        }
+        // it may have been changed during the wait
+        let Some(triggers) = self.triggers_of(id) else {
+            return Ok(());
+        };
+        let focuser = behind(&self.rig, id, DeviceClass::Focuser);
+        let state = focuser.and_then(|f| focuser_state(&self.rig, f.id()).ok());
+        let conditions = Conditions {
+            at_ms: now_ms(),
+            filter: filter_behind(&self.rig, id),
+            temperature_c: state.and_then(|f| f.temperature_c),
+        };
+        let due = {
+            let mut latest = lock(&self.latest);
+            let watch = latest.watches.entry(id.clone()).or_default();
+            loop {
+                match measured.try_recv() {
+                    Ok(analysis) => watch.measured(&analysis),
+                    // too many to keep: the newest matter
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(_) => break,
+                }
+            }
+            watch.due(&triggers, &conditions)
+        };
+        let Some(reason) = due else { return Ok(()) };
+        tracing::info!(camera = %id, ?reason, "autofocus is due");
+        let run = match self.begin(triggers.request, Some(reason.clone())) {
+            Ok((_, run)) => run,
+            // the rig's lights go on, and the next one tries again
+            Err(e) => {
+                tracing::warn!(error = %e, "autofocus could not start");
+                let record = JournalRecord::AutofocusSkipped {
+                    camera: id.clone(),
+                    reason,
+                    problem: e.to_string(),
+                };
+                if let Err(e) = self.rig.record(record) {
+                    tracing::error!(error = %e, "journal");
+                }
+                return Ok(());
+            }
+        };
+        match run.await {
+            Ok(Some(AutofocusRun {
+                stage: AutofocusStage::Stopped { .. },
+                ..
+            })) => Err(stopped()),
+            _ => Ok(()),
+        }
+    }
+
     /// Starts a run and returns at once; the rig's bus carries its
     /// progress. Must be called inside a Tokio runtime.
     pub fn start(&self, request: AutofocusRequest) -> Result<AutofocusRun, DeviceError> {
+        Ok(self.begin(request, None)?.0)
+    }
+
+    /// Whether a run could be asked for so. Returns its camera, its focuser
+    /// and its step.
+    fn check(
+        &self,
+        request: &AutofocusRequest,
+    ) -> Result<(&DeviceHandle, &DeviceHandle, i32), DeviceError> {
         let rejected = |why: String| Err(DeviceError::Rejected(why));
         if !(request.seconds > 0.0 && request.seconds <= LONGEST) {
             return rejected(format!("An exposure to focus with takes up to {LONGEST} s"));
@@ -119,19 +357,24 @@ impl Autofocus {
             return rejected("The step between points must be more than 0".into());
         };
         let camera = self.rig.get(&request.camera.0);
-        if camera.is_none_or(|c| c.info().class != DeviceClass::Camera) {
+        let Some(camera) = camera.filter(|c| c.info().class == DeviceClass::Camera) else {
             return rejected(format!("The rig has no camera {}", request.camera));
-        }
-        let path = self.rig.light_path(&request.camera);
-        let of = |class| path.iter().find(|d| d.info().class == class);
-        let Some(focuser) = of(DeviceClass::Focuser) else {
+        };
+        let Some(focuser) = behind(&self.rig, &request.camera, DeviceClass::Focuser) else {
             return rejected(format!("{} has no focuser", request.camera));
         };
-        let wheel = of(DeviceClass::FilterWheel);
-        let filter = wheel.and_then(|wheel| match wheel.snapshot().state {
-            Some(DeviceState::FilterWheel(w)) => w.slots.get(w.current? as usize).cloned(),
-            _ => None,
-        });
+        Ok((camera, focuser, step))
+    }
+
+    /// Starts a run. The task ends with it, and returns it as it ended.
+    fn begin(
+        &self,
+        request: AutofocusRequest,
+        reason: Option<AutofocusReason>,
+    ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
+        let (camera, focuser, step) = self.check(&request)?;
+        let wheel = behind(&self.rig, &request.camera, DeviceClass::FilterWheel);
+        let filter = filter_behind(&self.rig, &request.camera);
 
         // held before the state is read, so it stays true
         let mut devices = vec![request.camera.clone(), focuser.id().clone()];
@@ -139,10 +382,10 @@ impl Autofocus {
         let claim = Claim::take(self.rig.clone(), devices, NAME)?;
         let at = focuser_state(&self.rig, focuser.id())?;
         if step > at.max_position {
-            return rejected(format!(
+            return Err(DeviceError::Rejected(format!(
                 "The step is longer than the focuser's travel, {}",
                 at.max_position
-            ));
+            )));
         }
         let run = AutofocusRun {
             focuser: focuser.id().clone(),
@@ -156,6 +399,7 @@ impl Autofocus {
             curve: None,
             folder: None,
             not_saved: None,
+            reason,
             request,
         };
         self.rig
@@ -163,6 +407,7 @@ impl Autofocus {
                 request: run.request.clone(),
                 focuser: run.focuser.clone(),
                 position: run.start_position,
+                reason: run.reason.clone(),
             })
             .map_err(|e| {
                 DeviceError::Failed(format!(
@@ -171,7 +416,7 @@ impl Autofocus {
             })?;
         lock(&self.latest).end = Some(claim.end());
         let sweep = Sweep {
-            results: camera.expect("checked above").analyses(),
+            results: camera.analyses(),
             ahead: at.approach.unwrap_or(FocusDirection::Outward).sign(),
             step,
             at,
@@ -187,7 +432,7 @@ impl Autofocus {
         let task = tokio::spawn(sweep.go());
         // a run that crashed lets its devices go, and must not seem to go on
         let (rig, latest) = (self.rig.clone(), self.latest.clone());
-        tokio::spawn(async move {
+        let ended = tokio::spawn(async move {
             if let Err(e) = task.await {
                 tracing::error!(error = %e, "autofocus crashed");
                 let crashed = lock(&latest).run.clone();
@@ -199,9 +444,79 @@ impl Autofocus {
                     finish(&rig, &latest, run);
                 }
             }
+            lock(&latest).run.clone()
         });
-        Ok(run)
+        Ok((run, ended))
     }
+}
+
+fn stopped() -> DeviceError {
+    DeviceError::Aborted("It was stopped while the light waited for focus".into())
+}
+
+/// The device of a class that a camera looks through.
+fn behind<'a>(rig: &'a Rig, camera: &DeviceId, class: DeviceClass) -> Option<&'a DeviceHandle> {
+    let path = rig.light_path(camera);
+    path.into_iter().find(|d| d.info().class == class)
+}
+
+/// The filter a camera looks through, if that is known.
+fn filter_behind(rig: &Rig, camera: &DeviceId) -> Option<String> {
+    let wheel = behind(rig, camera, DeviceClass::FilterWheel)?;
+    match wheel.snapshot().state {
+        Some(DeviceState::FilterWheel(w)) => w.slots.get(w.current? as usize).cloned(),
+        _ => None,
+    }
+}
+
+/// The triggers as they were last set.
+fn last_triggers(rig: &Rig) -> Result<Vec<AutofocusTriggers>, StoreError> {
+    let entry = rig.journal().last_of("autofocus_triggers_set")?;
+    Ok(match entry.map(|e| e.record) {
+        Some(JournalRecord::AutofocusTriggersSet { triggers }) => triggers,
+        _ => Vec::new(),
+    })
+}
+
+/// How each camera's last run left it. `last` is the rig's last run. A
+/// camera whose run the daemon did not live to finish has none: where that
+/// left the focuser is anyone's guess.
+fn past_runs(
+    rig: &Rig,
+    last: Option<&AutofocusRun>,
+) -> Result<HashMap<DeviceId, Watch>, StoreError> {
+    let mut watches = HashMap::new();
+    for entry in rig.journal().recent_of("autofocus_finished", PAST_RUNS)? {
+        let JournalRecord::AutofocusFinished { run } = entry.record else {
+            continue;
+        };
+        let camera = &run.request.camera;
+        let unfinished =
+            last.filter(|last| last.request.camera == *camera && last.started_at_ms > entry.at_ms);
+        if unfinished.is_none() && !watches.contains_key(camera) {
+            let mut watch = Watch::default();
+            watch.ran(conditions(&run, entry.at_ms));
+            watches.insert(camera.clone(), watch);
+        }
+    }
+    Ok(watches)
+}
+
+/// What the triggers compare with after a run that ended at `at_ms`. None
+/// if it left the focuser neither in focus nor where it was before.
+fn conditions(run: &AutofocusRun, at_ms: u64) -> Option<Conditions> {
+    let counts = match run.stage {
+        AutofocusStage::Focused { .. } => true,
+        AutofocusStage::Failed { position, .. } | AutofocusStage::Cancelled { position } => {
+            position.is_some_and(|p| 2 * p.abs_diff(run.start_position) <= run.request.step)
+        }
+        _ => false,
+    };
+    counts.then(|| Conditions {
+        at_ms,
+        filter: run.filter.clone(),
+        temperature_c: run.temperature_c,
+    })
 }
 
 /// The last run in the journal. One that the daemon did not live to finish
@@ -225,6 +540,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         request,
         focuser,
         position,
+        reason,
     } = started.record
     else {
         return Ok(None);
@@ -248,6 +564,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         curve: None,
         folder: None,
         not_saved: None,
+        reason,
     }))
 }
 
@@ -263,6 +580,8 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
         let mut latest = lock(latest);
         latest.run = Some(run.clone());
         latest.end = None;
+        let watch = latest.watches.entry(run.request.camera.clone());
+        watch.or_default().ran(conditions(&run, now_ms()));
     }
     rig.bus()
         .publish(EventKind::Autofocus { run: Box::new(run) });
