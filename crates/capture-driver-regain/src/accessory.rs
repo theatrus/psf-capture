@@ -303,6 +303,7 @@ impl Driver for RegainFocuser {
             temperature_c: status["temperature_c"].as_f64(),
             last_direction: None,
             approach: None,
+            overshoot: 0,
             uncompensated: false,
         }))
     }

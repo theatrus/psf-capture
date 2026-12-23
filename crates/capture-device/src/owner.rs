@@ -114,6 +114,8 @@ impl Shared {
 enum Message {
     Run {
         command: DeviceCommand,
+        /// Where a frame it saves goes, if not in the usual folder.
+        folder: Option<String>,
         reply: oneshot::Sender<Result<(), DeviceError>>,
     },
     Stop,
@@ -220,18 +222,23 @@ impl DeviceHandle {
                 }
                 hold.end.stop();
             }
-            self.send(command)?
+            self.send(command, None)?
         };
         self.answer(sent).await
     }
 
-    /// Runs a command for the operation that holds the device.
-    pub(crate) async fn run(&self, command: DeviceCommand) -> Result<(), DeviceError> {
-        let sent = self.send(command)?;
+    /// Runs a command for the operation that holds the device. A frame it
+    /// saves goes in `folder`, if there is one.
+    pub(crate) async fn run(
+        &self,
+        command: DeviceCommand,
+        folder: Option<String>,
+    ) -> Result<(), DeviceError> {
+        let sent = self.send(command, folder)?;
         self.answer(sent).await
     }
 
-    fn send(&self, command: DeviceCommand) -> Result<Sent, DeviceError> {
+    fn send(&self, command: DeviceCommand, folder: Option<String>) -> Result<Sent, DeviceError> {
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.config.command_deadline + command.duration();
@@ -240,7 +247,11 @@ impl DeviceHandle {
             self.interrupt.raise();
         }
         self.messages
-            .send(Message::Run { command, reply })
+            .send(Message::Run {
+                command,
+                folder,
+                reply,
+            })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
         Ok(Sent {
             answer,
@@ -498,11 +509,15 @@ impl Owner {
         loop {
             let wait = next_poll.saturating_duration_since(Instant::now());
             match inbox.recv_timeout(wait) {
-                Ok(Message::Run { command, reply }) => {
+                Ok(Message::Run {
+                    command,
+                    folder,
+                    reply,
+                }) => {
                     if matches!(command, DeviceCommand::Abort {}) {
                         self.interrupt.lower();
                     }
-                    let result = self.execute(command);
+                    let result = self.execute(command, folder);
                     // read back first, so the caller sees the state the
                     // command left
                     self.refresh();
@@ -521,7 +536,11 @@ impl Owner {
     }
 
     /// Journals the intent, runs the command, journals the outcome.
-    fn execute(&mut self, command: DeviceCommand) -> Result<(), DeviceError> {
+    fn execute(
+        &mut self,
+        command: DeviceCommand,
+        folder: Option<String>,
+    ) -> Result<(), DeviceError> {
         let issued = match self.shared.record(
             Some(&self.id),
             JournalRecord::CommandIssued {
@@ -574,7 +593,7 @@ impl Owner {
                 let before = self.shared.light_path(&self.id);
                 self.announce(&command);
                 self.driver.command(&command, &self.interrupt)?;
-                self.keep(images.as_deref(), issued, before)
+                self.keep(images.as_deref(), issued, before, folder)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -602,6 +621,7 @@ impl Owner {
         images: Option<&dyn Images>,
         issued: u64,
         before: Vec<DeviceSummary>,
+        folder: Option<String>,
     ) -> Result<(), DeviceError> {
         let frame = self
             .driver
@@ -612,6 +632,7 @@ impl Owner {
             after: self.shared.light_path(&self.id),
             before,
             frame,
+            folder,
         };
         let saved = images.map(|images| self.save(images, &job, issued));
         let sequence = job.frame.summary.sequence;
@@ -630,6 +651,7 @@ impl Owner {
                 frame: &job.frame,
                 before: &job.before,
                 after: &job.after,
+                folder: job.folder.as_deref(),
             })
             .map_err(|e| {
                 DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
@@ -859,6 +881,11 @@ impl Rig {
             uptime_seconds: self.started.elapsed().as_secs(),
             devices: self.devices.len(),
         }
+    }
+
+    /// Where frames are saved, if anywhere.
+    pub fn images(&self) -> Option<&Arc<dyn Images>> {
+        self.shared.images.as_ref()
     }
 
     pub fn bus(&self) -> &EventBus {
@@ -1276,6 +1303,12 @@ mod tests {
                     sha256: "ab".into(),
                 }),
             }
+        }
+        fn new_folder(&self, _: &DeviceId, _: ImageType, _: u64) -> Result<String, String> {
+            unreachable!("no operation runs here")
+        }
+        fn save_beside(&self, _: &str, _: &str, _: &[u8]) -> Result<Saved, String> {
+            unreachable!("no operation runs here")
         }
     }
 

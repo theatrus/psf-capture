@@ -1,11 +1,17 @@
 //! Autofocus on a simulated rig, whose focuser's drive has slack and whose
 //! camera blurs with it.
 
-use capture_device::{BacklashConfig, Compensated, DeviceError, OwnerConfig, Rig};
+use capture_device::images::{Exposure, Saved};
+use capture_device::{BacklashConfig, Compensated, DeviceError, Images, OwnerConfig, Rig, frame};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
-use capture_focus::Autofocus;
+use capture_focus::{Autofocus, Purpose, Report};
+use capture_imaging::ImageFolder;
+use capture_store::Journal;
 use capture_types::*;
+use focus_curve::{Point, Rules, best_focus};
+use seiza_fits::{FitsImage, Pixels};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const BEST: i32 = 5_000;
@@ -15,6 +21,7 @@ struct Setup {
     max: i32,
     approach: FocusDirection,
     real_time: bool,
+    images: Option<Arc<dyn Images>>,
 }
 
 impl Default for Setup {
@@ -24,6 +31,7 @@ impl Default for Setup {
             max: 10_000,
             approach: FocusDirection::Outward,
             real_time: false,
+            images: None,
         }
     }
 }
@@ -56,7 +64,10 @@ impl Setup {
             approach: self.approach,
             overshoot: 100,
         };
-        let mut rig = Rig::in_memory().unwrap();
+        let mut rig = match self.images {
+            Some(images) => Rig::saving(Arc::new(Journal::in_memory().unwrap()), images),
+            None => Rig::in_memory().unwrap(),
+        };
         let wheel = SimFilterWheel::new(["L", "R"]);
         for (name, driver) in [
             (
@@ -119,6 +130,7 @@ fn request(seconds: f64, step: u32) -> AutofocusRequest {
         seconds,
         step,
         side: 4,
+        save: false,
     }
 }
 
@@ -157,6 +169,7 @@ async fn it_finds_focus_whichever_way_moves_end() {
                 panic!("{entries:?}")
             };
             assert_eq!(Some((**reported).clone()), bench.focus.latest());
+            assert_eq!((run.folder, run.not_saved), (None, None));
             // which a restart reads back
             let again = Autofocus::new(bench.rig.clone());
             assert_eq!(again.latest(), bench.focus.latest());
@@ -344,4 +357,188 @@ async fn requests_that_make_no_sense_are_refused() {
     }
     assert!(bench.focus.latest().is_none());
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn saving(seconds: f64) -> AutofocusRequest {
+    AutofocusRequest {
+        save: true,
+        ..request(seconds, 100)
+    }
+}
+
+/// Runs the sweep with its frames going to `images`.
+async fn run_into(images: Arc<dyn Images>, request: AutofocusRequest) -> AutofocusRun {
+    let setup = Setup {
+        images: Some(images),
+        ..Setup::default()
+    };
+    let bench = setup.build().await;
+    bench.focus.start(request).unwrap();
+    let run = bench.ended().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+    run
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_run_can_be_gone_through_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = Arc::new(ImageFolder::open(dir.path(), 0).unwrap());
+    let run = run_into(images, saving(5.0)).await;
+    assert!(
+        matches!(run.stage, AutofocusStage::Focused { .. }),
+        "{run:?}"
+    );
+    assert_eq!(run.not_saved, None);
+
+    // moved elsewhere, as it would be to look into it
+    let folder = dir.path().join("sent");
+    std::fs::rename(dir.path().join(run.folder.as_ref().unwrap()), &folder).unwrap();
+    let report = std::fs::read(folder.join("run.json")).unwrap();
+    let report: Report = serde_json::from_slice(&report).unwrap();
+    assert_eq!(report.run, run);
+    assert_eq!(report.approach, Some(FocusDirection::Outward));
+    assert_eq!((report.overshoot, report.max_position), (100, 10_000));
+    let files = std::fs::read_dir(&folder).unwrap().count();
+    assert_eq!(files, report.frames.len() + 1, "and nothing else");
+    let count = |purpose| {
+        let of = report.frames.iter().filter(|f| f.purpose == purpose);
+        of.count()
+    };
+    assert_eq!(count(Purpose::Start), 1);
+    assert_eq!(count(Purpose::Point), run.points.len());
+    assert!(count(Purpose::Check) >= 1);
+
+    // the files alone give the same measurements
+    let mut points = Vec::new();
+    for noted in &report.frames {
+        let image = FitsImage::open(&folder.join(noted.file.as_ref().unwrap())).unwrap();
+        let type_ = image.header_str("IMAGETYP").map(str::trim_end);
+        assert_eq!(type_, Some("FOCUS"));
+        assert_eq!(
+            image.header_f64("FOCPOS"),
+            Some(f64::from(noted.position)),
+            "{noted:?}"
+        );
+        let Pixels::U16(pixels) = &image.pixels else {
+            panic!("not 16-bit")
+        };
+        let stats = frame::measure(image.width, image.height, pixels, None, true).unwrap();
+        assert_eq!(noted.stats.as_ref(), Some(&stats));
+        if noted.purpose == Purpose::Point {
+            let hfr = stats.hfr.unwrap();
+            points.push(Point {
+                position: f64::from(noted.position),
+                hfr: hfr.median,
+                spread: hfr.spread,
+            });
+        }
+    }
+    // and those the same curve
+    let rules = Rules::new(f64::from(run.request.step));
+    let curve = best_focus(&points, run.request.side as usize, &rules).unwrap();
+    let found = run.curve.unwrap();
+    assert_eq!(
+        (curve.fit.position, curve.fit.hfr),
+        (found.position, found.hfr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_fails_leaves_its_frames_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = Arc::new(ImageFolder::open(dir.path(), 0).unwrap());
+    let run = run_into(images, saving(0.000_1)).await;
+    let folder = dir.path().join(run.folder.as_ref().unwrap());
+    let report = std::fs::read(folder.join("run.json")).unwrap();
+    let report: Report = serde_json::from_slice(&report).unwrap();
+    assert!(matches!(report.run.stage, AutofocusStage::Failed { .. }));
+    for noted in &report.frames {
+        assert!(folder.join(noted.file.as_ref().unwrap()).exists());
+    }
+}
+
+/// An image folder whose disk fails at one frame.
+struct Failing {
+    folder: ImageFolder,
+    left: AtomicUsize,
+}
+
+impl Images for Failing {
+    fn ready(&self) -> Result<(), String> {
+        self.folder.ready()
+    }
+    fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
+        match self.left.fetch_sub(1, Ordering::SeqCst) {
+            0 => Err("The disk went away".into()),
+            _ => self.folder.save(exposure),
+        }
+    }
+    fn new_folder(&self, camera: &DeviceId, kind: ImageType, at: u64) -> Result<String, String> {
+        self.folder.new_folder(camera, kind, at)
+    }
+    fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String> {
+        self.folder.save_beside(folder, name, bytes)
+    }
+}
+
+/// An image folder with room for the run's folder but not for its frames.
+struct Filling(ImageFolder, AtomicUsize);
+
+impl Images for Filling {
+    fn ready(&self) -> Result<(), String> {
+        match self.1.fetch_add(1, Ordering::SeqCst) {
+            0..3 => Ok(()),
+            _ => Err("The disk is full".into()),
+        }
+    }
+    fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
+        self.0.save(exposure)
+    }
+    fn new_folder(&self, camera: &DeviceId, kind: ImageType, at: u64) -> Result<String, String> {
+        self.0.new_folder(camera, kind, at)
+    }
+    fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String> {
+        self.0.save_beside(folder, name, bytes)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_fails_does_not_stop_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |floor| ImageFolder::open(dir.path(), floor).unwrap();
+    let read = |run: &AutofocusRun| -> Report {
+        let folder = dir.path().join(run.folder.as_ref().unwrap());
+        serde_json::from_slice(&std::fs::read(folder.join("run.json")).unwrap()).unwrap()
+    };
+    let focused = |run: &AutofocusRun, why: &str| {
+        let good = matches!(run.stage, AutofocusStage::Focused { .. });
+        assert!(good, "{run:?}");
+        assert!(run.not_saved.as_ref().unwrap().contains(why), "{run:?}");
+    };
+
+    // full from the start: there is no folder at all
+    let run = run_into(Arc::new(open(u64::MAX)), saving(5.0)).await;
+    focused(&run, "is kept free");
+    assert_eq!(run.folder, None);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    // one frame is taken but not written, and is measured all the same
+    let failing = Failing {
+        folder: open(0),
+        left: AtomicUsize::new(3),
+    };
+    let run = run_into(Arc::new(failing), saving(5.0)).await;
+    focused(&run, "went away");
+    let report = read(&run);
+    let lost: Vec<_> = report.frames.iter().filter(|f| f.file.is_none()).collect();
+    assert_eq!(lost.len(), 1);
+    assert!(lost[0].stats.is_some());
+
+    // full from the third frame on
+    let run = run_into(Arc::new(Filling(open(0), AtomicUsize::new(0))), saving(5.0)).await;
+    focused(&run, "full");
+    let report = read(&run);
+    let saved = report.frames.iter().filter(|f| f.file.is_some());
+    assert_eq!(saved.count(), 2);
+    assert!(report.frames.iter().all(|f| f.stats.is_some()));
 }

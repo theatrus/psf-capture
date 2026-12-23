@@ -15,7 +15,7 @@ pub mod solver;
 pub mod worker;
 
 use capture_device::images::{Exposure, Images, Saved};
-use capture_types::ImageType;
+use capture_types::{DeviceId, ImageType};
 use chrono::{Local, NaiveDateTime, TimeDelta};
 use seiza_fits::{ImagePart, ImageSamples, long_path, sync_file, write_images_to};
 use sha2::{Digest, Sha256};
@@ -66,10 +66,12 @@ impl ImageFolder {
 
     fn write(&self, exposure: &Exposure) -> Result<Saved, SaveError> {
         let started = header::started(exposure).with_timezone(&Local);
-        let (folders, stem) = name(exposure, started.naive_local());
-        let folder = folders.iter().fold(self.folder.clone(), |f, n| f.join(n));
-        std::fs::create_dir_all(&folder).map_err(at(&folder))?;
-
+        let started = started.naive_local();
+        let folder = match exposure.folder {
+            Some(folder) => folder.to_owned(),
+            None => night_folder(exposure.frame.summary.image_type, started),
+        };
+        let stem = name(exposure, started);
         let frame = exposure.frame;
         let headers = header::cards(exposure);
         let image = ImagePart {
@@ -82,8 +84,24 @@ impl ImageFolder {
             },
             headers: &headers,
         };
+        self.place(&folder, &stem, "fits", |out| {
+            Ok(write_images_to(out, &[image])?)
+        })
+    }
+
+    /// Has `write` fill a file, and names it once it is whole and on the
+    /// disk.
+    fn place(
+        &self,
+        inside: &str,
+        stem: &str,
+        extension: &str,
+        write: impl FnOnce(&mut dyn Write) -> Result<(), SaveError>,
+    ) -> Result<Saved, SaveError> {
+        let folder = self.folder.join(inside);
+        std::fs::create_dir_all(&folder).map_err(at(&folder))?;
         // the longest name it may be given, as Windows limits a path
-        let longest = folder.join(format!("{stem}_{SAME_NAME}.fits"));
+        let longest = folder.join(format!("{stem}_{SAME_NAME}.{extension}"));
         let longest = long_path(&longest);
         let folder = longest.parent().unwrap_or(&folder);
         let mut file = tempfile::Builder::new()
@@ -93,7 +111,7 @@ impl ImageFolder {
             .map_err(at(folder))?;
         let (bytes, sha256) = {
             let mut out = Hashed::new(BufWriter::with_capacity(1 << 20, file.as_file_mut()));
-            write_images_to(&mut out, &[image])?;
+            write(&mut out)?;
             out.flush().map_err(at(folder))?;
             (out.bytes, hex(&out.sha256.finalize()))
         };
@@ -101,16 +119,15 @@ impl ImageFolder {
 
         for copy in 1..=SAME_NAME {
             let name = match copy {
-                1 => format!("{stem}.fits"),
-                _ => format!("{stem}_{copy}.fits"),
+                1 => format!("{stem}.{extension}"),
+                _ => format!("{stem}_{copy}.{extension}"),
             };
             let path = folder.join(&name);
             match file.persist_noclobber(&path) {
                 Ok(_) => {
                     sync_folder(folder);
-                    let file = [folders.join("/"), name].join("/");
                     return Ok(Saved {
-                        file,
+                        file: format!("{inside}/{name}"),
                         bytes,
                         sha256,
                     });
@@ -120,7 +137,33 @@ impl ImageFolder {
             }
         }
         let taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-        Err(at(&folder.join(format!("{stem}.fits")))(taken))
+        Err(at(&folder.join(format!("{stem}.{extension}")))(taken))
+    }
+
+    fn make_folder(
+        &self,
+        camera: &DeviceId,
+        image_type: ImageType,
+        started: NaiveDateTime,
+    ) -> Result<String, SaveError> {
+        let parent = night_folder(image_type, started);
+        let path = self.folder.join(&parent);
+        std::fs::create_dir_all(&path).map_err(at(&path))?;
+        let stem = format!("{}_{}", stamp(started), plain(&camera.0));
+        for copy in 1..=SAME_NAME {
+            let name = match copy {
+                1 => stem.clone(),
+                _ => format!("{stem}_{copy}"),
+            };
+            let new = path.join(&name);
+            match std::fs::create_dir(&new) {
+                Ok(()) => return Ok(format!("{parent}/{name}")),
+                Err(_) if new.exists() => {}
+                Err(e) => return Err(at(&new)(e)),
+            }
+        }
+        let taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        Err(at(&path.join(stem))(taken))
     }
 }
 
@@ -150,18 +193,45 @@ impl Images for ImageFolder {
     fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
         self.write(exposure).map_err(|e| e.to_string())
     }
+
+    fn new_folder(
+        &self,
+        camera: &DeviceId,
+        image_type: ImageType,
+        started_at_ms: u64,
+    ) -> Result<String, String> {
+        let started = header::time(started_at_ms).with_timezone(&Local);
+        self.make_folder(camera, image_type, started.naive_local())
+            .map_err(|e| e.to_string())
+    }
+
+    fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String> {
+        let (stem, extension) = name.rsplit_once('.').unwrap_or((name, "txt"));
+        self.place(folder, stem, extension, |out| {
+            out.write_all(bytes).map_err(at(Path::new(name)))
+        })
+        .map_err(|e| e.to_string())
+    }
 }
 
-/// The folders and the name for a frame, which started at `local`. A night
-/// is one folder: its date is that of the evening, until noon.
-fn name(exposure: &Exposure, local: NaiveDateTime) -> ([String; 2], String) {
-    let summary = &exposure.frame.summary;
+/// The folder for frames that start at `local`. A night is one folder: its
+/// date is that of the evening, until noon.
+fn night_folder(image_type: ImageType, local: NaiveDateTime) -> String {
     let night = (local - TimeDelta::hours(12)).format("%Y-%m-%d");
-    let kind = header::image_type(summary.image_type);
+    format!("{night}/{}", header::image_type(image_type))
+}
+
+fn stamp(local: NaiveDateTime) -> String {
+    local.format("%Y-%m-%d_%H-%M-%S").to_string()
+}
+
+/// The name for a frame, which started at `local`.
+fn name(exposure: &Exposure, local: NaiveDateTime) -> String {
+    let summary = &exposure.frame.summary;
     let mut parts = vec![
-        local.format("%Y-%m-%d_%H-%M-%S").to_string(),
+        stamp(local),
         plain(&exposure.camera.0),
-        kind.to_owned(),
+        header::image_type(summary.image_type).to_owned(),
     ];
     if matches!(
         summary.image_type,
@@ -172,7 +242,7 @@ fn name(exposure: &Exposure, local: NaiveDateTime) -> ([String; 2], String) {
     }
     parts.push(format!("{}s", summary.exposure_seconds));
     parts.push(format!("{:04}", summary.sequence));
-    ([night.to_string(), kind.to_owned()], parts.join("_"))
+    parts.join("_")
 }
 
 /// A name with only what every file system takes.

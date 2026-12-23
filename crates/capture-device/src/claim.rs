@@ -75,6 +75,7 @@ pub struct Claim {
     rig: Arc<Rig>,
     devices: Vec<DeviceId>,
     end: EndClaim,
+    folder: Option<String>,
 }
 
 impl Claim {
@@ -85,6 +86,7 @@ impl Claim {
             rig,
             devices: Vec::new(),
             end: EndClaim::new(),
+            folder: None,
         };
         for id in devices {
             let hold = Hold {
@@ -102,6 +104,12 @@ impl Claim {
         self.rig
             .get(&id.0)
             .ok_or_else(|| DeviceError::Rejected(format!("The rig has no device {id}")))
+    }
+
+    /// Has the frames the operation saves go in `folder`, from
+    /// [`crate::Images::new_folder`].
+    pub fn save_in(&mut self, folder: String) {
+        self.folder = Some(folder);
     }
 
     /// What ends the operation from outside.
@@ -145,14 +153,14 @@ impl Claim {
             return Err(ended());
         }
         let device = self.device(id)?;
-        let running = device.run(command);
+        let running = device.run(command, self.folder.clone());
         tokio::pin!(running);
         tokio::select! {
             result = &mut running => result,
             () = self.end.reached(ends_at) => {
                 // the abort may have been another device's
                 let (aborted, result) = tokio::join!(
-                    device.run(DeviceCommand::Abort {}),
+                    device.run(DeviceCommand::Abort {}, None),
                     &mut running,
                 );
                 match (aborted, result) {

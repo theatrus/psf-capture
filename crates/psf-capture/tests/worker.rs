@@ -205,6 +205,7 @@ fn a_worker_solves_the_frame_it_measured() {
             frame: &frame,
             before: &path,
             after: &path,
+            folder: None,
         })
     };
     let right = |s: &PlateSolution| {

@@ -30,8 +30,9 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
   const [seconds, setSeconds] = useState(String(last?.seconds ?? 2));
   const [step, setStep] = useState(String(last?.step ?? 100));
   const [side, setSide] = useState(String(last?.side ?? 4));
+  const [save, setSave] = useState(last?.save ?? true);
   const { sending, error, send } = useSend();
-  const request = { camera, seconds: Number(seconds), step: Number(step), side: Number(side) };
+  const request = { camera, seconds: Number(seconds), step: Number(step), side: Number(side), save };
   const whole = Number.isInteger(request.step) && Number.isInteger(request.side);
   const complete = whole && request.seconds > 0 && request.step > 0 && request.side > 0;
   return (
@@ -73,6 +74,10 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
           Points each side
           <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
         </label>
+        <label className="check">
+          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+          Save frames
+        </label>
         <button type="submit" className="primary" disabled={sending || !complete}>
           Autofocus
         </button>
@@ -109,7 +114,7 @@ function Cancel() {
 }
 
 function Report({ run }: { run: AutofocusRun }) {
-  const { curve, start_hfr, filter, temperature_c, stage } = run;
+  const { curve, start_hfr, filter, temperature_c, stage, folder, not_saved } = run;
   const started = new Date(run.started_at_ms);
   const facts: [string, string][] = [
     ['Started', `${started.toLocaleString()}, at ${run.start_position}`],
@@ -135,6 +140,11 @@ function Report({ run }: { run: AutofocusRun }) {
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {not_saved && (
+        <p className="notice notice-error" role="status">
+          Not every frame or report was saved. {not_saved}.
+        </p>
+      )}
       {run.points.length > 0 && <FocusChart run={run} />}
       <dl className="frame-facts">
         {facts.map(([name, value]) => (
@@ -144,6 +154,11 @@ function Report({ run }: { run: AutofocusRun }) {
           </div>
         ))}
       </dl>
+      {folder && (
+        <p className="muted focus-folder">
+          Frames{focusEnded(stage) && ' and report'} in the image folder, under {folder}
+        </p>
+      )}
       {run.points.length > 0 && <FocusTable run={run} />}
     </section>
   );

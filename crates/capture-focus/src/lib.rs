@@ -13,13 +13,21 @@
 //!
 //! The next point is exposed while the last is measured, never further
 //! ahead, so no frame waits in memory for long.
+//!
+//! Its frames are saved in a folder of the run's own, with a [`Report`], so
+//! that the run can be gone through again without the telescope. Focus
+//! matters more than the files: a run goes on when they cannot be written.
 
-use capture_device::{Claim, DeviceError, EndClaim, Ending, Rig, frame::now_ms};
+mod report;
+
+pub use report::{Purpose, Report, ReportFrame};
+
+use capture_device::{Claim, DeviceError, EndClaim, Ending, Images, Rig, frame::now_ms};
 use capture_store::StoreError;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusStage, Connection, DeviceClass, DeviceCommand,
     DeviceId, DeviceState, EventKind, FocusCurve, FocusDirection, FocusPoint, FocuserState,
-    FrameAnalysis, FrameHfr, ImageType, JournalEntry, JournalRecord, LeftOut,
+    FrameAnalysis, FrameHfr, FrameSummary, ImageType, JournalEntry, JournalRecord, LeftOut,
 };
 use focus_curve::{Curve, GiveUp, Next, Point, Rules, Walk, WalkConfig, best_focus};
 use std::collections::VecDeque;
@@ -44,6 +52,9 @@ const WORSE: f64 = 1.15;
 /// How long to wait for a frame's measurements. The analyst has a deadline
 /// of its own; this one is there if that fails.
 const MEASURED_WITHIN: Duration = Duration::from_secs(600);
+/// How long the image folder may take over the run's folder or its report.
+/// A network share that hangs must not keep the devices.
+const FILED_WITHIN: Duration = Duration::from_secs(10);
 /// The longest exposure, in seconds.
 const LONGEST: f64 = 60.0;
 /// How many points draw the curve.
@@ -143,6 +154,8 @@ impl Autofocus {
             filter,
             points: Vec::new(),
             curve: None,
+            folder: None,
+            not_saved: None,
             request,
         };
         self.rig
@@ -163,6 +176,8 @@ impl Autofocus {
             step,
             at,
             moved: false,
+            frames: Vec::new(),
+            skipped: Vec::new(),
             claim,
             rig: self.rig.clone(),
             latest: self.latest.clone(),
@@ -231,6 +246,8 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         filter: None,
         points: Vec::new(),
         curve: None,
+        folder: None,
+        not_saved: None,
     }))
 }
 
@@ -284,6 +301,25 @@ struct Sweep {
     /// The focuser, as it was after its last move.
     at: FocuserState,
     moved: bool,
+    /// Every frame so far, for the report.
+    frames: Vec<ReportFrame>,
+    /// Where the slack could not be taken up, so nothing was measured.
+    skipped: Vec<i32>,
+}
+
+/// Has the image folder do something, within its time.
+async fn filed<T: Send + 'static>(
+    rig: &Rig,
+    work: impl FnOnce(&dyn Images) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let images = rig.images().cloned();
+    let images = images.ok_or("This rig has no folder to save images in")?;
+    let work = tokio::task::spawn_blocking(move || work(&*images));
+    match tokio::time::timeout(FILED_WITHIN, work).await {
+        Ok(Ok(done)) => done,
+        Ok(Err(e)) => Err(format!("Saving crashed: {e}")),
+        Err(_) => Err("The image folder did not answer in time".into()),
+    }
 }
 
 impl Sweep {
@@ -299,13 +335,63 @@ impl Sweep {
         self.publish();
     }
 
+    /// Makes the folder for the run's frames.
+    async fn make_folder(&mut self) {
+        let (camera, started) = (self.run.request.camera.clone(), self.run.started_at_ms);
+        let made = filed(&self.rig, move |images| {
+            images.ready()?;
+            images.new_folder(&camera, ImageType::Focus, started)
+        });
+        match made.await {
+            Ok(folder) => {
+                self.claim.save_in(folder.clone());
+                self.run.folder = Some(folder);
+            }
+            Err(why) => self.not_saved(why),
+        }
+        self.publish();
+    }
+
+    fn not_saved(&mut self, why: String) {
+        tracing::warn!(why, "autofocus goes on without saving");
+        self.run.not_saved = Some(why);
+    }
+
+    /// Writes the report beside the frames, once the run has its result.
+    async fn save_report(&mut self) {
+        let Some(folder) = self.run.folder.clone() else {
+            return;
+        };
+        let report = Report {
+            version: report::VERSION,
+            software: concat!("PSF Capture ", env!("CARGO_PKG_VERSION")).into(),
+            run: self.run.clone(),
+            max_position: self.at.max_position,
+            approach: self.at.approach,
+            overshoot: self.at.overshoot,
+            frames: std::mem::take(&mut self.frames),
+            skipped: std::mem::take(&mut self.skipped),
+        };
+        let saved = filed(&self.rig, move |images| {
+            let text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+            images.save_beside(&folder, report::FILE, &text)
+        });
+        if let Err(why) = saved.await {
+            self.not_saved(format!("The report could not be saved: {why}"));
+        }
+    }
+
     async fn go(mut self) {
+        if self.run.request.save {
+            self.make_folder().await;
+        }
         let stage = match self.find().await {
             Ok((position, hfr)) => AutofocusStage::Focused { position, hfr },
             Err(Problem(reason)) => self.put_back(reason).await,
         };
         tracing::info!(?stage, points = self.run.points.len(), "autofocus ended");
         self.run.stage = stage;
+        self.save_report().await;
         let Self {
             rig,
             claim,
@@ -352,7 +438,7 @@ impl Sweep {
     /// Finds best focus and leaves the focuser there. Returns the position
     /// and the size of the stars.
     async fn find(&mut self) -> Result<(i32, f64), Problem> {
-        let frame = self.expose().await?;
+        let frame = self.expose(Purpose::Start).await?;
         self.run.start_hfr = self.measured(frame).await?.ok().map(|hfr| hfr.median);
 
         let mut centre = self.run.start_position;
@@ -386,7 +472,7 @@ impl Sweep {
 
             self.stage(AutofocusStage::Checking { position });
             self.move_to(position).await?;
-            let frame = self.expose().await?;
+            let frame = self.expose(Purpose::Check).await?;
             let hfr = self
                 .measured(frame)
                 .await?
@@ -461,12 +547,13 @@ impl Sweep {
                 // no room to take up the slack, so the optics may not have
                 // followed
                 walk.blocked(position);
+                self.skipped.push(position);
                 continue;
             }
             if waiting.len() > 1 {
                 self.collect(walk, &mut waiting).await?;
             }
-            let frame = self.expose().await?;
+            let frame = self.expose(Purpose::Point).await?;
             waiting.push_back((self.at.position, frame));
         }
         while !waiting.is_empty() {
@@ -517,38 +604,81 @@ impl Sweep {
         Ok(())
     }
 
-    /// Takes a frame and returns its number.
-    async fn expose(&mut self) -> Result<u64, Problem> {
-        let camera = &self.run.request.camera;
+    /// Takes a frame, saves it if it can be, and returns its number.
+    async fn expose(&mut self, purpose: Purpose) -> Result<u64, Problem> {
+        let before = self.last_frame().map(|f| f.sequence);
+        match self.take(self.run.folder.is_some()).await {
+            Ok(()) => {}
+            // there is no room for it any more, or it was taken but could
+            // not be written: neither keeps it from being measured
+            Err(DeviceError::Rejected(why)) if self.run.folder.is_some() => {
+                self.take(false).await?;
+                self.not_saved(why);
+            }
+            Err(DeviceError::Failed(why))
+                if self.run.folder.is_some() && self.last_frame().map(|f| f.sequence) != before =>
+            {
+                self.not_saved(why);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let frame = self
+            .last_frame()
+            .ok_or_else(|| Problem("The camera gave no frame".into()))?;
+        // by its name alone, so the folder can be moved
+        let file = frame.file.as_deref();
+        self.frames.push(ReportFrame {
+            sequence: frame.sequence,
+            file: file.map(|f| f.rsplit('/').next().unwrap_or(f).to_owned()),
+            purpose,
+            position: self.at.position,
+            temperature_c: self.at.temperature_c,
+            stats: None,
+            problem: None,
+        });
+        Ok(frame.sequence)
+    }
+
+    async fn take(&self, save: bool) -> Result<(), DeviceError> {
         let command = DeviceCommand::Expose {
             seconds: self.run.request.seconds,
             image_type: ImageType::Focus,
-            save: false,
+            save,
         };
-        self.claim.command(camera, command).await?;
-        let state = self.rig.get(&camera.0).and_then(|c| c.snapshot().state);
-        match state {
-            Some(DeviceState::Camera(camera)) => camera.last_frame.map(|f| f.sequence),
+        self.claim.command(&self.run.request.camera, command).await
+    }
+
+    fn last_frame(&self) -> Option<FrameSummary> {
+        let camera = self.rig.get(&self.run.request.camera.0)?;
+        match camera.snapshot().state {
+            Some(DeviceState::Camera(camera)) => camera.last_frame,
             _ => None,
         }
-        .ok_or_else(|| Problem("The camera gave no frame".into()))
     }
 
     /// Waits for a frame's measurements: the size of its stars, or why
     /// there is none.
     async fn measured(&mut self, frame: u64) -> Result<Result<FrameHfr, String>, Problem> {
         let results = &mut self.results;
+        let noted = self.frames.iter_mut().find(|f| f.sequence == frame);
         let found = async {
             loop {
                 match results.recv().await {
                     Ok(FrameAnalysis::Done { sequence, stats }) if sequence == frame => {
-                        return Ok(match stats.hfr {
+                        let hfr = match stats.hfr {
                             Some(hfr) if hfr.stars >= FEWEST_STARS => Ok(hfr),
                             Some(_) => Err("There was only one star".into()),
                             None => Err("There were no stars".into()),
-                        });
+                        };
+                        if let Some(noted) = noted {
+                            noted.stats = Some(stats);
+                        }
+                        return Ok(hfr);
                     }
                     Ok(FrameAnalysis::Failed { sequence, reason }) if sequence == frame => {
+                        if let Some(noted) = noted {
+                            noted.problem = Some(reason.clone());
+                        }
                         return Ok(Err(reason));
                     }
                     Ok(_) => {}

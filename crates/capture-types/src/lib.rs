@@ -151,6 +151,9 @@ pub struct FocuserState {
     /// The direction moves end in, so the slack is always on one side.
     /// None if the rig has not chosen one.
     pub approach: Option<FocusDirection>,
+    /// How many steps past its target a move the other way goes, before it
+    /// ends in the approach direction. 0 if the rig takes up no backlash.
+    pub overshoot: u32,
     /// The last move could not take up backlash, because the overshoot
     /// would have passed the end of travel.
     pub uncompensated: bool,
@@ -510,6 +513,10 @@ pub struct AutofocusRequest {
     /// given.
     #[serde(default = "four")]
     pub side: u32,
+    /// Whether to save the frames, with the run's report. They are, if not
+    /// given.
+    #[serde(default = "yes")]
+    pub save: bool,
 }
 
 fn four() -> u32 {
@@ -537,6 +544,14 @@ pub struct AutofocusRun {
     pub points: Vec<FocusPoint>,
     /// The curve through the points so far.
     pub curve: Option<FocusCurve>,
+    /// Where the frames and the report are, inside the image folder. None
+    /// if they are not saved.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Why something that was to be saved was not: the last such problem.
+    /// The run goes on without it.
+    #[serde(default)]
+    pub not_saved: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -776,6 +791,26 @@ mod tests {
         assert_eq!(c, DeviceCommand::MoveFocuser { position: 1200 });
         assert!(c.moves());
         assert!(DeviceCommand::SelectFilter { slot: 2 }.moves());
+    }
+
+    #[test]
+    fn a_run_from_an_older_journal_still_reads() {
+        // from before runs saved their frames
+        let run: AutofocusRun = serde_json::from_value(json!({
+            "request": {"camera": "c", "seconds": 2.0, "step": 100, "side": 4},
+            "focuser": "f",
+            "started_at_ms": 1,
+            "stage": {"stage": "focused", "position": 5, "hfr": 1.9},
+            "start_position": 0,
+            "start_hfr": null,
+            "temperature_c": null,
+            "filter": null,
+            "points": [],
+            "curve": null,
+        }))
+        .unwrap();
+        assert_eq!((run.folder, run.not_saved), (None, None));
+        assert!(run.request.save, "as a request that does not say");
     }
 
     #[test]

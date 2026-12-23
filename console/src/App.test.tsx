@@ -24,6 +24,7 @@ const focuser: DeviceSummary = {
     temperature_c: null,
     last_direction: null,
     approach: 'outward',
+    overshoot: 100,
     uncompensated: false,
   },
   age_ms: 0,
@@ -32,7 +33,7 @@ const focuser: DeviceSummary = {
 };
 
 const focusRun = (stage: AutofocusRun['stage']): AutofocusRun => ({
-  request: { camera: 'main', seconds: 3, step: 50, side: 4 },
+  request: { camera: 'main', seconds: 3, step: 50, side: 4, save: true },
   focuser: 'focuser',
   started_at_ms: 1_700_000_000_000,
   stage,
@@ -42,6 +43,8 @@ const focusRun = (stage: AutofocusRun['stage']): AutofocusRun => ({
   filter: 'L',
   points: [],
   curve: null,
+  folder: null,
+  not_saved: null,
 });
 
 let version = 0;
@@ -135,7 +138,13 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Autofocus' }));
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/autofocus',
-      expect.objectContaining({ body: '{"camera":"main","seconds":3,"step":50,"side":4}' }),
+      expect.objectContaining({ body: '{"camera":"main","seconds":3,"step":50,"side":4,"save":true}' }),
+    );
+    await userEvent.click(screen.getByLabelText('Save frames'));
+    await userEvent.click(screen.getByRole('button', { name: 'Autofocus' }));
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/autofocus',
+      expect.objectContaining({ body: expect.stringContaining('"save":false') as string }),
     );
 
     const point = (position: number, median: number, left_out: 'far' | null = null) => ({
@@ -177,8 +186,16 @@ describe('the console', () => {
     };
     send({
       type: 'autofocus',
-      run: { ...focusRun({ stage: 'focused', position: 4961, hfr: 2.08 }), points, curve },
+      run: {
+        ...focusRun({ stage: 'focused', position: 4961, hfr: 2.08 }),
+        points,
+        curve,
+        folder: '2026-12-21/FOCUS/2026-12-21_23-14-55_main',
+        not_saved: 'The disk is full',
+      },
     });
+    expect(screen.getByText(/2026-12-21_23-14-55_main/)).toBeInTheDocument();
+    expect(screen.getByText(/The disk is full\./)).toBeInTheDocument();
     expect(screen.getByText('In focus at 4961, with stars of 2.08 px')).toBeInTheDocument();
     expect(screen.getByText('4961 ± 1.2')).toBeInTheDocument();
     expect(screen.getByText('Best focus 4,961')).toBeInTheDocument();

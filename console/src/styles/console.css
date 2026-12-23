@@ -593,6 +593,10 @@ dd {
   color: var(--color-text-primary);
 }
 
+.focus-folder {
+  overflow-wrap: anywhere;
+}
+
 .focus-table summary {
   cursor: pointer;
 }

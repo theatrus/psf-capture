@@ -68,6 +68,11 @@ last_direction: FocusDirection | null,
  */
 approach: FocusDirection | null, 
 /**
+ * How many steps past its target a move the other way goes, before it
+ * ends in the approach direction. 0 if the rig takes up no backlash.
+ */
+overshoot: number, 
+/**
  * The last move could not take up backlash, because the overshoot
  * would have passed the end of travel.
  */
@@ -282,7 +287,12 @@ step: number,
  * How many points to measure on each side of best focus. 4, if not
  * given.
  */
-side: number, };
+side: number, 
+/**
+ * Whether to save the frames, with the run's report. They are, if not
+ * given.
+ */
+save: boolean, };
 
 /**
  * An autofocus run, as far as it has come. Once it has ended, this is its
@@ -309,7 +319,17 @@ points: Array<FocusPoint>,
 /**
  * The curve through the points so far.
  */
-curve: FocusCurve | null, };
+curve: FocusCurve | null, 
+/**
+ * Where the frames and the report are, inside the image folder. None
+ * if they are not saved.
+ */
+folder: string | null, 
+/**
+ * Why something that was to be saved was not: the last such problem.
+ * The run goes on without it.
+ */
+not_saved: string | null, };
 
 export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
 

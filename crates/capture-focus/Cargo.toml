@@ -13,11 +13,16 @@ capture-device.workspace = true
 capture-store.workspace = true
 capture-types.workspace = true
 focus-curve.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 capture-driver-sim.workspace = true
+capture-imaging.workspace = true
+seiza-fits.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

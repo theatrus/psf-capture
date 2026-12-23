@@ -1398,8 +1398,22 @@ Focus page or the API.
   This is the first claim. `capture-ops` will take it over with the other
   operations.
 - **Its frames** are of a type of their own, `focus`. They are measured
-  with the defocused-star settings, every one of them, and are neither
-  solved nor saved.
+  with the defocused-star settings, every one of them, and are not solved.
+- **Its files.** Each run has a folder in the image folder, with every
+  frame as FITS and a `run.json`. The report has the run as the journal
+  has it, the approach direction, the overshoot, the points skipped for
+  want of room to overshoot, and for each frame its file, what it was for,
+  the focuser's position and temperature, and its measurements with up to
+  100 stars. It is written however the run ends, unless the daemon itself
+  dies; then the frames are there without it. This is the report format of
+  step 1, except that it does not name the detector's version. A test
+  measures a saved run's files again and gets the same measurements and
+  the same curve.
+- **Files never stop a run.** This is the one exception to "save the frame
+  first": what a run is for is focus, not its frames. When the disk is
+  full or fails, the run goes on and says what was not saved.
+- **PSF Guard's importer** takes only lights, so focus frames in the image
+  folder do not reach it.
 - **Its report** is one record in the journal: the settings, every point,
   which ones were left out and why, the curve and the outcome. It is there
   after a restart. A run that the daemon did not live to finish is shown as
@@ -1413,9 +1427,10 @@ Focus page or the API.
   directions. In a sweep of 100-step points there, HFR went from 3.77 to
   1.90 px in 31 s, with exposures of 2 s. The simulated blur is Gaussian. No run has been made
   with a real focuser or on real defocused stars.
-- **Still to do:** the replay corpus (step 1), saving a run's frames,
-  filter offsets and the autofocus filter, turning the focuser's own
-  temperature compensation off, pausing guiding, and steps 6 and 7.
+- **Still to do:** the replay corpus and the replay tool (step 1),
+  deleting old runs' frames, filter offsets and the autofocus filter,
+  turning the focuser's own temperature compensation off, pausing
+  guiding, and steps 6 and 7.
 
 ## The console
 

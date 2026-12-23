@@ -329,9 +329,14 @@ version = "0.1.0"
 dependencies = [
  "capture-device",
  "capture-driver-sim",
+ "capture-imaging",
  "capture-store",
  "capture-types",
  "focus-curve",
+ "seiza-fits",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

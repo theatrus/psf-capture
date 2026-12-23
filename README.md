@@ -120,8 +120,23 @@ HFR as Hocus Focus does, and moves to its lowest point. Set the step so
 that the stars at the ends of the curve are 2 to 4 times larger than in
 focus. **Cancel** puts the focuser back where it started. **Stop** ends the
 run and leaves it where it is. While a run is under way, the camera,
-focuser and filter wheel take no other command but an abort. Its frames
-are not saved. It has only been tried on the simulated rig so far.
+focuser and filter wheel take no other command but an abort. It has only
+been tried on the simulated rig so far.
+
+A run's frames are saved in a folder of its own, unless **Save frames** is
+off or the request says `"save": false`:
+
+```text
+images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
+```
+
+- `run.json` beside them has the run's settings, its curve and result, and
+  for each frame its file, the focuser's position and what was measured.
+  To have someone look into a run, send them the folder.
+- A run takes 10 frames or more. From a 26-megapixel camera, that is
+  0.5 GB. Delete the folders you do not need; the daemon keeps them all.
+- If the disk is full or fails, the run goes on without saving, and says
+  so.
 
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command

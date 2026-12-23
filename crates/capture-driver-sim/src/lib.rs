@@ -328,6 +328,7 @@ impl Driver for SimFocuser {
             temperature_c: Some(12.0),
             last_direction: None,
             approach: None,
+            overshoot: 0,
             uncompensated: false,
         }))
     }

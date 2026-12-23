@@ -69,6 +69,7 @@ fn focuser(position: i32) -> DeviceSummary {
         temperature_c: Some(4.5),
         last_direction: None,
         approach: None,
+        overshoot: 0,
         uncompensated: false,
     };
     device("focuser", DeviceClass::Focuser, DeviceState::Focuser(state))
@@ -111,6 +112,7 @@ impl Folder {
                 frame,
                 before,
                 after,
+                folder: None,
             })
             .unwrap()
     }
@@ -202,9 +204,14 @@ fn a_night_is_one_folder_and_names_are_plain() {
             frame: &frame(image_type),
             before: &rig,
             after: &rig,
+            folder: None,
         };
-        let (folders, stem) = name(&exposure, time.parse().unwrap());
-        format!("{}/{stem}", folders.join("/"))
+        let time = time.parse().unwrap();
+        format!(
+            "{}/{}",
+            night_folder(image_type, time),
+            name(&exposure, time)
+        )
     };
     assert_eq!(
         named(ImageType::Light, "2026-12-21T23:15:02"),
@@ -231,6 +238,43 @@ fn no_file_is_replaced_and_no_part_is_left() {
 }
 
 #[test]
+fn an_operation_has_a_folder_of_its_own() {
+    let folder = folder();
+    let camera = DeviceId::new("main camera");
+    let new = || {
+        let made = folder.images.new_folder(&camera, ImageType::Focus, STARTED);
+        made.unwrap()
+    };
+    let (first, second) = (new(), new());
+    // the day depends on where the test runs
+    assert!(first.contains("/FOCUS/2026-12-2"), "{first}");
+    assert!(first.ends_with("_main-camera"), "{first}");
+    assert_eq!(second, format!("{first}_2"), "two in the same second");
+
+    let frame = frame(ImageType::Focus);
+    let saved = folder.images.save(&Exposure {
+        camera: &camera,
+        frame: &frame,
+        before: &rig(),
+        after: &rig(),
+        folder: Some(&second),
+    });
+    let saved = saved.unwrap();
+    assert!(saved.file.starts_with(&format!("{second}/")), "{saved:?}");
+    assert_eq!(folder.open(&saved).header_f64("FOCPOS"), Some(25_300.0));
+
+    let save = |text: &str| {
+        let bytes = text.as_bytes();
+        folder.images.save_beside(&second, "run.json", bytes)
+    };
+    let report = save("{}").unwrap();
+    assert_eq!(report.file, format!("{second}/run.json"));
+    assert_eq!(std::fs::read(folder.path(&report)).unwrap(), b"{}");
+    // nothing is replaced here either
+    assert_eq!(save("[]").unwrap().file, format!("{second}/run_2.json"));
+}
+
+#[test]
 fn a_long_folder_still_takes_files() {
     let dir = tempfile::tempdir().unwrap();
     let deep = dir.path().join("a".repeat(120)).join("b".repeat(100));
@@ -241,6 +285,7 @@ fn a_long_folder_still_takes_files() {
             frame: &frame(ImageType::Flat),
             before: &rig(),
             after: &rig(),
+            folder: None,
         })
         .unwrap();
     assert!(deep.join(&saved.file).exists());

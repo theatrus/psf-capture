@@ -28,7 +28,12 @@ pub fn image_type(image_type: ImageType) -> &'static str {
 }
 
 pub fn started(exposure: &Exposure) -> DateTime<Utc> {
-    let ms = i64::try_from(exposure.frame.summary.started_at_ms).unwrap_or_default();
+    time(exposure.frame.summary.started_at_ms)
+}
+
+/// A time in milliseconds since the Unix epoch.
+pub fn time(ms: u64) -> DateTime<Utc> {
+    let ms = i64::try_from(ms).unwrap_or_default();
     DateTime::from_timestamp_millis(ms).unwrap_or_default()
 }
 
