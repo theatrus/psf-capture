@@ -1,0 +1,24 @@
+[package]
+name = "capture-pointing"
+description = "Centring: slews to a target, solves a frame, corrects and repeats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+capture-astro.workspace = true
+capture-device.workspace = true
+capture-store.workspace = true
+capture-types.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+capture-driver-sim.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

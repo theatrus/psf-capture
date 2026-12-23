@@ -5,7 +5,7 @@
 //! shutter was open, such as the filter: a header that guesses is worse
 //! than one that is silent.
 
-use crate::coordinates::j2000;
+use capture_astro::j2000;
 use capture_device::images::Exposure;
 use capture_types::{
     Connection, DeviceState, DeviceSummary, FilterWheelState, FocuserState, ImageType, MountState,

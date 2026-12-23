@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, DeviceSummary, ExposureRun, Session } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Session } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -58,6 +58,7 @@ function open(
   autofocus: AutofocusRun | null = null,
   triggers: AutofocusTriggers[] = [],
   exposure_runs: ExposureRun[] = [],
+  centering: Centering | null = null,
 ) {
   const store = new RigStore();
   store.start();
@@ -69,7 +70,7 @@ function open(
     </RigContext>,
   );
   act(() => FakeEventSource.last.open());
-  send({ type: 'snapshot', devices, autofocus, triggers, exposure_runs });
+  send({ type: 'snapshot', devices, autofocus, triggers, exposure_runs, centering });
 }
 
 /** Gives a picture its size and says it has loaded. */
@@ -284,6 +285,7 @@ describe('the console', () => {
         { filter: 'L', seconds: 300, image_type: 'light', count: 2 },
       ],
       rounds: 2,
+      center_on: null,
     };
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/exposures',
@@ -325,6 +327,113 @@ describe('the console', () => {
     expect(again.getAllByRole('listitem')).toHaveLength(2);
     await userEvent.click(within(again.getByRole('listitem', { name: 'Step 1' })).getByRole('button', { name: 'Remove' }));
     expect(again.getByLabelText('Filter')).toHaveValue('L');
+  });
+
+  const mount: DeviceSummary = {
+    ...focuser,
+    id: 'mount',
+    class: 'mount',
+    name: 'The mount',
+    state: {
+      class: 'mount',
+      ra_hours: 5,
+      dec_degrees: -5,
+      position_state: 'known',
+      pier_side: null,
+      tracking: true,
+      slewing: false,
+      parked: false,
+      at_home: false,
+      fault: null,
+    },
+  };
+  const m42 = {
+    name: 'M 42',
+    ra_hours: 5.5,
+    dec_degrees: -5.5,
+    seconds: 5,
+    filter: null,
+    tolerance_arcsec: 60,
+  };
+  const centred = (stage: Centering['stage'], looks: Centering['looks'] = []): Centering => ({
+    request: { camera: 'main', on: m42 },
+    mount: 'mount',
+    started_at_ms: 1_700_000_000_000,
+    stage,
+    looks,
+  });
+
+  it('centres on a target as it is typed, shows each frame, and cancels', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    open('/mount', [{ ...camera(null), looks_through: ['mount'] }, main, mount]);
+    const form = within(screen.getByRole('form', { name: 'Centre on a target' }));
+    expect(form.getByLabelText('Camera')).toHaveValue('main');
+    const go = form.getByRole('button', { name: 'Slew and centre' });
+    expect(go).toBeDisabled();
+    await userEvent.type(form.getByLabelText('Name'), 'M 42');
+    await userEvent.type(form.getByLabelText('RA, J2000'), '5 30');
+    await userEvent.type(form.getByLabelText('Dec, J2000'), '-95');
+    await userEvent.tab();
+    expect(form.getByRole('status')).toHaveTextContent('This is no declination');
+    expect(go).toBeDisabled();
+    await userEvent.clear(form.getByLabelText('Dec, J2000'));
+    await userEvent.type(form.getByLabelText('Dec, J2000'), '-5 30');
+    expect(form.getByRole('status')).toHaveTextContent('5h 30m 00.0s, −5° 30′ 00″');
+    await userEvent.click(go);
+    expect(fetch).toHaveBeenLastCalledWith(
+      'api/v1/centering',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ camera: 'main', on: m42 }) }),
+    );
+
+    send({ type: 'centering', centering: centred({ stage: 'slewing' }) });
+    expect(screen.queryByRole('form', { name: 'Centre on a target' })).toBeNull();
+    const { solution } = solve(1) as Extract<ReturnType<typeof solve>, { result: 'solved' }>;
+    const looks: Centering['looks'] = [
+      { seconds: 5, result: { result: 'unsolved', reason: 'Too few stars' } },
+      { seconds: 10, result: { result: 'solved', off_arcsec: 5400, solution } },
+    ];
+    send({ type: 'centering', centering: centred({ stage: 'looking' }, looks) });
+    const shown = within(screen.getByRole('region', { name: 'Centring' }));
+    expect(shown.getByRole('row', { name: /Too few stars/ })).toHaveTextContent('1, 5 s');
+    expect(shown.getByRole('row', { name: /1.50°/ })).toHaveTextContent('2, 10 s');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/centering/cancel', { method: 'POST' });
+
+    // over: the form is back, with the target it had
+    send({ type: 'centering', centering: centred({ stage: 'centered', off_arcsec: 12.2 }, looks) });
+    const last = within(screen.getByRole('region', { name: 'Last target' }));
+    expect(last.getByRole('status')).toHaveTextContent('Centred, 12″ off');
+    expect(screen.getByLabelText('RA, J2000')).toHaveValue('5h 30m 00.0s');
+  });
+
+  it('starts a run on a target, and says when the run centres it', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    open('/runs', [main, mount], null, [], [], centred({ stage: 'centered', off_arcsec: 12 }));
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    expect(form.queryByLabelText('RA, J2000')).toBeNull();
+    // it begins with the target that was centred last
+    await userEvent.click(form.getByLabelText('Centre on a target first'));
+    await userEvent.clear(form.getByLabelText('RA, J2000'));
+    expect(form.getByRole('button', { name: 'Start' })).toBeDisabled();
+    await userEvent.type(form.getByLabelText('RA, J2000'), '5.5');
+    await userEvent.click(form.getByRole('button', { name: 'Start' }));
+    const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
+    expect(request.center_on).toEqual(m42);
+
+    send({ type: 'exposure_run', run: { request, started_at_ms: 1, taken: [0], stage: { stage: 'running' } } });
+    send({ type: 'device', device: { ...main, held_by: 'Centring' } });
+    send({ type: 'centering', centering: centred({ stage: 'slewing' }) });
+    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Slewing to the target');
+    expect(shown.getByText(/on M 42$/)).toBeInTheDocument();
+  });
+
+  it('offers no target to a camera without a mount', () => {
+    open('/runs', [camera(null)]);
+    expect(screen.queryByLabelText('Centre on a target first')).toBeNull();
   });
 
   it('holds back a device that autofocus is using, but for Abort', () => {

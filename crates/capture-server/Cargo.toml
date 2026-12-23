@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 capture-device.workspace = true
 capture-focus.workspace = true
+capture-pointing.workspace = true
 capture-session.workspace = true
 capture-types.workspace = true
 anyhow.workspace = true

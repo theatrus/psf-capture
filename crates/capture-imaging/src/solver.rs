@@ -221,11 +221,6 @@ fn describe(wcs: &Wcs, (width, height): (u32, u32)) -> PlateSolution {
     }
 }
 
-/// The angle between two places on the sky, in arcseconds.
-pub fn separation_arcsec((ra1, dec1): (f64, f64), (ra2, dec2): (f64, f64)) -> f64 {
-    seiza::catalog::angular_separation_deg(ra1, dec1, ra2, dec2) * 3600.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

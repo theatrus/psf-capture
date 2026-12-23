@@ -116,7 +116,7 @@ impl Autofocus {
         });
         let cameras = rig.devices().iter().filter(|d| {
             d.info().class == DeviceClass::Camera
-                && behind(&rig, d.id(), DeviceClass::Focuser).is_some()
+                && rig.behind(d.id(), DeviceClass::Focuser).is_some()
         });
         let gates = cameras.map(|c| (c.id().clone(), tokio::sync::Mutex::new(c.analyses())));
         Self {
@@ -285,7 +285,7 @@ impl Autofocus {
         // them
         camera.idle().await;
         for class in [DeviceClass::Focuser, DeviceClass::FilterWheel] {
-            if let Some(device) = behind(&self.rig, id, class) {
+            if let Some(device) = self.rig.behind(id, class) {
                 device.idle().await;
             }
         }
@@ -301,7 +301,7 @@ impl Autofocus {
         let Some(triggers) = self.triggers_of(id) else {
             return Ok(());
         };
-        let focuser = behind(&self.rig, id, DeviceClass::Focuser);
+        let focuser = self.rig.behind(id, DeviceClass::Focuser);
         let state = focuser.and_then(|f| focuser_state(&self.rig, f.id()).ok());
         let conditions = Conditions {
             at_ms: now_ms(),
@@ -374,7 +374,7 @@ impl Autofocus {
         let Some(camera) = camera.filter(|c| c.info().class == DeviceClass::Camera) else {
             return rejected(format!("The rig has no camera {}", request.camera));
         };
-        let Some(focuser) = behind(&self.rig, &request.camera, DeviceClass::Focuser) else {
+        let Some(focuser) = self.rig.behind(&request.camera, DeviceClass::Focuser) else {
             return rejected(format!("{} has no focuser", request.camera));
         };
         Ok((camera, focuser, step))
@@ -387,7 +387,7 @@ impl Autofocus {
         reason: Option<AutofocusReason>,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
         let (camera, focuser, step) = self.check(&request)?;
-        let wheel = behind(&self.rig, &request.camera, DeviceClass::FilterWheel);
+        let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
         let filter = filter_behind(&self.rig, &request.camera);
 
         // held before the state is read, so it stays true
@@ -468,15 +468,9 @@ fn stopped() -> DeviceError {
     DeviceError::Aborted("It was stopped while the light waited for focus".into())
 }
 
-/// The device of a class that a camera looks through.
-fn behind<'a>(rig: &'a Rig, camera: &DeviceId, class: DeviceClass) -> Option<&'a DeviceHandle> {
-    let path = rig.light_path(camera);
-    path.into_iter().find(|d| d.info().class == class)
-}
-
 /// The filter a camera looks through, if that is known.
 fn filter_behind(rig: &Rig, camera: &DeviceId) -> Option<String> {
-    let wheel = behind(rig, camera, DeviceClass::FilterWheel)?;
+    let wheel = rig.behind(camera, DeviceClass::FilterWheel)?;
     match wheel.snapshot().state {
         Some(DeviceState::FilterWheel(w)) => w.slots.get(w.current? as usize).cloned(),
         _ => None,

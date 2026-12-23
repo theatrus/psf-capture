@@ -5,6 +5,10 @@
 //! counts once it is on the disk. What fails is tried again a few times,
 //! with longer waits, and then the run pauses for a person.
 //!
+//! A run can have a target. The mount is then sent there and centred before
+//! the first light, each time the run is resumed, and when it was moved
+//! between two frames.
+//!
 //! A run holds no device. Between two of its frames anyone may use the
 //! equipment, and the run waits until they are done. An abort pauses it,
 //! since whoever sent that wants the equipment still.
@@ -13,12 +17,15 @@
 //! did not live to finish comes back paused: nothing starts to expose
 //! because a computer did.
 
+use capture_astro::{Place, j2000, separation_arcsec};
 use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
 use capture_focus::Autofocus;
+use capture_pointing::Pointing;
 use capture_store::StoreError;
 use capture_types::{
-    Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, EventKind, ExposureRequest,
-    ExposureRun, ExposureStage, ExposureStep, ImageType, JournalRecord,
+    CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
+    DeviceState, EventKind, ExposureRequest, ExposureRun, ExposureStage, ExposureStep, ImageType,
+    JournalRecord, MountState,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +45,9 @@ const WAITS: [Duration; 5] = [
     Duration::from_secs(120),
     Duration::from_secs(300),
 ];
+/// How far a mount may be from where it was centred, in arcseconds, by its
+/// own account, before it is centred again. Guiding moves it by less.
+const MOVED: f64 = 300.0;
 /// How many entries are read back, to find each camera's last run.
 const PAST: usize = 2_000;
 
@@ -64,6 +74,7 @@ type Runs = BTreeMap<DeviceId, Kept>;
 pub struct ExposureRuns {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
+    pointing: Arc<Pointing>,
     runs: Arc<Mutex<Runs>>,
     waits: Arc<[Duration]>,
     /// Turns true when the daemon stops.
@@ -80,12 +91,17 @@ fn rejected(why: impl Into<String>) -> DeviceError {
 
 impl ExposureRuns {
     /// Reads each camera's last run back from the journal.
-    pub fn new(rig: Arc<Rig>, focus: Arc<Autofocus>) -> Self {
-        Self::with_waits(rig, focus, &WAITS)
+    pub fn new(rig: Arc<Rig>, focus: Arc<Autofocus>, pointing: Arc<Pointing>) -> Self {
+        Self::with_waits(rig, focus, pointing, &WAITS)
     }
 
     /// With other waits after failures, for tests.
-    pub fn with_waits(rig: Arc<Rig>, focus: Arc<Autofocus>, waits: &[Duration]) -> Self {
+    pub fn with_waits(
+        rig: Arc<Rig>,
+        focus: Arc<Autofocus>,
+        pointing: Arc<Pointing>,
+        waits: &[Duration],
+    ) -> Self {
         let runs = last_runs(&rig).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the past exposure runs cannot be read");
             Runs::new()
@@ -93,6 +109,7 @@ impl ExposureRuns {
         Self {
             rig,
             focus,
+            pointing,
             runs: Arc::new(Mutex::new(runs)),
             waits: waits.into(),
             closing: watch::Sender::new(false),
@@ -210,13 +227,15 @@ impl ExposureRuns {
     /// Has a task take the run's frames.
     fn go_on(&self, kept: &mut Kept) {
         let camera = kept.run.request.camera.clone();
-        let mount = behind(&self.rig, &camera, DeviceClass::Mount);
+        let mount = self.rig.behind(&camera, DeviceClass::Mount);
         kept.tracked |= mount.is_some_and(|m| tracks(m) == Some(true));
         let worker = Worker {
             stops: self.rig.get(&camera.0).map_or(0, DeviceHandle::stops),
             tracked: kept.tracked,
             rig: self.rig.clone(),
             focus: self.focus.clone(),
+            pointing: self.pointing.clone(),
+            centered_at: None,
             runs: self.runs.clone(),
             waits: self.waits.clone(),
             wanted: kept.wanted.subscribe(),
@@ -243,6 +262,7 @@ impl ExposureRuns {
             camera,
             steps,
             rounds,
+            center_on,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -265,8 +285,11 @@ impl ExposureRuns {
                 return Err(rejected("Each step needs at least one frame"));
             }
             if let Some(filter) = &step.filter {
-                slot(&self.rig, camera, filter)?;
+                self.rig.filter_slot(camera, filter)?;
             }
+        }
+        if let Some(on) = center_on {
+            self.pointing.check(&centering(camera, on))?;
         }
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
@@ -317,39 +340,29 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
     Ok(runs)
 }
 
-/// The device of a class that a camera looks through.
-fn behind<'a>(rig: &'a Rig, camera: &DeviceId, class: DeviceClass) -> Option<&'a DeviceHandle> {
-    let path = rig.light_path(camera);
-    path.into_iter().find(|d| d.info().class == class)
+fn centering(camera: &DeviceId, on: &CenterOn) -> CenteringRequest {
+    CenteringRequest {
+        camera: camera.clone(),
+        on: on.clone(),
+    }
 }
 
-/// Where a filter is: its wheel, its slot, and whether that is in the light
-/// path now.
-fn slot<'a>(
-    rig: &'a Rig,
-    camera: &DeviceId,
-    filter: &str,
-) -> Result<(&'a DeviceHandle, u32, bool), DeviceError> {
-    let wheel = behind(rig, camera, DeviceClass::FilterWheel)
-        .ok_or_else(|| rejected(format!("{camera} has no filter wheel")))?;
-    let Some(DeviceState::FilterWheel(state)) = wheel.snapshot().state else {
-        return Err(DeviceError::Lost(
-            "The filter wheel has not said which filters it has".into(),
-        ));
-    };
-    let slot = state.slots.iter().position(|name| name == filter);
-    let slot = slot.and_then(|slot| u32::try_from(slot).ok());
-    let slot = slot.ok_or_else(|| rejected(format!("The filter wheel has no filter {filter}")))?;
-    Ok((wheel, slot, state.current == Some(slot)))
-}
-
-/// Whether a mount tracks. None if it cannot be asked.
-fn tracks(mount: &DeviceHandle) -> Option<bool> {
+/// A mount's state. None if it cannot be asked.
+fn mount_state(mount: &DeviceHandle) -> Option<MountState> {
     let now = mount.snapshot();
     match now.state {
-        Some(DeviceState::Mount(m)) if now.connection == Connection::Connected => Some(m.tracking),
+        Some(DeviceState::Mount(m)) if now.connection == Connection::Connected => Some(m),
         _ => None,
     }
+}
+
+fn tracks(mount: &DeviceHandle) -> Option<bool> {
+    mount_state(mount).map(|m| m.tracking)
+}
+
+/// Where a mount says it points.
+fn place(mount: &DeviceHandle) -> Option<Place> {
+    mount_state(mount).map(|m| j2000(m.ra_hours, m.dec_degrees, now_ms()))
 }
 
 /// Why a frame was not taken.
@@ -373,6 +386,7 @@ impl From<DeviceError> for Miss {
 struct Worker {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
+    pointing: Arc<Pointing>,
     runs: Arc<Mutex<Runs>>,
     waits: Arc<[Duration]>,
     wanted: watch::Receiver<Wanted>,
@@ -380,8 +394,10 @@ struct Worker {
     camera: DeviceId,
     /// The camera's aborts when the run was started or resumed.
     stops: u64,
-    /// Whether the mount tracked then.
+    /// Whether the mount tracked then, or since it was centred.
     tracked: bool,
+    /// Where the mount said it pointed once it had been centred.
+    centered_at: Option<Place>,
 }
 
 impl Worker {
@@ -494,6 +510,47 @@ impl Worker {
         }
     }
 
+    fn center_on(&self) -> Option<CenterOn> {
+        let runs = lock(&self.runs);
+        runs.get(&self.camera)?.run.request.center_on.clone()
+    }
+
+    /// Whether the mount has yet to be centred, or was moved since.
+    fn astray(&self) -> bool {
+        let mount = self.rig.behind(&self.camera, DeviceClass::Mount);
+        if mount.and_then(mount_state).is_some_and(|m| m.slewing) {
+            return true;
+        }
+        match (self.centered_at, mount.and_then(place)) {
+            (None, _) => true,
+            (Some(then), Some(now)) => separation_arcsec(then, now) > MOVED,
+            // a mount that cannot be asked cannot be centred either
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Has the mount centre the run's target.
+    async fn center(&mut self, on: &CenterOn) -> Result<(), Miss> {
+        self.centered_at = None;
+        let request = centering(&self.camera, on);
+        let ended = self.pointing.center(request, self.stops).await?;
+        match ended.stage {
+            CenteringStage::Centered { .. } => {}
+            CenteringStage::Failed { reason } => {
+                let why = format!("The target could not be centred: {reason}");
+                return Err(Miss::Failed(DeviceError::Failed(why)));
+            }
+            CenteringStage::Cancelled {} => {
+                return Err(Miss::Pause("Someone cancelled the centring".into()));
+            }
+            _ => return Err(Miss::Pause("Someone stopped the equipment".into())),
+        }
+        let mount = self.rig.behind(&self.camera, DeviceClass::Mount);
+        self.centered_at = mount.and_then(place);
+        self.tracked = true;
+        Ok(())
+    }
+
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
@@ -514,14 +571,24 @@ impl Worker {
             _ = self.wanted.wait_for(|wanted| *wanted != Wanted::Frames) => return Ok(false),
             () = free => {}
         }
-        if step.image_type == ImageType::Light
-            && self.tracked
-            && path.iter().any(|d| tracks(d) == Some(false))
-        {
-            return Err(Miss::Pause("The mount no longer tracks".into()));
+        if step.image_type == ImageType::Light {
+            let on = self.center_on();
+            let centered = on.is_none() || self.centered_at.is_some();
+            if centered && self.tracked && path.iter().any(|d| tracks(d) == Some(false)) {
+                return Err(Miss::Pause("The mount no longer tracks".into()));
+            }
+            if let Some(on) = on
+                && self.astray()
+            {
+                self.center(&on).await?;
+                // a person may have paused it meanwhile
+                if *self.wanted.borrow() != Wanted::Frames {
+                    return Ok(false);
+                }
+            }
         }
         if let Some(filter) = &step.filter {
-            let (wheel, slot, there) = slot(&self.rig, &self.camera, filter)?;
+            let (wheel, slot, there) = self.rig.filter_slot(&self.camera, filter)?;
             if !there {
                 wheel.command(DeviceCommand::SelectFilter { slot }).await?;
             }

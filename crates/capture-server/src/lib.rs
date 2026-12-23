@@ -21,6 +21,9 @@
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
+//! | `GET /api/v1/centering` | The centring under way, or the last one |
+//! | `POST /api/v1/centering` | Centre a target; the event stream carries its progress |
+//! | `POST /api/v1/centering/cancel` | End it and stop the mount |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
@@ -58,11 +61,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use capture_device::{DeviceError, Rig};
 use capture_focus::Autofocus;
+use capture_pointing::Pointing;
 use capture_session::ExposureRuns;
 use capture_types::{
-    AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceClass, DeviceCommand, DeviceId,
-    DeviceSummary, EventKind, ExposureRequest, ExposureRun, Health, JournalEntry, RigEvent, Role,
-    SignIn,
+    AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
+    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, Health,
+    JournalEntry, RigEvent, Role, SignIn,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -90,6 +94,7 @@ pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
     focus: Arc<Autofocus>,
+    pointing: Arc<Pointing>,
     exposures: Arc<ExposureRuns>,
     access: Arc<Access>,
     /// Turns true when the daemon stops, which ends every event stream so
@@ -100,9 +105,12 @@ pub struct AppState {
 impl AppState {
     pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
         let focus = Arc::new(Autofocus::new(rig.clone()));
+        let pointing = Arc::new(Pointing::new(rig.clone()));
+        let exposures = ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone());
         Self {
-            exposures: Arc::new(ExposureRuns::new(rig.clone(), focus.clone())),
+            exposures: Arc::new(exposures),
             focus,
+            pointing,
             rig,
             version,
             access: Arc::new(access),
@@ -193,6 +201,8 @@ pub fn router(state: AppState) -> Router {
         .route("/autofocus", get(autofocus).post(start_autofocus))
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
+        .route("/centering", get(centering).post(start_centering))
+        .route("/centering/cancel", post(cancel_centering))
         .route("/exposures", get(exposures).post(start_exposures))
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
@@ -296,6 +306,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             devices: s.rig.summaries(),
             autofocus: s.focus.latest().map(Box::new),
             triggers: s.focus.triggers(),
+            centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
         },
     }
@@ -420,6 +431,30 @@ async fn set_triggers(
         .focus
         .set_triggers(triggers)
         .map_err(ApiError::Device)?))
+}
+
+async fn centering(State(s): State<AppState>) -> ApiResponse<Option<Centering>> {
+    ok(s.pointing.latest())
+}
+
+/// Answers once the mount is about to slew. The end comes on the event
+/// stream.
+async fn start_centering(
+    State(s): State<AppState>,
+    body: Result<Json<CenteringRequest>, JsonRejection>,
+) -> ApiResult<Centering> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    tracing::info!(?request, "centring");
+    Ok(ok(s.pointing.start(request).map_err(ApiError::Device)?))
+}
+
+async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
+    if !s.pointing.cancel() {
+        return Err(ApiError::Device(DeviceError::Rejected(
+            "No centring is under way".into(),
+        )));
+    }
+    Ok(ok(()))
 }
 
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
@@ -978,6 +1013,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn centring_says_why_it_cannot_start() {
+        let (app, rig) = app();
+        let uri = "/api/v1/centering";
+        let (status, v) = call(&app, "GET", uri, None).await;
+        assert_eq!((status, &v["data"]), (StatusCode::OK, &Value::Null));
+        let (status, _) = call(&app, "POST", "/api/v1/centering/cancel", None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "nothing to cancel");
+        let body = json!({"camera": "guide", "on": {"ra_hours": 5.6, "dec_degrees": -5.4}});
+        let (status, _) = call(&app, "POST", uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "no exposure time");
+        let mut complete = body;
+        complete["on"]["seconds"] = json!(2);
+        let (status, v) = call(&app, "POST", uri, Some(complete)).await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::CONFLICT, &json!("rejected"))
+        );
+        assert_eq!(v["error"], "guide has no mount");
+        let first = read_events(open_stream(&app, None).await, 1).await;
+        assert_eq!(first[0].1["centering"], Value::Null);
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
+    #[tokio::test]
     async fn an_exposure_run_starts_pauses_goes_on_and_ends() {
         use capture_driver_sim::SimCamera;
         let dir = tempfile::tempdir().unwrap();
@@ -1207,6 +1266,9 @@ mod tests {
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
             ("PUT", "/autofocus/triggers"),
+            ("GET", "/centering"),
+            ("POST", "/centering"),
+            ("POST", "/centering/cancel"),
             ("GET", "/exposures"),
             ("POST", "/exposures"),
             ("POST", "/exposures/guide/pause"),

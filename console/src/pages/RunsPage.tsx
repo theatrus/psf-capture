@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
-import type { DeviceSummary, ExposureRun, ExposureStep, ImageType } from '../api/types';
-import { duration, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
+import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, ImageType } from '../api/types';
+import TargetFields from '../components/TargetFields';
+import { centeringEnded, centeringStage, dms, duration, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
+import { filtersOf, mostEquipped } from '../rig';
+import { targetDraft, targetOf } from '../target';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 
@@ -28,10 +31,23 @@ const draft = (key: number, step?: ExposureStep): Draft => ({
 
 const whole = (n: number) => Number.isInteger(n) && n > 0;
 
-function StartForm({ camera, filters, last }: { camera: string; filters: string[]; last: ExposureRun | undefined }) {
+function StartForm({
+  camera,
+  filters,
+  last,
+  target,
+}: {
+  camera: string;
+  filters: string[];
+  last: ExposureRun | undefined;
+  /** What was centred last. Undefined if the camera has no mount. */
+  target: CenterOn | null | undefined;
+}) {
   // the last run's steps, since the next is often much like it
   const [steps, setSteps] = useState(() => last?.request.steps.map((s, key) => draft(key, s)) ?? [draft(0)]);
   const [rounds, setRounds] = useState(String(last?.request.rounds ?? 1));
+  const [center, setCenter] = useState(!!last?.request.center_on);
+  const [draftTarget, setDraftTarget] = useState(() => targetDraft(last?.request.center_on ?? target));
   const { sending, error, send } = useSend();
   const change = (key: number, to: Partial<Draft>) =>
     setSteps((all) => all.map((s) => (s.key === key ? { ...s, ...to } : s)));
@@ -44,8 +60,12 @@ function StartForm({ camera, filters, last }: { camera: string; filters: string[
       count: Number(s.count),
     })),
     rounds: Number(rounds),
+    center_on: center ? targetOf(draftTarget) : null,
   };
-  const complete = whole(request.rounds) && request.steps.every((s) => s.seconds > 0 && whole(s.count));
+  const complete =
+    (!center || request.center_on !== null) &&
+    whole(request.rounds) &&
+    request.steps.every((s) => s.seconds > 0 && whole(s.count));
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
   return (
     <form
@@ -56,6 +76,17 @@ function StartForm({ camera, filters, last }: { camera: string; filters: string[
         void send(() => startExposures(request));
       }}
     >
+      {(target !== undefined || center) && (
+        <label className="check">
+          <input type="checkbox" checked={center} onChange={(e) => setCenter(e.target.checked)} />
+          Centre on a target first
+        </label>
+      )}
+      {center && (
+        <div className="run-target">
+          <TargetFields draft={draftTarget} filters={filters} onChange={setDraftTarget} />
+        </div>
+      )}
       <ol className="run-steps">
         {steps.map((step, index) => (
           <li key={step.key} className="row" aria-label={`Step ${index + 1}`}>
@@ -186,7 +217,9 @@ function Controls({ run }: { run: ExposureRun }) {
 }
 
 function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) {
+  const { centering } = useRig();
   const { request, taken } = run;
+  const { center_on: on } = request;
   const ended = runEnded(run.stage);
   const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
   const { text, tone } = runStage(run.stage);
@@ -194,10 +227,11 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
   const left = runLeft(run);
   // autofocus before a light, or whoever else has the camera
   const waits = run.stage.stage === 'running' && camera.held_by;
+  const centres = waits && on && centering?.request.camera === camera.id && !centeringEnded(centering.stage);
   return (
     <>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {waits ? `Waiting for ${camera.held_by}` : text}
+        {centres ? centeringStage(centering.stage).text : waits ? `Waiting for ${camera.held_by}` : text}
       </p>
       <div className="run-progress">
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
@@ -227,33 +261,31 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
       <p className="muted">
         Started {new Date(run.started_at_ms).toLocaleString()}
         {request.rounds > 1 && `, ${request.rounds} rounds`}
+        {on && `, on ${on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}`}
       </p>
     </>
   );
 }
 
 export default function RunsPage() {
-  const { devices, exposureRuns, loaded } = useRig();
+  const { devices, exposureRuns, centering, loaded } = useRig();
   const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
   const navigate = useNavigate();
   const cameras = devices.filter((d) => d.class === 'camera');
   const runOf = (id: string) => exposureRuns.find((r) => r.request.camera === id);
-  // the one at work, or the one with the most equipment before it, which is
-  // not the guide camera; unless the address names one
+  // the one at work, or the main one, unless the address names one
   const camera = chosen
     ? cameras.find((c) => c.id === chosen)
     : (cameras.find((c) => {
         const run = runOf(c.id);
         return run && !runEnded(run.stage);
-      }) ??
-      [...cameras].sort((a, b) => b.looks_through.length - a.looks_through.length)[0]);
+      }) ?? mostEquipped(cameras));
   if (!cameras.length) {
     return <p className="empty">{loaded ? 'The rig has no camera.' : 'Waiting for the daemon.'}</p>;
   }
   const run = camera && runOf(camera.id);
-  const wheel = devices.find((d) => d.class === 'filter_wheel' && camera?.looks_through.includes(d.id));
-  const filters = wheel?.state?.class === 'filter_wheel' ? wheel.state.slots : [];
+  const mounted = devices.some((d) => d.class === 'mount' && camera?.looks_through.includes(d.id));
   const ended = !run || runEnded(run.stage);
   return (
     <div className="focus-page">
@@ -274,7 +306,13 @@ export default function RunsPage() {
         </div>
       )}
       {camera && ended && mayOperate && (
-        <StartForm key={`${camera.id} ${run?.started_at_ms}`} camera={camera.id} filters={filters} last={run} />
+        <StartForm
+          key={`${camera.id} ${run?.started_at_ms}`}
+          camera={camera.id}
+          filters={filtersOf(devices, camera.id)}
+          last={run}
+          target={mounted ? (centering?.request.on ?? null) : undefined}
+        />
       )}
       {camera && run ? (
         <section className="focus-run" aria-label={ended ? 'Last run' : 'Run under way'}>

@@ -1,5 +1,5 @@
 import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
-import type { AutofocusRun, AutofocusTriggers, DeviceSummary, ExposureRun, JournalEntry, RigEvent, Session, SignIn } from './types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, JournalEntry, RigEvent, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -18,6 +18,8 @@ export interface RigState {
   autofocus: AutofocusRun | null;
   /** When runs start by themselves, for each camera that has any. */
   triggers: readonly AutofocusTriggers[];
+  /** The centring under way, or the last one. */
+  centering: Centering | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   exposureRuns: readonly ExposureRun[];
   /** Newest first. */
@@ -38,6 +40,7 @@ const EMPTY: RigState = {
   devices: [],
   autofocus: null,
   triggers: [],
+  centering: null,
   exposureRuns: [],
   journal: [],
 };
@@ -155,8 +158,8 @@ export class RigStore {
       this.addEntries([event.entry]);
     } else if (event.type === 'snapshot') {
       this.version = event.version;
-      const { devices, autofocus, triggers, exposure_runs: exposureRuns } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, exposureRuns });
+      const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns } = event;
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -166,6 +169,8 @@ export class RigStore {
         this.set({ autofocus: event.run });
       } else if (event.type === 'autofocus_triggers') {
         this.set({ triggers: event.triggers });
+      } else if (event.type === 'centering') {
+        this.set({ centering: event.centering });
       } else if (event.type === 'exposure_run') {
         const others = this.state.exposureRuns.filter((r) => r.request.camera !== event.run.request.camera);
         this.set({ exposureRuns: [...others, event.run] });

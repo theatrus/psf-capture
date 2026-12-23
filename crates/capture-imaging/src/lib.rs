@@ -8,7 +8,6 @@
 //! [`worker`] measures and solves frames in a process of its own. Previews
 //! and the upload queue will join them here.
 
-mod coordinates;
 mod header;
 pub mod sky;
 pub mod solver;

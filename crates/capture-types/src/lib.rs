@@ -510,6 +510,13 @@ pub enum JournalRecord {
         reason: AutofocusReason,
         problem: String,
     },
+    /// A centring is about to start.
+    CenteringStarted {
+        request: CenteringRequest,
+        mount: DeviceId,
+    },
+    /// A centring ended. This is its report.
+    CenteringFinished { centering: Box<Centering> },
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
     ExposureRun { run: Box<ExposureRun> },
@@ -711,6 +718,102 @@ pub struct FocusCurve {
     pub line: Vec<(f64, f64)>,
 }
 
+/// Where a camera is to point, and how to get there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CenterOn {
+    /// What is there, for people.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// In J2000, as catalogs give it, unlike a mount's coordinates.
+    pub ra_hours: f64,
+    pub dec_degrees: f64,
+    /// The exposure of the frames to solve. They are not saved.
+    pub seconds: f64,
+    /// The filter to take them through, by its name. None leaves whichever
+    /// is there.
+    #[serde(default)]
+    pub filter: Option<String>,
+    /// How far off the frame's centre may end up. An arcminute, if not
+    /// given.
+    #[serde(default = "arcminute")]
+    pub tolerance_arcsec: f64,
+}
+
+fn arcminute() -> f64 {
+    60.0
+}
+
+/// A request to have a camera's mount centre a target in its frames.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CenteringRequest {
+    pub camera: DeviceId,
+    pub on: CenterOn,
+}
+
+/// A centring, as far as it has come. Once it has ended, this is its
+/// report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Centering {
+    pub request: CenteringRequest,
+    pub mount: DeviceId,
+    /// In milliseconds since the Unix epoch. No two share it.
+    pub started_at_ms: u64,
+    pub stage: CenteringStage,
+    /// The frames taken so far, in order.
+    pub looks: Vec<CenteringLook>,
+}
+
+/// One frame that was taken to see where the camera points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CenteringLook {
+    pub seconds: f64,
+    pub result: CenteringResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum CenteringResult {
+    /// How far the frame's centre was from the target.
+    Solved {
+        off_arcsec: f64,
+        solution: PlateSolution,
+    },
+    Unsolved {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum CenteringStage {
+    /// Slewing, or waiting for the mount to settle.
+    Slewing {},
+    /// Taking a frame and solving it.
+    Looking {},
+    /// Done: the target is this far from the frame's centre.
+    Centered { off_arcsec: f64 },
+    /// It was not centred. The mount was left where it was.
+    Failed { reason: String },
+    /// Someone cancelled it. The mount stays where it was then.
+    Cancelled {},
+    /// Someone stopped the equipment.
+    Stopped {},
+}
+
+impl CenteringStage {
+    pub fn ended(&self) -> bool {
+        !matches!(self, Self::Slewing {} | Self::Looking {})
+    }
+}
+
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -722,6 +825,11 @@ pub struct ExposureRequest {
     /// How often to go through the steps. Once, if not given.
     #[serde(default = "one")]
     pub rounds: u32,
+    /// Centred before the first light, whenever the run is resumed, and
+    /// when the mount was sent elsewhere between two frames. None leaves
+    /// the mount where it is.
+    #[serde(default)]
+    pub center_on: Option<CenterOn>,
 }
 
 /// Frames of one kind in a run. All of them are saved.
@@ -832,6 +940,8 @@ pub enum EventKind {
         autofocus: Option<Box<AutofocusRun>>,
         /// When autofocus starts by itself.
         triggers: Vec<AutofocusTriggers>,
+        /// The centring under way, or the last one.
+        centering: Option<Box<Centering>>,
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
     },
@@ -843,6 +953,8 @@ pub enum EventKind {
     Autofocus { run: Box<AutofocusRun> },
     /// Someone changed when autofocus starts by itself.
     AutofocusTriggers { triggers: Vec<AutofocusTriggers> },
+    /// A centring came further, or ended.
+    Centering { centering: Box<Centering> },
     /// An exposure run came further, paused, went on or ended.
     ExposureRun { run: Box<ExposureRun> },
 }
@@ -1009,6 +1121,7 @@ mod tests {
                 camera: DeviceId::new("c"),
                 steps: vec![step(2), step(1), step(3)],
                 rounds: 2,
+                center_on: None,
             },
             started_at_ms: 0,
             taken: vec![0; 3],
@@ -1022,6 +1135,22 @@ mod tests {
         assert_eq!(order, [0, 0, 1, 2, 2, 2, 0, 0, 1, 2, 2, 2]);
         assert_eq!(run.taken, [4, 2, 6]);
         assert_eq!(run.request.frames(), 12);
+    }
+
+    #[test]
+    fn a_target_says_what_it_leaves_out() {
+        let parse = serde_json::from_value::<CenteringRequest>;
+        let on = serde_json::json!({"ra_hours": 5.6, "dec_degrees": -5.4, "seconds": 3.0});
+        let request = parse(serde_json::json!({"camera": "c", "on": on})).unwrap();
+        assert_eq!(request.on.tolerance_arcsec, 60.0);
+        assert_eq!((request.on.name, request.on.filter), (None, None));
+        let mut misspelt = on.clone();
+        misspelt["tolerance"] = 5.into();
+        assert!(parse(serde_json::json!({"camera": "c", "on": misspelt})).is_err());
+        // a run from before there were targets
+        let run = serde_json::json!({"camera": "c", "steps": []});
+        let run: ExposureRequest = serde_json::from_value(run).unwrap();
+        assert_eq!(run.center_on, None);
     }
 
     #[test]

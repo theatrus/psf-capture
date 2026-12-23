@@ -1,7 +1,7 @@
 //! The real sky for simulated cameras, from Seiza's star catalog, so that
 //! what a simulated rig sees can be solved.
 
-use crate::coordinates::j2000;
+use capture_astro::j2000;
 use capture_types::MountState;
 use seiza::Wcs;
 use seiza::catalog::{StarCatalog, TileCatalog};

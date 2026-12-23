@@ -13,7 +13,8 @@
 //! last. The worker ends when its input does, so none outlives the daemon.
 
 use crate::header;
-use crate::solver::{Hint, Solver, separation_arcsec};
+use crate::solver::{Hint, Solver};
+use capture_astro::separation_arcsec;
 use capture_device::images::Exposure;
 use capture_device::{Analyst, Frame, frame};
 use capture_types::{FrameStats, ImageType, PlateSolution};

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/capture-astro",
+    "crates/capture-pointing",
     "crates/capture-focus",
     "crates/capture-session",
     "crates/focus-curve",
@@ -23,6 +25,8 @@ repository = "https://github.com/theatrus/psf-capture"
 publish = false
 
 [workspace.dependencies]
+capture-astro = { path = "crates/capture-astro" }
+capture-pointing = { path = "crates/capture-pointing" }
 capture-focus = { path = "crates/capture-focus" }
 capture-session = { path = "crates/capture-session" }
 focus-curve = { path = "crates/focus-curve" }

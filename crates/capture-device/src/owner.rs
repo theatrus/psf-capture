@@ -18,6 +18,7 @@ use capture_store::{Journal, StoreError};
 use capture_types::{
     CameraState, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
     EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, Outcome,
+    PlateSolution,
 };
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -181,6 +182,36 @@ impl DeviceHandle {
     /// for a newer one has no result; see [`crate::analysis`].
     pub fn analyses(&self) -> broadcast::Receiver<FrameAnalysis> {
         self.board.analyses.subscribe()
+    }
+
+    /// Waits for a light to be solved. A light that made way for a newer
+    /// frame never is.
+    pub async fn solved(&self, sequence: u64) -> Result<PlateSolution, String> {
+        let mut changes = self.snapshot.clone();
+        let mut found = None;
+        let done = changes.wait_for(|now| {
+            let solve = match &now.state {
+                Some(DeviceState::Camera(camera)) => camera.last_solve.as_ref(),
+                _ => None,
+            };
+            found = match solve {
+                Some(FrameSolve::Solved {
+                    sequence: s,
+                    solution,
+                }) if *s == sequence => Some(Ok(solution.clone())),
+                Some(FrameSolve::Failed {
+                    sequence: s,
+                    reason,
+                }) if *s == sequence => Some(Err(reason.clone())),
+                _ => None,
+            };
+            found.is_some()
+        });
+        let ended = done.await.is_err();
+        match found {
+            Some(found) if !ended => found,
+            _ => Err("The camera's owner has stopped".into()),
+        }
     }
 
     fn held(&self) -> MutexGuard<'_, Option<Hold>> {
@@ -927,6 +958,35 @@ impl Rig {
     pub fn light_path(&self, camera: &DeviceId) -> Vec<&DeviceHandle> {
         let ids = self.shared.looks_through(camera);
         ids.iter().filter_map(|id| self.get(&id.0)).collect()
+    }
+
+    /// The device of a class that a camera looks through.
+    pub fn behind(&self, camera: &DeviceId, class: DeviceClass) -> Option<&DeviceHandle> {
+        let path = self.light_path(camera);
+        path.into_iter().find(|d| d.info().class == class)
+    }
+
+    /// Where a camera's filter is: its wheel, its slot, and whether that is
+    /// in the light path now.
+    pub fn filter_slot(
+        &self,
+        camera: &DeviceId,
+        filter: &str,
+    ) -> Result<(&DeviceHandle, u32, bool), DeviceError> {
+        let rejected = |why: String| DeviceError::Rejected(why);
+        let wheel = self
+            .behind(camera, DeviceClass::FilterWheel)
+            .ok_or_else(|| rejected(format!("{camera} has no filter wheel")))?;
+        let Some(DeviceState::FilterWheel(state)) = wheel.snapshot().state else {
+            return Err(DeviceError::Lost(
+                "The filter wheel has not said which filters it has".into(),
+            ));
+        };
+        let slot = state.slots.iter().position(|name| name == filter);
+        let slot = slot.and_then(|slot| u32::try_from(slot).ok());
+        let slot =
+            slot.ok_or_else(|| rejected(format!("The filter wheel has no filter {filter}")))?;
+        Ok((wheel, slot, state.current == Some(slot)))
     }
 
     pub fn devices(&self) -> &[DeviceHandle] {

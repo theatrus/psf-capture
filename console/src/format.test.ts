@@ -1,15 +1,43 @@
 import { describe as group, expect, it } from 'vitest';
 import type { ExposureRun } from './api/types';
-import { angle, describe, dms, duration, hms, nextStep, stepName } from './format';
+import { angle, describe, dms, duration, hms, nextStep, parseDeclination, parseRightAscension, stepName } from './format';
 
 group('format', () => {
   it('writes angles as an observer reads them', () => {
     expect(hms(5.5881)).toBe('5h 35m 17s');
     expect(hms(23.99999)).toBe('0h 00m 00s');
     expect(hms(-1)).toBe('23h 00m 00s');
+    expect(hms(5.5881, 1)).toBe('5h 35m 17.2s');
+    expect(hms(1.9999999, 1)).toBe('2h 00m 00.0s');
+    expect(hms(1.0013, 1)).toBe('1h 00m 04.7s');
     expect(dms(-5.3911)).toBe('−5° 23′ 28″');
     expect(dms(-0.5)).toBe('−0° 30′ 00″');
     expect(dms(-0.00001)).toBe('+0° 00′ 00″');
+  });
+
+  it('reads coordinates in the forms people type and paste', () => {
+    const ra = 5 + 35 / 60 + 17.3 / 3600;
+    for (const text of ['5h 35m 17.3s', '5 35 17.3', '05:35:17.3', '5h35m17.3s', ' 5H 35′ 17.3″ ', String(ra)]) {
+      expect(parseRightAscension(text), text).toBeCloseTo(ra, 9);
+    }
+    const dec = -(5 + 23 / 60 + 28 / 3600);
+    for (const text of ['-5 23 28', '−5° 23′ 28″', '–5:23:28', `-5d 23' 28"`, "-5°23'28''", '-05 23 28.0']) {
+      expect(parseDeclination(text), text).toBeCloseTo(dec, 9);
+    }
+    // the sign holds for the minutes too
+    expect(parseDeclination('-0 30')).toBe(-0.5);
+    expect(parseDeclination('+41')).toBe(41);
+    expect(parseDeclination('-90')).toBe(-90);
+    expect(parseRightAscension('0')).toBe(0);
+
+    const notRa = ['', '24', '-1', '83.8°', '5h 17s', '5 60', '5.5 30', '5 35 17 2', 'M 42', '5 35m 17h', '1e1'];
+    for (const text of notRa) expect(parseRightAscension(text), text).toBeNull();
+    for (const text of ['', '90 0 1', '-91', '5h 23m', '--5', '5 23 60']) {
+      expect(parseDeclination(text), text).toBeNull();
+    }
+    // what the console writes, it reads
+    expect(parseRightAscension(hms(ra, 1))).toBeCloseTo(ra, 6);
+    expect(parseDeclination(dms(dec))).toBeCloseTo(dec, 9);
   });
 
   it('writes journal records as lines', () => {
@@ -42,7 +70,7 @@ group('format', () => {
     expect(stepName({ ...step, filter: 'Ha' })).toBe('Ha, 60 s');
     expect(stepName({ ...step, filter: 'Ha', image_type: 'flat' })).toBe('Ha, Flat, 60 s');
     const run = (a: number, b: number): ExposureRun => ({
-      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2 },
+      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2, center_on: null },
       started_at_ms: 0,
       taken: [a, b],
       stage: { stage: 'paused', reason: 'The run crashed' },

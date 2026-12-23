@@ -132,6 +132,14 @@ impl Claim {
         self.run(id, command, Ending::Stopped).await
     }
 
+    /// Aborts what a held device is doing, however the operation is to end.
+    /// For motion that outlasts its command, such as a slew: whoever ends
+    /// the operation may have aborted another device of it.
+    pub async fn halt(&self, id: &DeviceId) -> Result<(), DeviceError> {
+        debug_assert!(self.devices.contains(id), "{id} is not held");
+        self.device(id)?.run(DeviceCommand::Abort {}, None).await
+    }
+
     /// Waits for something other than a command, until the operation is to
     /// end.
     pub async fn wait<T>(&self, until: impl Future<Output = T>) -> Result<T, DeviceError> {

@@ -176,6 +176,7 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-astro` | Time, Earth orientation, coordinate transforms, refraction, twilight and horizons, at pointing accuracy. |
 | `capture-ops` | The operations engine, claims, the built-in operations and routines. |
 | `capture-focus` | The autofocus run on the rig, and its report. |
+| `capture-pointing` | Centring a target on the rig, and its report. |
 | `focus-curve` | Curve fitting and the rules of the sweep, ported from Hocus Focus under MPL-2.0. No device code. |
 | `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
 | `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
@@ -1012,7 +1013,7 @@ once the executor exists.
   refuses the exposure, and the frame is measured and solved.
 - **It claims no device.** Between two frames anyone may use the
   equipment, and the run waits until they are done. It then selects its
-  filter again. It does not notice that the mount now points elsewhere.
+  filter again, and centres its target again if the mount was moved.
 - **A frame counts once it is on the disk.** The journal has the whole run
   after each one, which is how a restart knows where it was. If the daemon
   dies between the two, that frame is taken once more; none is missing.
@@ -1027,14 +1028,61 @@ once the executor exists.
 - **Tracking.** If the mount tracked when the run was started or resumed
   and no longer does, the run pauses before the next light. A mount that
   did not track from the start is left to the person: a bench has none.
+- **A target.** A run may have one. It is centred before the first light,
+  after every resume, and when the mount says it is more than 5′ from
+  where it was centred, or is slewing. Darks and flats do not wait for it.
+  A centring that fails is tried again like a frame. One that someone
+  cancels pauses the run. Autofocus comes after it, on the target's own
+  stars, so a rig far out of focus has to be focused by hand first.
 - **A restart leaves it paused.** Nothing exposes because a computer
   started. The rig's start-up routine may decide otherwise, once there is
   one.
 - **Tried on the simulated rig only.** A run of 12 frames was interrupted
   by a killed daemon and by Stop, resumed after each, and left 12 files.
-- **Still to do:** centring first, guiding and dithering between frames,
+- **Still to do:** telling a frame during which the mount was moved from a
+  good one, centring again when the lights' own solutions show a drift,
+  guiding and dithering between frames,
   an end by time, altitude or dawn, a meridian flip, named and saved runs,
   flats that find their exposure, and the Director's core and ledger.
+
+#### Centring as built
+
+`capture-pointing` centres a target in a camera's frames. The console's
+Mount page and an exposure run use the same routine.
+
+- **The loop.** Slew, wait until the mount has stood still for 2 s, take a
+  frame, solve it, and stop if the target is within the tolerance.
+  Otherwise slew again, aiming off by what was measured. It ends after
+  five frames.
+- **It corrects by aiming off, not by syncing.** A sync changes a mount's
+  pointing model, or on some mounts its idea of where home is, and a wrong
+  solution would do so for the whole night. The correction is a turn of
+  the sphere from the place that was solved to the target, applied to the
+  last aim. That holds near the pole, where differences in right ascension
+  do not.
+- **Coordinates.** Targets are J2000. The mount is sent J-now, through SOFA
+  in `capture-astro`. Refraction is left out: it is an offset like any
+  other, and the loop removes it.
+- **It claims the mount, the camera and the filter wheel,** so there is one
+  centring at a time and nobody can slew in the middle of it.
+- **Its frames are lights that are not saved.** One that does not solve is
+  taken once more for twice as long. If that does not solve either, it
+  fails.
+- **It distrusts what it sees.** It does not correct if the camera points
+  more than 10° from where the mount was sent, or if a correction made
+  things three times worse. It fails if the mount stops more than 30′
+  short, does not start within 10 s, or slews for 10 minutes.
+- **Refused before anything moves:** a camera without a mount, a parked
+  mount, a mount that does not know its position, one that is slewing,
+  and a filter the wheel does not have.
+- **Cancel, Stop, or an abort of any of its devices** ends it, and stops
+  the mount if it was slewing. The mount is not sent back.
+- **Tried on the simulated rig only.** Its camera sees the sky 3′ from
+  where its mount says, and the second frame was within 1″.
+- **Still to do:** finding a target by its name in Seiza's catalog, the
+  target's name in the FITS header, rotation, horizon and pier limits of
+  our own, a command to find a mount's home when it has lost its position,
+  and a sync where a mount needs one.
 
 ### Policies, hooks and routines
 
@@ -1810,8 +1858,8 @@ frame is measured after that, [elsewhere](#the-analysis-worker).
   differ. A mount whose position is unknown gives no coordinates. One
   that only assumes its position does give them, as N.I.N.A. would.
 - **Coordinates** go from the mount's J-now to J2000 through SOFA's
-  routines, checked against a published apparent place. This starts
-  `capture-astro`'s work, inside `capture-imaging` for now.
+  routines, checked against a published apparent place, in
+  `capture-astro`.
 - **Times.** `DATE-OBS` is when the exposure started. For a regain camera
   it is regain's own time, taken as it starts the exposure it returns, so
   a retry does not shift it.
@@ -1909,8 +1957,9 @@ beside `last_analysis`, and it names its frame in the same way.
   mount's position. The scale is forgotten when the daemon restarts.
 - **What it gives:** the centre in J2000, the scale, which way is up,
   whether the image is mirrored, and how far from the centre the mount
-  said it pointed. That offset is only shown. Syncing, centering and
-  trusting the mount's position again are operations of their own.
+  said it pointed. That offset is only shown.
+  [Centring](#centring-as-built) uses the solution. Trusting the mount's
+  position again is an operation of its own.
 - **Measuring goes first.** A solve is skipped while a newer frame waits,
   and stops after 10 s, or 20 s until the camera's scale is known. So the
   newest light is always solved in the end, and a cloudy one delays the

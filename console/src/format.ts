@@ -2,6 +2,7 @@ import type {
   AutofocusReason,
   AutofocusStage,
   AutofocusTriggers,
+  CenteringStage,
   DeviceCommand,
   ExposureRun,
   ExposureStage,
@@ -11,10 +12,13 @@ import type {
 
 const two = (n: number) => String(n).padStart(2, '0');
 
-/** Hours of right ascension, as `5h 35m 17s`. */
-export function hms(hours: number): string {
-  const t = Math.round((((hours % 24) + 24) % 24) * 3600) % 86_400;
-  return `${Math.floor(t / 3600)}h ${two(Math.floor(t / 60) % 60)}m ${two(t % 60)}s`;
+/** Hours of right ascension, as `5h 35m 17s`, or `5h 35m 17.3s` with one digit. */
+export function hms(hours: number, digits = 0): string {
+  const parts = 10 ** digits;
+  const t = Math.round((((hours % 24) + 24) % 24) * 3600 * parts) % (86_400 * parts);
+  const seconds = ((t / parts) % 60).toFixed(digits).padStart(digits ? digits + 3 : 2, '0');
+  const minutes = Math.floor(t / parts / 60);
+  return `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m ${seconds}s`;
 }
 
 /** Degrees of declination, as `−5° 23′ 28″`. */
@@ -22,6 +26,36 @@ export function dms(degrees: number): string {
   const t = Math.round(Math.abs(degrees) * 3600);
   const sign = degrees < 0 && t > 0 ? '−' : '+';
   return `${sign}${Math.floor(t / 3600)}° ${two(Math.floor(t / 60) % 60)}′ ${two(t % 60)}″`;
+}
+
+/** An angle as people type and paste it: `5.588`, `5 35 17.3`, `5:35:17.3`
+ *  or `5h 35m 17.3s`. Null if it is none, or has another unit. */
+function sexagesimal(text: string, unit: string): number | null {
+  const number = String.raw`(\d+(?:\.\d*)?)\s*`;
+  const form = new RegExp(
+    String.raw`^([+\-−–]?)\s*${number}(?:[${unit}:]|\s|$)\s*(?:${number}(?:[m'′’:]|\s|$)\s*(?:${number}(?:s|"|″|”|'')?\s*)?)?$`,
+    'i',
+  );
+  const match = form.exec(text.trim());
+  if (!match) return null;
+  const [, sign, ...parts] = match;
+  const given = parts.filter((p) => p !== undefined);
+  // only the last may have a fraction, and 60 minutes are an hour
+  if (given.slice(0, -1).some((p) => p.includes('.')) || given.slice(1).some((p) => Number(p) >= 60)) return null;
+  const size = given.reduce((sum, p, i) => sum + Number(p) / 60 ** i, 0);
+  return sign && sign !== '+' ? -size : size;
+}
+
+/** Right ascension in hours. Null if the text is none. */
+export function parseRightAscension(text: string): number | null {
+  const hours = sexagesimal(text, 'h');
+  return hours !== null && hours >= 0 && hours < 24 ? hours : null;
+}
+
+/** Declination in degrees. Null if the text is none. */
+export function parseDeclination(text: string): number | null {
+  const degrees = sexagesimal(text, 'd°');
+  return degrees !== null && Math.abs(degrees) <= 90 ? degrees : null;
 }
 
 /** A small angle in arcseconds, in the unit that suits it: `12″`, `3.1′` or `1.52°`. */
@@ -99,6 +133,26 @@ export function triggerList({ filter, degrees, minutes, hfr_percent }: Autofocus
   ]
     .filter(Boolean)
     .join(', ');
+}
+
+export const centeringEnded = ({ stage }: CenteringStage) => stage !== 'slewing' && stage !== 'looking';
+
+/** Where a centring stands, and the notice it deserves. */
+export function centeringStage(at: CenteringStage): { text: string; tone?: 'good' | 'error' } {
+  switch (at.stage) {
+    case 'slewing':
+      return { text: 'Slewing to the target' };
+    case 'looking':
+      return { text: 'Looking where the camera points' };
+    case 'centered':
+      return { text: `Centred, ${angle(at.off_arcsec)} off`, tone: 'good' };
+    case 'failed':
+      return { text: `Not centred. ${at.reason}.`, tone: 'error' };
+    case 'cancelled':
+      return { text: 'Cancelled. The mount stays where it was then.' };
+    case 'stopped':
+      return { text: 'Stopped before the target was centred', tone: 'error' };
+  }
 }
 
 /** A time to wait or work, such as `45 s`, `12 min` or `1 h 40 min`. */
@@ -205,6 +259,16 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const { stage, points } = record.run;
       const { text, tone } = focusStage(stage);
       return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
+    }
+    case 'centering_started': {
+      const { name, ra_hours, dec_degrees } = record.request.on;
+      return line(`Centring on ${name ? `${name}, ` : ''}${hms(ra_hours)}, ${dms(dec_degrees)}`);
+    }
+    case 'centering_finished': {
+      const { stage, looks } = record.centering;
+      const { text, tone } = centeringStage(stage);
+      const frames = `${looks.length} ${looks.length === 1 ? 'frame' : 'frames'}`;
+      return line(`Centring: ${text} (${frames})`, tone === 'error');
     }
     case 'exposure_run': {
       const { run } = record;

@@ -1,0 +1,15 @@
+[package]
+name = "capture-astro"
+description = "Coordinates: between where a mount says it points and the sky's J2000"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sofars.workspace = true
+
+[lints]
+workspace = true

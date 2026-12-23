@@ -2,24 +2,38 @@
 
 use capture_device::images::{Exposure, Saved};
 use capture_device::{
-    DeviceError, Driver, DriverInfo, Images, Interrupt, OwnerConfig, Rig, not_for,
+    Analyst, DeviceError, Driver, DriverInfo, Frame, Images, InProcess, Interrupt, OwnerConfig,
+    Rig, not_for,
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_focus::Autofocus;
 use capture_imaging::ImageFolder;
+use capture_pointing::{Patience, Pointing};
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 fn id(id: &str) -> DeviceId {
     DeviceId::new(id)
 }
 
-/// A mount that only tracks, or does not.
-struct Mount(bool);
+/// A mount that says it is where it was sent, at once.
+struct Mount(MountState);
+
+const MOUNT: MountState = MountState {
+    ra_hours: 5.0,
+    dec_degrees: 20.0,
+    position_state: PositionState::Assumed,
+    pier_side: None,
+    tracking: true,
+    slewing: false,
+    parked: false,
+    at_home: false,
+    fault: None,
+};
 
 impl Driver for Mount {
     fn info(&self) -> DriverInfo {
@@ -30,25 +44,52 @@ impl Driver for Mount {
         }
     }
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
-        Ok(DeviceState::Mount(MountState {
-            ra_hours: 5.0,
-            dec_degrees: 20.0,
-            position_state: PositionState::Assumed,
-            pier_side: None,
-            tracking: self.0,
-            slewing: false,
-            parked: false,
-            at_home: false,
-            fault: None,
-        }))
+        Ok(DeviceState::Mount(self.0.clone()))
     }
     fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::Tracking { enabled } => self.0 = enabled,
+            DeviceCommand::Slew {
+                ra_hours,
+                dec_degrees,
+            } => (self.0.ra_hours, self.0.dec_degrees) = (ra_hours, dec_degrees),
+            DeviceCommand::Tracking { enabled } => self.0.tracking = enabled,
+            DeviceCommand::Park {} => self.0.parked = true,
             DeviceCommand::Abort {} => {}
             _ => return Err(not_for(DeviceClass::Mount, command)),
         }
         Ok(())
+    }
+}
+
+/// Measures frames, and says the camera points a degree from where the
+/// mount says, or fails for as long as there are clouds.
+struct Solves(Arc<AtomicBool>);
+
+impl Analyst for Solves {
+    fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
+        InProcess.analyse(frame)
+    }
+    fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err("Clouds".into());
+        }
+        let mount = exposure.after.iter().find_map(|d| match &d.state {
+            Some(DeviceState::Mount(m)) => Some(m),
+            _ => None,
+        });
+        let mount = mount.ok_or("There is no mount")?;
+        let at_ms = exposure.frame.summary.started_at_ms;
+        let (ra, dec) = capture_astro::j2000(mount.ra_hours, mount.dec_degrees, at_ms);
+        Ok(PlateSolution {
+            ra_hours: ra / 15.0,
+            dec_degrees: dec + 1.0,
+            scale_arcsec: 1.0,
+            rotation_degrees: 0.0,
+            mirrored: false,
+            matched_stars: 50,
+            rms_arcsec: 0.5,
+            mount_offset_arcsec: None,
+        })
     }
 }
 
@@ -79,9 +120,19 @@ impl Images for Failing {
 struct Bench {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
+    pointing: Arc<Pointing>,
     runs: ExposureRuns,
+    clouds: Arc<AtomicBool>,
     /// Where the frames go.
     dir: tempfile::TempDir,
+}
+
+fn pointing(rig: &Arc<Rig>) -> Pointing {
+    let patience = Patience {
+        settle: Duration::from_millis(10),
+        ..Patience::default()
+    };
+    Pointing::with_patience(rig.clone(), patience)
 }
 
 const SOON: [Duration; 2] = [Duration::from_millis(20); 2];
@@ -108,10 +159,13 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
         ("camera", Box::new(camera)),
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
-        ("mount", Box::new(Mount(true))),
+        ("mount", Box::new(Mount(MOUNT))),
         ("other", Box::new(SimCamera::new(320, 240))),
     ];
     let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
+    let clouds = Arc::new(AtomicBool::new(false));
+    let sky = clouds.clone();
+    rig.set_analysts(Arc::new(move || Box::new(Solves(sky.clone()))));
     for (name, driver) in devices {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
     }
@@ -121,8 +175,11 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
     }
     let rig = Arc::new(rig);
     let focus = Arc::new(Autofocus::new(rig.clone()));
+    let pointing = Arc::new(pointing(&rig));
     Bench {
-        runs: ExposureRuns::with_waits(rig.clone(), focus.clone(), waits),
+        runs: ExposureRuns::with_waits(rig.clone(), focus.clone(), pointing.clone(), waits),
+        pointing,
+        clouds,
         rig,
         focus,
         dir,
@@ -195,6 +252,7 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         camera: id("camera"),
         steps,
         rounds,
+        center_on: None,
     }
 }
 
@@ -271,7 +329,7 @@ async fn a_run_that_cannot_work_is_refused() {
     let rig = Arc::new(Rig::in_memory().unwrap());
     let focus = Arc::new(Autofocus::new(rig.clone()));
     refused(
-        ExposureRuns::new(rig, focus).start(of("camera")),
+        ExposureRuns::new(rig.clone(), focus, Arc::new(pointing(&rig))).start(of("camera")),
         "no camera",
     );
     bench.rig.shutdown(Duration::from_secs(5));
@@ -453,7 +511,12 @@ async fn a_restart_finds_it_paused_where_it_was() {
     bench.rig.get("camera").unwrap().free().await;
     let left = bench.run("camera").unwrap();
 
-    let again = ExposureRuns::with_waits(bench.rig.clone(), bench.focus.clone(), &SOON);
+    let again = ExposureRuns::with_waits(
+        bench.rig.clone(),
+        bench.focus.clone(),
+        bench.pointing.clone(),
+        &SOON,
+    );
     let bench = Bench {
         runs: again,
         ..bench
@@ -466,7 +529,11 @@ async fn a_restart_finds_it_paused_where_it_was() {
     assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4]));
 
     // and one that is over stays so
-    let again = ExposureRuns::new(bench.rig.clone(), bench.focus.clone());
+    let again = ExposureRuns::new(
+        bench.rig.clone(),
+        bench.focus.clone(),
+        bench.pointing.clone(),
+    );
     assert_eq!(again.latest(), bench.runs.latest());
     bench.rig.shutdown(Duration::from_secs(5));
 }
@@ -540,5 +607,145 @@ async fn it_waits_for_whoever_has_the_equipment() {
     assert_eq!((run.stage, run.taken), (ExposureStage::Ended {}, vec![0]));
     assert!(!bench.focus.latest().unwrap().stage.ended());
     bench.focus.cancel();
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn target(steps: Vec<ExposureStep>) -> ExposureRequest {
+    ExposureRequest {
+        center_on: Some(CenterOn {
+            name: None,
+            ra_hours: 5.5881,
+            dec_degrees: -5.3911,
+            seconds: 0.05,
+            filter: Some("L".into()),
+            tolerance_arcsec: 30.0,
+        }),
+        ..request(steps, 1)
+    }
+}
+
+impl Bench {
+    /// How each centring ended, oldest first.
+    fn centerings(&self) -> Vec<CenteringStage> {
+        let entries = self.rig.journal().recent_of("centering_finished", 99);
+        let stages = entries.unwrap().into_iter().map(|e| match e.record {
+            JournalRecord::CenteringFinished { centering } => centering.stage,
+            other => panic!("{other:?}"),
+        });
+        let mut stages: Vec<_> = stages.collect();
+        stages.reverse();
+        stages
+    }
+
+    fn mount(&self) -> MountState {
+        match self.rig.get("mount").unwrap().snapshot().state {
+            Some(DeviceState::Mount(m)) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_centres_its_target_and_again_once_the_mount_was_moved() {
+    let bench = bench(true, 0, &SOON).await;
+    // darks need no target, and lights go through their own filter
+    let dark = ExposureStep {
+        image_type: ImageType::Dark,
+        ..step(None, 0.05, 1)
+    };
+    let steps = vec![dark, step(Some("Ha"), 0.3, 6)];
+    bench
+        .command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    bench.runs.start(target(steps)).unwrap();
+    bench.until(|run| run.taken == [1, 0]).await;
+    bench.until(|run| run.taken == [1, 2]).await;
+    let centred = |n: usize| {
+        let stages = bench.centerings();
+        assert_eq!(stages.len(), n, "{stages:?}");
+        for stage in stages {
+            assert!(
+                matches!(stage, CenteringStage::Centered { .. }),
+                "{stage:?}"
+            );
+        }
+    };
+    centred(1);
+    // the frames point a degree north of where the mount says
+    let there = bench.mount();
+    assert!(
+        there.tracking && (there.dec_degrees + 6.39).abs() < 0.2,
+        "{there:?}"
+    );
+
+    // a nudge as from guiding is left alone, and a slew is not
+    let nudge = DeviceCommand::Slew {
+        ra_hours: there.ra_hours,
+        dec_degrees: there.dec_degrees + 0.02,
+    };
+    bench.command("mount", nudge).await;
+    bench.until(|run| run.taken == [1, 4]).await;
+    centred(1);
+    let away = DeviceCommand::Slew {
+        ra_hours: 9.0,
+        dec_degrees: 40.0,
+    };
+    bench.command("mount", away).await;
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![1, 6]));
+    centred(2);
+    assert!((bench.mount().dec_degrees - there.dec_degrees).abs() < 0.03);
+    // the frames it solved were not kept, and the rest are through Ha
+    let files = bench.files();
+    assert_eq!(files.len(), 7, "{files:?}");
+    assert_eq!(files.iter().filter(|f| f.contains("_Ha_")).count(), 6);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_takes_no_light_until_its_target_is_centred() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let lights = || target(vec![step(None, 0.1, 2)]);
+    refused(
+        bench.runs.start(ExposureRequest {
+            camera: id("other"),
+            ..lights()
+        }),
+        "no mount",
+    );
+
+    // clouds, for every try
+    bench.clouds.store(true, Ordering::SeqCst);
+    bench.runs.start(lights()).unwrap();
+    let (run, reason) = bench.paused().await;
+    let reason = reason.unwrap();
+    assert!(
+        reason.contains("Clouds") && reason.contains("failure 3"),
+        "{reason}"
+    );
+    assert_eq!((run.taken, bench.centerings().len()), (vec![0], 3));
+
+    // cancelled, and stopped
+    let centring = async || {
+        let began = bench.centerings().len();
+        bench.runs.resume(&camera).unwrap();
+        while bench.pointing.latest().unwrap().stage.ended() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(bench.centerings().len(), began);
+    };
+    centring().await;
+    assert!(bench.pointing.cancel());
+    assert!(bench.paused().await.1.unwrap().contains("cancelled"));
+    centring().await;
+    bench.command("camera", DeviceCommand::Abort {}).await;
+    assert!(bench.paused().await.1.unwrap().contains("stopped"));
+
+    // a parked mount is a person's to unpark
+    bench.command("mount", DeviceCommand::Park {}).await;
+    refused(bench.runs.resume(&camera), "parked");
+    assert_eq!(bench.run("camera").unwrap().taken, [0]);
+    assert!(bench.files().is_empty());
     bench.rig.shutdown(Duration::from_secs(5));
 }

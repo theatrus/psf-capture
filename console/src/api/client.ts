@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
 
 const SESSION = '/session';
 
@@ -92,6 +92,17 @@ export const setTriggers = (wanted: AutofocusTriggers) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+/** Answers once the mount is about to slew; the stream carries the rest. */
+export const startCentering = (wanted: CenteringRequest) =>
+  request<Centering>('/centering', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+/** Ends the centring under way and stops the mount. */
+export const cancelCentering = () => request<null>('/centering/cancel', { method: 'POST' });
 
 /** Answers once the run has started; the stream carries the rest. */
 export const startExposures = (wanted: ExposureRequest) =>

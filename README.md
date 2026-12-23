@@ -78,8 +78,8 @@ proxy or a VPN in front.
 
 The console is a React app in `console/`, for a phone first: every device
 with its controls, a camera's newest frame to zoom with its stars marked,
-autofocus with its curve, exposure runs, the journal, and **Stop** on every page, which
-stops every mount and focuser and ends every exposure. A device that is
+centring on a target, autofocus with its curve, exposure runs, the journal,
+and **Stop** on every page, which stops every mount and focuser and ends every exposure. A device that is
 running something also has its own **Abort**. The daemon also builds without it, and then serves
 a page that says how to build it. To work on it, run the daemon and, in
 `console/`, `npm run dev`. Its types come from `capture-types`; after changing those:
@@ -114,6 +114,36 @@ points, its scale and rotation, and how far off the mount was. This needs
 Seiza's star catalog and blind index. They are found where Seiza or PSF
 Guard installed them, or in the folder `--catalogs` names. Nothing else
 has to be set: the first solve finds the image scale.
+
+To **centre on a target**, give its coordinates on the Mount page or with the
+API. The mount slews there, the camera takes a frame, the frame is solved,
+and the mount is corrected, until the target is close enough to the middle:
+
+```sh
+curl -X POST -H 'content-type: application/json' \
+  -d '{"camera":"main-camera","on":{"name":"M 42","ra_hours":5.5881,
+       "dec_degrees":-5.3911,"seconds":5,"tolerance_arcsec":60}}' \
+  http://127.0.0.1:7340/api/v1/centering
+```
+
+- Coordinates are J2000, as catalogs give them. The page reads `5 35 17`,
+  `5h 35m 17s` and `5.588`, in hours for RA and degrees for Dec.
+- An arcminute is close enough unless you say otherwise. It gives up after
+  five frames, and says how far off each one was.
+- Its frames are not saved. One that cannot be solved is taken once more,
+  for twice as long.
+- **Cancel** stops the mount where it is. **Stop** does too. Until the
+  centring ends, the mount, camera and filter wheel take no other command
+  but an abort.
+- The mount is never told that it points elsewhere (no sync), so its own
+  idea of where it points is left as it was.
+- It turns tracking on. It does not unpark the mount, rotate the camera,
+  or look a target up by its name.
+- A mount that has lost its position is refused. The daemon cannot search
+  for a mount's home yet: use the mount's own controls.
+- Nothing here knows about your horizon, or about cables and piers. Only
+  the mount's own limits stop a slew. It has only been tried on the
+  simulated rig so far.
 
 **Autofocus** sweeps the focuser through focus, fits a curve to the stars'
 HFR as Hocus Focus does, and moves to its lowest point. Set the step so
@@ -173,10 +203,14 @@ curl -X POST -H 'content-type: application/json' \
   set to.
 - **Pause** and **End run** let the frame under way finish. **Stop** ends
   the frame at once and pauses the run.
-- A frame that fails is tried again five times, over about 9 minutes. Then
-  the run pauses and says why. It also pauses if the mount stops tracking.
+- With a target (`"center_on"`, with the fields that `"on"` has above) it
+  centres before its first light, each time it is resumed, and when it
+  finds the mount moved between two frames. A frame taken while someone
+  moves the mount is spoiled, but it still counts.
+- A frame that fails is tried again five times, over about 9 minutes, and so
+  is centring. Then the run pauses and says why. It also pauses if the mount stops tracking.
 - After a restart the run is there, paused. It goes on when you say so.
-- It does not point the mount, guide, dither, or know when dawn comes.
+- It does not guide, dither, or know when dawn comes.
 
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
@@ -191,6 +225,8 @@ what it missed.
 | `capture-store` | The journal. |
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
+| `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. |
+| `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |

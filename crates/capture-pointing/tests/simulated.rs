@@ -1,0 +1,404 @@
+//! Centring with a simulated mount that does not point where it says.
+
+use capture_astro::{Place, j2000, separation_arcsec};
+use capture_device::images::Exposure;
+use capture_device::{
+    Analyst, DeviceError, Driver, DriverInfo, Frame, Interrupt, OwnerConfig, Rig, not_for,
+};
+use capture_driver_sim::{SimCamera, SimFilterWheel};
+use capture_pointing::{Patience, Pointing};
+use capture_types::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn id(id: &str) -> DeviceId {
+    DeviceId::new(id)
+}
+
+const M42: Place = (83.8221, -5.3911);
+
+/// What the mount was told, and how it behaves.
+struct Told {
+    slews: Vec<(f64, f64)>,
+    aborts: usize,
+    /// How long a slew takes.
+    slew_time: Duration,
+    /// It goes this part of the way, and says so.
+    part: f64,
+    /// It tracks once it is there.
+    tracks: bool,
+}
+
+struct Mount {
+    told: Arc<Mutex<Told>>,
+    state: MountState,
+    slew: Option<((f64, f64), Instant)>,
+}
+
+impl Driver for Mount {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Mount,
+            name: "The mount".into(),
+            backend: Backend::Simulator,
+        }
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        if let Some((to, until)) = self.slew
+            && Instant::now() >= until
+        {
+            let told = self.told.lock().unwrap();
+            self.slew = None;
+            self.state.slewing = false;
+            self.state.ra_hours += told.part * (to.0 - self.state.ra_hours);
+            self.state.dec_degrees += told.part * (to.1 - self.state.dec_degrees);
+            self.state.tracking = told.tracks;
+        }
+        Ok(DeviceState::Mount(self.state.clone()))
+    }
+    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+        let mut told = self.told.lock().unwrap();
+        match *command {
+            DeviceCommand::Slew {
+                ra_hours,
+                dec_degrees,
+            } => {
+                told.slews.push((ra_hours, dec_degrees));
+                self.slew = Some(((ra_hours, dec_degrees), Instant::now() + told.slew_time));
+                self.state.slewing = true;
+            }
+            DeviceCommand::Abort {} => {
+                told.aborts += 1;
+                self.slew = None;
+                self.state.slewing = false;
+            }
+            DeviceCommand::Tracking { enabled } => self.state.tracking = enabled,
+            DeviceCommand::Park {} => self.state.parked = true,
+            DeviceCommand::Unpark {} => self.state.parked = false,
+            _ => return Err(not_for(DeviceClass::Mount, command)),
+        }
+        Ok(())
+    }
+}
+
+/// Where the camera really points when the mount says it points somewhere.
+/// The number counts the frames, from 1.
+type Truth = Arc<dyn Fn(Place, u64) -> Result<Place, String> + Send + Sync>;
+
+struct Solves(Truth);
+
+impl Analyst for Solves {
+    fn analyse(&mut self, _: &Frame) -> Result<FrameStats, String> {
+        Ok(FrameStats::default())
+    }
+    fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
+        let mount = exposure.after.iter().find_map(|d| match &d.state {
+            Some(DeviceState::Mount(m)) => Some(m),
+            _ => None,
+        });
+        let mount = mount.ok_or("There is no mount")?;
+        assert!(!mount.slewing && mount.tracking, "{mount:?}");
+        let summary = &exposure.frame.summary;
+        let says = j2000(mount.ra_hours, mount.dec_degrees, summary.started_at_ms);
+        let (ra, dec) = (self.0)(says, summary.sequence)?;
+        Ok(PlateSolution {
+            ra_hours: ra / 15.0,
+            dec_degrees: dec,
+            scale_arcsec: 1.0,
+            rotation_degrees: 0.0,
+            mirrored: false,
+            matched_stars: 50,
+            rms_arcsec: 0.5,
+            mount_offset_arcsec: None,
+        })
+    }
+}
+
+struct Bench {
+    rig: Arc<Rig>,
+    pointing: Pointing,
+    told: Arc<Mutex<Told>>,
+}
+
+const PATIENCE: Patience = Patience {
+    settle: Duration::from_millis(30),
+    start: Duration::from_millis(200),
+    slew: Duration::from_secs(5),
+};
+
+async fn bench(
+    truth: impl Fn(Place, u64) -> Result<Place, String> + Send + Sync + 'static,
+) -> Bench {
+    let truth: Truth = Arc::new(truth);
+    let told = Arc::new(Mutex::new(Told {
+        slews: Vec::new(),
+        aborts: 0,
+        slew_time: Duration::from_millis(40),
+        part: 1.0,
+        tracks: true,
+    }));
+    let mount = Mount {
+        told: told.clone(),
+        state: MountState {
+            ra_hours: 1.0,
+            dec_degrees: 60.0,
+            position_state: PositionState::Assumed,
+            pier_side: None,
+            tracking: false,
+            slewing: false,
+            parked: false,
+            at_home: false,
+            fault: None,
+        },
+        slew: None,
+    };
+    let mut rig = Rig::in_memory().unwrap();
+    rig.set_analysts(Arc::new(move || Box::new(Solves(truth.clone()))));
+    let wheel = SimFilterWheel::new(["L", "Ha"]).with_slot_time(Duration::from_millis(1));
+    let devices: [(&str, Box<dyn Driver>); 4] = [
+        ("camera", Box::new(SimCamera::new(64, 48))),
+        ("wheel", Box::new(wheel)),
+        ("mount", Box::new(mount)),
+        ("other", Box::new(SimCamera::new(64, 48))),
+    ];
+    for (name, driver) in devices {
+        let config = OwnerConfig {
+            poll_interval: Duration::from_millis(5),
+            ..OwnerConfig::default()
+        };
+        rig.add(id(name), driver, config).unwrap();
+    }
+    rig.set_light_path(id("camera"), vec![id("mount"), id("wheel")]);
+    for device in rig.devices() {
+        assert!(device.settled(Duration::from_secs(5)).await);
+    }
+    let rig = Arc::new(rig);
+    Bench {
+        pointing: Pointing::with_patience(rig.clone(), PATIENCE),
+        rig,
+        told,
+    }
+}
+
+fn on(tolerance_arcsec: f64) -> CenteringRequest {
+    CenteringRequest {
+        camera: id("camera"),
+        on: CenterOn {
+            name: Some("M 42".into()),
+            ra_hours: M42.0 / 15.0,
+            dec_degrees: M42.1,
+            seconds: 2.0,
+            filter: None,
+            tolerance_arcsec,
+        },
+    }
+}
+
+impl Bench {
+    async fn center(&self, request: CenteringRequest) -> Centering {
+        let stops = self.rig.get("camera").unwrap().stops();
+        let ended = self.pointing.center(request, stops).await.unwrap();
+        assert_eq!(self.pointing.latest(), Some(ended.clone()));
+        // everyone may use the equipment again
+        for device in self.rig.devices() {
+            assert_eq!(device.snapshot().held_by, None);
+        }
+        ended
+    }
+
+    /// Centres, and does something once `is` holds.
+    async fn center_but(&self, is: impl Fn(&Bench) -> bool, then: impl AsyncFn()) -> Centering {
+        let meanwhile = async {
+            while !is(self) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            then().await;
+        };
+        tokio::join!(self.center(on(30.0)), meanwhile).0
+    }
+
+    fn slews(&self) -> usize {
+        self.told.lock().unwrap().slews.len()
+    }
+
+    fn mount(&self) -> MountState {
+        match self.rig.get("mount").unwrap().snapshot().state {
+            Some(DeviceState::Mount(m)) => m,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// How far off each solved frame was.
+fn offs(centering: &Centering) -> Vec<f64> {
+    let looks = centering.looks.iter();
+    looks
+        .filter_map(|look| match look.result {
+            CenteringResult::Solved { off_arcsec, .. } => Some(off_arcsec),
+            CenteringResult::Unsolved { .. } => None,
+        })
+        .collect()
+}
+
+fn failed(centering: &Centering, why: &str) {
+    match &centering.stage {
+        CenteringStage::Failed { reason } => assert!(reason.contains(why), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
+    match result {
+        Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A mount 1.5° out in right ascension and half a degree in declination.
+fn out((ra, dec): Place, _: u64) -> Result<Place, String> {
+    Ok((ra + 1.5, dec - 0.5))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_corrects_until_the_target_is_in_the_middle() {
+    let bench = bench(out).await;
+    // a mount that does not track once it has slewed is told to
+    bench.told.lock().unwrap().tracks = false;
+    let mut request = on(5.0);
+    request.on.filter = Some("Ha".into());
+    let ended = bench.center(request).await;
+    let CenteringStage::Centered { off_arcsec } = ended.stage else {
+        panic!("{ended:?}");
+    };
+    assert!(off_arcsec <= 5.0, "{off_arcsec}");
+    let offs = offs(&ended);
+    assert!((5000.0..6000.0).contains(&offs[0]), "{offs:?}");
+    assert_eq!(offs.last(), Some(&off_arcsec));
+    assert_eq!(bench.slews(), offs.len());
+    assert!(offs.len() <= 3, "{offs:?}");
+
+    // the mount says it is elsewhere, and that is right
+    let mount = bench.mount();
+    assert!(mount.tracking);
+    let says = j2000(mount.ra_hours, mount.dec_degrees, ended.started_at_ms);
+    let off = separation_arcsec(out(says, 0).unwrap(), M42);
+    assert!(off < 6.0, "{off}");
+    match bench.rig.get("wheel").unwrap().snapshot().state {
+        Some(DeviceState::FilterWheel(wheel)) => assert_eq!(wheel.current, Some(1)),
+        other => panic!("{other:?}"),
+    }
+    // nothing was synced or stopped, and the journal has the report
+    assert_eq!(bench.told.lock().unwrap().aborts, 0);
+    assert_eq!(Pointing::new(bench.rig.clone()).latest(), Some(ended));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_work_is_refused_before_anything_moves() {
+    let bench = bench(out).await;
+    let start = |change: &dyn Fn(&mut CenteringRequest)| {
+        let mut request = on(30.0);
+        change(&mut request);
+        bench.pointing.start(request)
+    };
+    refused(start(&|r| r.camera = id("wheel")), "no camera");
+    refused(start(&|r| r.camera = id("other")), "no mount");
+    refused(start(&|r| r.on.ra_hours = 24.0), "Right ascension");
+    refused(start(&|r| r.on.ra_hours = f64::NAN), "Right ascension");
+    refused(start(&|r| r.on.dec_degrees = -90.1), "Declination");
+    refused(start(&|r| r.on.seconds = 0.0), "exposure");
+    refused(start(&|r| r.on.seconds = 61.0), "exposure");
+    refused(start(&|r| r.on.tolerance_arcsec = 0.0), "tolerance");
+    refused(start(&|r| r.on.filter = Some("X".into())), "no filter X");
+
+    let mount = bench.rig.get("mount").unwrap();
+    mount.command(DeviceCommand::Park {}).await.unwrap();
+    refused(start(&|_| {}), "parked");
+    mount.command(DeviceCommand::Unpark {}).await.unwrap();
+    // someone stopped it between asking and starting
+    let stopped = bench.pointing.center(on(30.0), 7).await;
+    assert!(
+        matches!(stopped, Err(DeviceError::Aborted(_))),
+        "{stopped:?}"
+    );
+    assert!(!bench.pointing.cancel());
+    assert_eq!((bench.slews(), bench.pointing.latest()), (0, None));
+
+    // two at once would fight over the mount
+    start(&|_| {}).unwrap();
+    refused(start(&|_| {}), "already");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_or_an_abort_of_any_device_stops_the_mount() {
+    let bench = bench(out).await;
+    bench.told.lock().unwrap().slew_time = Duration::from_secs(60);
+    let slewing = |bench: &Bench| bench.mount().slewing;
+
+    let ended = bench
+        .center_but(slewing, async || assert!(bench.pointing.cancel()))
+        .await;
+    assert_eq!(ended.stage, CenteringStage::Cancelled {});
+    assert!(!bench.mount().slewing);
+    assert_eq!(bench.told.lock().unwrap().aborts, 1);
+
+    let camera = bench.rig.get("camera").unwrap();
+    let abort = async || camera.command(DeviceCommand::Abort {}).await.unwrap();
+    let ended = bench.center_but(slewing, abort).await;
+    assert_eq!(ended.stage, CenteringStage::Stopped {});
+    assert!(!bench.mount().slewing);
+    assert_eq!((bench.slews(), ended.looks.len()), (2, 0));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_without_a_solution_is_taken_once_more_for_longer() {
+    // clouds, for the first frame and then for good
+    let bench = bench(|place, frame| match frame {
+        1 | 3.. => Err("Too few stars".into()),
+        _ => out(place, frame),
+    })
+    .await;
+    let ended = bench.center(on(30.0)).await;
+    failed(&ended, "Too few stars");
+    let seconds: Vec<_> = ended.looks.iter().map(|l| l.seconds).collect();
+    assert_eq!(seconds, [2.0, 4.0, 2.0, 4.0]);
+    assert_eq!((bench.slews(), offs(&ended).len()), (2, 1));
+    // it was at rest, so there was nothing to stop
+    assert_eq!(bench.told.lock().unwrap().aborts, 0);
+    assert!(bench.mount().tracking);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_that_is_lost_is_not_corrected() {
+    let bench = bench(|(ra, dec), _| Ok((ra, dec + 20.0))).await;
+    let ended = bench.center(on(30.0)).await;
+    failed(&ended, "20.0° from where the mount was sent");
+    assert_eq!(bench.slews(), 1);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_that_does_not_do_as_told_is_given_up_on() {
+    // it stays where it is, whatever it says
+    let stuck = bench(|_, _| Ok((M42.0, M42.1 + 0.2))).await;
+    let ended = stuck.center(on(30.0)).await;
+    failed(&ended, "after 5 tries");
+    assert_eq!((stuck.slews(), ended.looks.len()), (5, 5));
+    stuck.rig.shutdown(Duration::from_secs(5));
+
+    // it goes the other way, and too far
+    let worse = bench(|(ra, dec), _| Ok((ra, M42.1 + 0.2 + 5.0 * (M42.1 - dec)))).await;
+    let ended = worse.center(on(30.0)).await;
+    failed(&ended, "does not go where it is sent");
+    worse.rig.shutdown(Duration::from_secs(5));
+
+    let short = bench(out).await;
+    short.told.lock().unwrap().part = 0.5;
+    let ended = short.center(on(30.0)).await;
+    failed(&ended, "short of the target");
+    assert_eq!((short.slews(), ended.looks.len()), (1, 0));
+    short.rig.shutdown(Duration::from_secs(5));
+}

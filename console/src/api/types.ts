@@ -273,7 +273,7 @@ sha256: string, } | { "kind": "connection_changed", connection: Connection, } | 
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "exposure_run", run: ExposureRun, };
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "exposure_run", run: ExposureRun, };
 
 /**
  * A request to find best focus.
@@ -430,6 +430,61 @@ stability: number | null,
 line: Array<[number, number]>, };
 
 /**
+ * Where a camera is to point, and how to get there.
+ */
+export type CenterOn = { 
+/**
+ * What is there, for people.
+ */
+name: string | null, 
+/**
+ * In J2000, as catalogs give it, unlike a mount's coordinates.
+ */
+ra_hours: number, dec_degrees: number, 
+/**
+ * The exposure of the frames to solve. They are not saved.
+ */
+seconds: number, 
+/**
+ * The filter to take them through, by its name. None leaves whichever
+ * is there.
+ */
+filter: string | null, 
+/**
+ * How far off the frame's centre may end up. An arcminute, if not
+ * given.
+ */
+tolerance_arcsec: number, };
+
+/**
+ * A request to have a camera's mount centre a target in its frames.
+ */
+export type CenteringRequest = { camera: DeviceId, on: CenterOn, };
+
+/**
+ * A centring, as far as it has come. Once it has ended, this is its
+ * report.
+ */
+export type Centering = { request: CenteringRequest, mount: DeviceId, 
+/**
+ * In milliseconds since the Unix epoch. No two share it.
+ */
+started_at_ms: number, stage: CenteringStage, 
+/**
+ * The frames taken so far, in order.
+ */
+looks: Array<CenteringLook>, };
+
+/**
+ * One frame that was taken to see where the camera points.
+ */
+export type CenteringLook = { seconds: number, result: CenteringResult, };
+
+export type CenteringResult = { "result": "solved", off_arcsec: number, solution: PlateSolution, } | { "result": "unsolved", reason: string, };
+
+export type CenteringStage = { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
+
+/**
  * A list of frames for the daemon to take by itself.
  */
 export type ExposureRequest = { camera: DeviceId, 
@@ -440,7 +495,13 @@ steps: Array<ExposureStep>,
 /**
  * How often to go through the steps. Once, if not given.
  */
-rounds: number, };
+rounds: number, 
+/**
+ * Centred before the first light, whenever the run is resumed, and
+ * when the mount was sent elsewhere between two frames. None leaves
+ * the mount where it is.
+ */
+center_on: CenterOn | null, };
 
 /**
  * Frames of one kind in a run. All of them are saved.
@@ -489,9 +550,13 @@ autofocus: AutofocusRun | null,
  */
 triggers: Array<AutofocusTriggers>, 
 /**
+ * The centring under way, or the last one.
+ */
+centering: Centering | null, 
+/**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "exposure_run", run: ExposureRun, });
+exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -503,9 +568,13 @@ autofocus: AutofocusRun | null,
  */
 triggers: Array<AutofocusTriggers>, 
 /**
+ * The centring under way, or the last one.
+ */
+centering: Centering | null, 
+/**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "exposure_run", run: ExposureRun, };
+exposure_runs: Array<ExposureRun>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, };
 
 /**
  * The daemon's health.
