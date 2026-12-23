@@ -65,6 +65,7 @@ fn the_consoles_declarations_match_the_types() {
             FocusPoint,
             LeftOut,
             FocusCurve,
+            Target,
             CenterOn,
             CenteringRequest,
             Centering,

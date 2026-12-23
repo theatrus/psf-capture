@@ -751,6 +751,24 @@ pub struct FocusCurve {
     pub line: Vec<(f64, f64)>,
 }
 
+/// Something in the sky, found by its name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Target {
+    /// The name that matched, as the catalog writes it.
+    pub name: String,
+    /// Another name it goes by.
+    pub also: Option<String>,
+    /// What it is, for people.
+    pub kind: String,
+    /// In J2000.
+    pub ra_hours: f64,
+    pub dec_degrees: f64,
+    pub magnitude: Option<f64>,
+    /// How far across it is, the long way.
+    pub size_arcmin: Option<f64>,
+}
+
 /// Where a camera is to point, and how to get there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

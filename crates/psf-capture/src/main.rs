@@ -80,7 +80,8 @@ struct RunArgs {
     #[command(flatten)]
     images: ImageArgs,
     /// The folder with Seiza's star catalog and blind index, which frames
-    /// are solved with. Defaults to where Seiza installs them.
+    /// are solved with, and its object catalog, which has the targets'
+    /// names. Defaults to where Seiza installs them.
     #[arg(long, value_name = "DIR")]
     catalogs: Option<PathBuf>,
     #[command(flatten)]
@@ -582,7 +583,7 @@ async fn run(args: RunArgs) -> Result<()> {
     let rig = Arc::new(build_rig(
         journal,
         Some(Arc::new(images)),
-        Some(analysts(catalogs)?),
+        Some(analysts(catalogs.clone())?),
         simulate,
         sky,
         mount_state,
@@ -598,7 +599,8 @@ async fn run(args: RunArgs) -> Result<()> {
             "On your phone, open http://{address}/. Nothing encrypts it, so use a network you trust"
         );
     }
-    let state = AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?);
+    let state =
+        AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?).with_catalogs(catalogs);
     capture_server::serve(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("stopping");

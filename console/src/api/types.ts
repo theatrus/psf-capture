@@ -440,6 +440,31 @@ stability: number | null,
 line: Array<[number, number]>, };
 
 /**
+ * Something in the sky, found by its name.
+ */
+export type Target = { 
+/**
+ * The name that matched, as the catalog writes it.
+ */
+name: string, 
+/**
+ * Another name it goes by.
+ */
+also: string | null, 
+/**
+ * What it is, for people.
+ */
+kind: string, 
+/**
+ * In J2000.
+ */
+ra_hours: number, dec_degrees: number, magnitude: number | null, 
+/**
+ * How far across it is, the long way.
+ */
+size_arcmin: number | null, };
+
+/**
  * Where a camera is to point, and how to get there.
  */
 export type CenterOn = { 

@@ -21,6 +21,7 @@
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
+//! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
 //! | `GET /api/v1/centering` | The centring under way, or the last one |
 //! | `POST /api/v1/centering` | Centre a target; the event stream carries its progress |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
@@ -59,6 +60,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use capture_astro::Names;
 use capture_device::{DeviceError, Rig};
 use capture_focus::Autofocus;
 use capture_pointing::Pointing;
@@ -66,12 +68,13 @@ use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
     DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, Health,
-    JournalEntry, RigEvent, Role, SignIn,
+    JournalEntry, RigEvent, Role, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_stream::wrappers::BroadcastStream;
@@ -85,6 +88,9 @@ mod preview;
 /// The most journal entries one request returns.
 pub const JOURNAL_PAGE_MAX: usize = 1000;
 
+/// The longest target name to look for, in bytes.
+const LONGEST_NAME: usize = 100;
+
 /// How often an open event stream checks that its session still holds.
 const SESSION_LOOK: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
@@ -96,6 +102,7 @@ pub struct AppState {
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
     exposures: Arc<ExposureRuns>,
+    names: Arc<Names>,
     access: Arc<Access>,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
@@ -111,11 +118,19 @@ impl AppState {
             exposures: Arc::new(exposures),
             focus,
             pointing,
+            names: Arc::new(Names::new(None)),
             rig,
             version,
             access: Arc::new(access),
             stopping: Arc::new(watch::channel(false).0),
         }
+    }
+
+    /// Finds targets in the object catalog in `folder`, rather than in the
+    /// one installed.
+    pub fn with_catalogs(mut self, folder: Option<PathBuf>) -> Self {
+        self.names = Arc::new(Names::new(folder));
+        self
     }
 }
 
@@ -201,6 +216,7 @@ pub fn router(state: AppState) -> Router {
         .route("/autofocus", get(autofocus).post(start_autofocus))
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
+        .route("/targets", get(targets))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
         .route("/exposures", get(exposures).post(start_exposures))
@@ -431,6 +447,27 @@ async fn set_triggers(
         .focus
         .set_triggers(triggers)
         .map_err(ApiError::Device)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetQuery {
+    name: String,
+}
+
+async fn targets(
+    State(s): State<AppState>,
+    query: Result<Query<TargetQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Vec<Target>> {
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if q.name.len() > LONGEST_NAME {
+        return Err(ApiError::BadRequest("No target has so long a name".into()));
+    }
+    let found = tokio::task::spawn_blocking(move || s.names.search(&q.name))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    // most often there is no catalog, which its owner can change
+    Ok(ok(found.map_err(ApiError::NotFound)?))
 }
 
 async fn centering(State(s): State<AppState>) -> ApiResponse<Option<Centering>> {
@@ -1013,6 +1050,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_target_is_found_by_its_name() {
+        use seiza::objects::{ObjectCatalog, ObjectKind, SkyObject};
+        let folder = tempfile::tempdir().unwrap();
+        let rig = Arc::new(Rig::in_memory().unwrap());
+        let state = AppState::new(rig, "test", Access::loopback());
+        let app = router(state.with_catalogs(Some(folder.path().into())));
+        let (status, v) = call(&app, "GET", "/api/v1/targets?name=m42", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(v["error"].as_str().unwrap().contains("no object catalog"));
+
+        let m42 = SkyObject {
+            kind: ObjectKind::ClusterWithNebula,
+            ra: 84.0,
+            dec: -5.5,
+            mag: Some(4.0),
+            major_arcmin: Some(90.0),
+            minor_arcmin: None,
+            position_angle_deg: None,
+            name: "M 42".into(),
+            common_name: "Great Orion Nebula".into(),
+            metadata: Default::default(),
+        };
+        let catalog = ObjectCatalog::new(vec![m42]);
+        catalog
+            .write_to(&folder.path().join("objects.bin"))
+            .unwrap();
+        let (status, v) = call(&app, "GET", "/api/v1/targets?name=orion%20neb", None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let found = json!([{
+            "name": "Great Orion Nebula", "also": "M 42", "kind": "Cluster with nebula",
+            "ra_hours": 5.6, "dec_degrees": -5.5, "magnitude": 4.0, "size_arcmin": 90.0,
+        }]);
+        assert_eq!(v["data"], found);
+        let long = format!("/api/v1/targets?name={}", "a".repeat(200));
+        for uri in ["/api/v1/targets", long.as_str()] {
+            let (status, _) = call(&app, "GET", uri, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
     async fn centring_says_why_it_cannot_start() {
         let (app, rig) = app();
         let uri = "/api/v1/centering";
@@ -1266,6 +1344,7 @@ mod tests {
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
             ("PUT", "/autofocus/triggers"),
+            ("GET", "/targets?name=M42"),
             ("GET", "/centering"),
             ("POST", "/centering"),
             ("POST", "/centering/cancel"),

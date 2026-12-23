@@ -1,4 +1,5 @@
-//! Coordinates: between where a mount says it points and the sky's J2000.
+//! Where things are: coordinates between what a mount says and the sky's
+//! J2000, and targets by their names.
 //!
 //! Mounts work in J-now: the apparent place, by the equinox of the moment.
 //! Files, catalogs and plate solutions are in J2000. The two are 0.4° apart
@@ -9,6 +10,10 @@
 //! the rest of the astronomy come here as they are needed.
 
 use sofars::astro::{atci13, atic13};
+
+mod names;
+
+pub use names::Names;
 
 /// Terrestrial time less UTC, in seconds, since 2017. A later leap second
 /// would move the result by a millionth of an arcsecond.

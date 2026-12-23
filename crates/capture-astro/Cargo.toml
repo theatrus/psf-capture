@@ -1,6 +1,6 @@
 [package]
 name = "capture-astro"
-description = "Coordinates: between where a mount says it points and the sky's J2000"
+description = "Where things are: coordinates between a mount's and J2000, and targets by name"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+capture-types.workspace = true
+seiza.workspace = true
 sofars.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

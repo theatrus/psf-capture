@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Session } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Session, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -407,6 +407,54 @@ describe('the console', () => {
     const last = within(screen.getByRole('region', { name: 'Last target' }));
     expect(last.getByRole('status')).toHaveTextContent('Centred, 12″ off');
     expect(screen.getByLabelText('RA, J2000')).toHaveValue('5h 30m 00.0s');
+  });
+
+  it('finds a target by its name, and never keeps another one’s coordinates', async () => {
+    const orion: Target = {
+      name: 'M 42',
+      also: 'Great Orion Nebula',
+      kind: 'Cluster with nebula',
+      ra_hours: 5.5,
+      dec_degrees: -5.5,
+      magnitude: 4,
+      size_arcmin: 90,
+    };
+    const fetch = stubFetch([orion, { ...orion, name: 'M 43', also: null, ra_hours: 5.6 }]);
+    open('/mount', [{ ...camera(null, 'main'), looks_through: ['mount'] }, mount]);
+    const form = within(screen.getByRole('form', { name: 'Centre on a target' }));
+    const [name, ra, dec] = ['Name', 'RA, J2000', 'Dec, J2000'].map((label) => form.getByLabelText(label));
+    const go = form.getByRole('button', { name: 'Slew and centre' });
+    await userEvent.type(name, 'm 4');
+    const found = within(await form.findByRole('list', { name: 'Targets by this name' }));
+    const asked = fetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/targets'));
+    expect(asked).toEqual(['api/v1/targets?name=m%204']); // once typing paused
+    await userEvent.click(found.getByRole('button', { name: 'M 42 Great Orion Nebula, cluster with nebula, 1.50° wide' }));
+    expect(form.queryByRole('list')).toBeNull();
+    expect(name).toHaveValue('M 42');
+    expect(ra).toHaveValue('5h 30m 00.0s');
+    expect(dec).toHaveValue('−5° 30′ 00″');
+    expect(go).toBeEnabled();
+
+    // another name: the coordinates were the old one's
+    await userEvent.type(name, '{Backspace}3');
+    expect(ra).toHaveValue('');
+    expect(go).toBeDisabled();
+    await form.findByRole('list');
+    await userEvent.type(name, '{Enter}');
+    expect(name).toHaveValue('M 42'); // the likeliest, and nothing has slewed
+    expect(fetch).not.toHaveBeenCalledWith('api/v1/centering', expect.anything());
+
+    // but coordinates given by hand stay
+    await userEvent.clear(ra);
+    await userEvent.type(ra, '6');
+    fetch.mockResolvedValue({
+      json: () => Promise.resolve({ success: false, data: null, error: 'There is no object catalog.', code: 'not_found' } as never),
+    });
+    await userEvent.clear(name);
+    await userEvent.type(name, 'My field');
+    expect(await form.findByText(/There is no object catalog/)).toBeInTheDocument();
+    expect(ra).toHaveValue('6');
+    expect(go).toBeEnabled();
   });
 
   it('starts a run on a target, and says when the run centres it', async () => {

@@ -1079,9 +1079,19 @@ Mount page and an exposure run use the same routine.
   the mount if it was slewing. The mount is not sent back.
 - **Tried on the simulated rig only.** Its camera sees the sky 3′ from
   where its mount says, and the second frame was within 1″.
-- **Still to do:** finding a target by its name in Seiza's catalog, the
-  target's name in the FITS header, rotation, horizon and pier limits of
-  our own, and a sync where a mount needs one.
+- **Targets by name.** `Names` in `capture-astro` searches Seiza's
+  `objects.bin`, for `GET /targets?name=` and the console's name field. An
+  exact designation comes first, then popular names that have every word
+  that was typed, the widest object first, then longer designations. The
+  catalog lacks many popular names (Heart, Jellyfish, Tarantula), so 43 are
+  listed in the code, each beside a designation the catalog has.
+- **A name never keeps another target's coordinates.** Changing the name
+  clears coordinates that came with the old one, so the mount is not sent
+  to the last target under a new name. Enter in the name field picks the
+  first match and does not start a slew.
+- **Still to do:** planets, comets and asteroids by name, which move and so
+  need the time, the target's name in the FITS header, rotation, horizon
+  and pier limits of our own, and a sync where a mount needs one.
 
 #### Finding home as built
 

@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import type { Target } from '../api/types';
 import { dms, hms, parseDeclination, parseRightAscension } from '../format';
-import type { TargetDraft } from '../target';
+import { useTargets } from '../hooks/useTargets';
+import { pointedAt, renamed, targetNote, type TargetDraft } from '../target';
 
 /** The fields of a target: where it is, and how to look for it. */
 export default function TargetFields({
@@ -14,6 +16,13 @@ export default function TargetFields({
 }) {
   // not called wrong while it is still being typed
   const [left, setLeft] = useState(false);
+  // what was typed as a name, until a target is picked for it
+  const [asked, setAsked] = useState('');
+  const answer = useTargets(asked);
+  const pick = (target: Target) => {
+    setAsked('');
+    onChange(pointedAt(draft, target));
+  };
   const change = (to: Partial<TargetDraft>) => onChange({ ...draft, ...to });
   const [ra, dec] = [parseRightAscension(draft.ra), parseDeclination(draft.dec)];
   const wrong = [draft.ra.trim() && ra === null && 'right ascension', draft.dec.trim() && dec === null && 'declination'];
@@ -23,7 +32,22 @@ export default function TargetFields({
       <div className="row">
         <label>
           Name
-          <input type="text" placeholder="Optional" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
+          <input
+            type="text"
+            placeholder="M 42"
+            autoComplete="off"
+            value={draft.name}
+            onChange={(e) => {
+              setAsked(e.target.value.trim());
+              onChange(renamed(draft, e.target.value));
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return;
+              // it picks a target, and must not start a slew
+              e.preventDefault();
+              if (answer?.targets[0]) pick(answer.targets[0]);
+            }}
+          />
         </label>
         <label>
           RA, J2000
@@ -32,7 +56,7 @@ export default function TargetFields({
             placeholder="5 35 17"
             autoComplete="off"
             value={draft.ra}
-            onChange={(e) => change({ ra: e.target.value })}
+            onChange={(e) => change({ ra: e.target.value, found: false })}
           />
         </label>
         <label>
@@ -42,10 +66,26 @@ export default function TargetFields({
             placeholder="-5 23 28"
             autoComplete="off"
             value={draft.dec}
-            onChange={(e) => change({ dec: e.target.value })}
+            onChange={(e) => change({ dec: e.target.value, found: false })}
           />
         </label>
       </div>
+      {answer &&
+        (answer.targets.length > 0 ? (
+          <ul className="targets" aria-label="Targets by this name">
+            {answer.targets.map((target) => (
+              <li key={`${target.name} ${target.ra_hours}`}>
+                <button type="button" onClick={() => pick(target)}>
+                  {target.name} <span className="muted">{targetNote(target)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">
+            {answer.error ?? 'The catalog has nothing by this name. You can give the coordinates yourself.'}
+          </p>
+        ))}
       <p className="muted" role="status">
         {ra !== null && dec !== null
           ? `Reads as ${hms(ra, 1)}, ${dms(dec)}`

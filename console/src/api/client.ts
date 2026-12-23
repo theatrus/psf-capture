@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, Health, JournalEntry, PairingCode, Session, SignIn, Target } from './types';
 
 const SESSION = '/session';
 
@@ -92,6 +92,9 @@ export const setTriggers = (wanted: AutofocusTriggers) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+/** What a name may mean, the likeliest first. */
+export const findTargets = (name: string) => request<Target[]>(`/targets?name=${encodeURIComponent(name)}`);
 
 /** Answers once the mount is about to slew; the stream carries the rest. */
 export const startCentering = (wanted: CenteringRequest) =>

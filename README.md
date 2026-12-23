@@ -115,8 +115,8 @@ Seiza's star catalog and blind index. They are found where Seiza or PSF
 Guard installed them, or in the folder `--catalogs` names. Nothing else
 has to be set: the first solve finds the image scale.
 
-To **centre on a target**, give its coordinates on the Mount page or with the
-API. The mount slews there, the camera takes a frame, the frame is solved,
+To **centre on a target**, type its name on the Mount page and pick it from
+the list, or give its coordinates there or with the API. The mount slews there, the camera takes a frame, the frame is solved,
 and the mount is corrected, until the target is close enough to the middle:
 
 ```sh
@@ -126,6 +126,13 @@ curl -X POST -H 'content-type: application/json' \
   http://127.0.0.1:7340/api/v1/centering
 ```
 
+- Names come from Seiza's object catalog (`objects.bin`), found where the
+  star catalog is. `M 42`, `ngc7000`, `Barnard 33`, `Vega` and `veil` all
+  work, and so do some popular names the catalog lacks, such as the Heart
+  Nebula. It has no planets, comets or asteroids.
+- Changing the name clears coordinates that came with the old one. Those
+  you typed stay.
+- `GET /api/v1/targets?name=veil` gives the same list.
 - Coordinates are J2000, as catalogs give them. The page reads `5 35 17`,
   `5h 35m 17s` and `5.588`, in hours for RA and degrees for Dec.
 - An arcminute is close enough unless you say otherwise. It gives up after
@@ -137,8 +144,7 @@ curl -X POST -H 'content-type: application/json' \
   but an abort.
 - The mount is never told that it points elsewhere (no sync), so its own
   idea of where it points is left as it was.
-- It turns tracking on. It does not unpark the mount, rotate the camera,
-  or look a target up by its name.
+- It turns tracking on. It does not unpark the mount or rotate the camera.
 - A mount that has lost its position is refused until it is found again,
   as below.
 - Nothing here knows about your horizon, or about cables and piers. Only
@@ -250,7 +256,7 @@ what it missed.
 | `capture-store` | The journal. |
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
-| `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. |
+| `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
 | `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
