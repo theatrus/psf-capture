@@ -47,15 +47,45 @@ regain's own devices run through `regain-device`, a worker that
 
 ```sh
 cargo build --workspace
-# regain's simulated ZWO camera, EAF and EFW, through the real worker:
+# regain's simulated ZWO cameras, EAF and EFW, through the real worker:
 ./target/debug/psf-capture run --regain-simulate --focus-overshoot 100
-# or real ones, by model and serial:
-./target/debug/psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
-  --regain-focuser --regain-wheel --filters L,R,G,B,Ha,OIII,SII
 ```
 
 With `--simulate` as well, regain's devices are listed as
-`regain-main-camera`, `regain-focuser` and `regain-filter-wheel`.
+`regain-main-camera`, `regain-guide-camera`, `regain-focuser` and
+`regain-filter-wheel`.
+
+To **connect real cameras, a focuser and a filter wheel**, see what there
+is, then name it:
+
+```sh
+psf-capture devices        # with no other camera program running
+psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
+  --regain-guide-camera "ZWO ASI220MM Mini" \
+  --regain-focuser --regain-wheel --filters L,R,G,B,Ha,OIII,SII
+```
+
+- **Capture has not been tried with any of them yet**, only with regain's
+  simulated ones. regain's camera drivers themselves are in use in N.I.N.A.
+- ZWO cameras need ZWO's own library, `ASICamera2.dll`, which is not part of
+  PSF Capture. Put it beside `regain-device`, or name it with
+  `--regain-sdk PATH`; N.I.N.A. has one in `External\x64\ASI`.
+  `--regain-direct` and `--regain-guide-direct` do without it, for the models
+  that `devices` lists under Direct USB.
+- Two cameras of the same model need their serials, with
+  `--regain-camera-serial` and `--regain-guide-camera-serial`. A connected
+  camera's card shows its serial.
+- **Gain, offset and cooling** are set on the camera's card, or with the
+  commands `set_camera`, `cool` and `cooler_off`. A camera that is in use by a
+  run, guiding or autofocus cannot be changed, so set it first. A run does not
+  wait for the sensor to get cold.
+- Gain and offset are kept between runs of the daemon. Stopping the daemon
+  turns the cooler off, at once and without a slow warm-up. After a crash the
+  camera is cooled again as it was.
+- Any of these may be off when the daemon starts, or go away. The daemon
+  connects them when they answer, and a run goes on.
+- QHY cameras go through the same options, but have been tried even less.
+- Frames are always the full sensor, not binned.
 
 To **connect a mount**, give its make, where it is connected, and where it
 stands:
@@ -90,7 +120,6 @@ psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
 - Stopping the daemon ends a slew, but not the tracking. Park the mount
   first. If the daemon is killed or crashes, a slew goes on to its end.
 - A Sky-Watcher has no limits of its own, so do not leave one alone.
-- There is no option for a real guide camera yet.
 
 To open the console on a phone, add an account, then serve your network:
 

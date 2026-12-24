@@ -22,6 +22,7 @@ regain-core.workspace = true
 regain-mount.workspace = true
 regain-10micron.workspace = true
 regain-ioptron.workspace = true
+regain-qhy.workspace = true
 regain-skywatcher.workspace = true
 regain-transport.workspace = true
 regain-zwo.workspace = true

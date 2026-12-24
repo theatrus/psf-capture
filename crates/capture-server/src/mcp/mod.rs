@@ -65,7 +65,8 @@ for their end, then read the result. get_events shows everything in between.
 - stop_all aborts every mount, focuser and camera at once. It pauses exposure runs and does not \
 park the mount.
 - A mount whose position_state is unknown refuses to move until it has found its home.
-- The daemon connects a mount whose connection is lost by itself, as soon as it answers.
+- The daemon connects a device whose connection is lost by itself, as soon as it answers.
+- A camera's gain, offset and cooler are set with command_device before a run, which does not wait for the sensor to be cold.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";

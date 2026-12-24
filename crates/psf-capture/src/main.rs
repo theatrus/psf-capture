@@ -8,7 +8,7 @@ use capture_device::{
 };
 use capture_driver_regain::{
     CameraSelection, MountAddress, MountMake, MountSelection, RegainCamera, RegainFilterWheel,
-    RegainFocuser, RegainMount, Site, WorkerMount,
+    RegainFocuser, RegainMount, Site, WorkerMount, Workers,
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::ImageFolder;
@@ -22,7 +22,7 @@ use capture_store::Journal;
 use capture_types::{DeviceId, DeviceState, FocusDirection, JournalRecord, Role};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing_subscriber::layer::SubscriberExt;
@@ -61,6 +61,20 @@ enum Command {
     Mcp(bridge::BridgeArgs),
     /// Lists the serial ports, to find a mount's.
     Ports,
+    /// Lists the cameras, focusers, filter wheels and serial ports of this
+    /// computer. Stop the daemon and other camera programs first: looking
+    /// opens each camera.
+    Devices {
+        /// The ZWO SDK library. Defaults to the one beside the worker.
+        #[arg(long, value_name = "PATH")]
+        regain_sdk: Option<PathBuf>,
+        /// The folder that holds regain-device. Defaults to this program's.
+        #[arg(long, value_name = "DIR")]
+        regain_workers: Option<PathBuf>,
+        /// Lists regain's simulated devices.
+        #[arg(long)]
+        regain_simulate: bool,
+    },
     /// Manages the accounts that may sign in, and their API tokens. A
     /// running daemon follows a change at once.
     Users {
@@ -168,11 +182,7 @@ enum RigMount {
 impl MountArgs {
     /// The mount, if there is one, with its position state in `folder`
     /// unless it is kept elsewhere.
-    fn selection(
-        &self,
-        state: Option<PathBuf>,
-        folder: &std::path::Path,
-    ) -> Option<MountSelection> {
+    fn selection(&self, state: Option<PathBuf>, folder: &Path) -> Option<MountSelection> {
         let make = match self.regain_mount? {
             Make::Zwo => MountMake::ZwoAm,
             Make::Ioptron => MountMake::Ioptron,
@@ -354,7 +364,7 @@ impl From<RoleName> for Role {
     }
 }
 
-fn users(folder: &std::path::Path, command: UsersCommand) -> Result<()> {
+fn users(folder: &Path, command: UsersCommand) -> Result<()> {
     let path = folder.join(accounts::FILE);
     let mut accounts = Accounts::load(&path)?;
     let done = match command {
@@ -418,7 +428,7 @@ struct ImageArgs {
 }
 
 impl ImageArgs {
-    fn open(&self, data: &std::path::Path) -> Result<ImageFolder> {
+    fn open(&self, data: &Path) -> Result<ImageFolder> {
         let folder = self.images.clone().unwrap_or_else(|| data.join("images"));
         let floor = self.keep_free.saturating_mul(capture_imaging::GB);
         ImageFolder::open(folder, floor).context("Could not open the image folder")
@@ -428,11 +438,12 @@ impl ImageArgs {
 /// Devices through regain's camera session and accessory workers.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct RegainArgs {
-    /// Adds regain's own simulated ZWO camera, EAF and EFW, through the
-    /// same worker as real ones.
-    #[arg(long, conflicts_with_all = ["regain_camera", "regain_focuser", "regain_wheel"])]
+    /// Adds regain's own simulated ZWO camera, a second one as the guide
+    /// camera, EAF and EFW, through the same worker as real ones.
+    #[arg(long, conflicts_with_all = ["regain_camera", "regain_guide_camera", "regain_focuser", "regain_wheel"])]
     regain_simulate: bool,
-    /// Adds a regain camera by its model name, such as "ZWO ASI2600MM Pro".
+    /// Adds the main camera by its model name, such as "ZWO ASI2600MM Pro".
+    /// `psf-capture devices` lists the names.
     #[arg(long, value_name = "MODEL")]
     regain_camera: Option<String>,
     /// The camera's serial, to choose one of two of the same model.
@@ -441,8 +452,18 @@ struct RegainArgs {
     /// Uses regain's Direct USB backend for the camera, not the ZWO SDK.
     #[arg(long, requires = "regain_camera")]
     regain_direct: bool,
-    /// The ZWO SDK library. Defaults to the one beside the worker.
-    #[arg(long, value_name = "PATH", requires = "regain_camera")]
+    /// Adds the guide camera by its model name, such as "ZWO ASI220MM Mini".
+    #[arg(long, value_name = "MODEL")]
+    regain_guide_camera: Option<String>,
+    /// The guide camera's serial.
+    #[arg(long, value_name = "SERIAL", requires = "regain_guide_camera")]
+    regain_guide_camera_serial: Option<String>,
+    /// Uses regain's Direct USB backend for the guide camera.
+    #[arg(long, requires = "regain_guide_camera")]
+    regain_guide_direct: bool,
+    /// The ZWO SDK library, for both cameras. Defaults to the one beside the
+    /// worker.
+    #[arg(long, value_name = "PATH")]
     regain_sdk: Option<PathBuf>,
     /// Adds a ZWO EAF; give its serial when more than one is connected.
     #[arg(long, value_name = "SERIAL", num_args = 0..=1, default_missing_value = "")]
@@ -476,6 +497,7 @@ impl RegainArgs {
     fn any(&self) -> bool {
         self.regain_simulate
             || self.regain_camera.is_some()
+            || self.regain_guide_camera.is_some()
             || self.regain_focuser.is_some()
             || self.regain_wheel.is_some()
     }
@@ -525,42 +547,79 @@ fn regain_id(rig: &Rig, id: &str) -> DeviceId {
     }
 }
 
-fn workers(args: &RegainArgs) -> Result<capture_driver_regain::Workers> {
-    let simulate = args.regain_simulate;
-    match &args.regain_workers {
-        Some(dir) => capture_driver_regain::Workers::new(dir, simulate),
-        None => capture_driver_regain::Workers::beside_executable(simulate),
+fn workers(dir: Option<&PathBuf>, simulate: bool) -> Result<Workers> {
+    match dir {
+        Some(dir) => Workers::new(dir, simulate),
+        None => Workers::beside_executable(simulate),
     }
 }
 
-fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
+impl RegainArgs {
+    fn workers(&self) -> Result<Workers> {
+        workers(self.regain_workers.as_ref(), self.regain_simulate)
+    }
+
+    /// The main camera, then the guide camera.
+    fn cameras(&self) -> Result<[Option<CameraSelection>; 2]> {
+        if self.regain_simulate {
+            let simulated = CameraSelection::simulated();
+            return Ok([Some(simulated.clone()), Some(simulated)]);
+        }
+        let camera = |name: &Option<String>, serial: &Option<String>, direct| {
+            name.clone().map(|name| CameraSelection {
+                name,
+                serial: serial.clone(),
+                direct,
+                sdk: self.regain_sdk.clone(),
+                settings: None,
+            })
+        };
+        let (name, serial) = (&self.regain_camera, &self.regain_camera_serial);
+        let (guide, guide_serial) = (&self.regain_guide_camera, &self.regain_guide_camera_serial);
+        if name.is_some() && name == guide && (serial.is_none() || guide_serial.is_none()) {
+            bail!(
+                "Both cameras are the same model, so give --regain-camera-serial and \
+                 --regain-guide-camera-serial"
+            );
+        }
+        if name.is_some() && name == guide && serial == guide_serial {
+            bail!("The main camera and the guide camera have the same serial");
+        }
+        Ok([
+            camera(name, serial, self.regain_direct),
+            camera(guide, guide_serial, self.regain_guide_direct),
+        ])
+    }
+}
+
+/// Adds regain's devices. The settings of real cameras are kept in `folder`.
+fn add_regain(rig: &mut Rig, args: &RegainArgs, folder: Option<&Path>) -> Result<()> {
     let simulate = args.regain_simulate;
-    let workers = workers(args)?;
-    let camera = if simulate {
-        Some(CameraSelection::simulated())
-    } else {
-        args.regain_camera.clone().map(|name| CameraSelection {
-            name,
-            serial: args.regain_camera_serial.clone(),
-            direct: args.regain_direct,
-            sdk: args.regain_sdk.clone(),
-        })
-    };
-    if let Some(camera) = camera {
-        let name = camera.name.clone();
-        let driver = RegainCamera::connect(&workers, camera)
-            .with_context(|| format!("Could not connect the camera {name}"))?;
-        let id = regain_id(rig, "main-camera");
-        // the regain focuser and wheel take these ids below
-        let path = [
-            "mount".into(),
-            regain_id(rig, "focuser").0,
-            regain_id(rig, "filter-wheel").0,
-        ];
-        rig.set_light_path(id.clone(), path.map(DeviceId::new).into());
+    let workers = args.workers()?;
+    // the regain focuser and wheel take these ids below
+    let main_path = [
+        "mount".into(),
+        regain_id(rig, "focuser").0,
+        regain_id(rig, "filter-wheel").0,
+    ];
+    let paths = [
+        main_path.map(DeviceId::new).to_vec(),
+        vec![DeviceId::new("mount")],
+    ];
+    let cameras = args
+        .cameras()?
+        .into_iter()
+        .zip(["main-camera", "guide-camera"]);
+    for ((camera, id), path) in cameras.zip(paths) {
+        let Some(mut camera) = camera else { continue };
+        let id = regain_id(rig, id);
+        camera.settings = folder
+            .filter(|_| !simulate)
+            .map(|folder| folder.join(format!("{id}.json")));
+        rig.set_light_path(id.clone(), path);
         rig.add(
             id,
-            Box::new(driver),
+            Box::new(RegainCamera::new(&workers, camera)),
             OwnerConfig {
                 command_deadline: REGAIN_CAMERA_DEADLINE,
                 ..OwnerConfig::default()
@@ -568,8 +627,7 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
         )?;
     }
     if simulate || args.regain_focuser.is_some() {
-        let driver = RegainFocuser::connect(&workers, serial(&args.regain_focuser))
-            .context("Could not connect the EAF")?;
+        let driver = RegainFocuser::new(&workers, serial(&args.regain_focuser));
         let id = regain_id(rig, "focuser");
         rig.add(
             id,
@@ -590,9 +648,8 @@ fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
         )?;
     }
     if simulate || args.regain_wheel.is_some() {
-        let driver =
-            RegainFilterWheel::connect(&workers, serial(&args.regain_wheel), args.filters.clone())
-                .context("Could not connect the EFW")?;
+        let wheel = serial(&args.regain_wheel);
+        let driver = RegainFilterWheel::new(&workers, wheel, args.filters.clone());
         let id = regain_id(rig, "filter-wheel");
         rig.add(
             id,
@@ -673,6 +730,8 @@ fn sky_behind(
     }))
 }
 
+/// The rig without regain's cameras, focuser and wheel, which
+/// [`add_regain`] adds.
 fn build_rig(
     journal: Arc<Journal>,
     images: Option<Arc<dyn Images>>,
@@ -692,7 +751,7 @@ fn build_rig(
     match mount {
         RigMount::Worker(mount) => rig.add(
             DeviceId::new("mount"),
-            Box::new(WorkerMount::new(&workers(regain)?, mount)),
+            Box::new(WorkerMount::new(&regain.workers()?, mount)),
             OwnerConfig {
                 command_deadline: REGAIN_MOUNT_DEADLINE,
                 ..OwnerConfig::default()
@@ -768,9 +827,6 @@ fn build_rig(
             OwnerConfig::default(),
         )?;
     }
-    if regain.any() {
-        add_regain(&mut rig, regain)?;
-    }
     Ok(rig)
 }
 
@@ -786,7 +842,7 @@ fn data_folder(data_dir: Option<PathBuf>) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn open_journal(folder: &std::path::Path) -> Result<(PathBuf, Journal)> {
+fn open_journal(folder: &Path) -> Result<(PathBuf, Journal)> {
     let path = folder.join("journal.sqlite");
     let journal = Journal::open(&path)
         .with_context(|| format!("Could not open the journal {}", path.display()))?;
@@ -826,7 +882,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         sky.inspect_err(|e| tracing::info!("the simulated cameras see a made-up sky: {e}"))
             .ok()
     });
-    let rig = Arc::new(build_rig(
+    let mut rig = build_rig(
         journal,
         Some(Arc::new(images)),
         Some(analysts(catalogs.clone())?),
@@ -834,7 +890,11 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         sky,
         mount,
         &regain,
-    )?);
+    )?;
+    if regain.any() {
+        add_regain(&mut rig, &regain, Some(&folder))?;
+    }
+    let rig = Arc::new(rig);
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("Could not listen on {listen}"))?;
@@ -901,6 +961,30 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::Devices {
+            regain_sdk,
+            regain_workers,
+            regain_simulate,
+        } => {
+            let workers = workers(regain_workers.as_ref(), regain_simulate)?;
+            for found in capture_driver_regain::devices(&workers, regain_sdk)? {
+                println!("{}:", found.what);
+                match found.devices {
+                    Ok(devices) if devices.is_empty() => println!("  none"),
+                    Ok(devices) => devices.iter().for_each(|device| println!("  {device}")),
+                    Err(e) => println!("  not known: {e:#}"),
+                }
+            }
+            println!("Serial ports:");
+            let ports = capture_driver_regain::serial_ports()?;
+            if ports.is_empty() {
+                println!("  none");
+            }
+            for (port, what) in ports {
+                println!("  {port}\t{what}");
+            }
+            Ok(())
+        }
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
 }
@@ -909,7 +993,6 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use capture_types::{DeviceCommand, ImageType};
-    use std::path::Path;
 
     #[test]
     fn serves_the_network_only_with_accounts() {
@@ -1062,15 +1145,8 @@ mod tests {
             regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
             ..RegainArgs::default()
         };
-        let Err(error) = build_rig(
-            memory(),
-            None,
-            None,
-            false,
-            None,
-            RigMount::Simulated(None),
-            &regain,
-        ) else {
+        let mut rig = Rig::in_memory().unwrap();
+        let Err(error) = add_regain(&mut rig, &regain, None) else {
             panic!("a rig without its worker")
         };
         assert!(format!("{error:#}").contains("missing"), "{error:#}");
@@ -1176,5 +1252,36 @@ mod tests {
         }
         let alone = ["psf-capture", "run", "--mount-port", "COM4"];
         assert!(Cli::try_parse_from(alone).is_err());
+    }
+
+    #[test]
+    fn two_cameras_of_one_model_need_their_serials() {
+        let cameras = |more: &[&str]| {
+            let args = ["psf-capture", "run", "--regain-camera", "A"];
+            let cli = Cli::try_parse_from(args.iter().chain(more)).unwrap();
+            let Command::Run(args) = cli.command else {
+                panic!("not run")
+            };
+            args.regain.cameras()
+        };
+        let [main, guide] = cameras(&["--regain-guide-camera", "B", "--regain-guide-direct"])
+            .unwrap()
+            .map(Option::unwrap);
+        assert_eq!((main.name.as_str(), main.direct), ("A", false));
+        assert_eq!((guide.name.as_str(), guide.direct), ("B", true));
+        assert!(cameras(&[]).unwrap()[1].is_none());
+        let same = |main: &str, guide: &str| {
+            let serials = ["--regain-camera-serial", main];
+            let guide = [
+                "--regain-guide-camera",
+                "A",
+                "--regain-guide-camera-serial",
+                guide,
+            ];
+            cameras(&[&serials[..], &guide[..]].concat())
+        };
+        assert!(cameras(&["--regain-guide-camera", "A"]).is_err());
+        assert!(same("1", "1").is_err());
+        assert!(same("1", "2").is_ok());
     }
 }

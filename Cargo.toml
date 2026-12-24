@@ -45,6 +45,7 @@ regain-mount = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd7
 regain-ioptron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-skywatcher = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-10micron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-qhy = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-core = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-transport = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories", "mount"] }

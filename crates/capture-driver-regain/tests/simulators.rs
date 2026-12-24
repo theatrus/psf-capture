@@ -1,14 +1,18 @@
 //! regain's simulated camera, EAF and EFW, driven through the worker this
 //! crate builds, by way of each device's owner, as the daemon drives them.
 
-use capture_device::{BacklashConfig, Compensated, DeviceError, OwnerConfig, Rig};
+use capture_device::{
+    BacklashConfig, Compensated, DeviceError, Driver, Interrupt, OwnerConfig, Rig,
+};
 use capture_driver_regain::{
     CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser, Workers,
 };
 use capture_types::{
-    Connection, DeviceCommand, DeviceId, DeviceState, FocusDirection, FrameAnalysis,
+    CameraSetting, CameraState, Connection, DeviceCommand, DeviceId, DeviceState, FocusDirection,
+    FrameAnalysis,
 };
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn workers() -> Workers {
@@ -29,7 +33,7 @@ fn state(rig: &Rig, id: &str) -> DeviceState {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_simulated_camera_takes_frames() {
-    let camera = RegainCamera::connect(&workers(), CameraSelection::simulated()).unwrap();
+    let camera = RegainCamera::new(&workers(), CameraSelection::simulated());
     let mut rig = Rig::in_memory().unwrap();
     rig.add(DeviceId::new("camera"), Box::new(camera), config())
         .unwrap();
@@ -85,7 +89,7 @@ async fn the_simulated_camera_takes_frames() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_abort_ends_an_exposure_and_the_next_one_works() {
-    let camera = RegainCamera::connect(&workers(), CameraSelection::simulated()).unwrap();
+    let camera = RegainCamera::new(&workers(), CameraSelection::simulated());
     let mut rig = Rig::in_memory().unwrap();
     rig.add(DeviceId::new("camera"), Box::new(camera), config())
         .unwrap();
@@ -111,7 +115,7 @@ async fn an_abort_ends_an_exposure_and_the_next_one_works() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_simulated_eaf_moves_with_backlash_compensation() {
-    let focuser = RegainFocuser::connect(&workers(), None).unwrap();
+    let focuser = RegainFocuser::new(&workers(), None);
     let mut rig = Rig::in_memory().unwrap();
     rig.add(
         DeviceId::new("focuser"),
@@ -164,9 +168,7 @@ async fn the_simulated_eaf_moves_with_backlash_compensation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_simulated_efw_selects_named_slots() {
-    let wheel =
-        RegainFilterWheel::connect(&workers(), None, vec!["L".into(), "R".into(), "G".into()])
-            .unwrap();
+    let wheel = RegainFilterWheel::new(&workers(), None, vec!["L".into(), "R".into(), "G".into()]);
     let mut rig = Rig::in_memory().unwrap();
     rig.add(DeviceId::new("wheel"), Box::new(wheel), config())
         .unwrap();
@@ -196,11 +198,206 @@ async fn the_simulated_efw_selects_named_slots() {
     assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
 }
 
-#[test]
-fn a_wrong_serial_or_folder_does_not_connect() {
-    assert!(RegainFocuser::connect(&workers(), Some("FFFFFFFFFFFFFFFF".into())).is_err());
+/// Adds one device, and waits for its first look to end.
+async fn connection(driver: Box<dyn capture_device::Driver>) -> Connection {
+    let mut rig = Rig::in_memory().unwrap();
+    rig.add(DeviceId::new("one"), driver, config()).unwrap();
+    let handle = rig.get("one").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match handle.summary().connection {
+            Connection::Connecting if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            seen => {
+                assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+                return seen;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_not_there_is_lost_and_says_why() {
+    let workers = workers();
+    let eaf = RegainFocuser::new(&workers, Some("FFFFFFFFFFFFFFFF".into()));
+    let mut other = CameraSelection::simulated();
+    other.name = "ZWO ASI2600MM Pro".into();
+    let camera = RegainCamera::new(&workers, other);
+    let (eaf, camera) = tokio::join!(connection(Box::new(eaf)), connection(Box::new(camera)));
+    for (seen, why) in [(eaf, "found 0"), (camera, "")] {
+        let Connection::Lost { reason } = seen else {
+            panic!("{seen:?}")
+        };
+        assert!(
+            reason.contains(why) && reason.contains("keeps trying"),
+            "{reason}"
+        );
+    }
     let names = (1..=8).map(|i| format!("F{i}")).collect();
-    assert!(RegainFilterWheel::connect(&workers(), None, names).is_err());
+    let wheel = RegainFilterWheel::new(&workers, None, names);
+    let Connection::Faulted { reason } = connection(Box::new(wheel)).await else {
+        panic!("a wheel with too many filters")
+    };
+    assert!(reason.contains("7 slots"), "{reason}");
+    let real = Workers::new(workers.directory(), false).unwrap();
+    let mut without_sdk = CameraSelection::simulated();
+    without_sdk.sdk = Some(std::env::temp_dir().join("psf-capture-no-such-sdk"));
+    let camera = connection(Box::new(RegainCamera::new(&real, without_sdk))).await;
+    assert!(
+        format!("{camera:?}").contains("The ZWO SDK is not at"),
+        "{camera:?}"
+    );
     let missing = std::env::temp_dir().join("psf-capture-no-such-folder");
     assert!(Workers::new(missing, true).is_err());
+}
+
+fn camera(rig: &Rig) -> CameraState {
+    let DeviceState::Camera(camera) = state(rig, "camera") else {
+        panic!("not a camera")
+    };
+    camera
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cameras_settings_are_checked_and_outlive_a_crash() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("camera.json");
+    let rig = || {
+        let mut selection = CameraSelection::simulated();
+        selection.settings = Some(file.clone());
+        let mut rig = Rig::in_memory().unwrap();
+        let camera = RegainCamera::new(&workers(), selection);
+        rig.add(DeviceId::new("camera"), Box::new(camera), config())
+            .unwrap();
+        rig
+    };
+    let first = rig();
+    let handle = first.get("camera").unwrap();
+    assert!(handle.settled(Duration::from_secs(10)).await);
+    let start = camera(&first);
+    assert!(start.model.unwrap().contains("serial"));
+    let gain = start.gain.unwrap();
+    assert_eq!((gain.value, gain.min, gain.max), (100, 0, 600));
+    assert_eq!(start.temperature_c, Some(-10.0));
+
+    let set = |gain, offset| DeviceCommand::SetCamera { gain, offset };
+    handle.command(set(Some(120), None)).await.unwrap();
+    handle.command(set(None, Some(30))).await.unwrap();
+    // neither is set when one does not fit
+    for wrong in [
+        set(Some(200), Some(101)),
+        set(None, None),
+        DeviceCommand::Cool { target_c: -60 },
+    ] {
+        let refused = handle.command(wrong).await;
+        assert!(
+            matches!(refused, Err(DeviceError::Rejected(_))),
+            "{refused:?}"
+        );
+    }
+    handle
+        .command(DeviceCommand::Cool { target_c: -15 })
+        .await
+        .unwrap();
+    let is = |camera: &CameraState| {
+        let value = |setting: Option<CameraSetting>| setting.unwrap().value;
+        let cooler = camera.cooler.unwrap();
+        (value(camera.gain), value(camera.offset), cooler.target_c)
+    };
+    assert_eq!(is(&camera(&first)), (120, 30, Some(-15)));
+    handle.command(DeviceCommand::look(0.01)).await.unwrap();
+    let sensor = handle.frame().unwrap().sensor;
+    assert_eq!((sensor.gain, sensor.offset), (Some(120), Some(30)));
+    assert_eq!(sensor.target_c, Some(-15.0));
+
+    // a daemon that starts while this one's file says so finds it as after
+    // a crash
+    let second = rig();
+    assert!(
+        second
+            .get("camera")
+            .unwrap()
+            .settled(Duration::from_secs(10))
+            .await
+    );
+    assert_eq!(is(&camera(&second)), (120, 30, Some(-15)));
+    // one that ends in good order leaves the cooler off, and the gain
+    assert!(first.shutdown(Duration::from_secs(10)).is_empty());
+    let kept = std::fs::read_to_string(&file).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["cool_to_c"], serde_json::Value::Null);
+    assert_eq!(kept["gain"], 120);
+    let handle = second.get("camera").unwrap();
+    handle.command(DeviceCommand::CoolerOff {}).await.unwrap();
+    assert_eq!(camera(&second).cooler.unwrap().target_c, None);
+    assert!(second.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+/// Looks at a device whose worker is killed until it is back, and gives why
+/// it was lost.
+fn after_a_kill<D: Driver>(driver: &mut D, worker: fn(&D) -> Option<u32>) -> String {
+    driver.state().unwrap();
+    let first = worker(driver).expect("a worker").to_string();
+    let killed = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/PID", &first])
+            .output()
+    } else {
+        Command::new("kill").args(["-9", &first]).output()
+    };
+    assert!(killed.unwrap().status.success());
+    let (deadline, mut lost) = (Instant::now() + Duration::from_secs(30), None);
+    loop {
+        match driver.state() {
+            Err(DeviceError::Lost(reason)) => lost = Some(reason),
+            Ok(_) if lost.is_some() => break,
+            Ok(_) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(Instant::now() < deadline, "{lost:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_ne!(worker(driver).unwrap().to_string(), first);
+    lost.unwrap()
+}
+
+#[test]
+fn a_camera_whose_worker_dies_goes_on_with_its_settings() {
+    let mut camera = RegainCamera::new(&workers(), CameraSelection::simulated());
+    let interrupt = Interrupt::default();
+    camera.state().unwrap();
+    let gain = DeviceCommand::SetCamera {
+        gain: Some(77),
+        offset: None,
+    };
+    for command in [gain, DeviceCommand::Cool { target_c: -20 }] {
+        camera.command(&command, &interrupt).unwrap();
+    }
+    after_a_kill(&mut camera, RegainCamera::worker_id);
+    let Ok(DeviceState::Camera(state)) = camera.state() else {
+        panic!("not a camera")
+    };
+    assert_eq!(state.gain.unwrap().value, 77);
+    assert_eq!(state.cooler.unwrap().target_c, Some(-20));
+    let look = DeviceCommand::look(0.01);
+    camera.command(&look, &interrupt).unwrap();
+    assert_eq!(camera.frame().unwrap().sensor.gain, Some(77));
+    camera.close();
+}
+
+#[test]
+fn a_focuser_whose_worker_dies_is_connected_again() {
+    let mut focuser = RegainFocuser::new(&workers(), None);
+    after_a_kill(&mut focuser, RegainFocuser::worker_id);
+    focuser.close();
+}
+
+#[test]
+fn the_connected_devices_are_listed() {
+    let found = capture_driver_regain::devices(&workers(), None).unwrap();
+    let names: Vec<_> = found.iter().map(|f| f.devices.as_ref().unwrap()).collect();
+    assert_eq!(names[0], &["ZWO Simulated"]);
+    assert!(names[1].len() > 1, "{:?}", names[1]);
+    assert_eq!((names[2].len(), names[3].len()), (1, 1));
 }

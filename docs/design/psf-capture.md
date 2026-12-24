@@ -1228,8 +1228,45 @@ mount of any of the four makes. None has been tried on a real mount.
   is that mount.
 - **Still to do:** a real mount of each make, over its real port; a stop
   that works while the daemon is down; the mount's own meridian setting,
-  which has to be set at the mount for now; a real guide camera; choosing
-  all this in the console.
+  which has to be set at the mount for now; choosing all this in the console.
+
+#### Real cameras, focusers and wheels as built
+
+A rig can have only real equipment: the mount above, a main camera, a guide
+camera, a ZWO EAF and an EFW. Nobody has tried PSF Capture with one.
+
+- **Every device is connected by its owner's first look**, not before the
+  daemon starts. One that is missing is lost, with its reason, and is tried
+  again at first after a second and later every 30 s. Before this, the daemon
+  did not start without its focuser, and never got back one it lost.
+- **A camera that fails** is left alone for 5 s, as regain does. Then the
+  same regain session starts another worker, since it knows how hard the
+  cooler was working and goes on from there. An exposure that comes first
+  does the same in its own way. A camera without a serial gets a new session.
+- **Accessories** get a new worker, which only reads. A move that was cut off
+  is uncertain, and is never sent again.
+- **Gain, offset and cooling** are commands to the camera, checked against
+  its limits before anything is written, and read back. `cool` is done once
+  the cooler is on. An operation that has the camera refuses them, so the
+  frames of a run are alike.
+- **What was set is kept** in a file for each camera in the data folder. A
+  paused run is resumed after a crash with the same gain, and cold. A daemon
+  that ends in good order turns the cooler off and forgets the target:
+  otherwise the next start would cool a camera nobody asked for.
+- **`psf-capture devices`** lists what is connected. It is a command and not
+  part of the API, because ZWO's library opens every camera to name it, also
+  one that is exposing.
+- **Two cameras of the same model** need their serials. Without them both
+  would open the first.
+- **Tried** with regain's simulators behind the real workers, and the
+  simulated CEM120-EC2, with nothing from `--simulate`. Both cameras' workers
+  and the wheel's were killed during a run of 16 frames, which got them back
+  and finished. The guide camera's frames reach the guider, but regain's
+  simulator has no stars in them, so guiding on a regain camera is unproven.
+- **Still to do:** the equipment itself; waiting for the sensor to be cold; a
+  gain for each step of a run; a slow warm-up; binning and regions; the
+  telescope's focal length for scales; white balance and USB speed; choosing
+  devices in the console; Alpaca and ASCOM.
 
 #### Finding home as built
 

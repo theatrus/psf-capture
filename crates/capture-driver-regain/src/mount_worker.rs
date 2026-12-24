@@ -11,9 +11,10 @@
 //! that by itself, more and more seldom. Opening a link moves nothing, and
 //! no command is ever sent twice, except a stop.
 
+use crate::Workers;
 use crate::mount::RegainMount;
-use crate::{Workers, runtime};
-use anyhow::{Context, Result, bail};
+use crate::worker::{Retry, start};
+use anyhow::{Context, Result};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt};
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
 use regain_core::accessory::AccessoryWorker;
@@ -25,20 +26,13 @@ use regain_mount::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long a worker may take to open the mount's link and introduce it.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request may take. regain ends an exchange with the mount
 /// after 3 s at most, and a request has a few.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long to wait after a failed attempt to connect; twice as long each
-/// time, up to the most.
-const FIRST_WAIT: Duration = Duration::from_secs(1);
-const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How often a mount may refuse the site and time before it is used
 /// without them.
 const REFUSALS: u32 = 2;
@@ -153,41 +147,11 @@ struct Remote {
     capabilities: Capabilities,
 }
 
-/// Why a worker ended, from the last thing it wrote.
-fn last_words(lines: &Mutex<String>) -> String {
-    let line = lines.lock().unwrap_or_else(|p| p.into_inner());
-    line.strip_prefix("Error: ").unwrap_or(&line).to_owned()
-}
-
 impl Remote {
     /// Starts a worker, which opens the mount.
     fn open(workers: &Workers, selection: &MountSelection) -> Result<Self> {
-        let runtime = runtime()?;
-        let mut command = tokio::process::Command::new(workers.executable());
-        command
-            .args(selection.arguments())
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let said = Arc::new(Mutex::new(String::new()));
-        let (mut worker, reader) = runtime.block_on(async {
-            let mut child = command
-                .spawn()
-                .with_context(|| format!("Could not start {}", workers.executable().display()))?;
-            let stderr = child.stderr.take().context("The worker has no stderr")?;
-            let said = said.clone();
-            let reader = tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if !line.trim().is_empty() {
-                        tracing::debug!("the mount's worker: {line}");
-                        *said.lock().unwrap_or_else(|p| p.into_inner()) = line;
-                    }
-                }
-            });
-            anyhow::Ok((AccessoryWorker::new(child)?, reader))
-        })?;
+        let started = start(workers, &selection.arguments())?;
+        let (mut worker, runtime) = (started.worker, started.runtime);
         let first = runtime.block_on(async {
             let identity = worker
                 .request_with_timeout(json!({"command": "identity"}), OPEN_TIMEOUT)
@@ -199,15 +163,7 @@ impl Remote {
         });
         let (identity, can) = match first {
             Ok(first) => first,
-            Err(e) => {
-                // it says why on its way out
-                let _ = runtime
-                    .block_on(async { tokio::time::timeout(Duration::from_secs(1), reader).await });
-                match last_words(&said) {
-                    words if words.is_empty() => return Err(e),
-                    words => bail!("{words}"),
-                }
-            }
+            Err(e) => return Err(started.said.explain(&runtime, e)),
         };
         let text = |name: &str| identity[name].as_str().unwrap_or("unknown").to_owned();
         let can = |name: &str| can[name] == true;
@@ -375,11 +331,7 @@ pub struct WorkerMount {
     workers: Workers,
     selection: MountSelection,
     connected: Option<RegainMount>,
-    /// Why it is not connected.
-    reason: String,
-    /// When to try again, and how long to wait after that.
-    next: Instant,
-    wait: Duration,
+    retry: Retry,
     /// How often the mount has refused its site and time in a row.
     refused: u32,
 }
@@ -391,9 +343,7 @@ impl WorkerMount {
             workers: workers.clone(),
             selection,
             connected: None,
-            reason: String::new(),
-            next: Instant::now(),
-            wait: FIRST_WAIT,
+            retry: Retry::new("the mount"),
             refused: 0,
         }
     }
@@ -419,33 +369,17 @@ impl WorkerMount {
         match self.open() {
             Ok(mount) => {
                 tracing::info!(model = mount.model(), "the mount is connected");
-                self.wait = FIRST_WAIT;
+                self.retry.connected();
                 Ok(self.connected.insert(mount))
             }
-            Err(e) => {
-                let reason = format!("{e:#}");
-                if reason != self.reason {
-                    tracing::warn!("could not connect the mount, trying again: {reason}");
-                    self.reason = reason;
-                }
-                self.next = Instant::now() + self.wait;
-                self.wait = (self.wait * 2).min(LONGEST_WAIT);
-                Err(self.lost())
-            }
+            Err(e) => Err(self.retry.failed(&e)),
         }
-    }
-
-    fn lost(&self) -> DeviceError {
-        DeviceError::Lost(format!("{}. The daemon keeps trying", self.reason))
     }
 
     /// Ends the worker, so that the next look starts another.
     fn retire(&mut self, reason: String) -> DeviceError {
-        tracing::warn!("lost the mount: {reason}");
         self.connected = None;
-        self.reason = reason;
-        self.next = Instant::now();
-        self.lost()
+        self.retry.gone(reason)
     }
 
     /// Stops the mount, over a new link if this one is dead. A stop is the
@@ -480,7 +414,7 @@ impl Driver for WorkerMount {
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         let mount = match &mut self.connected {
             Some(mount) => mount,
-            None if Instant::now() < self.next => return Err(self.lost()),
+            None if !self.retry.due() => return Err(self.retry.lost()),
             None => self.connect()?,
         };
         match mount.state() {
@@ -500,7 +434,7 @@ impl Driver for WorkerMount {
         }
         match &mut self.connected {
             Some(mount) => mount.command(command, interrupt),
-            None => Err(self.lost()),
+            None => Err(self.retry.lost()),
         }
     }
 

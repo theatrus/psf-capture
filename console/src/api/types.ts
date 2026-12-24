@@ -131,7 +131,24 @@ sidereal_zero_ms: number | null,
  */
 fault: string | null, };
 
-export type CameraState = { width: number, height: number, 
+export type CameraState = { 
+/**
+ * What the camera says it is, with its serial.
+ */
+model: string | null, width: number, height: number, 
+/**
+ * None if the camera has no such setting.
+ */
+gain: CameraSetting | null, offset: CameraSetting | null, 
+/**
+ * The sensor's temperature. It is read every few seconds, but not
+ * during an exposure.
+ */
+temperature_c: number | null, 
+/**
+ * None if the camera has no cooler.
+ */
+cooler: Cooler | null, 
 /**
  * The newest frame, if one has been taken.
  */
@@ -146,6 +163,25 @@ last_analysis: FrameAnalysis | null,
  * How the last solve ended, in the same way. Only lights are solved.
  */
 last_solve: FrameSolve | null, };
+
+/**
+ * A camera's gain or offset, in the maker's own units.
+ */
+export type CameraSetting = { value: number, min: number, max: number, };
+
+export type Cooler = { 
+/**
+ * What it cools to. None while it is off.
+ */
+target_c: number | null, 
+/**
+ * How hard it works, of 100.
+ */
+power_percent: number | null, 
+/**
+ * The targets it takes.
+ */
+min_c: number, max_c: number, };
 
 /**
  * A frame a camera took.
@@ -275,7 +311,7 @@ image_type: ImageType,
  * Save the frame as a FITS file. The exposure is not done until
  * the file is on the disk. Yes, if not given.
  */
-save: boolean, } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
+save: boolean, } | { "command": "set_camera", gain: number | null, offset: number | null, } | { "command": "cool", target_c: number, } | { "command": "cooler_off", } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
 
 /**
  * How a device command ended: the six results.

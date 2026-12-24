@@ -1,12 +1,18 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { CameraState, DeviceState, DeviceSummary } from '../api/types';
+import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
 import { commandText, dms, hms, meridianAt, words } from '../format';
 import DeviceControls from './DeviceControls';
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const yes = (value: boolean) => (value ? 'Yes' : 'No');
 const attention = (text: string) => <span className="attention">{text}</span>;
+
+function coolerText({ target_c, power_percent }: Cooler): string {
+  if (target_c === null) return 'Off';
+  const power = power_percent === null ? '' : `, at ${power_percent} %`;
+  return `To ${target_c} °C${power}`;
+}
 
 function starCount({ last_frame, last_analysis }: CameraState): ReactNode {
   if (last_analysis?.sequence !== last_frame?.sequence) return 'Measuring';
@@ -33,6 +39,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
     case 'camera': {
       const frame = state.last_frame;
       return [
+        ...(state.model ? [['Model', state.model] as [string, ReactNode]] : []),
         ['Sensor', `${state.width} × ${state.height}`],
         [
           'Frame',
@@ -44,6 +51,12 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
             'None yet'
           ),
         ],
+        ...(state.gain ? [['Gain', state.gain.value] as [string, ReactNode]] : []),
+        ...(state.offset ? [['Offset', state.offset.value] as [string, ReactNode]] : []),
+        ...(state.temperature_c !== null
+          ? [['Temperature', `${state.temperature_c.toFixed(1)} °C`] as [string, ReactNode]]
+          : []),
+        ...(state.cooler ? [['Cooler', coolerText(state.cooler)] as [string, ReactNode]] : []),
         ...(frame ? [['Stars', starCount(state)] as [string, ReactNode]] : []),
       ];
     }

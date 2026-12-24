@@ -77,6 +77,11 @@ export function commandText(sent: DeviceCommand): string {
     const kept = sent.save ? '' : ', not saved';
     return `expose, seconds ${sent.seconds}, ${sent.image_type}${kept}`;
   }
+  if (sent.command === 'cool') return `cool to ${sent.target_c} °C`;
+  if (sent.command === 'set_camera') {
+    const set = Object.entries({ gain: sent.gain, offset: sent.offset }).filter(([, value]) => value !== null);
+    return `set ${set.map(([key, value]) => `${key} ${value}`).join(', ')}`;
+  }
   const { command, ...values } = sent;
   const list = Object.entries(values).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value}`);
   return [words(command).toLowerCase(), ...list].join(', ');

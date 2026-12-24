@@ -2,21 +2,38 @@
 //!
 //! The session owns the worker process, its replacement after a fault, and
 //! the settings to re-apply to a new worker. This driver asks it for full
-//! frames and measures them.
+//! frames.
+//!
+//! The camera need not be there when the daemon starts, and is connected
+//! again when it is lost. An exposure connects it too, in regain's own way.
+//! What it was set to is kept in a file, so that a run that is resumed after
+//! a crash goes on with the same gain and a cold sensor.
 
-use crate::{Workers, connect_apart, runtime};
+use crate::worker::Retry;
+use crate::{Workers, runtime};
 use anyhow::{Context, Result};
 use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
 };
-use capture_types::{Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, ImageType};
+use capture_types::{
+    Backend, CameraSetting, CameraState, Cooler, DeviceClass, DeviceCommand, DeviceState, ImageType,
+};
 use chrono::{DateTime, Utc};
+use regain_core::cooling::CoolingError;
 use regain_core::{CancellationToken, Diagnostic, Exposure, Failure, RecoveryOptions, Selection};
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// The longest exposure a regain camera takes here, in seconds.
 pub const MAX_EXPOSURE_SECONDS: f64 = 3600.0;
+/// How often an idle camera's temperature is read.
+const TEMPERATURE_POLL: Duration = Duration::from_secs(5);
+/// How long a camera that failed is left alone, as regain does.
+const REST: Duration = Duration::from_secs(5);
+/// How long a setting may take, with its readback.
+const SETTING_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Which camera to open.
 #[derive(Debug, Clone)]
@@ -30,6 +47,9 @@ pub struct CameraSelection {
     pub direct: bool,
     /// The vendor SDK library. Defaults to the one beside the worker.
     pub sdk: Option<PathBuf>,
+    /// The file that keeps what the camera is set to. Without one it starts
+    /// with its own settings each time.
+    pub settings: Option<PathBuf>,
 }
 
 impl CameraSelection {
@@ -40,48 +60,178 @@ impl CameraSelection {
             serial: None,
             direct: false,
             sdk: None,
+            settings: None,
+        }
+    }
+}
+
+/// What someone has set the camera to. None leaves the camera's own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    gain: Option<i32>,
+    offset: Option<i32>,
+    cool_to_c: Option<i32>,
+}
+
+impl Settings {
+    fn read(file: Option<&Path>) -> Self {
+        let Some(file) = file.filter(|f| f.exists()) else {
+            return Self::default();
+        };
+        let read = std::fs::read(file).context("Could not read it");
+        let read = read.and_then(|text| Ok(serde_json::from_slice(&text)?));
+        read.unwrap_or_else(|e| {
+            tracing::warn!("the camera settings in {} are lost: {e:#}", file.display());
+            Self::default()
+        })
+    }
+
+    fn write(self, file: Option<&Path>) {
+        let Some(file) = file else { return };
+        let new = file.with_extension("new");
+        let written = serde_json::to_vec(&self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&new, text))
+            .and_then(|()| std::fs::rename(&new, file));
+        if let Err(e) = written {
+            tracing::error!("could not keep the camera's settings: {e}");
         }
     }
 }
 
 /// A camera through a regain camera session.
 pub struct RegainCamera {
-    name: String,
+    workers: Workers,
+    camera: CameraSelection,
+    settings: Settings,
+    /// None until the camera has been there for the first time.
+    open: Option<Open>,
+    retry: Retry,
+    sequence: u64,
+    last: Option<Frame>,
+}
+
+struct Open {
     session: regain_core::Session,
     width: u32,
     height: u32,
-    sequence: u64,
-    last: Option<Frame>,
+    /// The session has lost its worker, and this driver has said so.
+    failing: bool,
+    /// When the temperature was read last.
+    read_at: Instant,
     // dropped after the session, whose worker it drives
     runtime: tokio::runtime::Runtime,
 }
 
-impl RegainCamera {
-    /// Opens the camera, starting its worker. Blocks until the camera
-    /// answers or fails.
-    pub fn connect(workers: &Workers, camera: CameraSelection) -> Result<Self> {
-        let workers = workers.clone();
-        connect_apart(move || Self::open(workers, camera))
+impl Open {
+    /// Whether the session has its worker. It keeps saying it is connected
+    /// after a failure, because the next exposure starts another.
+    fn alive(&self) -> bool {
+        let status = self.session.snapshot();
+        status.connected && status.control_connection_available
     }
 
-    fn open(workers: Workers, camera: CameraSelection) -> Result<Self> {
+    /// Writes one of the camera's controls, and reads it back.
+    fn set(&mut self, control: i32, value: i32) -> Result<(), DeviceError> {
+        let Self {
+            session, runtime, ..
+        } = self;
+        let token = CancellationToken::new();
+        let value = i64::from(value);
+        let set = runtime.block_on(async {
+            if matches!(control, GAIN | OFFSET) {
+                let deadline = tokio::time::Instant::now() + SETTING_TIMEOUT;
+                let set = session.set_imaging_control(control, value, deadline, &token);
+                return set.await.map(|_| ());
+            }
+            let receipt = session.cooling().submit(control, value, SETTING_TIMEOUT)?;
+            session.service_cooling(&token).await?;
+            receipt.wait().await?;
+            Ok(())
+        });
+        set.map_err(classify)
+    }
+
+    /// The limits of a control that can be written.
+    fn limits(&self, control: i32) -> Option<(i32, i32)> {
+        let status = self.session.snapshot();
+        let control = status.controls.get(&control).filter(|c| c.writable)?;
+        let whole = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        Some((whole(control.min), whole(control.max)))
+    }
+
+    /// Refuses what the camera cannot be set to, before anything is sent.
+    fn check(&self, control: i32, value: i32) -> Result<(), DeviceError> {
+        let what = match control {
+            GAIN => "gain",
+            OFFSET => "offset",
+            _ => "cooler",
+        };
+        match self.limits(control) {
+            None => Err(DeviceError::Rejected(format!("The camera has no {what}"))),
+            Some((min, max)) if !(min..=max).contains(&value) => Err(DeviceError::Rejected(
+                format!("The camera's {what} takes {min} to {max}, not {value}"),
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    fn cool(&mut self, target_c: i32) -> Result<(), DeviceError> {
+        self.check(TARGET_TEMPERATURE, target_c)?;
+        // the target first, or it would cool to the last one meanwhile
+        self.set(TARGET_TEMPERATURE, target_c)?;
+        self.set(COOLER_ON, 1)
+    }
+
+    /// Sets a camera that was just opened as it was.
+    fn restore(&mut self, settings: Settings) -> Result<(), DeviceError> {
+        let mut each = |control, value: Option<i32>| {
+            let Some(value) = value else { return Ok(()) };
+            let set = match control {
+                TARGET_TEMPERATURE => self.cool(value),
+                _ => self
+                    .check(control, value)
+                    .and_then(|()| self.set(control, value)),
+            };
+            match set {
+                Err(DeviceError::Rejected(why)) => {
+                    // another camera's settings, perhaps
+                    tracing::warn!("a kept camera setting does not fit: {why}");
+                    Ok(())
+                }
+                other => other,
+            }
+        };
+        each(GAIN, settings.gain)?;
+        each(OFFSET, settings.offset)?;
+        each(TARGET_TEMPERATURE, settings.cool_to_c)
+    }
+}
+
+impl RegainCamera {
+    /// The camera `camera` names. It is connected by the owner's first look,
+    /// and again whenever it is lost.
+    pub fn new(workers: &Workers, camera: CameraSelection) -> Self {
+        Self {
+            workers: workers.clone(),
+            settings: Settings::read(camera.settings.as_deref()),
+            camera,
+            open: None,
+            retry: Retry::new("the camera"),
+            sequence: 0,
+            last: None,
+        }
+    }
+
+    /// The process that has the camera, while it is connected.
+    pub fn worker_id(&self) -> Option<u32> {
+        self.open.as_ref()?.session.snapshot().process_id
+    }
+
+    fn connect(&self) -> Result<Open> {
+        let camera = &self.camera;
         let runtime = runtime()?;
-        let library = if cfg!(windows) {
-            "ASICamera2.dll"
-        } else if cfg!(target_os = "macos") {
-            "libASICamera2.dylib"
-        } else {
-            "libASICamera2.so"
-        };
-        let regain = regain_core::Runtime {
-            directory: workers.directory().to_owned(),
-            sdk: camera
-                .sdk
-                .clone()
-                .unwrap_or_else(|| workers.directory().join(library)),
-            simulate: workers.simulate(),
-            sdk_simulation: None,
-        };
         let selection = Selection {
             name: camera.name.clone(),
             serial: camera.serial.clone(),
@@ -89,48 +239,100 @@ impl RegainCamera {
             sdk_fallback: false,
             recovery: RecoveryOptions::default(),
         };
+        let needs_sdk = selection.vendor() == "zwo" && !camera.direct;
+        let regain = self.workers.regain(camera.sdk.clone(), needs_sdk)?;
         let mut session = regain_core::Session::new(selection, regain, diagnostics())?;
         let token = CancellationToken::new();
-        runtime
-            .block_on(session.connect(&token))
-            .with_context(|| format!("Could not open {}", camera.name))?;
+        runtime.block_on(session.connect(&token))?;
         let info = session.snapshot().info;
         let dimension = |key: &str| {
             info[key]
                 .as_u64()
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v > 0)
-                .with_context(|| format!("regain reported no {key} for {}", camera.name))
+                .with_context(|| format!("regain reported no {key} for the camera"))
         };
         let (width, height) = (dimension("width")?, dimension("height")?);
-        let serial = session.snapshot().serial.unwrap_or_default();
-        Ok(Self {
-            name: if serial.is_empty() {
-                camera.name
-            } else {
-                format!("{} ({serial})", camera.name)
-            },
+        let mut open = Open {
             session,
             width,
             height,
-            sequence: 0,
-            last: None,
+            failing: false,
+            read_at: Instant::now(),
             runtime,
+        };
+        if let Err(e) = open.restore(self.settings) {
+            open.runtime.block_on(open.session.close());
+            return Err(anyhow::anyhow!("Its settings were not restored: {e}"));
+        }
+        tracing::info!(name = camera.name, "the camera is connected");
+        Ok(open)
+    }
+
+    /// Has the session start another worker, which goes on cooling where the
+    /// last one was. That needs the camera's serial.
+    fn reconnect(open: &mut Open) -> Result<()> {
+        let token = CancellationToken::new();
+        let Open {
+            session, runtime, ..
+        } = open;
+        runtime.block_on(async {
+            session.connect(&token).await?;
+            session.refresh(&token).await
         })
     }
 
-    /// A full frame, cut to the sizes regain accepts: a width that is a
-    /// multiple of 8 and a height that is even.
-    fn full_frame(&self, microseconds: u64, dark: bool) -> Exposure {
-        Exposure {
-            width: self.width - self.width % 8,
-            height: self.height - self.height % 2,
-            bin: 1,
-            x: 0,
-            y: 0,
-            microseconds,
-            dark,
+    /// The connected camera. If it is not there, and it is time to try,
+    /// this connects it.
+    fn look(&mut self) -> Result<&mut Open, DeviceError> {
+        if let Some(open) = &mut self.open {
+            if open.alive() {
+                open.failing = false;
+            } else if !open.failing {
+                open.failing = true;
+                let status = open.session.snapshot();
+                let why = status.error.or(status.retry.last_failure);
+                let why = why.unwrap_or_else(|| "The camera's worker ended".into());
+                let lost = self.retry.gone(why);
+                self.retry.after(REST);
+                return Err(lost);
+            }
         }
+        let open = match self.open.take() {
+            Some(open) if !open.failing => open,
+            kept if !self.retry.due() => {
+                self.open = kept;
+                return Err(self.retry.lost());
+            }
+            Some(mut open) if open.session.snapshot().serial.is_some() => {
+                let connected = Self::reconnect(&mut open);
+                if let Err(e) = connected {
+                    // kept, for what it knows of the cooler
+                    self.open = Some(open);
+                    return Err(self.retry.failed(&e));
+                }
+                tracing::info!(name = self.camera.name, "the camera is connected again");
+                open.failing = false;
+                open
+            }
+            _ => self.connect().map_err(|e| self.retry.failed(&e))?,
+        };
+        self.retry.connected();
+        Ok(self.open.insert(open))
+    }
+
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut Open, &mut Settings) -> Result<(), DeviceError>,
+    ) -> Result<(), DeviceError> {
+        let Some(open) = self.open.as_mut().filter(|open| open.alive()) else {
+            return Err(self.retry.lost());
+        };
+        let mut settings = self.settings;
+        change(open, &mut settings)?;
+        self.settings = settings;
+        settings.write(self.camera.settings.as_deref());
+        Ok(())
     }
 
     fn expose(
@@ -146,14 +348,32 @@ impl RegainCamera {
         }
         // a camera with a shutter keeps it closed for these
         let dark = matches!(image_type, ImageType::Dark | ImageType::Bias);
-        let exposure = self.full_frame((seconds * 1e6).round().max(1.0) as u64, dark);
+        let Some(Open {
+            session,
+            width,
+            height,
+            runtime,
+            ..
+        }) = &mut self.open
+        else {
+            return Err(self.retry.lost());
+        };
+        // cut to the sizes regain accepts
+        let exposure = Exposure {
+            width: *width - *width % 8,
+            height: *height - *height % 2,
+            bin: 1,
+            x: 0,
+            y: 0,
+            microseconds: (seconds * 1e6).round().max(1.0) as u64,
+            dark,
+        };
         let asked_at_ms = frame::now_ms();
-        let taken = self
-            .runtime
+        let taken = runtime
             .block_on(async {
                 // a token of its own: a cancelled one stays cancelled
                 let token = CancellationToken::new();
-                let capture = self.session.capture(exposure, &token);
+                let capture = session.capture(exposure, &token);
                 tokio::pin!(capture);
                 tokio::select! {
                     taken = &mut capture => taken,
@@ -178,7 +398,7 @@ impl RegainCamera {
                 image_type,
                 // regain may have had to take it again, so its own time
                 started_at_ms: started(&taken.metadata).unwrap_or(asked_at_ms),
-                sensor: sensor(&self.session.snapshot()),
+                sensor: sensor(&session.snapshot()),
             },
         )?);
         Ok(())
@@ -195,6 +415,7 @@ fn started(metadata: &serde_json::Value) -> Option<u64> {
 const GAIN: i32 = 0;
 const OFFSET: i32 = 5;
 const TEMPERATURE: i32 = 8;
+const COOLER_POWER: i32 = 15;
 const TARGET_TEMPERATURE: i32 = 16;
 const COOLER_ON: i32 = 17;
 
@@ -228,6 +449,12 @@ fn sensor(status: &regain_core::Status) -> Sensor {
 /// budget; the session has already run its own recovery.
 fn classify(error: anyhow::Error) -> DeviceError {
     let message = format!("{error:#}");
+    match error.downcast_ref::<CoolingError>() {
+        Some(CoolingError::Invalid(_)) => return DeviceError::Rejected(message),
+        Some(CoolingError::Unavailable) => return DeviceError::Lost(message),
+        Some(CoolingError::Uncertain { .. }) => return DeviceError::Uncertain(message),
+        _ => {}
+    }
     match error.downcast_ref::<Failure>() {
         Some(Failure::Invalid(_)) => DeviceError::Rejected(message),
         Some(Failure::Cancelled) => DeviceError::Aborted("The exposure was aborted".into()),
@@ -238,7 +465,7 @@ fn classify(error: anyhow::Error) -> DeviceError {
 
 /// regain's diagnostics, into the daemon's log. A worker's routine records
 /// are debug; its warnings and errors keep their level.
-fn diagnostics() -> Diagnostic {
+pub(crate) fn diagnostics() -> Diagnostic {
     Arc::new(|level, event, message| match level {
         "error" => tracing::error!(target: "regain", event, "{message}"),
         "warning" | "warn" => tracing::warn!(target: "regain", event, "{message}"),
@@ -250,26 +477,60 @@ impl Driver for RegainCamera {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Camera,
-            name: self.name.clone(),
+            name: match &self.camera.serial {
+                Some(serial) => format!("{} ({serial})", self.camera.name),
+                None => self.camera.name.clone(),
+            },
             backend: Backend::Regain,
         }
     }
 
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
-        let status = self.session.snapshot();
-        if !status.connected {
-            // the next exposure reconnects; until then, say why it dropped
-            return Err(DeviceError::Lost(
-                status
-                    .error
-                    .or(status.retry.last_failure)
-                    .unwrap_or_else(|| "The camera's worker is not connected".into()),
-            ));
+        let open = self.look()?;
+        let (width, height) = (open.width, open.height);
+        if open.read_at.elapsed() >= TEMPERATURE_POLL {
+            open.read_at = Instant::now();
+            let token = CancellationToken::new();
+            let read = open.session.refresh_environment(&token);
+            if let Err(e) = open.runtime.block_on(read) {
+                tracing::debug!("the camera's temperature was not read: {e:#}");
+                // that ends its worker, which this look finds
+                self.look()?;
+            }
         }
+        let name = self.camera.name.clone();
+        let last_frame = self.last.as_ref().map(|f| f.summary.clone());
+        let open = self.look()?;
+        let status = open.session.snapshot();
+        let value = |control: i32| {
+            let value = status.values.get(&control)?;
+            i32::try_from(*value).ok()
+        };
+        let setting = |control| {
+            let (min, max) = open.limits(control)?;
+            let value = value(control)?;
+            Some(CameraSetting { value, min, max })
+        };
+        let cooler = open.limits(COOLER_ON).and(open.limits(TARGET_TEMPERATURE));
         Ok(DeviceState::Camera(CameraState {
-            width: self.width,
-            height: self.height,
-            last_frame: self.last.as_ref().map(|f| f.summary.clone()),
+            model: Some(match &status.serial {
+                Some(serial) => format!("{name}, serial {serial}"),
+                None => name,
+            }),
+            width,
+            height,
+            gain: setting(GAIN),
+            offset: setting(OFFSET),
+            temperature_c: sensor(&status).temperature_c,
+            cooler: cooler.map(|(min_c, max_c)| Cooler {
+                target_c: value(COOLER_ON)
+                    .filter(|&on| on != 0)
+                    .and_then(|_| value(TARGET_TEMPERATURE)),
+                power_percent: value(COOLER_POWER),
+                min_c,
+                max_c,
+            }),
+            last_frame,
             ..CameraState::default()
         }))
     }
@@ -289,6 +550,37 @@ impl Driver for RegainCamera {
                 image_type,
                 ..
             } => self.expose(seconds, image_type, interrupt),
+            DeviceCommand::SetCamera { gain, offset } => {
+                if gain.or(offset).is_none() {
+                    return Err(DeviceError::Rejected(
+                        "Give the gain, the offset or both".into(),
+                    ));
+                }
+                self.change(|open, settings| {
+                    let given = [(GAIN, gain), (OFFSET, offset)];
+                    let given = given.map(|(control, value)| value.map(|v| (control, v)));
+                    for (control, value) in given.into_iter().flatten() {
+                        open.check(control, value)?;
+                    }
+                    for (control, value) in given.into_iter().flatten() {
+                        open.set(control, value)?;
+                    }
+                    settings.gain = gain.or(settings.gain);
+                    settings.offset = offset.or(settings.offset);
+                    Ok(())
+                })
+            }
+            DeviceCommand::Cool { target_c } => self.change(|open, settings| {
+                open.cool(target_c)?;
+                settings.cool_to_c = Some(target_c);
+                Ok(())
+            }),
+            DeviceCommand::CoolerOff {} => self.change(|open, settings| {
+                open.check(COOLER_ON, 0)?;
+                open.set(COOLER_ON, 0)?;
+                settings.cool_to_c = None;
+                Ok(())
+            }),
             // it has ended any exposure by the time it runs
             DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Camera, command)),
@@ -296,6 +588,16 @@ impl Driver for RegainCamera {
     }
 
     fn close(&mut self) {
-        self.runtime.block_on(self.session.close());
+        if let Some(Open {
+            session, runtime, ..
+        }) = &mut self.open
+        {
+            // which turns the cooler off
+            runtime.block_on(session.close());
+        }
+        // so it stays off at the next start, unlike after a crash
+        if self.settings.cool_to_c.take().is_some() {
+            self.settings.write(self.camera.settings.as_deref());
+        }
     }
 }

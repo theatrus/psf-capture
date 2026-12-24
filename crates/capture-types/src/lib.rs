@@ -103,6 +103,10 @@ pub struct DeviceSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "class", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a rig has a handful of these, and a box would be in every match"
+)]
 pub enum DeviceState {
     Mount(MountState),
     Camera(CameraState),
@@ -243,8 +247,23 @@ pub struct MountState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CameraState {
+    /// What the camera says it is, with its serial.
+    #[serde(default)]
+    pub model: Option<String>,
     pub width: u32,
     pub height: u32,
+    /// None if the camera has no such setting.
+    #[serde(default)]
+    pub gain: Option<CameraSetting>,
+    #[serde(default)]
+    pub offset: Option<CameraSetting>,
+    /// The sensor's temperature. It is read every few seconds, but not
+    /// during an exposure.
+    #[serde(default)]
+    pub temperature_c: Option<f64>,
+    /// None if the camera has no cooler.
+    #[serde(default)]
+    pub cooler: Option<Cooler>,
     /// The newest frame, if one has been taken.
     pub last_frame: Option<FrameSummary>,
     /// The last frame whose measuring has ended. While its sequence is not
@@ -253,6 +272,27 @@ pub struct CameraState {
     pub last_analysis: Option<FrameAnalysis>,
     /// How the last solve ended, in the same way. Only lights are solved.
     pub last_solve: Option<FrameSolve>,
+}
+
+/// A camera's gain or offset, in the maker's own units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CameraSetting {
+    pub value: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Cooler {
+    /// What it cools to. None while it is off.
+    pub target_c: Option<i32>,
+    /// How hard it works, of 100.
+    pub power_percent: Option<i32>,
+    /// The targets it takes.
+    pub min_c: i32,
+    pub max_c: i32,
 }
 
 /// How solving a frame ended.
@@ -409,6 +449,21 @@ pub enum DeviceCommand {
         #[serde(default = "yes")]
         save: bool,
     },
+    /// Camera: set its gain, its offset or both, in the maker's own units.
+    /// What is not given stays. Its state has the limits.
+    SetCamera {
+        #[serde(default)]
+        gain: Option<i32>,
+        #[serde(default)]
+        offset: Option<i32>,
+    },
+    /// Camera: cool the sensor to this. It is done once the cooler is on,
+    /// long before the sensor is that cold; the state has its temperature.
+    Cool {
+        target_c: i32,
+    },
+    /// Camera: turn the cooler off.
+    CoolerOff {},
     /// Focuser: move to an absolute position, ending in the rig's approach
     /// direction.
     MoveFocuser {

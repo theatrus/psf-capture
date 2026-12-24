@@ -45,6 +45,8 @@ fn the_consoles_declarations_match_the_types() {
             PierSide,
             MountState,
             CameraState,
+            CameraSetting,
+            Cooler,
             FrameSummary,
             FrameAnalysis,
             FrameStats,

@@ -193,6 +193,9 @@ impl Driver for RegainMount {
                 milliseconds,
             } => return self.pulse(direction, milliseconds, interrupt),
             DeviceCommand::Expose { .. }
+            | DeviceCommand::SetCamera { .. }
+            | DeviceCommand::Cool { .. }
+            | DeviceCommand::CoolerOff {}
             | DeviceCommand::MoveFocuser { .. }
             | DeviceCommand::SelectFilter { .. } => {
                 return Err(not_for(DeviceClass::Mount, command));

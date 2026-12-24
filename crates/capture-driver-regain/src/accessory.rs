@@ -9,17 +9,18 @@
 //!
 //! regain never retries a write. A request that times out, or whose answer
 //! is garbled, retires the worker: for a move its result is uncertain, and
-//! for anything else the device is lost until it reconnects.
+//! for anything else the device is lost. A new worker is started for it by
+//! itself, which only reads. No move is ever sent twice.
 
-use crate::{Workers, connect_apart, runtime};
-use anyhow::{Context, Result, bail};
+use crate::Workers;
+use crate::worker::{Retry, start};
+use anyhow::{Result, bail};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
     Backend, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
 };
 use regain_core::accessory::{AccessoryError, AccessoryWorker};
 use serde_json::{Value, json};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// How long a status or identity request may take.
@@ -36,6 +37,13 @@ enum Kind {
 }
 
 impl Kind {
+    fn what(self) -> &'static str {
+        match self {
+            Self::Eaf => "the EAF",
+            Self::Efw => "the EFW",
+        }
+    }
+
     fn arg(self) -> &'static str {
         match self {
             Self::Eaf => "eaf",
@@ -53,71 +61,75 @@ impl Kind {
     }
 }
 
-/// One accessory worker and the runtime that drives its pipes.
+/// One accessory, and its worker while it is connected.
 struct Link {
     kind: Kind,
-    // None once retired
-    worker: Option<AccessoryWorker>,
+    workers: Workers,
+    serial: Option<String>,
+    open: Option<Open>,
+    retry: Retry,
+}
+
+struct Open {
+    worker: AccessoryWorker,
     runtime: tokio::runtime::Runtime,
 }
 
 impl Link {
-    fn open(workers: &Workers, kind: Kind, serial: Option<&str>) -> Result<(Self, Value)> {
-        let runtime = runtime()?;
-        let mut command = tokio::process::Command::new(workers.executable());
-        command.args(["zwo", kind.arg(), "serve"]);
-        if let Some(serial) = serial {
-            command.args(["--serial", serial]);
+    /// Connects nothing yet: the owner's first look does.
+    fn new(workers: &Workers, kind: Kind, serial: Option<String>) -> Self {
+        Self {
+            kind,
+            workers: workers.clone(),
+            serial,
+            open: None,
+            retry: Retry::new(kind.what()),
         }
-        if workers.simulate() {
-            command.arg("--simulate");
+    }
+
+    fn name(&self) -> String {
+        let model = self.kind.arg().to_uppercase();
+        match &self.serial {
+            Some(serial) => format!("ZWO {model} ({serial})"),
+            None => format!("ZWO {model}"),
         }
-        command
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        let mut worker = runtime.block_on(async {
-            let child = command
-                .spawn()
-                .with_context(|| format!("Could not start {}", workers.executable().display()))?;
-            AccessoryWorker::new(child)
-        })?;
-        let identity = runtime.block_on(
-            worker.request_with_timeout(json!({"command": "identity"}), REQUEST_TIMEOUT),
-        )?;
-        if let Some(wanted) = serial
-            && !identity["serial"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(wanted))
+    }
+
+    /// Starts the worker and opens the device with the serial, or the only
+    /// one present.
+    fn start(&self) -> Result<Open> {
+        let mut arguments = vec!["zwo".into(), self.kind.arg().into(), "serve".into()];
+        if let Some(serial) = &self.serial {
+            arguments.extend(["--serial".into(), serial.clone()]);
+        }
+        if self.workers.simulate() {
+            arguments.push("--simulate".into());
+        }
+        let started = start(&self.workers, &arguments)?;
+        let (mut worker, runtime) = (started.worker, started.runtime);
+        let identity = runtime
+            .block_on(worker.request_with_timeout(json!({"command": "identity"}), REQUEST_TIMEOUT));
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(e) => return Err(started.said.explain(&runtime, e)),
+        };
+        let serial = identity["serial"].as_str().unwrap_or("unknown");
+        if let Some(wanted) = &self.serial
+            && !serial.eq_ignore_ascii_case(wanted)
         {
-            bail!(
-                "Asked for serial {wanted}, and the {} answered as {}",
-                kind.arg().to_uppercase(),
-                identity["serial"]
-            );
+            bail!("Asked for serial {wanted}, and {serial} answered");
         }
-        Ok((
-            Self {
-                kind,
-                worker: Some(worker),
-                runtime,
-            },
-            identity,
-        ))
+        tracing::info!(serial, "{} is connected", self.kind.what());
+        Ok(Open { worker, runtime })
     }
 
     /// One request. `moves` says whether it could have started motion,
     /// which decides what an unanswered request means.
     fn request(&mut self, request: Value, moves: bool) -> Result<Value, DeviceError> {
-        let Some(worker) = self.worker.as_mut() else {
-            return Err(DeviceError::Lost(
-                "The worker was retired after an unanswered request; reconnect the device".into(),
-            ));
+        let Some(Open { worker, runtime }) = &mut self.open else {
+            return Err(self.retry.lost());
         };
-        let result = self
-            .runtime
-            .block_on(worker.request_with_timeout(request, REQUEST_TIMEOUT));
+        let result = runtime.block_on(worker.request_with_timeout(request, REQUEST_TIMEOUT));
         let alive = worker.child.try_wait().is_ok_and(|exit| exit.is_none());
         result.map_err(|error| {
             let message = format!("{error:#}");
@@ -126,18 +138,29 @@ impl Link {
                 Some(AccessoryError::InvalidRequest) => DeviceError::Rejected(message),
                 _ => {
                     // the worker is retired: regain killed it, or it died
-                    self.worker = None;
+                    self.open = None;
+                    let lost = self.retry.gone(message.clone());
                     if moves {
                         DeviceError::Uncertain(message)
                     } else {
-                        DeviceError::Lost(message)
+                        lost
                     }
                 }
             }
         })
     }
 
+    /// Connects the device if it is not, and it is time to try.
     fn status(&mut self) -> Result<Value, DeviceError> {
+        if self.open.is_none() && self.retry.due() {
+            match self.start() {
+                Ok(open) => {
+                    self.open = Some(open);
+                    self.retry.connected();
+                }
+                Err(e) => return Err(self.retry.failed(&e)),
+            }
+        }
         let kind = self.kind;
         status(kind, &mut |request, moves| self.request(request, moves))
     }
@@ -155,9 +178,9 @@ impl Link {
     }
 
     fn close(&mut self) {
-        if let Some(worker) = self.worker.take() {
+        if let Some(Open { worker, runtime }) = self.open.take() {
             // closing its input stops the worker, which halts an EAF
-            self.runtime.block_on(worker.close());
+            runtime.block_on(worker.close());
         }
     }
 }
@@ -243,37 +266,28 @@ fn number(status: &Value, key: &str) -> Result<i64, DeviceError> {
         .ok_or_else(|| DeviceError::Failed(format!("The worker's status has no {key}")))
 }
 
-fn describe(model: &str, identity: &Value) -> String {
-    match identity["serial"].as_str() {
-        Some(serial) => format!("{model} ({serial})"),
-        None => model.to_owned(),
-    }
-}
-
 /// A ZWO EAF. Wrap it in [`capture_device::Compensated`] for backlash; the
 /// EAF's own firmware compensation is its `backlash` setting, which this
 /// driver leaves as it finds it.
 pub struct RegainFocuser {
-    name: String,
-    max: i32,
+    /// Its travel, once it is known.
+    max: Option<i32>,
     link: Link,
 }
 
 impl RegainFocuser {
-    /// Starts the worker and opens the EAF with `serial`, or the only one
-    /// present. Blocks until it answers.
-    pub fn connect(workers: &Workers, serial: Option<String>) -> Result<Self> {
-        let workers = workers.clone();
-        connect_apart(move || {
-            let (mut link, identity) = Link::open(&workers, Kind::Eaf, serial.as_deref())?;
-            let status = link.status()?;
-            let max = number(&status, "max_step")?;
-            Ok(Self {
-                name: describe("ZWO EAF", &identity),
-                max: i32::try_from(max).context("The EAF reported an impossible travel")?,
-                link,
-            })
-        })
+    /// The EAF with `serial`, or the only one present. It is connected by
+    /// the owner's first look, and again whenever it is lost.
+    pub fn new(workers: &Workers, serial: Option<String>) -> Self {
+        Self {
+            max: None,
+            link: Link::new(workers, Kind::Eaf, serial),
+        }
+    }
+
+    /// The process that has the EAF, while it is connected.
+    pub fn worker_id(&self) -> Option<u32> {
+        self.link.open.as_ref()?.worker.child.id()
     }
 }
 
@@ -281,7 +295,7 @@ impl Driver for RegainFocuser {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Focuser,
-            name: self.name.clone(),
+            name: self.link.name(),
             backend: Backend::Regain,
         }
     }
@@ -289,16 +303,13 @@ impl Driver for RegainFocuser {
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         let status = self.link.status()?;
         let position = number(&status, "position")?;
-        if let Some(max) = status["max_step"]
-            .as_i64()
-            .and_then(|m| i32::try_from(m).ok())
-        {
-            self.max = max;
-        }
+        let max = i32::try_from(number(&status, "max_step")?)
+            .map_err(|_| DeviceError::Failed("The EAF reported an impossible travel".into()))?;
+        self.max = Some(max);
         Ok(DeviceState::Focuser(FocuserState {
             position: i32::try_from(position)
                 .map_err(|_| DeviceError::Failed(format!("Impossible position {position}")))?,
-            max_position: self.max,
+            max_position: max,
             moving: status["moving"] == true,
             temperature_c: status["temperature_c"].as_f64(),
             last_direction: None,
@@ -315,10 +326,11 @@ impl Driver for RegainFocuser {
     ) -> Result<(), DeviceError> {
         match *command {
             DeviceCommand::MoveFocuser { position } => {
-                if !(0..=self.max).contains(&position) {
+                if let Some(max) = self.max
+                    && !(0..=max).contains(&position)
+                {
                     return Err(DeviceError::Rejected(format!(
-                        "Position {position} is outside the EAF's travel, 0 to {}",
-                        self.max
+                        "Position {position} is outside the EAF's travel, 0 to {max}"
                     )));
                 }
                 self.link.move_to(i64::from(position), Some(interrupt))
@@ -338,41 +350,23 @@ impl Driver for RegainFocuser {
 /// A ZWO EFW. Slots count from 0, as capture's do; regain's worker counts
 /// them the same way.
 pub struct RegainFilterWheel {
-    name: String,
+    /// The filters that were named, from the first slot on.
     names: Vec<String>,
+    /// How many slots it has, once that is known.
+    slots: Option<u32>,
     link: Link,
 }
 
 impl RegainFilterWheel {
-    /// Starts the worker and opens the EFW with `serial`, or the only one
-    /// present. `names` are the filters by slot; missing names are
-    /// "Filter N". Blocks until it answers.
-    pub fn connect(workers: &Workers, serial: Option<String>, names: Vec<String>) -> Result<Self> {
-        let workers = workers.clone();
-        connect_apart(move || {
-            let (mut link, identity) = Link::open(&workers, Kind::Efw, serial.as_deref())?;
-            let status = link.status()?;
-            let slots = number(&status, "slots")?;
-            if names.len() as i64 > slots {
-                bail!(
-                    "{} filter names were given for a wheel with {slots} slots",
-                    names.len()
-                );
-            }
-            let names = (0..slots)
-                .map(|i| {
-                    names
-                        .get(i as usize)
-                        .cloned()
-                        .unwrap_or_else(|| format!("Filter {}", i + 1))
-                })
-                .collect();
-            Ok(Self {
-                name: describe("ZWO EFW", &identity),
-                names,
-                link,
-            })
-        })
+    /// The EFW with `serial`, or the only one present. `names` are the
+    /// filters by slot; missing names are "Filter N". It is connected by the
+    /// owner's first look, and again whenever it is lost.
+    pub fn new(workers: &Workers, serial: Option<String>, names: Vec<String>) -> Self {
+        Self {
+            names,
+            slots: None,
+            link: Link::new(workers, Kind::Efw, serial),
+        }
     }
 }
 
@@ -380,7 +374,7 @@ impl Driver for RegainFilterWheel {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::FilterWheel,
-            name: self.name.clone(),
+            name: self.link.name(),
             backend: Backend::Regain,
         }
     }
@@ -388,8 +382,19 @@ impl Driver for RegainFilterWheel {
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         let status = self.link.status()?;
         let position = number(&status, "position")?;
+        let slots = u32::try_from(number(&status, "slots")?).unwrap_or_default();
+        if self.names.len() > slots as usize {
+            return Err(DeviceError::Failed(format!(
+                "{} filters are named, and the wheel has {slots} slots",
+                self.names.len()
+            )));
+        }
+        self.slots = Some(slots);
+        let name = |i| self.names.get(i as usize).cloned();
         Ok(DeviceState::FilterWheel(FilterWheelState {
-            slots: self.names.clone(),
+            slots: (0..slots)
+                .map(|i| name(i).unwrap_or_else(|| format!("Filter {}", i + 1)))
+                .collect(),
             current: u32::try_from(position).ok(),
             moving: status["moving"] == true,
         }))
@@ -398,10 +403,11 @@ impl Driver for RegainFilterWheel {
     fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
         match *command {
             DeviceCommand::SelectFilter { slot } => {
-                if slot as usize >= self.names.len() {
+                if let Some(slots) = self.slots
+                    && slot >= slots
+                {
                     return Err(DeviceError::Rejected(format!(
-                        "The wheel has slots 0 to {}",
-                        self.names.len() - 1
+                        "The wheel has {slots} slots, counted from 0"
                     )));
                 }
                 self.link.move_to(i64::from(slot), None)

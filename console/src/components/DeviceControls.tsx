@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
+import type { CameraState, DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
 import { useMayOperate } from '../hooks/useRig';
 import AbortControl from './AbortControl';
@@ -57,6 +57,89 @@ function MountControls({ device, state }: { device: DeviceSummary; state: MountS
       </form>
       <HomeControls device={device} state={state} />
       <AbortControl device={device} />
+      <CommandError failure={failure} />
+    </div>
+  );
+}
+
+/** Gain, offset and the cooler, for a camera that has them. */
+function CameraSettings({ device, state }: { device: DeviceSummary; state: CameraState }) {
+  const { busy, failure, send } = useCommand(device);
+  const [gain, setGain] = useState('');
+  const [offset, setOffset] = useState('');
+  const [target, setTarget] = useState('');
+  const { cooler } = state;
+  const settings = [
+    { label: 'Gain', now: state.gain, text: gain, set: setGain },
+    { label: 'Offset', now: state.offset, text: offset, set: setOffset },
+  ].flatMap(({ now, ...rest }) => (now ? [{ now, ...rest }] : []));
+  const fits = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
+  const wrong = settings.some(({ now, text }) => {
+    const value = parse(text);
+    return value !== null && !fits(value, now.min, now.max);
+  });
+  const degrees = parse(target);
+  if (!settings.length && !cooler) return null;
+  return (
+    <div className="controls">
+      {settings.length > 0 && (
+        <form
+          className="row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send({ command: 'set_camera', gain: parse(gain), offset: parse(offset) });
+          }}
+        >
+          {settings.map(({ label, now, text, set }) => (
+            <label key={label}>
+              {label}, {now.min} to {now.max}
+              <input
+                type="number"
+                inputMode="numeric"
+                placeholder={String(now.value)}
+                value={text}
+                onChange={(event) => set(event.target.value)}
+              />
+            </label>
+          ))}
+          <button type="submit" disabled={busy || wrong || (parse(gain) === null && parse(offset) === null)}>
+            Set
+          </button>
+        </form>
+      )}
+      {cooler && (
+        <form
+          className="row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (degrees !== null) void send({ command: 'cool', target_c: degrees });
+          }}
+        >
+          {/* No inputMode: a phone's number pad has no minus sign. */}
+          <label>
+            Cool to, °C
+            <input
+              type="number"
+              placeholder={String(cooler.target_c ?? '')}
+              value={target}
+              onChange={(event) => setTarget(event.target.value)}
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={busy || degrees === null || !fits(degrees, cooler.min_c, cooler.max_c)}
+          >
+            Cool
+          </button>
+          <button
+            type="button"
+            disabled={busy || cooler.target_c === null}
+            onClick={() => void send({ command: 'cooler_off' })}
+          >
+            Cooler off
+          </button>
+        </form>
+      )}
       <CommandError failure={failure} />
     </div>
   );
@@ -135,7 +218,12 @@ export default function DeviceControls({ device }: { device: DeviceSummary }) {
     case 'mount':
       return <MountControls device={device} state={state} />;
     case 'camera':
-      return <ExposeControl camera={device} />;
+      return (
+        <>
+          <ExposeControl camera={device} />
+          <CameraSettings device={device} state={state} />
+        </>
+      );
     case 'focuser':
       return <FocuserControls device={device} state={state} />;
     case 'filter_wheel':

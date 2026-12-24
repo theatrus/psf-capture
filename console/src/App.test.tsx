@@ -464,6 +464,43 @@ describe('the console', () => {
     expect(go).toBeEnabled();
   });
 
+  it('sets a camera’s gain and cools it, within its limits', async () => {
+    const fetch = stubFetch([]);
+    const plain = camera(null, 'main');
+    const cooled = {
+      ...plain,
+      state: {
+        ...plain.state,
+        model: 'ZWO ASI2600MM Pro, serial 0123',
+        gain: { value: 100, min: 0, max: 700 },
+        offset: { value: 50, min: 0, max: 240 },
+        temperature_c: 12.34,
+        cooler: { target_c: null, power_percent: 0, min_c: -40, max_c: 30 },
+      },
+    } as DeviceSummary;
+    open('/devices', [cooled, camera(null, 'guide')]);
+    const card = within(screen.getByRole('article', { name: cooled.name }));
+    expect(card.getByText('12.3 °C')).toBeInTheDocument();
+    expect(card.getByRole('button', { name: 'Cooler off' })).toBeDisabled();
+    const sent = () => JSON.parse(fetch.mock.calls.at(-1)![1]!.body as string) as unknown;
+
+    const gain = card.getByLabelText('Gain, 0 to 700');
+    await userEvent.type(gain, '900');
+    expect(card.getByRole('button', { name: 'Set' })).toBeDisabled();
+    await userEvent.clear(gain);
+    await userEvent.type(gain, '120');
+    await userEvent.click(card.getByRole('button', { name: 'Set' }));
+    expect(sent()).toMatchObject({ command: 'set_camera', gain: 120, offset: null });
+
+    await userEvent.type(card.getByLabelText('Cool to, °C'), '-10');
+    await userEvent.click(card.getByRole('button', { name: 'Cool' }));
+    expect(sent()).toMatchObject({ command: 'cool', target_c: -10 });
+    const cooler = { target_c: -10, power_percent: 60, min_c: -40, max_c: 30 };
+    send({ type: 'device', device: { ...cooled, state: { ...cooled.state, cooler } } as DeviceSummary });
+    expect(card.getByText('To -10 °C, at 60 %')).toBeInTheDocument();
+    expect(card.getByRole('button', { name: 'Cooler off' })).toBeEnabled();
+  });
+
   it('names the mount it found, and says why it has none', () => {
     const lost = {
       ...mount,
