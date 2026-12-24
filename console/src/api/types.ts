@@ -331,7 +331,15 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "watchdog_stopped", 
+/**
+ * What it was to end.
+ */
+motion: MountMotion, 
+/**
+ * Why it could not. It goes on trying for an hour.
+ */
+problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
 /**
  * The file, inside the image folder.
  */
@@ -947,12 +955,22 @@ latitude: number,
 /**
  * In degrees, east positive.
  */
-longitude: number, };
+longitude: number, 
+/**
+ * If the daemon dies and is not back after so many minutes, the mount
+ * stops tracking. A slew is stopped at once. 5, if not given.
+ */
+stop_after_minutes: number, };
 
 /**
  * Whose mount it is, which decides the language it speaks.
  */
 export type MountMake = "zwo" | "ioptron" | "skywatcher" | "ten_micron";
+
+/**
+ * What a watchdog ends of a mount's motion.
+ */
+export type MountMotion = "slew" | "tracking";
 
 /**
  * Where a mount is connected.

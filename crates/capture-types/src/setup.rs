@@ -69,6 +69,14 @@ pub struct MountSetup {
     pub latitude: f64,
     /// In degrees, east positive.
     pub longitude: f64,
+    /// If the daemon dies and is not back after so many minutes, the mount
+    /// stops tracking. A slew is stopped at once. 5, if not given.
+    #[serde(default = "five")]
+    pub stop_after_minutes: u32,
+}
+
+fn five() -> u32 {
+    5
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +125,8 @@ pub struct FilterWheelSetup {
 
 /// The longest name or address in a setup, in bytes.
 const LONGEST: usize = 200;
+/// The longest time a mount may track after the daemon died: a day.
+const LONGEST_WAIT_MINUTES: u32 = 24 * 60;
 
 fn text(what: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
@@ -213,6 +223,9 @@ impl MountSetup {
         }
         if !(-180.0..=180.0).contains(&self.longitude) {
             return Err("A longitude is -180 to 180 degrees".into());
+        }
+        if self.stop_after_minutes > LONGEST_WAIT_MINUTES {
+            return Err("The mount can be left tracking for a day at most".into());
         }
         Ok(())
     }
@@ -335,6 +348,7 @@ mod tests {
         far["mount"]["latitude"] = json!(95);
         assert!(check(far).is_err());
         let mut kept: Setup = serde_json::from_value(mount(json!({"by": "simulated"}))).unwrap();
+        assert_eq!(kept.mount.as_ref().unwrap().stop_after_minutes, 5);
         kept.mount.as_mut().unwrap().longitude = f64::NAN;
         assert!(kept.check().is_err());
     }

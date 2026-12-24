@@ -4,6 +4,11 @@
 //! It needs `regain-device` beside `psf-capture`, where testing or building
 //! the whole workspace puts it.
 
+#[path = "../../capture-driver-regain/tests/fake/mod.rs"]
+mod fake;
+
+use fake::FakeMount;
+use regain_mount::Site;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -74,6 +79,12 @@ impl Daemon {
         answer["data"].clone()
     }
 
+    /// Dies without a word, as in a crash.
+    fn crash(mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+
     /// Waits until the devices are as `are` says.
     fn until(&self, are: impl Fn(&[Value]) -> bool) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -88,6 +99,110 @@ impl Daemon {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+fn wait(what: &str, limit: Duration, is: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !is() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A daemon with a mount on the network that is on a long slew.
+fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
+    let address = fake.address.to_string();
+    let daemon = Daemon::start(
+        data,
+        &[
+            "--regain-mount",
+            "ioptron",
+            "--mount-tcp",
+            &address,
+            "--site",
+            "40,-75",
+            "--mount-stop-after",
+            minutes,
+        ],
+    );
+    let devices = daemon.until(|d| d.len() == 1 && connected(d));
+    let ra = devices[0]["state"]["ra_hours"].as_f64().unwrap();
+    fake.mount(|m| m.slew_rate = 0.5);
+    let track = json!({"command": "tracking", "enabled": true});
+    daemon.call("POST", "/devices/mount/commands", Some(track));
+    let start = json!({"command": "slew", "ra_hours": (ra + 20.0) % 24.0, "dec_degrees": 20.0});
+    daemon.call("POST", "/devices/mount/commands", Some(start));
+    daemon.until(|d| d[0]["state"]["slewing"] == true);
+    // the watchdog has been told of the mount by now
+    let log = data.join("watchdog.log");
+    wait("a watchdog", Duration::from_secs(10), || log.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    daemon
+}
+
+fn watchdog_records(daemon: &Daemon) -> Vec<Value> {
+    let journal = daemon.call("GET", "/journal?limit=200", None);
+    let records = journal.as_array().unwrap().iter().map(|e| &e["record"]);
+    let stops = records.filter(|r| r["kind"] == "watchdog_stopped");
+    stops.cloned().collect()
+}
+
+fn fake_mount() -> FakeMount {
+    FakeMount::listen("127.0.0.1:0", "0122", Site::new(40.0, -75.0).unwrap()).unwrap()
+}
+
+#[test]
+fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
+    let data = tempfile::tempdir().unwrap();
+    let fake = fake_mount();
+    let daemon = slewing(data.path(), &fake, "5");
+    assert!(fake.mount(|m| m.slewing()));
+    daemon.crash();
+    let soon = Duration::from_secs(20);
+    wait("the slew goes on", soon, || !fake.mount(|m| m.slewing()));
+    assert!(fake.mount(|m| m.tracking), "it has 5 minutes");
+
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    let records = watchdog_records(&daemon);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["motion"], "slew");
+    assert_eq!(records[0]["problem"], Value::Null);
+    // which ends the watch
+    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
+    wait("it still watches", soon, || {
+        log().contains("a daemon is back")
+    });
+    assert!(fake.mount(|m| m.tracking));
+}
+
+#[test]
+fn the_tracking_ends_when_no_daemon_comes_back() {
+    let data = tempfile::tempdir().unwrap();
+    let fake = fake_mount();
+    let daemon = slewing(data.path(), &fake, "0");
+    // the mount is out of reach at first
+    fake.plug(false);
+    daemon.crash();
+    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
+    let soon = Duration::from_secs(30);
+    wait("no try", soon, || {
+        log().contains("WARN") && log().contains("Tracking")
+    });
+    assert!(fake.mount(|m| m.slewing()));
+    fake.plug(true);
+    wait("it moves", soon, || {
+        !fake.mount(|m| m.slewing() || m.tracking)
+    });
+    wait("no end", soon, || log().contains("stands still"));
+
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    let records = watchdog_records(&daemon);
+    assert_eq!(records.len(), 2, "newest first: {records:?}");
+    assert_eq!(
+        records[0],
+        json!({"kind": "watchdog_stopped", "motion": "tracking", "problem": null})
+    );
+    assert!(records[1]["problem"].is_string());
 }
 
 fn connected(devices: &[Value]) -> bool {

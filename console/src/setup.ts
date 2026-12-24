@@ -20,6 +20,7 @@ export interface SetupDraft {
     address: string;
     latitude: string;
     longitude: string;
+    stopAfter: string;
   };
   main: CameraDraft;
   guide: CameraDraft;
@@ -54,6 +55,7 @@ export function draftOf({ simulate, mount, main_camera, guide_camera, focuser, f
       address: connection?.by === 'network' ? connection.address : '',
       latitude: String(mount?.latitude ?? ''),
       longitude: String(mount?.longitude ?? ''),
+      stopAfter: String(mount?.stop_after_minutes ?? 5),
     },
     main: cameraDraft(main_camera),
     guide: cameraDraft(guide_camera),
@@ -113,6 +115,7 @@ export function setupOf({ simulate, mount, main, guide, focuser, wheel }: SetupD
           connection: connectionOf(mount),
           latitude: number(mount.latitude, 'The latitude', -90, 90),
           longitude: number(mount.longitude, 'The longitude', -180, 180),
+          stop_after_minutes: whole(mount.stopAfter, 'The time to track without the daemon'),
         }
       : null,
     main_camera: cameraOf(main),

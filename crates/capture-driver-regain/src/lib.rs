@@ -32,7 +32,7 @@ mod worker;
 pub use accessory::{RegainFilterWheel, RegainFocuser};
 pub use camera::{CameraSelection, RegainCamera};
 pub use mount::RegainMount;
-pub use mount_worker::{MountSelection, WorkerMount, state_file};
+pub use mount_worker::{MountSelection, WasMoving, WorkerMount, state_file, stop_mount};
 pub use regain_mount::Site;
 pub use regain_mount::worker::Address as MountAddress;
 

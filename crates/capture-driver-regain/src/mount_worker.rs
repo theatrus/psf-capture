@@ -14,7 +14,7 @@
 use crate::Workers;
 use crate::mount::RegainMount;
 use crate::worker::{Retry, start};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt};
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState, MountMake};
 use regain_core::accessory::AccessoryWorker;
@@ -26,13 +26,15 @@ use regain_mount::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a worker may take to open the mount's link and introduce it.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request may take. regain ends an exchange with the mount
 /// after 3 s at most, and a request has a few.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a mount takes to come to a halt at most.
+const HALT: Duration = Duration::from_secs(10);
 /// How often a mount may refuse the site and time before it is used
 /// without them.
 const REFUSALS: u32 = 2;
@@ -313,6 +315,48 @@ fn tell_site_and_time(mount: &mut Remote, site: Site) -> Result<()> {
     std::thread::sleep(Duration::from_secs(next).saturating_sub(since_1970()));
     let offset = f64::from(chrono::Local::now().offset().local_minus_utc()) / 3600.0;
     mount.set_time(i64::try_from(next)?, offset)
+}
+
+/// How a mount was when it was stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasMoving {
+    pub slewing: bool,
+    pub tracking: bool,
+    /// Whether it tracks now.
+    pub still_tracking: bool,
+}
+
+/// Opens a mount only to stop it: its slew, and its tracking too if
+/// `tracking`. For when no daemon has it. Fails unless the mount says that
+/// it has stopped.
+pub fn stop_mount(
+    workers: &Workers,
+    selection: &MountSelection,
+    tracking: bool,
+) -> Result<WasMoving> {
+    let mut mount = Remote::open(workers, selection)?;
+    let was = mount.status()?;
+    if was.slewing {
+        mount.abort()?;
+    }
+    if tracking && (was.tracking || was.slewing) {
+        mount.set_tracking(false)?;
+    }
+    let deadline = Instant::now() + HALT;
+    loop {
+        let now = mount.status()?;
+        if !now.slewing && !(tracking && now.tracking) {
+            return Ok(WasMoving {
+                slewing: was.slewing,
+                tracking: was.tracking,
+                still_tracking: now.tracking,
+            });
+        }
+        if Instant::now() > deadline {
+            bail!("The mount was told to stop, and still moves");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// A mount through its own worker, which it connects again when it loses

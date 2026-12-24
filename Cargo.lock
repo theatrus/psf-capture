@@ -2115,6 +2115,7 @@ dependencies = [
  "rmcp",
  "rpassword",
  "seiza",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

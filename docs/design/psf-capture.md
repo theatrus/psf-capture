@@ -674,6 +674,7 @@ does not go through the session or the planner.
   lapses and the daemon does not come back within the configured time, the
   watchdog runs the routine through the simplest path to each device. A
   hardware watchdog on a PulsarFab power controller can back this later.
+  [Its first part](#the-mounts-watchdog-as-built) stops the mount.
 
 ### Imaging pipeline
 
@@ -1226,9 +1227,43 @@ mount of any of the four makes. None has been tried on a real mount.
   the mount said it was at home. It was refused every move until it had
   searched for it. `cargo run -p capture-driver-regain --example fake-mount`
   is that mount.
-- **Still to do:** a real mount of each make, over its real port; a stop
-  that works while the daemon is down; the mount's own meridian setting,
-  which has to be set at the mount for now.
+- **Still to do:** a real mount of each make, over its real port; the
+  mount's own meridian setting, which has to be set at the mount for now.
+
+#### The mount's watchdog as built
+
+The first part of the [watchdog](#safety): it stops the mount when the
+daemon is gone. Before this, a slew went on to its end and the mount tracked
+on towards its pier.
+
+- **A process of its own**, `psf-capture watchdog`, which the daemon starts
+  once its rig has a real mount. It has its own process group and no window,
+  so Ctrl+C and a closed terminal do not reach it. The daemon starts another
+  if it ends.
+- **The lease is a pipe.** Every 2 s a task of the daemon writes which mount
+  it has. A dead daemon ends the pipe, so the watchdog knows at once. A last
+  word says that the daemon stops in good order, and then nothing is done.
+- **A daemon that hangs** says nothing for 30 s. It is ended, since it holds
+  the mount's port and nobody can reach it anyway. The silence is counted in
+  steps of a second, so a computer that wakes from sleep is not a hung daemon.
+- **A slew is stopped at once**, and has to be seen to stop. A mount that does
+  not answer is tried again and again, up to an hour past its time.
+- **The tracking is stopped later**, after 5 minutes unless set otherwise,
+  if no daemon is back. A daemon that starts again within that time finds the
+  mount still tracking and can go on with the night.
+- **Two locks** in the data folder tell who is there. The daemon holds one
+  for as long as it lives, which also keeps a second daemon out of the
+  folder. The watchdog holds the other only while it has the mount, and a
+  daemon that starts waits for it.
+- **What it did** is in the journal, where the console shows it, and in
+  `watchdog.log`.
+- **Tried** with a simulated CEM120-EC2 on a TCP port, whose daemon was
+  killed in the middle of a slew, was suspended, was started again, and was
+  stopped in good order. The mount was out of reach at first in one of them,
+  and the watchdog itself was killed in another.
+- **Still to do:** a real mount; the rest of the emergency routine, which
+  parks and closes; coming back by itself after a crash; the computer's own
+  end, which takes a watchdog in the power controller.
 
 #### Real cameras, focusers and wheels as built
 

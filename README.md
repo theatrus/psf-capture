@@ -140,7 +140,17 @@ psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
   by itself then. If the mount lost its position meanwhile, it does not move
   until it is found again.
 - Stopping the daemon ends a slew, but not the tracking. Park the mount
-  first. If the daemon is killed or crashes, a slew goes on to its end.
+  first.
+- **If the daemon dies**, a small watchdog process stops a slew at once. If
+  no daemon is back within 5 minutes, it stops the tracking too. The Equipment
+  page and `--mount-stop-after MINUTES` change that time. A daemon that hangs
+  for 30 seconds is ended first. The journal and `watchdog.log` in the data
+  folder say what was done.
+- The watchdog only stops the mount: it does not park it or close a roof. It
+  cannot help when the computer itself stops, or when something ends it along
+  with the daemon. A systemd service needs `KillMode=process` for that reason.
+- To go on with another program after a crash, start the daemon again and
+  stop it with Ctrl+C. Otherwise the watchdog stops that program's tracking.
 - A Sky-Watcher has no limits of its own, so do not leave one alone.
 
 To open the console on a phone, add an account, then serve your network:
@@ -445,7 +455,7 @@ what it missed.
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the MCP server; accounts and their API tokens; the built console. |
-| `psf-capture` | The executable: the daemon, its accounts, and the bridge to a daemon's MCP server. |
+| `psf-capture` | The executable: the daemon and its equipment, its accounts, the mount's watchdog, and the bridge to a daemon's MCP server. |
 
 tomoshibi and PHD2 are under the BSD 3-Clause licence. A binary built from
 this repository has their code in it, so whoever passes one on has to add

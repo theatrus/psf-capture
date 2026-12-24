@@ -264,6 +264,15 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line('Daemon stopping');
     case 'setup_changed':
       return line('The equipment was changed');
+    case 'watchdog_stopped': {
+      const what = record.motion === 'slew' ? 'slew' : 'motion';
+      return line(
+        record.problem === null
+          ? `The daemon was gone, so its watchdog stopped the mount’s ${what}`
+          : `The daemon was gone, and its watchdog could not stop the mount’s ${what}: ${record.problem}`,
+        true,
+      );
+    }
     case 'device_added':
       return line(`Added ${record.name}`);
     case 'command_issued':

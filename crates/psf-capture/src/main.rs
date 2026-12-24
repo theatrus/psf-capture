@@ -2,6 +2,7 @@
 
 mod bridge;
 mod equipment;
+mod watchdog;
 
 use anyhow::{Context, Result, bail};
 use capture_device::Analysts;
@@ -26,6 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use watchdog::Keeper;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -34,6 +36,9 @@ const DEFAULT_LISTEN: &str = "127.0.0.1:7340";
 
 /// How long the devices have to stop.
 const SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// The journal's file in the data folder.
+const JOURNAL: &str = "journal.sqlite";
 
 #[derive(Parser)]
 #[command(
@@ -56,6 +61,9 @@ enum Command {
         #[arg(long)]
         catalogs: Option<PathBuf>,
     },
+    /// Stops the mount if the daemon dies, which starts it.
+    #[command(hide = true)]
+    Watchdog(watchdog::WatchdogArgs),
     /// Is a daemon's MCP server for a program that starts one, such as a
     /// desktop app, and passes its calls on to the daemon, here or on
     /// another computer. A program that opens MCP servers by their address
@@ -153,6 +161,15 @@ struct MountArgs {
     /// 40.7,-74. A minus sign first needs --site=-33.9,18.4.
     #[arg(long, value_name = "LAT,LON", value_parser = site, requires = "regain_mount")]
     site: Option<Site>,
+    /// If the daemon dies and is not back after so many minutes, the mount
+    /// stops tracking. A slew is stopped at once.
+    #[arg(
+        long,
+        value_name = "MINUTES",
+        default_value_t = 5,
+        requires = "regain_mount"
+    )]
+    mount_stop_after: u32,
 }
 
 /// The makes regain has a mount driver for.
@@ -545,6 +562,7 @@ impl MountArgs {
             connection,
             latitude: site.latitude,
             longitude: site.longitude,
+            stop_after_minutes: self.mount_stop_after,
         })
     }
 }
@@ -592,7 +610,7 @@ fn data_folder(data_dir: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn open_journal(folder: &Path) -> Result<(PathBuf, Journal)> {
-    let path = folder.join("journal.sqlite");
+    let path = folder.join(JOURNAL);
     let journal = Journal::open(&path)
         .with_context(|| format!("Could not open the journal {}", path.display()))?;
     Ok((path, journal))
@@ -643,6 +661,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     } = args;
     let folder = data_folder(data_dir)?;
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
+    let _claim = watchdog::claim(&folder)?;
     let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
     let images = images.open(&folder)?;
@@ -654,6 +673,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             version: VERSION.into(),
         },
     )?;
+    let keeper = Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
     let parts = Parts {
         journal,
         images: Some(Arc::new(images)),
@@ -681,6 +701,8 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             "On your phone, open http://{address}/. Nothing encrypts it, so use a network you trust"
         );
     }
+    let done = Arc::new(Notify::new());
+    let watched = tokio::spawn(keeper.keep(equipment.clone(), done.clone()));
     let stop = Arc::new(Notify::new());
     let stopped = stop.clone();
     tokio::spawn(async move {
@@ -729,7 +751,9 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             tracing::warn!(?stuck, "devices did not stop in time");
         }
         if stops {
-            return Ok(());
+            // only now, since the mount had to be let go of first
+            done.notify_one();
+            return Ok(watched.await?);
         }
     }
 }
@@ -741,11 +765,17 @@ fn main() -> Result<()> {
     let lines = tracing_subscriber::fmt::layer();
     let log = Log::default();
     let subscriber = tracing_subscriber::registry().with(filter);
-    match command {
+    match &command {
         // their replies have standard output to themselves
         Command::Worker { .. } | Command::Mcp(_) => subscriber
             .with(lines.with_ansi(false).with_writer(std::io::stderr))
             .init(),
+        // nobody reads its output
+        Command::Watchdog(args) => {
+            let file = std::sync::Mutex::new(watchdog::log_file(args)?);
+            let lines = lines.with_ansi(false).with_writer(file);
+            subscriber.with(lines).init();
+        }
         _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
@@ -754,6 +784,7 @@ fn main() -> Result<()> {
                 .context("The daemon's end of the pipe failed")
         }
         Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args, log)),
+        Command::Watchdog(args) => watchdog::run(&args),
         Command::Mcp(args) => {
             let runtime = tokio::runtime::Runtime::new()?;
             let served = runtime.block_on(bridge::run(args));
@@ -927,6 +958,7 @@ mod tests {
         };
         assert_eq!(serial.connection, connection);
         assert_eq!((serial.latitude, serial.longitude), (-33.9, 18.4));
+        assert_eq!(serial.stop_after_minutes, 5);
         let made_up = mount(&["10micron", "--mount-simulate", "--site", "40,-75"]).unwrap();
         assert_eq!(made_up.connection, MountConnection::Simulated {});
         for wrong in [

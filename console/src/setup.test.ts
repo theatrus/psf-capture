@@ -17,6 +17,7 @@ const RIG: Setup = {
     connection: { by: 'serial', port: 'COM4', baud: 115200 },
     latitude: -33.9,
     longitude: 18.4,
+    stop_after_minutes: 20,
   },
   main_camera: { model: 'ZWO ASI2600MM Pro', serial: null, direct_usb: false },
   guide_camera: { model: 'ZWO ASI220MM Mini', serial: '01', direct_usb: true },

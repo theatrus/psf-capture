@@ -112,6 +112,31 @@ pub fn workers(folder: Option<&Path>, simulate: bool) -> Result<Workers> {
     }
 }
 
+/// How a mount is reached. What is known of its position is kept in
+/// `folder`, or in the file `state`.
+pub fn mount_selection(
+    mount: &MountSetup,
+    folder: Option<&Path>,
+    state: Option<PathBuf>,
+) -> Result<MountSelection> {
+    let (address, baud) = match mount.connection.clone() {
+        MountConnection::Serial { port, baud } => (MountAddress::Serial(port), baud),
+        MountConnection::Network { address } => (MountAddress::Tcp(address), None),
+        MountConnection::Simulated {} => (MountAddress::Simulation, None),
+    };
+    // a simulated mount starts anew each time, and must not spoil what is
+    // known of a real one
+    let kept = folder.filter(|_| address != MountAddress::Simulation);
+    let kept = kept.map(|folder| folder.join(state_file(mount.make)));
+    Ok(MountSelection {
+        make: mount.make,
+        address,
+        baud,
+        site: Site::new(mount.latitude, mount.longitude)?,
+        state: state.or(kept),
+    })
+}
+
 /// What every rig of this daemon is made with, whatever its equipment.
 pub struct Parts {
     pub journal: Arc<Journal>,
@@ -182,7 +207,10 @@ impl Parts {
         if let (Some(mount), Some(workers)) = (&setup.mount, &workers) {
             rig.add(
                 DeviceId::new("mount"),
-                Box::new(WorkerMount::new(workers, self.mount(mount)?)),
+                Box::new(WorkerMount::new(
+                    workers,
+                    mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
+                )),
                 config(REGAIN_MOUNT_DEADLINE),
             )?;
         }
@@ -196,26 +224,6 @@ impl Parts {
             rig,
             workers,
             setup: setup.clone(),
-        })
-    }
-
-    pub fn mount(&self, mount: &MountSetup) -> Result<MountSelection> {
-        let (address, baud) = match mount.connection.clone() {
-            MountConnection::Serial { port, baud } => (MountAddress::Serial(port), baud),
-            MountConnection::Network { address } => (MountAddress::Tcp(address), None),
-            MountConnection::Simulated {} => (MountAddress::Simulation, None),
-        };
-        // a simulated mount starts anew each time, and must not spoil what
-        // is known of a real one
-        let kept = self.folder.as_ref();
-        let kept = kept.filter(|_| address != MountAddress::Simulation);
-        let kept = kept.map(|folder| folder.join(state_file(mount.make)));
-        Ok(MountSelection {
-            make: mount.make,
-            address,
-            baud,
-            site: Site::new(mount.latitude, mount.longitude)?,
-            state: self.mount_state.clone().or(kept),
         })
     }
 
@@ -399,6 +407,12 @@ impl RigSetup {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The mount, if it is one that can really move.
+    pub fn real_mount(&self) -> Option<MountSetup> {
+        let mount = self.lock().setup.mount.clone();
+        mount.filter(|mount| mount.connection != MountConnection::Simulated {})
     }
 
     /// Makes the rig as it is set up now. If it cannot be made, that is a

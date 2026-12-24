@@ -235,10 +235,16 @@ function Form({ state }: { state: SetupState }) {
                   value={mount.longitude}
                   onChange={(longitude) => setMount({ longitude })}
                 />
+                <Text
+                  label="Tracks on without the daemon, minutes"
+                  value={mount.stopAfter}
+                  onChange={(stopAfter) => setMount({ stopAfter })}
+                />
               </div>
               <p className="muted">
                 Where the mount stands. South and west are negative. A wrong sign points the telescope at the wrong part
-                of the sky.
+                of the sky. If the daemon dies, a slew is stopped at once, and the tracking once these minutes have
+                passed without it.
               </p>
             </Part>
             <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />

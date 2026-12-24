@@ -99,6 +99,7 @@ fn the_consoles_declarations_match_the_types() {
             Setup,
             MountSetup,
             MountMake,
+            MountMotion,
             MountConnection,
             CameraSetup,
             FocuserSetup,

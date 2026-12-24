@@ -869,6 +869,7 @@ describe('the console', () => {
         connection: { by: 'serial', port: 'COM4', baud: null },
         latitude: 40.1,
         longitude: -75.2,
+        stop_after_minutes: 5,
       },
       main_camera: { model: 'ZWO ASI2600MM Pro', serial: null, direct_usb: true },
     });

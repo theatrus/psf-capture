@@ -605,6 +605,18 @@ pub struct JournalEntry {
     pub record: JournalRecord,
 }
 
+/// What a watchdog ends of a mount's motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MountMotion {
+    /// Only a slew. It may go on tracking.
+    Slew,
+    /// All of it.
+    Tracking,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -616,6 +628,13 @@ pub enum JournalRecord {
     /// Someone changed which equipment the rig has. The devices are added
     /// again after this.
     SetupChanged {},
+    /// The daemon was gone, so its watchdog stopped the mount.
+    WatchdogStopped {
+        /// What it was to end.
+        motion: MountMotion,
+        /// Why it could not. It goes on trying for an hour.
+        problem: Option<String>,
+    },
     /// A device joined the rig.
     DeviceAdded {
         class: DeviceClass,
