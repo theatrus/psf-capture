@@ -225,6 +225,9 @@ async fn an_agent_takes_a_frame_and_looks_at_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_waits_and_follows_the_events() {
     let agent = agent();
+    // or its first look is among the events
+    let camera = agent.rig.get("guide").unwrap();
+    assert!(camera.settled(Duration::from_secs(10)).await);
     let now = json!({"seconds": 0});
     let from = agent.call("get_events", now).await.unwrap();
     assert_eq!(from["events"], json!([]));

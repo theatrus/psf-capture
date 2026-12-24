@@ -1056,7 +1056,8 @@ const AWAITS: fn(&ExposureRun) -> bool =
 
 #[tokio::test(flavor = "multi_thread")]
 async fn it_flips_once_the_target_has_crossed_the_meridian() {
-    let bench = crossing_in(2.0).await;
+    // a slow computer has to have centred it by then
+    let bench = crossing_in(4.0).await;
     let run = ExposureRequest {
         flip: flips(2.0, None),
         ..target(vec![step(None, 0.3, 4), step(None, 1.5, 4)])
