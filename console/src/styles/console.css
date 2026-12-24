@@ -867,3 +867,28 @@ dd {
 .focus-table :is(th, td):last-child {
   text-align: left;
 }
+
+.plan {
+  display: grid;
+  gap: 1rem;
+}
+
+.plan h3 {
+  margin: 0;
+}
+
+.plan summary,
+.plan-settings summary {
+  cursor: pointer;
+}
+
+.plan ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+  font-size: 0.9rem;
+}
+
+
+form.controls > label > input[type='text'] {
+  width: min(100%, 24rem);
+}

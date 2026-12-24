@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, Setup, SetupState, SignIn, Target } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState, ExposureRequest, ExposureRun, FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, Setup, SetupState, SignIn, Target } from './types';
 
 const SESSION = '/session';
 
@@ -161,6 +161,28 @@ export const changeSetup = (wanted: Setup) =>
 
 /** Looks for equipment that is connected to the daemon's computer. */
 export const findEquipment = () => request<FoundEquipment>('/setup/search', { method: 'POST' });
+
+/** Pairs the rig with a PSF Guard, with a code from there. */
+export const pairDirector = (wanted: DirectorPairing) =>
+  request<DirectorState>('/director/pair', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+/** Has the rig forget the PSF Guard it is paired with. */
+export const unpairDirector = () => request<DirectorState>('/director/unpair', { method: 'POST' });
+
+/** Asks PSF Guard for the plan now. */
+export const refreshDirector = () => request<DirectorState>('/director/refresh', { method: 'POST' });
+
+/** Sets what plans need to know of the rig. */
+export const setDirector = (wanted: DirectorSettings) =>
+  request<DirectorState>('/director/settings', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
 
 /** Stops every mount and focuser and ends every exposure. Fails unless all
  *  of those devices confirmed it. */

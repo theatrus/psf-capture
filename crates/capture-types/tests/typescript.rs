@@ -108,6 +108,13 @@ fn the_consoles_declarations_match_the_types() {
             FoundEquipment,
             FoundCamera,
             FoundPort,
+            DirectorState,
+            DirectorLink,
+            EquipmentReport,
+            DirectorSettings,
+            DirectorPlan,
+            PlannedGoal,
+            DirectorPairing,
         ]
     );
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../console/src/api/types.ts");

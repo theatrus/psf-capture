@@ -324,7 +324,9 @@ impl Parts {
             best: SIM_BEST_FOCUS,
             sigma_per_step: 0.01,
         };
-        let main = main.with_defocus("Simulated main camera", defocus);
+        let main = main
+            .with_defocus("Simulated main camera", defocus)
+            .with_settings();
         let focuser = SimFocuser::new(
             SIM_FOCUSER_START,
             SIM_FOCUSER_MAX,

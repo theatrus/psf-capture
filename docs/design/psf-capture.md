@@ -49,6 +49,7 @@ pictures. PSF Guard and PSF Studio do that, and PSF Capture links to them.
 | Platforms | Windows, Linux and macOS. |
 | Standard drivers | Alpaca everywhere. ASCOM COM drivers on Windows. |
 | Acquisition | The capture operations of the Director N.I.N.A. plugin, fully managed. |
+| Planning | PSF Guard plans. PSF Capture runs its Director plans and has no planner of its own. |
 | Manual control | Manual control and overrides to test and validate machinery, without the fragility of N.I.N.A. sequences. |
 | Plugins | Inline the key N.I.N.A. plugins, Hocus Focus and its like. Seiza's star code exists but is not tuned for autofocus; tuning it is part of this work. |
 | Mounts | regain gains native drivers for ZWO, iOptron, Sky-Watcher and 10Micron mounts. GSServer is the reference to read for Sky-Watcher. |
@@ -1038,12 +1039,47 @@ limits.
 
 An **ad hoc run** ("20 × 300 s of H-alpha here, now") is a small local
 program given to the same executor with a local ledger. It needs no PSF
-Guard. **Proposed:** that is the whole of standalone use; planning stays
-in PSF Guard. A simple form of it exists: see
+Guard. **Decided:** that is the whole of standalone use; planning stays
+in PSF Guard, whose Director plans PSF Capture runs. A simple form of it exists: see
 [Exposure runs as built](#exposure-runs-as-built).
+
+What PSF Guard's server takes from a Director client today is enough to
+start with. This was read from its code and documents on 2026-12-23. The
+pairing, the report, the program and the status have been tried against a
+real server, the rest not yet:
+
+- **Without changing PSF Guard:** pairing with a code, the equipment report,
+  the program, the status that **Rigs › Live** shows, workloads in the mode
+  `native_imaging_v1`, check-in and frame uploads. The pairing wants a
+  N.I.N.A. profile's UUID, for which a rig can make one of its own.
+- **Better with a change:** the crate of wire types, a typed status, and a
+  mode of PSF Capture's own, as in the table above.
 
 PSF Guard sends a rig no hardware commands today, by design. That stays.
 The console is the control surface, and PSF Guard links to it.
+
+#### The tie to PSF Guard as built
+
+`capture-director` is a Director client. It uses PSF Guard's own types from
+`psf-guard-director-core`, pinned to a revision, and changes nothing there.
+
+- **Pairing.** A code from PSF Guard is exchanged for a token. The rig makes
+  up the N.I.N.A. profile's UUID that the pairing asks for, and keeps it when
+  it is paired anew. All of it is in `director.json` in the data folder. That
+  is not the operating system's credential store: a daemon that starts with
+  the computer, with nobody signed in, cannot count on having one. The token is in no log, journal
+  record or answer of the API.
+- **Equipment report.** One camera's: its filters by slot, its limits, and
+  the gain and offset for templates that leave them to the camera. The
+  configuration's identifier is made from what is in it, so the same
+  equipment is the same configuration after a restart. PSF Guard takes the
+  first report by itself. If another client owns the rig's policy, the report
+  waits there to be accepted, and the console says so.
+- **Plan.** Asked for every minute, with its ETag. While PSF Guard
+  cannot be reached the last plan stays in sight, with the reason.
+- **Status.** Sent every minute, with where the mount points.
+- **Who may.** Pairing and settings need the configure role, and asking for
+  the plan the operate role.
 
 #### Exposure runs as built
 
@@ -2481,7 +2517,7 @@ tested on synthetic data in parallel with the rest of the work.
    Seiza, so that PSF Guard can use it? The guide star finder in tomoshibi
    beside the rest of the port (recommended), or in `seiza-stars` with
    Seiza's other detectors?
-9. **Standalone use.** Ad hoc runs only, or a local planner too?
+9. **Standalone use.** Decided: ad hoc runs only. PSF Guard plans.
 10. **Remote paths.** Through the tunnel, does PSF Guard's sign-in carry
     a role that the rig maps to view, operate or configure
     (recommended), or is control limited to the rig's own accounts?

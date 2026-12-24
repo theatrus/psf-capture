@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Guiding, GuideStep, Session, Setup, SetupState, Target } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorState, ExposureRun, Guiding, GuideStep, Session, Setup, SetupState, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -888,6 +888,109 @@ describe('the console', () => {
     open('/devices', []);
     expect(await screen.findByText('The rig has no devices.')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Set up your equipment' })).toBeNull();
+  });
+
+  const goal = (id: string, target: string, filter: string) => ({
+    id,
+    project: 'Autumn',
+    target,
+    ra_hours: 0.7123,
+    dec_degrees: 41.2688,
+    moves: false,
+    filter,
+    seconds: 300,
+    gain: null,
+    offset: null,
+    wanted: 20,
+    accepted: 4,
+    pending: 1,
+    problem: null,
+  });
+  const director = (change: Partial<DirectorState> = {}): DirectorState => ({
+    link: {
+      address: 'http://guard.lan:3000',
+      in_the_open: true,
+      reached_at_ms: 1_700_000_000_000,
+      problem: null,
+      report: { standing: 'taken' },
+    },
+    settings: { camera: null, filter: null, gain: 100, offset: null },
+    camera: 'main',
+    plan: {
+      revision: 'r1',
+      issued_at_ms: 1_700_000_000_000,
+      expires_at_ms: 1_700_086_400_000,
+      goals: [goal('a', 'M 31', 'L'), goal('b', 'M 33', 'Ha'), goal('c', 'M 31', 'Ha')],
+      left_out: ["Autumn: template 'X' needs a filter the rig does not have"],
+    },
+    no_plan: null,
+    ...change,
+  });
+  const role = (role: Session['role']) => ({ accounts: false, name: null, role });
+
+  it('pairs with a PSF Guard and shows its plan by target', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('configure'));
+    open('/plan', []);
+    const pairing = { link: null, plan: null, camera: null };
+    send({ type: 'director', director: director(pairing) });
+    await user.type(await screen.findByLabelText('PSF Guard’s address'), 'guard.lan:3000');
+    expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
+    await user.type(screen.getByLabelText('Pairing code'), 'a code');
+    await user.click(screen.getByRole('button', { name: 'Pair' }));
+    const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    expect(url).toBe('api/v1/director/pair');
+    expect(JSON.parse(sent!.body as string)).toEqual({ address: 'guard.lan:3000', code: 'a code' });
+
+    send({ type: 'director', director: director() });
+    const plan = screen.getByRole('region', { name: 'The plan' });
+    expect(within(plan).getAllByRole('heading').map((h) => h.textContent)).toEqual(['M 31', 'M 33']);
+    const [first] = within(plan).getAllByRole('table');
+    expect(within(first).getAllByRole('row').map((r) => r.textContent)).toEqual([
+      'FramesAccepted',
+      'L, 5 min4 of 20, 1 to judge',
+      'Ha, 5 min4 of 20, 1 to judge',
+    ]);
+    expect(within(plan).getByText(/needs a filter the rig does not have/)).toBeInTheDocument();
+    expect(screen.getByText(/Nothing encrypts/)).toBeInTheDocument();
+  });
+
+  it('sets the gain for plans, and asks before it unpairs', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('configure'));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    await user.click(await screen.findByText('Settings'));
+    const gain = screen.getByLabelText('Gain');
+    await user.clear(gain);
+    await user.type(gain, '-1');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.clear(gain);
+    await user.type(gain, '120');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    expect([url, sent!.method]).toEqual(['api/v1/director/settings', 'PUT']);
+    expect(JSON.parse(sent!.body as string)).toEqual({ camera: null, filter: null, gain: 120, offset: null });
+
+    await user.click(screen.getByRole('button', { name: 'Unpair' }));
+    expect(fetch).not.toHaveBeenCalledWith('api/v1/director/unpair', { method: 'POST' });
+    await user.click(screen.getByRole('button', { name: 'Yes, unpair' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/unpair', { method: 'POST' });
+  });
+
+  it('says why there is no plan, and lets a viewer only look', async () => {
+    stubFetch(role('view'));
+    open('/plan', []);
+    const report = { standing: 'waiting', reason: 'The rig has no camera' } as const;
+    const link = { ...director().link!, problem: 'PSF Guard cannot be reached', report };
+    send({ type: 'director', director: director({ link, plan: null, no_plan: 'No project is active' }) });
+    expect(screen.getByText('No project is active')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('PSF Guard cannot be reached');
+    expect(screen.getByText('Not told yet. The rig has no camera')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpair' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Ask for the plan now' })).toBeNull();
+    send({ type: 'director', director: director({ link: null, plan: null }) });
+    expect(screen.getByText('Someone who may change the rig has to pair it first.')).toBeInTheDocument();
   });
 
   it('keeps Stop and the other pages when one page crashes', async () => {

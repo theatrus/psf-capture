@@ -400,6 +400,28 @@ curl -X POST -H 'content-type: application/json' \
 - After a restart the run is there, paused. It goes on when you say so.
 - It does not know when dawn comes.
 
+**Plans** come from PSF Guard, which decides what each rig takes. Pair the
+rig with it on the Plan page:
+
+1. In PSF Guard, open the rig's setup, then **Plugins**, and generate a
+   Director pairing code. It works once, for an hour.
+2. In PSF Capture, open **Plan** and give it PSF Guard's address and the
+   code.
+
+- The rig tells PSF Guard which camera and filters it has and whether it can
+  point by itself. PSF Guard plans for those. It is told again when they
+  change.
+- The Plan page shows what the rig is to take, how much of it is accepted,
+  and what PSF Guard left out and why. It asks for the plan every minute.
+- PSF Guard shows the rig under **Rigs › Live**: where it points and what it
+  does.
+- **Nothing moves yet.** The rig does not run the plan so far.
+- A plan may leave the gain and the offset to the camera. Set those under
+  **Settings** on the Plan page. They begin as what the camera is set to.
+- The rig keeps its key to PSF Guard in `director.json` in the data folder,
+  readable to whoever can read that folder. Nothing encrypts what goes to an
+  `http://` address on another computer.
+
 **Agents.** The daemon is also an MCP server, so that Claude Code or
 another agent can do what the console can: read every device, the journal and
 the daemon's log, look at frames, and start, follow and stop the work. Its
@@ -451,6 +473,7 @@ what it missed.
 | `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
 | `capture-guide` | Guiding: runs tomoshibi on the rig's guide camera and mount, keeps its calibrations and logs. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
+| `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, and its plan. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |

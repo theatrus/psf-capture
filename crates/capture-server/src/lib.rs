@@ -37,6 +37,11 @@
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
 //! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
+//! | `GET /api/v1/director` | Whether the rig is paired with PSF Guard, and what that plans |
+//! | `POST /api/v1/director/pair` | Pair it, with a code from PSF Guard; needs the configure role |
+//! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
+//! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
+//! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
@@ -56,7 +61,7 @@
 //! A command that a browser sends for another site's page is refused, so a
 //! page open elsewhere cannot move the rig.
 //!
-//! Reading needs the view role, the setup the configure role, and
+//! Reading needs the view role, what is marked so the configure role, and
 //! everything else the operate role; see [`access`]. A request without a
 //! session gets 401 `signed_out`, and one whose role falls short gets 403
 //! `forbidden`.
@@ -68,19 +73,20 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any_service, get, post};
+use axum::routing::{any_service, get, post, put};
 use axum::{Json, Router};
 use capture_astro::Names;
 use capture_device::{DeviceError, Rig};
+use capture_director::Director;
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_pointing::Pointing;
 use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
-    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, ExposureStage,
-    FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, RigEvent, Role, Setup, SetupState,
-    SignIn, Target,
+    DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState,
+    EventKind, ExposureRequest, ExposureRun, ExposureStage, FoundEquipment, GuideRequest, Guiding,
+    Health, JournalEntry, RigEvent, Role, Setup, SetupState, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -134,6 +140,7 @@ pub struct AppState {
     pointing: Arc<Pointing>,
     guider: Arc<Guider>,
     exposures: Arc<ExposureRuns>,
+    director: Director,
     names: Arc<Names>,
     access: Arc<Access>,
     equipment: Option<Arc<dyn Equipment>>,
@@ -152,6 +159,7 @@ impl AppState {
             ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone(), guider.clone());
         Self {
             exposures: Arc::new(exposures),
+            director: Director::new(rig.clone()),
             focus,
             pointing,
             guider,
@@ -181,6 +189,12 @@ impl AppState {
     /// Serves the lines that the daemon's subscriber writes to `log`.
     pub fn with_log(mut self, log: Log) -> Self {
         self.log = log;
+        self
+    }
+
+    /// Keeps the pairing with PSF Guard in `folder`.
+    pub fn with_director_in(self, folder: PathBuf) -> Self {
+        self.director.keep_in(folder);
         self
     }
 
@@ -283,6 +297,11 @@ pub fn router(state: AppState) -> Router {
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
         .route("/exposures/{camera}/end", post(end_exposures))
+        .route("/director", get(director))
+        .route("/director/pair", post(pair_director))
+        .route("/director/unpair", post(unpair_director))
+        .route("/director/settings", put(set_director))
+        .route("/director/refresh", post(refresh_director))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
         .route("/stop", post(stop))
@@ -488,6 +507,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
             guiding: s.guider.latest().map(Box::new),
+            director: Box::new(s.director.state()),
         },
     }
 }
@@ -698,6 +718,46 @@ async fn stop_guiding(State(s): State<AppState>) -> ApiResult<()> {
     Ok(ok(()))
 }
 
+async fn director(State(s): State<AppState>) -> ApiResponse<DirectorState> {
+    ok(s.director.state())
+}
+
+/// A task of its own, since a code is spent once PSF Guard has seen it,
+/// even if whoever sent it goes away.
+async fn pair_director(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DirectorPairing>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let paired = tokio::spawn(async move { s.director.pair(wanted).await }).await;
+    let paired = paired.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(paired.map_err(ApiError::Device)?))
+}
+
+async fn unpair_director(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<DirectorState> {
+    s.access.check(&headers, Role::Configure)?;
+    Ok(ok(s.director.unpair().await.map_err(ApiError::Device)?))
+}
+
+async fn set_director(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DirectorSettings>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(settings) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s.director.set(settings).map_err(ApiError::Device)?))
+}
+
+async fn refresh_director(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.refresh().await.map_err(ApiError::Device)?))
+}
+
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
     ok(s.exposures.latest())
 }
@@ -829,6 +889,8 @@ pub async fn serve(
     let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
     let (exposures, guider) = (state.exposures.clone(), state.guider.clone());
     let guiding = guider.clone();
+    let director = state.director.clone();
+    director.begin();
     axum::serve(Lasting(listener), router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;
@@ -836,6 +898,7 @@ pub async fn serve(
             stopping.send_replace(true);
             // and take no light that would wait for a whole run first
             focus.close();
+            director.close();
             exposures.close();
             guiding.stop();
         })
@@ -1635,6 +1698,31 @@ mod tests {
         assert!(long.await.unwrap().is_err());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_says_whose_plans_it_has_and_why_it_cannot_pair() {
+        let (app, rig) = app();
+        let (status, v) = call(&app, "GET", "/api/v1/director", None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["data"]["link"], Value::Null);
+        assert_eq!(v["data"]["plan"], Value::Null);
+
+        let pair = |address: &str, code: &str| Some(json!({"address": address, "code": code}));
+        let code = format!("psfdpt_{}", "0".repeat(64));
+        for (body, expected) in [
+            (pair("http://127.0.0.1:1", "hello"), StatusCode::CONFLICT),
+            (pair("ftp://guard", &code), StatusCode::CONFLICT),
+            // nothing listens there
+            (pair("http://127.0.0.1:1", &code), StatusCode::BAD_GATEWAY),
+        ] {
+            let (status, v) = call(&app, "POST", "/api/v1/director/pair", body).await;
+            assert_eq!(status, expected, "{v}");
+            assert!(!v.to_string().contains(&code), "{v}");
+        }
+        let (status, v) = call(&app, "POST", "/api/v1/director/refresh", None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        rig.shutdown(std::time::Duration::from_secs(1));
+    }
+
     #[tokio::test]
     async fn accounts_decide_who_sees_and_who_commands() {
         use accounts::{Account, Accounts};
@@ -1699,6 +1787,11 @@ mod tests {
             ("POST", "/exposures/guide/end"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
+            ("GET", "/director"),
+            ("POST", "/director/pair"),
+            ("POST", "/director/unpair"),
+            ("PUT", "/director/settings"),
+            ("POST", "/director/refresh"),
             ("GET", "/setup"),
             ("PUT", "/setup"),
             ("POST", "/setup/search"),
@@ -1728,6 +1821,15 @@ mod tests {
             ] {
                 let (status, ..) = send("POST", path, &cookie, body).await;
                 assert_eq!(status, commands, "{name} {path}");
+            }
+            // who runs the rig may not change what it is tied to
+            for (method, path) in [
+                ("POST", "/director/pair"),
+                ("POST", "/director/unpair"),
+                ("PUT", "/director/settings"),
+            ] {
+                let (status, ..) = send(method, path, &cookie, Some(json!({}))).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}");
             }
             // whoever signed in can sign another device in the same way
             let (status, _, made) = send("POST", "/session/pairing", &cookie, None).await;

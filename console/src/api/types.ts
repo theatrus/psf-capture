@@ -331,7 +331,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "watchdog_stopped", 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "watchdog_stopped", 
 /**
  * What it was to end.
  */
@@ -858,7 +858,11 @@ exposure_runs: Array<ExposureRun>,
 /**
  * The guiding under way, or the last one.
  */
-guiding: Guiding | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+guiding: Guiding | null, 
+/**
+ * What PSF Guard is to the rig, and what it plans.
+ */
+director: DirectorState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -880,7 +884,11 @@ exposure_runs: Array<ExposureRun>,
 /**
  * The guiding under way, or the last one.
  */
-guiding: Guiding | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+guiding: Guiding | null, 
+/**
+ * What PSF Guard is to the rig, and what it plans.
+ */
+director: DirectorState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.
@@ -1071,3 +1079,131 @@ direct_usb: boolean, };
  * A serial port of the computer, with what is known of what is on it.
  */
 export type FoundPort = { port: string, what: string, };
+
+/**
+ * The rig's tie to PSF Guard, and the plan that came by it.
+ */
+export type DirectorState = { 
+/**
+ * None if the rig is not paired.
+ */
+link: DirectorLink | null, settings: DirectorSettings, 
+/**
+ * The camera the plan is for: the one in the settings, or else the
+ * one that looks through the most equipment. None if the rig has none.
+ */
+camera: DeviceId | null, 
+/**
+ * The newest plan. It is kept when PSF Guard cannot be reached.
+ */
+plan: DirectorPlan | null, 
+/**
+ * Why PSF Guard has no plan for the rig, in its own words.
+ */
+no_plan: string | null, };
+
+/**
+ * A pairing with one PSF Guard. The credential is not in it.
+ */
+export type DirectorLink = { address: string, 
+/**
+ * Whether what goes there, the rig's credential included, is not
+ * encrypted on a network.
+ */
+in_the_open: boolean, 
+/**
+ * When it last answered, in milliseconds since the Unix epoch.
+ */
+reached_at_ms: number | null, 
+/**
+ * What went wrong the last time. None if nothing did.
+ */
+problem: string | null, 
+/**
+ * What it has been told of the rig's equipment.
+ */
+report: EquipmentReport, };
+
+/**
+ * Whether PSF Guard plans for the equipment the rig has.
+ */
+export type EquipmentReport = { "standing": "waiting", reason: string, } | { "standing": "taken", } | { "standing": "offered", };
+
+/**
+ * What the rig needs to know to run plans, which no plan says.
+ */
+export type DirectorSettings = { 
+/**
+ * The camera plans are for. None takes the one that looks through the
+ * most equipment.
+ */
+camera: DeviceId | null, 
+/**
+ * The name of the filter in front of a camera without a filter wheel.
+ * None says there is no filter.
+ */
+filter: string | null, 
+/**
+ * The gain for exposures whose plan leaves it to the camera.
+ */
+gain: number | null, 
+/**
+ * The offset for exposures whose plan leaves it to the camera.
+ */
+offset: number | null, };
+
+/**
+ * What PSF Guard wants of the rig, for the day from when it was made.
+ */
+export type DirectorPlan = { 
+/**
+ * Another one whenever anything in the plan changed.
+ */
+revision: string, 
+/**
+ * In milliseconds since the Unix epoch.
+ */
+issued_at_ms: number, expires_at_ms: number, 
+/**
+ * The most wanted first.
+ */
+goals: Array<PlannedGoal>, 
+/**
+ * What PSF Guard left out, and why, in its own words.
+ */
+left_out: Array<string>, };
+
+/**
+ * So many frames of one kind of one target.
+ */
+export type PlannedGoal = { id: string, project: string, target: string, 
+/**
+ * In J2000. Where a comet is in the middle of the plan.
+ */
+ra_hours: number, dec_degrees: number, 
+/**
+ * Whether it moves among the stars.
+ */
+moves: boolean, filter: string, seconds: number, gain: number | null, offset: number | null, 
+/**
+ * How many frames are wanted, how many of those PSF Guard has accepted,
+ * and how many it has yet to judge.
+ */
+wanted: number, accepted: number, pending: number, 
+/**
+ * Why this rig cannot take them. None if it can.
+ */
+problem: string | null, };
+
+/**
+ * Pairs the rig with a PSF Guard.
+ */
+export type DirectorPairing = { 
+/**
+ * Where it answers, such as http://192.168.1.30:3000.
+ */
+address: string, 
+/**
+ * The code it gives for this rig, good for an hour and one use.
+ */
+code: string, };

@@ -6,6 +6,7 @@ members = [
     "crates/capture-focus",
     "crates/capture-guide",
     "crates/capture-session",
+    "crates/capture-director",
     "crates/focus-curve",
     "crates/capture-types",
     "crates/capture-device",
@@ -31,6 +32,7 @@ capture-pointing = { path = "crates/capture-pointing" }
 capture-focus = { path = "crates/capture-focus" }
 capture-guide = { path = "crates/capture-guide" }
 capture-session = { path = "crates/capture-session" }
+capture-director = { path = "crates/capture-director" }
 focus-curve = { path = "crates/focus-curve" }
 capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
@@ -55,6 +57,9 @@ regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75b
 tomoshibi = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46", features = ["serde"] }
 tomoshibi-runtime = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
+
+# PSF Guard's plans, in its own types. Not published, so pinned to a revision.
+psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "c6259517469a74be75f67a84f6141b2e4f74d030" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["macros"] }
@@ -86,6 +91,8 @@ chrono = "0.4"
 # Accounts: the password hash PSF Guard uses, and the session secrets.
 argon2 = "0.6"
 rand = "0.10"
+uuid = { version = "1", features = ["serde", "v4"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 sha2 = "0.11"
 rpassword = "7"
 # The MCP server, and the bridge to it for programs that start one; the same

@@ -19,8 +19,9 @@ use axum::Router;
 use axum::http::Method;
 use base64::Engine;
 use capture_types::{
-    AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId, EventKind,
-    ExposureRequest, ExposureStage, GuideRequest, GuideStage, RigEvent, Setup,
+    AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId,
+    DirectorPairing, DirectorSettings, EventKind, ExposureRequest, ExposureStage, GuideRequest,
+    GuideStage, RigEvent, Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -69,6 +70,8 @@ park the mount.
 - A camera's gain, offset and cooler are set with command_device before a run, which does not wait for the sensor to be cold.
 - change_setup says which equipment the rig has. It ends every connection for some seconds, so \
 do not use it to repair one. It is the user's to decide.
+- PSF Guard plans what the rig takes. get_plan shows its plan, once the rig is paired with it. \
+Change the plan in PSF Guard, not here.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";
@@ -254,8 +257,8 @@ struct EventArgs {
     /// `next` from the last call. Without it, the events from now on.
     after: Option<String>,
     /// Only events of these types: `device`, `journal`, `autofocus`,
-    /// `autofocus_triggers`, `centering`, `exposure_run`, `guiding` and
-    /// `guide_step`. A `snapshot` comes in any case.
+    /// `autofocus_triggers`, `centering`, `exposure_run`, `guiding`,
+    /// `guide_step` and `director`. A `snapshot` comes in any case.
     #[serde(default)]
     kinds: Vec<String>,
     /// How long to wait for the first event, up to 600. 50, if not given.
@@ -366,6 +369,7 @@ impl Mcp {
             ("centering", "/centering"),
             ("autofocus", "/autofocus"),
             ("autofocus_triggers", "/autofocus/triggers"),
+            ("psf_guard", "/director"),
         ] {
             let api = self.api.clone();
             match api::call(api, caller.clone(), Method::GET, path.into(), None).await {
@@ -827,6 +831,56 @@ impl Mcp {
     #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     async fn stop_all(&self, context: RequestContext<RoleServer>) -> Answer {
         self.post(&context, "/stop", None).await
+    }
+
+    /// Whether the rig is paired with a PSF Guard, and the plan it has from
+    /// there: each target's frames, how many are accepted, what was left out
+    /// and why, or why there is no plan.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/director").await
+    }
+
+    /// Asks PSF Guard for the plan now. The rig does so by itself every
+    /// minute.
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
+    async fn refresh_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/refresh", None).await
+    }
+
+    /// Pairs the rig with a PSF Guard, whose plans it then gets. The user
+    /// makes the code there, in the rig's setup under Plugins. It works
+    /// once, for an hour. Takes the place of another pairing. Needs the
+    /// configure role.
+    #[tool(annotations(destructive_hint = true))]
+    async fn pair_psf_guard(
+        &self,
+        Parameters(pairing): Parameters<DirectorPairing>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let body = Some(json_of(&pairing));
+        self.post(&context, "/director/pair", body).await
+    }
+
+    /// Has the rig forget its PSF Guard. It takes a new code to pair it
+    /// again. Needs the configure role.
+    #[tool(annotations(destructive_hint = true))]
+    async fn unpair_psf_guard(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/unpair", None).await
+    }
+
+    /// Sets what plans need to know of the rig. These are all the settings,
+    /// not a change to them: start from the ones in get_plan. Needs the
+    /// configure role.
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
+    async fn set_plan_settings(
+        &self,
+        Parameters(settings): Parameters<DirectorSettings>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = "/director/settings".into();
+        let body = Some(json_of(&settings));
+        either(self.call(&context, Method::PUT, path, body).await)
     }
 
     /// Which equipment the rig is set up with, whether that can be changed

@@ -16,8 +16,8 @@ use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
 };
 use capture_types::{
-    Backend, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
-    ImageType,
+    Backend, CameraSetting, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState,
+    FocuserState, ImageType,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -64,6 +64,17 @@ pub type View = Box<dyn FnMut() -> Option<Vec<(f64, f64, f64)>> + Send>;
 /// The width of a star in focus, as a standard deviation in pixels.
 const SHARP: f64 = 1.5;
 
+/// The largest gain, and the largest offset.
+const MOST: i32 = 300;
+
+fn setting(value: i32) -> CameraSetting {
+    CameraSetting {
+        value,
+        min: 0,
+        max: MOST,
+    }
+}
+
 /// A simulated camera.
 pub struct SimCamera {
     name: String,
@@ -75,6 +86,9 @@ pub struct SimCamera {
     defocus: Option<Defocus>,
     /// Whether an exposure takes the time it asks for.
     real_time: bool,
+    /// Its gain and its offset, if it has them. They change nothing in the
+    /// picture.
+    settings: Option<(i32, i32)>,
     sequence: u64,
     last: Option<Frame>,
 }
@@ -105,6 +119,7 @@ impl SimCamera {
             view: None,
             defocus: None,
             real_time: false,
+            settings: None,
             sequence: 0,
             last: None,
         }
@@ -127,6 +142,12 @@ impl SimCamera {
     /// this they are over at once.
     pub fn in_real_time(mut self) -> Self {
         self.real_time = true;
+        self
+    }
+
+    /// A camera with a gain and an offset to set.
+    pub fn with_settings(mut self) -> Self {
+        self.settings = Some((100, 30));
         self
     }
 
@@ -195,6 +216,8 @@ impl SimCamera {
                 started_at_ms,
                 sensor: Sensor {
                     model: self.name.clone(),
+                    gain: self.settings.map(|(gain, _)| gain.into()),
+                    offset: self.settings.map(|(_, offset)| offset.into()),
                     ..Sensor::default()
                 },
             },
@@ -216,6 +239,8 @@ impl Driver for SimCamera {
         Ok(DeviceState::Camera(CameraState {
             width: self.width as u32,
             height: self.height as u32,
+            gain: self.settings.map(|(gain, _)| setting(gain)),
+            offset: self.settings.map(|(_, offset)| setting(offset)),
             last_frame: self.last.as_ref().map(|f| f.summary.clone()),
             ..CameraState::default()
         }))
@@ -236,6 +261,20 @@ impl Driver for SimCamera {
                 image_type,
                 ..
             } => self.expose(seconds, image_type, interrupt),
+            DeviceCommand::SetCamera { gain, offset } if self.settings.is_some() => {
+                let values = gain.into_iter().chain(offset);
+                for value in values {
+                    if !(0..=MOST).contains(&value) {
+                        return Err(DeviceError::Rejected(format!(
+                            "The camera takes 0 to {MOST}, not {value}"
+                        )));
+                    }
+                }
+                self.settings = self
+                    .settings
+                    .map(|(g, o)| (gain.unwrap_or(g), offset.unwrap_or(o)));
+                Ok(())
+            }
             // it has ended any exposure by the time it runs
             DeviceCommand::Abort {} => Ok(()),
             _ => Err(not_for(DeviceClass::Camera, command)),

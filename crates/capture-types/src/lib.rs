@@ -7,8 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod director;
 mod setup;
 
+pub use director::*;
 pub use setup::*;
 
 /// A device's name within the rig, unique and stable across restarts.
@@ -628,6 +630,10 @@ pub enum JournalRecord {
     /// Someone changed which equipment the rig has. The devices are added
     /// again after this.
     SetupChanged {},
+    /// Someone paired the rig with a PSF Guard, whose plans it now gets.
+    DirectorPaired { address: String },
+    /// Someone ended that.
+    DirectorUnpaired {},
     /// The daemon was gone, so its watchdog stopped the mount.
     WatchdogStopped {
         /// What it was to end.
@@ -1432,6 +1438,8 @@ pub enum EventKind {
         exposure_runs: Vec<ExposureRun>,
         /// The guiding under way, or the last one.
         guiding: Option<Box<Guiding>>,
+        /// What PSF Guard is to the rig, and what it plans.
+        director: Box<DirectorState>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -1447,6 +1455,8 @@ pub enum EventKind {
     ExposureRun { run: Box<ExposureRun> },
     /// Guiding came to another stage, or ended.
     Guiding { guiding: Box<Guiding> },
+    /// The tie to PSF Guard or its plan changed.
+    Director { director: Box<DirectorState> },
     /// Guiding took another step, to go after the ones it has.
     GuideStep {
         step: GuideStep,

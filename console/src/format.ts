@@ -264,6 +264,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line('Daemon stopping');
     case 'setup_changed':
       return line('The equipment was changed');
+    case 'director_paired':
+      return line(`Paired with PSF Guard at ${record.address}`);
+    case 'director_unpaired':
+      return line('No longer paired with PSF Guard');
     case 'watchdog_stopped': {
       const what = record.motion === 'slew' ? 'slew' : 'motion';
       return line(
