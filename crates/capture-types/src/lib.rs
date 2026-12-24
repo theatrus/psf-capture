@@ -226,6 +226,11 @@ pub struct MountState {
     /// How fast a guide pulse moves it, as a fraction of the sidereal rate,
     /// if it says.
     pub guide_rate: Option<f64>,
+    /// A moment at which its local sidereal time was 0 h, in milliseconds
+    /// since the Unix epoch. From it follows when it has a target on the
+    /// meridian. None if nobody knows where the mount stands.
+    #[serde(default)]
+    pub sidereal_zero_ms: Option<u64>,
     /// A fault the mount latched, after which motion is refused until it
     /// reconnects; or why the last home search failed, for a while.
     pub fault: Option<String>,
@@ -615,6 +620,14 @@ pub enum JournalRecord {
         /// How long it took to settle. None if it did not in the time it
         /// had.
         settled_seconds: Option<f64>,
+    },
+    /// A run had its mount change sides of the pier, and its target is
+    /// centred again.
+    MeridianFlipped {
+        camera: DeviceId,
+        mount: DeviceId,
+        /// The side it is on now.
+        pier_side: PierSide,
     },
     /// Guiding ended. This is how it stood, without its steps.
     GuidingFinished { guiding: Box<Guiding> },
@@ -1168,6 +1181,38 @@ pub struct ExposureRequest {
     /// None leaves guiding as it is.
     #[serde(default)]
     pub guide: Option<RunGuiding>,
+    /// Flips the mount once the target has crossed the meridian. Needs
+    /// `center_on`. None lets the mount track on, as far as it does.
+    #[serde(default)]
+    pub flip: Option<MeridianFlip>,
+}
+
+/// How a run takes its target past the meridian, where a German equatorial
+/// mount has to change to the other side of its pier. All of it is in
+/// minutes by which the target is past the meridian; before it is negative.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct MeridianFlip {
+    /// When to flip. 5, if not given. A mount sent to a target nearer the
+    /// meridian may stay on the side it is on.
+    #[serde(default = "five")]
+    pub at_minutes: f64,
+    /// How far the mount may track without a flip. No light is begun that
+    /// would last longer, and tracking stops there until the flip. The same
+    /// as `at_minutes`, if not given.
+    #[serde(default)]
+    pub track_until_minutes: Option<f64>,
+}
+
+fn five() -> f64 {
+    5.0
+}
+
+impl MeridianFlip {
+    pub fn track_until(&self) -> f64 {
+        self.track_until_minutes.unwrap_or(self.at_minutes)
+    }
 }
 
 /// Frames of one kind in a run. All of them are saved.
@@ -1240,6 +1285,9 @@ pub enum ExposureStage {
     /// A frame failed. It is tried again at `at_ms`, in milliseconds since
     /// the Unix epoch.
     Retrying { reason: String, at_ms: u64 },
+    /// The next light would last too long before the meridian flip. The
+    /// mount is to flip at `at_ms`, in milliseconds since the Unix epoch.
+    AwaitingFlip { at_ms: u64 },
     /// Taking nothing until someone resumes it. `reason` is None if
     /// someone paused it.
     Paused { reason: Option<String> },
@@ -1392,6 +1440,7 @@ mod tests {
                 can_set_home: true,
                 can_guide: true,
                 guide_rate: Some(0.5),
+                sidereal_zero_ms: None,
                 fault: None,
             })),
             age_ms: Some(120),
@@ -1478,6 +1527,7 @@ mod tests {
                 rounds: 2,
                 center_on: None,
                 guide: None,
+                flip: None,
             },
             started_at_ms: 0,
             taken: vec![0; 3],

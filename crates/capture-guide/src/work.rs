@@ -136,6 +136,7 @@ impl Work {
             self.stored = self.calibrations.find(&Fits {
                 camera: &settings.camera,
                 mount: &self.guiding.mount,
+                pier_side: mount.pier_side,
                 scale_arcsec: settings.scale_arcsec,
                 frame: self.frame,
                 guide_rate: mount.guide_rate,

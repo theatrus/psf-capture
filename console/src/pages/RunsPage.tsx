@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
-import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType, RunGuiding } from '../api/types';
+import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType, MeridianFlip, RunGuiding } from '../api/types';
 import GuideFields from '../components/GuideFields';
 import TargetFields from '../components/TargetFields';
 import { centeringEnded, centeringStage, dms, duration, guideEnded, guideStage, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
@@ -38,6 +38,7 @@ function StartForm({
   filters,
   last,
   target,
+  timed,
   guiders,
   guided,
 }: {
@@ -46,6 +47,8 @@ function StartForm({
   last: ExposureRun | undefined;
   /** What was centred last. Undefined if the camera has no mount. */
   target: CenterOn | null | undefined;
+  /** Whether it is known when the mount's targets cross the meridian. */
+  timed: boolean;
   /** The cameras that could guide it. */
   guiders: DeviceSummary[];
   /** How the mount was guided last. */
@@ -56,6 +59,10 @@ function StartForm({
   const [rounds, setRounds] = useState(String(last?.request.rounds ?? 1));
   const [center, setCenter] = useState(!!last?.request.center_on);
   const [draftTarget, setDraftTarget] = useState(() => targetDraft(last?.request.center_on ?? target));
+  // whoever has not chosen gets it, or the mount tracks into its limit
+  const [flips, setFlips] = useState(last?.request.center_on ? !!last.request.flip : timed);
+  const [flipAt, setFlipAt] = useState(String(last?.request.flip?.at_minutes ?? 5));
+  const [trackUntil, setTrackUntil] = useState(String(last?.request.flip?.track_until_minutes ?? ''));
   const [guides, setGuides] = useState(!!last?.request.guide);
   const [draftGuide, setDraftGuide] = useState(() => guideDraft(guiders, last?.request.guide?.settings ?? guided));
   const { dither: before } = last?.request.guide ?? {};
@@ -68,6 +75,10 @@ function StartForm({
     settings,
     dither: dithers ? { every: Number(every), pixels: Number(pixels) } : null,
   };
+  const flip: MeridianFlip | null =
+    center && flips
+      ? { at_minutes: Number(flipAt || NaN), track_until_minutes: trackUntil.trim() ? Number(trackUntil) : null }
+      : null;
   const change = (key: number, to: Partial<Draft>) =>
     setSteps((all) => all.map((s) => (s.key === key ? { ...s, ...to } : s)));
   const request = {
@@ -81,8 +92,10 @@ function StartForm({
     rounds: Number(rounds),
     center_on: center ? targetOf(draftTarget) : null,
     guide,
+    flip,
   };
   const complete =
+    (!flip || (flip.at_minutes >= 0 && (flip.track_until_minutes ?? flip.at_minutes) <= flip.at_minutes)) &&
     (!center || request.center_on !== null) &&
     (!guides || (guide !== null && (!guide.dither || (whole(guide.dither.every) && guide.dither.pixels > 0)))) &&
     whole(request.rounds) &&
@@ -106,6 +119,36 @@ function StartForm({
       {center && (
         <div className="run-target">
           <TargetFields draft={draftTarget} filters={filters} onChange={setDraftTarget} />
+          {(timed || flips) && (
+            <label className="check">
+              <input type="checkbox" checked={flips} onChange={(e) => setFlips(e.target.checked)} />
+              Flip the mount after the meridian
+            </label>
+          )}
+          {flips && (
+            <div className="row">
+              <label>
+                Flip, min past it
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  value={flipAt}
+                  onChange={(e) => setFlipAt(e.target.value)}
+                />
+              </label>
+              <label>
+                Track until, min past it
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="The flip"
+                  value={trackUntil}
+                  onChange={(e) => setTrackUntil(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
       {(guiders.length > 0 || guides) && (
@@ -232,8 +275,9 @@ function Controls({ run }: { run: ExposureRun }) {
   const { sending, error, send } = useSend();
   const { camera } = run.request;
   const { stage } = run.stage;
-  const on = { running: null, paused: 'Resume', retrying: 'Try now', pausing: 'Keep going', ending: 'Keep going' };
+  const on = { running: null, awaiting_flip: null, paused: 'Resume', retrying: 'Try now', pausing: 'Keep going', ending: 'Keep going' };
   const resume = stage in on ? on[stage as keyof typeof on] : null;
+  const works = ['running', 'retrying', 'awaiting_flip'].includes(stage);
   return (
     <div className="controls">
       <div className="row">
@@ -247,7 +291,7 @@ function Controls({ run }: { run: ExposureRun }) {
             {resume}
           </button>
         )}
-        {(stage === 'running' || stage === 'retrying') && (
+        {works && (
           <button type="button" disabled={sending} onClick={() => void send(() => pauseExposures(camera))}>
             Pause
           </button>
@@ -273,7 +317,7 @@ function Controls({ run }: { run: ExposureRun }) {
 function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) {
   const { centering, guiding } = useRig();
   const { request, taken } = run;
-  const { center_on: on, guide } = request;
+  const { center_on: on, guide, flip } = request;
   const ended = runEnded(run.stage);
   const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
   const { text, tone } = runStage(run.stage);
@@ -327,6 +371,7 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
         {guide?.dither &&
           `, dithered after every ${guide.dither.every === 1 ? 'light' : `${guide.dither.every} lights`}`}
         {on && `, on ${on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}`}
+        {flip && `, flipped ${Number(flip.at_minutes.toFixed(1))} min past the meridian`}
       </p>
     </>
   );
@@ -350,7 +395,8 @@ export default function RunsPage() {
     return <p className="empty">{loaded ? 'The rig has no camera.' : 'Waiting for the daemon.'}</p>;
   }
   const run = camera && runOf(camera.id);
-  const mounted = devices.some((d) => d.class === 'mount' && camera?.looks_through.includes(d.id));
+  const mount = devices.find((d) => d.class === 'mount' && camera?.looks_through.includes(d.id));
+  const mounted = mount !== undefined;
   const ended = !run || runEnded(run.stage);
   return (
     <div className="focus-page">
@@ -377,6 +423,7 @@ export default function RunsPage() {
           filters={filtersOf(devices, camera.id)}
           last={run}
           target={mounted ? (centering?.request.on ?? null) : undefined}
+          timed={mount?.state?.class === 'mount' && mount.state.sidereal_zero_ms !== null}
           guiders={mounted ? guideCameras(devices).filter((c) => c.id !== camera.id) : []}
           guided={guiding?.request.settings}
         />

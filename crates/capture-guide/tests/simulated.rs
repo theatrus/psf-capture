@@ -31,6 +31,8 @@ struct Sky {
     /// The mount ignores pulses.
     stuck: bool,
     guide_rate: f64,
+    /// The mount has flipped, and the camera is upside down.
+    flipped: bool,
     longest: u32,
 }
 
@@ -48,7 +50,12 @@ impl Driver for Mount {
         }
     }
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
-        self.state.guide_rate = Some(self.sky.lock().unwrap().guide_rate);
+        let sky = self.sky.lock().unwrap();
+        self.state.guide_rate = Some(sky.guide_rate);
+        self.state.pier_side = Some(match sky.flipped {
+            true => PierSide::East,
+            false => PierSide::West,
+        });
         Ok(DeviceState::Mount(self.state.clone()))
     }
     fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
@@ -94,6 +101,7 @@ async fn bench() -> Bench {
         clouds: false,
         stuck: false,
         guide_rate: 0.5,
+        flipped: false,
         longest: 0,
     }));
     let seen = sky.clone();
@@ -107,7 +115,12 @@ async fn bench() -> Bench {
             if sky.clouds {
                 return Some(Vec::new());
             }
-            let (sin, cos) = TURNED.sin_cos();
+            let over = if sky.flipped {
+                std::f64::consts::PI
+            } else {
+                0.0
+            };
+            let (sin, cos) = (TURNED + over).sin_cos();
             let (x, y) = sky.at;
             let (dx, dy) = (x * cos - y * sin, x * sin + y * cos);
             // the camera makes them fainter for a short exposure
@@ -133,6 +146,7 @@ async fn bench() -> Bench {
             can_set_home: true,
             can_guide: true,
             guide_rate: None,
+            sidereal_zero_ms: None,
             fault: None,
         },
     };
@@ -452,5 +466,28 @@ async fn what_cannot_work_is_refused() {
         .unwrap();
     let last = Guider::new(bench.rig.clone()).latest().unwrap();
     failed(last.stage, "The daemon stopped");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_side_of_the_pier_has_its_calibration() {
+    let bench = bench().await;
+    let mut made = Vec::new();
+    for flipped in [false, true, false, true] {
+        bench.sky.lock().unwrap().flipped = flipped;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        made.push(bench.guiding().await.calibration.unwrap());
+        let held = bench
+            .until(|g| g.rms.is_some_and(|rms| rms.steps >= 20))
+            .await;
+        assert!(held.rms.unwrap().total < 0.5, "{held:?}");
+        bench.guider.stop();
+        bench.over().await;
+    }
+    assert_eq!(bench.calibrations(), 2);
+    assert_eq!(made[0].made_at_ms, made[2].made_at_ms);
+    assert_eq!(made[1].made_at_ms, made[3].made_at_ms);
+    let turn = (made[0].ra_degrees - made[1].ra_degrees).abs();
+    assert!((turn - 180.0).abs() < 5.0, "{turn}");
     bench.rig.shutdown(Duration::from_secs(5));
 }

@@ -51,6 +51,24 @@ pub fn apparent((ra, dec): Place, at_ms: u64) -> (f64, f64) {
     (hours, dec.to_degrees())
 }
 
+/// How many sidereal hours pass in one of the clock's.
+const SIDEREAL_RATE: f64 = 1.002_737_909;
+const HOUR_MS: f64 = 3_600_000.0;
+
+/// How long ago something at right ascension `ra_hours` (J-now) crossed the
+/// meridian, in sidereal hours from −12 to 12, where it was 0 h local
+/// sidereal time at `zero_ms`.
+pub fn hour_angle(ra_hours: f64, zero_ms: u64, at_ms: u64) -> f64 {
+    let hours = (at_ms as f64 - zero_ms as f64) / HOUR_MS * SIDEREAL_RATE;
+    (hours - ra_hours + 12.0).rem_euclid(24.0) - 12.0
+}
+
+/// A moment at which it was 0 h, where it is `hours` local sidereal time at
+/// `at_ms`.
+pub fn sidereal_zero(hours: f64, at_ms: u64) -> u64 {
+    at_ms.saturating_sub((hours / SIDEREAL_RATE * HOUR_MS).round() as u64)
+}
+
 type Vector = [f64; 3];
 
 fn vector((ra, dec): Place) -> Vector {
@@ -129,6 +147,19 @@ mod tests {
             let off = separation_arcsec(j2000(ra, dec, AT_MS), place);
             assert!(off < 0.001, "{place:?}: {off}");
         }
+    }
+
+    #[test]
+    fn hour_angles_grow_with_the_sky() {
+        let zero = sidereal_zero(6.0, AT_MS);
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-5, "{a} is not {b}");
+        near(hour_angle(6.0, zero, AT_MS), 0.0);
+        near(hour_angle(7.5, zero, AT_MS), -1.5);
+        // a sidereal day is 236 s short of the clock's
+        near(hour_angle(6.0, zero, AT_MS + 86_164_091), 0.0);
+        near(hour_angle(6.0, zero, AT_MS + 3_600_000), 1.002_738);
+        near(hour_angle(23.0, zero, AT_MS), 7.0);
+        near(hour_angle(18.5, zero, AT_MS), 11.5);
     }
 
     #[test]

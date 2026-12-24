@@ -153,6 +153,7 @@ fn mount_at(ra_hours: f64, dec_degrees: f64) -> MountState {
         can_set_home: true,
         can_guide: true,
         guide_rate: None,
+        sidereal_zero_ms: None,
         fault: None,
     }
 }

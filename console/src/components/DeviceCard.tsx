@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, DeviceState, DeviceSummary } from '../api/types';
-import { commandText, dms, hms, words } from '../format';
+import { commandText, dms, hms, meridianAt, words } from '../format';
 import DeviceControls from './DeviceControls';
 
+const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const yes = (value: boolean) => (value ? 'Yes' : 'No');
 const attention = (text: string) => <span className="attention">{text}</span>;
 
@@ -21,6 +22,9 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
         ['Position', state.position_state === 'unknown' ? attention('Unknown') : words(state.position_state)],
         ['Pier side', state.pier_side ? words(state.pier_side) : 'Unknown'],
         ['Tracking', yes(state.tracking)],
+        ...(state.tracking && state.sidereal_zero_ms !== null
+          ? [['On the meridian', clock(meridianAt(state.ra_hours, state.sidereal_zero_ms, Date.now()))] as [string, ReactNode]]
+          : []),
         ['Slewing', yes(state.slewing)],
         ['Parked', yes(state.parked)],
         ...(state.fault ? [['Fault', attention(state.fault)] as [string, ReactNode]] : []),

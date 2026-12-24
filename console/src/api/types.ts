@@ -116,6 +116,12 @@ can_guide: boolean,
  */
 guide_rate: number | null, 
 /**
+ * A moment at which its local sidereal time was 0 h, in milliseconds
+ * since the Unix epoch. From it follows when it has a target on the
+ * meridian. None if nobody knows where the mount stands.
+ */
+sidereal_zero_ms: number | null, 
+/**
  * A fault the mount latched, after which motion is refused until it
  * reconnects; or why the last home search failed, for a while.
  */
@@ -306,7 +312,11 @@ pixels: number,
  * How long it took to settle. None if it did not in the time it
  * had.
  */
-settled_seconds: number | null, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, };
+settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId, 
+/**
+ * The side it is on now.
+ */
+pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, };
 
 /**
  * A request to find best focus.
@@ -697,6 +707,24 @@ export type RunGuiding = { settings: GuideSettings,
 dither: Dither | null, };
 
 /**
+ * How a run takes its target past the meridian, where a German equatorial
+ * mount has to change to the other side of its pier. All of it is in
+ * minutes by which the target is past the meridian; before it is negative.
+ */
+export type MeridianFlip = { 
+/**
+ * When to flip. 5, if not given. A mount sent to a target nearer the
+ * meridian may stay on the side it is on.
+ */
+at_minutes: number, 
+/**
+ * How far the mount may track without a flip. No light is begun that
+ * would last longer, and tracking stops there until the flip. The same
+ * as `at_minutes`, if not given.
+ */
+track_until_minutes: number | null, };
+
+/**
  * A list of frames for the daemon to take by itself.
  */
 export type ExposureRequest = { camera: DeviceId, 
@@ -718,7 +746,12 @@ center_on: CenterOn | null,
  * Guides from before the first light until the run pauses or ends.
  * None leaves guiding as it is.
  */
-guide: RunGuiding | null, };
+guide: RunGuiding | null, 
+/**
+ * Flips the mount once the target has crossed the meridian. Needs
+ * `center_on`. None lets the mount track on, as far as it does.
+ */
+flip: MeridianFlip | null, };
 
 /**
  * Frames of one kind in a run. All of them are saved.
@@ -750,7 +783,7 @@ started_at_ms: number,
  */
 taken: Array<number>, stage: ExposureStage, };
 
-export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
+export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
 
 /**
  * What the event stream carries. Each event has the rig's version, which

@@ -287,7 +287,8 @@ describe('the console', () => {
       ],
       rounds: 2,
       center_on: null,
-        guide: null,
+      guide: null,
+      flip: null,
     };
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/exposures',
@@ -350,6 +351,7 @@ describe('the console', () => {
       can_set_home: true,
       can_guide: true,
       guide_rate: 0.5,
+      sidereal_zero_ms: null,
       fault: null,
     },
   };
@@ -461,6 +463,34 @@ describe('the console', () => {
     expect(go).toBeEnabled();
   });
 
+  it('flips the mount during a run, if it is known when the target crosses the meridian', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const timed = { ...mount, state: { ...mount.state, sidereal_zero_ms: 1_700_000_000_000 } } as DeviceSummary;
+    open('/runs', [main, timed], null, [], [], centred({ stage: 'centered', off_arcsec: 12 }));
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    await userEvent.click(form.getByLabelText('Centre on a target first'));
+    const start = form.getByRole('button', { name: 'Start' });
+    const until = form.getByLabelText('Track until, min past it');
+    await userEvent.type(until, '6');
+    expect(start).toBeDisabled(); // later than the flip
+    await userEvent.clear(until);
+    await userEvent.type(until, '-10');
+    await userEvent.click(start);
+    const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
+    expect(request.flip).toEqual({ at_minutes: 5, track_until_minutes: -10 });
+
+    const at_ms = 1_700_000_100_000;
+    send({ type: 'exposure_run', run: { request, started_at_ms: 1, taken: [0], stage: { stage: 'awaiting_flip', at_ms } } });
+    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
+    expect(shown.getByRole('status')).toHaveTextContent(
+      `Waiting to flip the mount at ${new Date(at_ms).toLocaleTimeString()}`,
+    );
+    expect(shown.getByText(/flipped 5 min past the meridian$/)).toBeInTheDocument();
+    expect(shown.getByRole('button', { name: 'Pause' })).toBeEnabled();
+  });
+
   it('starts a run on a target, and says when the run centres it', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };
@@ -476,6 +506,7 @@ describe('the console', () => {
     const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
     expect(request.center_on).toEqual(m42);
+    expect(request.flip).toBeNull(); // nobody knows when it crosses the meridian
 
     send({ type: 'exposure_run', run: { request, started_at_ms: 1, taken: [0], stage: { stage: 'running' } } });
     send({ type: 'device', device: { ...main, held_by: 'Centring' } });
@@ -583,6 +614,7 @@ describe('the console', () => {
       rounds: 1,
       center_on: null,
       guide: { settings, dither: { every: 3, pixels: 5 } },
+      flip: null,
     } satisfies ExposureRun['request'];
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/exposures',

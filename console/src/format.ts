@@ -163,6 +163,14 @@ export function duration(seconds: number): string {
   return [h > 0 && `${h} h`, min > 0 && `${min} min`].filter(Boolean).join(' ');
 }
 
+/** The moment nearest to now at which something at a right ascension (J-now)
+ *  is on the meridian, where it was 0 h local sidereal time at `zero`. */
+export function meridianAt(raHours: number, zero: number, now: number): number {
+  const day = 86_164_090.5;
+  const at = zero + (raHours / 24) * day;
+  return at + Math.round((now - at) / day) * day;
+}
+
 export const runEnded = ({ stage }: ExposureStage) => stage === 'done' || stage === 'ended';
 
 /** How many frames a run has on the disk. */
@@ -202,6 +210,8 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
       const when = new Date(at.at_ms).toLocaleTimeString();
       return { text: `A frame failed, and is tried again at ${when}. ${at.reason}`, tone: 'warning' };
     }
+    case 'awaiting_flip':
+      return { text: `Waiting to flip the mount at ${new Date(at.at_ms).toLocaleTimeString()}` };
     case 'paused':
       return at.reason === null ? { text: 'Paused' } : { text: `Paused. ${at.reason}`, tone: 'warning' };
     case 'done':
@@ -304,6 +314,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const frames = `${looks.length} ${looks.length === 1 ? 'frame' : 'frames'}`;
       return line(`Centring: ${text} (${frames})`, tone === 'error');
     }
+    case 'meridian_flipped':
+      return line(`${record.mount} flipped to the ${record.pier_side} side of its pier`);
     case 'guiding_started':
       return line(`Guiding started with ${record.request.settings.camera}`);
     case 'guiding_calibrated': {

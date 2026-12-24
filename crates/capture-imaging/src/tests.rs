@@ -60,6 +60,7 @@ fn mount(position_state: PositionState) -> DeviceSummary {
         can_set_home: true,
         can_guide: true,
         guide_rate: None,
+        sidereal_zero_ms: None,
         fault: None,
     };
     device("mount", DeviceClass::Mount, DeviceState::Mount(state))

@@ -210,6 +210,20 @@ impl Autofocus {
         self.command_unless_stopped(id, command, stops).await
     }
 
+    /// Runs autofocus now if it is due before the camera's next light, so
+    /// that the light itself does not have to wait for it. Fails if someone
+    /// has aborted the camera since its [`DeviceHandle::stops`] was `stops`.
+    pub async fn ready(&self, id: &DeviceId, stops: u64) -> Result<(), DeviceError> {
+        let (Some(device), Some(gate)) = (self.rig.get(&id.0), self.gates.get(id)) else {
+            return Ok(());
+        };
+        if self.triggers_of(id).is_none() {
+            return Ok(());
+        }
+        let mut measured = gate.lock().await;
+        self.focus_first(device, &mut measured, stops).await
+    }
+
     /// As [`Autofocus::command`], unless someone has aborted the device
     /// since its [`DeviceHandle::stops`] was `stops`.
     pub async fn command_unless_stopped(

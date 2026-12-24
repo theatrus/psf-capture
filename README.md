@@ -245,9 +245,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 - It picks the star by itself, and uses several when it can. The first time
   it calibrates, which takes a few minutes. Do that away from the pole,
   where a mount's right ascension hardly moves a star.
-- The calibration is kept and used again, at any declination and on either
-  side of the pier. A new one is made if the scale, the size of the frames
-  or the mount's guide rate has changed. **Calibrate anew** makes one too;
+- The calibration is kept and used again, at any declination. Each side of
+  the pier has its own. A new one is made if the scale, the size of the
+  frames or the mount's guide rate has changed. **Calibrate anew** makes one too;
   do that after turning the guide camera.
 - **Dither** moves the star's place at random, by up to so many pixels along
   each axis, and the mount follows.
@@ -287,8 +287,20 @@ curl -X POST -H 'content-type: application/json' \
 - When guiding fails, or its star stays lost for a minute, the run starts it
   anew. If you stop the guiding, the run pauses. Guiding that you started
   on the same camera is used as it is, and left on.
+- With a target and `"flip":{"at_minutes":5}` it takes the target past the
+  meridian. A light that would not end before the flip is not begun. Five
+  minutes after the target has crossed, the run sends the mount there again,
+  which changes its side of the pier, and centres and guides anew.
+- A mount that may not track up to there needs a `"track_until_minutes"`
+  too: `-10` has it stop ten minutes before the meridian and stand still
+  until the flip. Set the mount's own limits all the same. The run does not
+  know them, nor your pier.
+- A mount that did not change sides is stopped, and the flip counts as a
+  failed frame. A run that is paused or over does not flip, and stops the
+  mount where a light would have had to end.
 - A frame that fails is tried again five times, over about 9 minutes, and so
-  is centring. Then the run pauses and says why. It also pauses if the mount stops tracking.
+  is centring. Then the run pauses and says why. It also pauses if the mount
+  stops tracking.
 - After a restart the run is there, paused. It goes on when you say so.
 - It does not know when dawn comes.
 

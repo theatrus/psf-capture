@@ -12,7 +12,8 @@
 //! The first time, it calibrates: it moves the mount in small steps to see
 //! which way the star goes. The calibration is kept, and used again until
 //! the mount's guide rate or the camera's image scale is another one.
-//! tomoshibi adjusts it for the declination and the side of the pier.
+//! tomoshibi adjusts it for the declination. Each side of the pier has a
+//! calibration of its own.
 //!
 //! What it does not do: choose the star's place in the frame, take darks,
 //! or change its settings by itself. It looks for a lost star for as long

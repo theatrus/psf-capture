@@ -947,8 +947,11 @@ frame, looks at it and sends the pulses, all through the devices' owners.
 - **Settings** are PHD2's for a new rig, from the image scale and the
   mount's guide rate, as its wizard makes them. The console asks for the
   camera, the exposure, the scale and how to settle, and nothing else yet.
-- **The calibration** is kept for each guide camera, and tomoshibi adjusts
-  it for the declination and pier side. It is made anew when the mount, the
+- **The calibration** is kept for each guide camera and side of the pier,
+  and tomoshibi adjusts it for the declination. tomoshibi could also turn
+  one for the other side, as PHD2 does, but only if someone has set whether
+  the mount's declination reverses there. A second calibration costs two
+  minutes once, and cannot be set wrong. It is made anew when the mount, the
   size of the frames or the guide rate is another, or when the scale is off
   by more than 5%. A camera that was turned cannot be noticed.
 - **The star is lost:** it goes on looking for it. No star at the start, a
@@ -1091,8 +1094,49 @@ once the executor exists.
 - **Still to do:** telling a frame during which the mount was moved from a
   good one, centring again when the lights' own solutions show a drift,
   ending a light early whose guide star is gone, an end by time, altitude or
-  dawn, a meridian flip, named and saved runs, flats that find their
-  exposure, and the Director's core and ledger.
+  dawn, named and saved runs, flats that find their exposure, and the
+  Director's core and ledger.
+
+#### The meridian flip as built
+
+The flip belongs to an exposure run, in `capture-session`. There is no
+command for it by itself yet.
+
+- **Two numbers**, in minutes by which the target is past the meridian: when
+  to flip (5), and how far the mount may track before that (up to the flip,
+  unless told less). A mount or pier that needs room has the second one
+  before the meridian, and the mount stands still in between.
+- **Before each light** the run asks whether the light would end in time. If
+  not, it stops its guiding, waits, and sends the mount to the target anew.
+  That is the flip: a mount chooses its side when it is sent somewhere. The
+  same check comes again after centring, guiding and autofocus, which take
+  their time.
+- **Where the target stands** comes from its planned coordinates, never from
+  the mount's. The side comes from the mount. A mount on the east side is
+  due half a day later, below the pole.
+- **Sidereal time** is in the mount's state as one number, a moment at which
+  it was 0 h. It does not change, so it costs no events, and the console
+  can say when a target crosses. A rig that does not know it refuses the
+  flip. Connecting a real mount has to provide its site.
+- **After it**, the target is centred as always, and the mount has to say
+  that it is on the other side. One that is not is stopped at once, since
+  nobody knows how much further it can go. That is a failed try, with the
+  waits of a failed frame, and after the sixth the run pauses. Parking it
+  instead, as the fault table has it, waits for the safety supervisor.
+- **A mount that stopped at its own limit** past the meridian is flipped, not
+  taken for one that broke.
+- **A run that rests**, paused or over, does not flip. It still watches the
+  mount, and stops it where the last light would have had to end, unless
+  the mount was sent elsewhere. A daemon that is not running cannot, so the
+  mount's own limits have to be right.
+- **The simulated cameras** see the sky upside down on the east side, so a
+  flip there is a real test of centring and guiding.
+- **Tried on the simulated rig only.** A guided run of 20 s lights waited 13
+  s, flipped, was centred to 0.1″ nine seconds later, calibrated on the new
+  side and went on. The solved lights had turned by 180.0°.
+- **Still to do:** a flip by itself, for a rehearsal; horizon and pier
+  limits; autofocus after a flip; a rotator, or a guide star, that has to
+  follow.
 
 #### Centring as built
 

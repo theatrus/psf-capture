@@ -1,7 +1,12 @@
 //! The calibrations guiding has made, kept from one night to the next.
+//!
+//! Each side of the pier has its own. The camera is upside down on the
+//! other one, and whether the mount's declination axis then turns the other
+//! way too differs from mount to mount, which PHD2 leaves to a setting.
+//! Another calibration takes a few minutes, once, and cannot be set wrong.
 
 use crate::plain;
-use capture_types::{DeviceId, GuideCalibration};
+use capture_types::{DeviceId, GuideCalibration, PierSide};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tomoshibi::calibration::CalibrationIssue;
 use tomoshibi::saved_calibration::{RestoreAdvisory, RestoreContext, SavedCalibration};
+use tomoshibi::transform;
 
 /// How much the image scale may differ from a calibration's.
 const SAME_SCALE: f64 = 0.05;
@@ -29,12 +35,28 @@ pub(crate) struct Stored {
 pub(crate) struct Fits<'a> {
     pub camera: &'a DeviceId,
     pub mount: &'a DeviceId,
+    /// None if the mount does not say.
+    pub pier_side: Option<PierSide>,
     pub scale_arcsec: Option<f64>,
     pub frame: (usize, usize),
     pub guide_rate: Option<f64>,
 }
 
+/// tomoshibi's name for a side of the pier.
+pub(crate) fn guider_side(side: Option<PierSide>) -> transform::PierSide {
+    match side {
+        Some(PierSide::East) => transform::PierSide::East,
+        Some(PierSide::West) => transform::PierSide::West,
+        None => transform::PierSide::Unknown,
+    }
+}
+
 impl Stored {
+    /// The camera, and the side of the pier it was made on.
+    fn key(&self) -> (DeviceId, &'static str) {
+        (self.camera.clone(), side(self.saved.original_pier_side))
+    }
+
     fn fits(&self, now: &Fits) -> bool {
         let scale = match (self.scale_arcsec, now.scale_arcsec) {
             (Some(then), Some(now)) => (then / now - 1.0).abs() <= SAME_SCALE,
@@ -75,11 +97,20 @@ impl Stored {
     }
 }
 
-/// Each guide camera's last calibration.
+/// A side of the pier, as a file's name ends.
+fn side(side: transform::PierSide) -> &'static str {
+    match side {
+        transform::PierSide::East => "-east",
+        transform::PierSide::West => "-west",
+        transform::PierSide::Unknown => "",
+    }
+}
+
+/// Each guide camera's last calibration on each side of the pier.
 #[derive(Default)]
 pub(crate) struct Calibrations {
     folder: OnceLock<PathBuf>,
-    known: Mutex<BTreeMap<DeviceId, Stored>>,
+    known: Mutex<BTreeMap<(DeviceId, &'static str), Stored>>,
 }
 
 impl Calibrations {
@@ -92,30 +123,32 @@ impl Calibrations {
         self.folder.get()
     }
 
-    fn file(&self, camera: &DeviceId) -> Option<PathBuf> {
+    fn file(&self, (camera, side): &(DeviceId, &str)) -> Option<PathBuf> {
         let folder = self.folder.get()?;
-        Some(folder.join(format!("calibration-{}.json", plain(camera))))
+        Some(folder.join(format!("calibration-{}{side}.json", plain(camera))))
     }
 
-    /// The camera's calibration, if it still holds.
+    /// The camera's calibration on the side the mount is on, if it still
+    /// holds.
     pub fn find(&self, fits: &Fits) -> Option<Stored> {
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        let known = known.get(fits.camera).cloned();
-        let stored = known.or_else(|| {
-            let text = fs::read(self.file(fits.camera)?).ok()?;
+        let key = (fits.camera.clone(), side(guider_side(fits.pier_side)));
+        let stored = known.get(&key).cloned().or_else(|| {
+            let text = fs::read(self.file(&key)?).ok()?;
             serde_json::from_slice::<Stored>(&text)
                 .inspect_err(|e| tracing::warn!(error = %e, "a calibration cannot be read"))
                 .ok()
         })?;
         // two names may make the same file
-        (stored.camera == *fits.camera && stored.fits(fits)).then_some(stored)
+        (stored.key() == key && stored.fits(fits)).then_some(stored)
     }
 
-    /// Keeps a calibration in place of the camera's last one.
+    /// Keeps a calibration in place of the camera's last one on that side.
     pub fn keep(&self, stored: &Stored) {
         let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-        known.insert(stored.camera.clone(), stored.clone());
-        let Some(file) = self.file(&stored.camera) else {
+        let key = stored.key();
+        known.insert(key.clone(), stored.clone());
+        let Some(file) = self.file(&key) else {
             return;
         };
         let write = || -> std::io::Result<()> {

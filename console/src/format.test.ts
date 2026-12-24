@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from 'vitest';
 import type { ExposureRun } from './api/types';
-import { angle, describe, dms, duration, hms, nextStep, parseDeclination, parseRightAscension, stepName } from './format';
+import { angle, describe, dms, duration, hms, meridianAt, nextStep, parseDeclination, parseRightAscension, stepName } from './format';
 
 group('format', () => {
   it('writes angles as an observer reads them', () => {
@@ -13,6 +13,15 @@ group('format', () => {
     expect(dms(-5.3911)).toBe('−5° 23′ 28″');
     expect(dms(-0.5)).toBe('−0° 30′ 00″');
     expect(dms(-0.00001)).toBe('+0° 00′ 00″');
+  });
+
+  it('knows when something is on the meridian', () => {
+    const zero = 1_700_000_000_000;
+    const hour = 86_164_090.5 / 24;
+    // the crossing nearest to now, whether it is over or not
+    expect(meridianAt(2, zero, zero)).toBeCloseTo(zero + 2 * hour);
+    expect(meridianAt(22, zero, zero)).toBeCloseTo(zero - 2 * hour);
+    expect(meridianAt(2, zero, zero + 49 * hour)).toBeCloseTo(zero + 50 * hour);
   });
 
   it('reads coordinates in the forms people type and paste', () => {
@@ -74,7 +83,7 @@ group('format', () => {
     expect(stepName({ ...step, filter: 'Ha' })).toBe('Ha, 60 s');
     expect(stepName({ ...step, filter: 'Ha', image_type: 'flat' })).toBe('Ha, Flat, 60 s');
     const run = (a: number, b: number): ExposureRun => ({
-      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2, center_on: null, guide: null },
+      request: { camera: 'main', steps: [step, { ...step, count: 1 }], rounds: 2, center_on: null, guide: null, flip: null },
       started_at_ms: 0,
       taken: [a, b],
       stage: { stage: 'paused', reason: 'The run crashed' },

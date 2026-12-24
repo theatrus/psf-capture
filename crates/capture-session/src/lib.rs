@@ -14,6 +14,10 @@
 //! light. Guiding that someone else started on the same camera will do, and
 //! is left on.
 //!
+//! It can take its target past the meridian, too: no light is begun that
+//! would last too long before the flip, and the mount is sent to the target
+//! anew once it is due. A mount that then stays on its side is stopped.
+//!
 //! A run holds no device. Between two of its frames anyone may use the
 //! equipment, and the run waits until they are done. An abort pauses it,
 //! since whoever sent that wants the equipment still.
@@ -22,7 +26,7 @@
 //! did not live to finish comes back paused: nothing starts to expose
 //! because a computer did.
 
-use capture_astro::{Place, j2000, separation_arcsec};
+use capture_astro::{Place, apparent, hour_angle, j2000, separation_arcsec};
 use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
 use capture_focus::Autofocus;
 use capture_guide::Guider;
@@ -31,12 +35,15 @@ use capture_store::StoreError;
 use capture_types::{
     CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
     DeviceState, EventKind, ExposureRequest, ExposureRun, ExposureStage, ExposureStep,
-    GuideRequest, GuideStage, Guiding, ImageType, JournalRecord, MountState, RunGuiding,
+    GuideRequest, GuideStage, Guiding, ImageType, JournalRecord, MeridianFlip, MountState,
+    PierSide, RunGuiding,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::watch;
+
+mod meridian;
 
 /// The longest exposure, in seconds.
 const LONGEST: f64 = 3600.0;
@@ -56,6 +63,11 @@ const LOST: Duration = Duration::from_secs(60);
 /// How far a mount may be from where it was centred, in arcseconds, by its
 /// own account, before it is centred again. Guiding moves it by less.
 const MOVED: f64 = 300.0;
+/// How close to its target a mount is taken to be on it still, once the run
+/// rests, in arcseconds. No mount that centres is further off.
+const NEAR: f64 = 10.0 * 3600.0;
+/// How far from the meridian a flip may be, in minutes.
+const FURTHEST_FLIP: f64 = 120.0;
 /// How many entries are read back, to find each camera's last run.
 const PAST: usize = 2_000;
 
@@ -258,6 +270,8 @@ impl ExposureRuns {
             guider: self.guider.clone(),
             lost: self.lost,
             centered_at: None,
+            side: None,
+            halted: false,
             guided: None,
             undithered: 0,
             runs: self.runs.clone(),
@@ -288,6 +302,7 @@ impl ExposureRuns {
             rounds,
             center_on,
             guide,
+            flip,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -315,6 +330,33 @@ impl ExposureRuns {
         }
         if let Some(on) = center_on {
             self.pointing.check(&centering(camera, on))?;
+        }
+        if let Some(flip) = flip {
+            if center_on.is_none() {
+                return Err(rejected(
+                    "A run that flips the mount needs a target to go back to",
+                ));
+            }
+            if !(0.0..=FURTHEST_FLIP).contains(&flip.at_minutes) {
+                return Err(rejected(format!(
+                    "The mount can flip up to {FURTHEST_FLIP} minutes after the meridian"
+                )));
+            }
+            if !(-FURTHEST_FLIP..=flip.at_minutes).contains(&flip.track_until()) {
+                return Err(rejected(format!(
+                    "Tracking can stop from {FURTHEST_FLIP} minutes before the meridian until \
+                     the flip"
+                )));
+            }
+            let mount = self.rig.behind(camera, DeviceClass::Mount);
+            if mount
+                .and_then(mount_state)
+                .is_none_or(|m| m.sidereal_zero_ms.is_none())
+            {
+                return Err(rejected(
+                    "Nobody knows when the mount's targets cross the meridian: it has no site",
+                ));
+            }
         }
         if let Some(guide) = guide {
             let (guided_by, mount) = self.guider.check(&guide.settings)?;
@@ -409,6 +451,21 @@ fn place(mount: &DeviceHandle) -> Option<Place> {
     mount_state(mount).map(|m| j2000(m.ra_hours, m.dec_degrees, now_ms()))
 }
 
+/// Where a target is.
+fn target(on: &CenterOn) -> Place {
+    (on.ra_hours * 15.0, on.dec_degrees)
+}
+
+/// The hour angle of a right ascension (J-now) where a mount stands.
+fn angle_from(mount: &MountState, ra_hours: f64, at_ms: u64) -> Option<f64> {
+    Some(hour_angle(ra_hours, mount.sidereal_zero_ms?, at_ms))
+}
+
+fn minutes(minutes: f64) -> Duration {
+    // a wait that ends early only looks again
+    Duration::from_secs_f64((minutes * 60.0).max(0.001))
+}
+
 /// Why a frame was not taken.
 enum Miss {
     /// Another try may help.
@@ -424,6 +481,22 @@ impl From<DeviceError> for Miss {
             e => Self::Failed(e),
         }
     }
+}
+
+/// What a run is to do beside its steps.
+struct Plan {
+    on: Option<CenterOn>,
+    guide: Option<RunGuiding>,
+    flip: Option<MeridianFlip>,
+}
+
+/// How a run's target stands to the meridian.
+struct Standing {
+    /// By how many minutes the mount is late to change sides.
+    past: f64,
+    tracks: bool,
+    /// The mount is not on the target.
+    astray: bool,
 }
 
 /// Takes one run's frames until it pauses or ends.
@@ -444,6 +517,10 @@ struct Worker {
     tracked: bool,
     /// Where the mount said it pointed once it had been centred.
     centered_at: Option<Place>,
+    /// The side of the pier it was on then.
+    side: Option<PierSide>,
+    /// The run stopped its tracking, to wait for the flip.
+    halted: bool,
     /// The guiding this run started, by when it did.
     guided: Option<u64>,
     /// The lights taken since the last dither.
@@ -460,6 +537,7 @@ impl Worker {
             () = async {
                 self.take_all().await;
                 self.stop_guiding().await;
+                self.watch_meridian().await;
             } => {}
         }
     }
@@ -579,11 +657,214 @@ impl Worker {
         }
     }
 
-    /// The run's target, and how it guides.
-    fn plan(&self) -> (Option<CenterOn>, Option<RunGuiding>) {
+    fn plan(&self) -> Plan {
         let runs = lock(&self.runs);
-        let run = runs.get(&self.camera).map(|kept| &kept.run.request);
-        run.map_or((None, None), |r| (r.center_on.clone(), r.guide.clone()))
+        let run = &runs.get(&self.camera).expect("a run is never removed").run;
+        Plan {
+            on: run.request.center_on.clone(),
+            guide: run.request.guide.clone(),
+            flip: run.request.flip.clone(),
+        }
+    }
+
+    fn mount(&self) -> Option<&DeviceHandle> {
+        self.rig.behind(&self.camera, DeviceClass::Mount)
+    }
+
+    /// The mount's state, and the target's hour angle.
+    fn target_from(&self, on: &CenterOn) -> Result<(MountState, f64), DeviceError> {
+        let mount = self.mount().and_then(mount_state);
+        let mount = mount.ok_or_else(|| DeviceError::Lost("The mount is not connected".into()))?;
+        let now = now_ms();
+        let (ra_hours, _) = apparent(target(on), now);
+        let angle = angle_from(&mount, ra_hours, now);
+        let angle = angle.ok_or_else(|| rejected("The mount has no site"))?;
+        Ok((mount, angle))
+    }
+
+    /// Fails if the mount does not say enough.
+    fn standing(&self, on: &CenterOn, flip: &MeridianFlip) -> Result<Standing, DeviceError> {
+        let (mount, hour_angle) = self.target_from(on)?;
+        // one that stands still for the flip is behind the sky, no more
+        let astray = !self.halted && self.astray();
+        let side = match astray {
+            true => meridian::usual_side(hour_angle, flip.at_minutes),
+            false => mount.pier_side.ok_or_else(|| {
+                DeviceError::Failed("The mount does not say which side of its pier it is on".into())
+            })?,
+        };
+        Ok(Standing {
+            past: meridian::past(hour_angle, side),
+            tracks: mount.tracking,
+            astray,
+        })
+    }
+
+    /// Whether the mount was on the target and tracked, and now does not
+    /// track.
+    fn stands_still(&self, at: &Standing) -> bool {
+        self.centered_at.is_some() && self.tracked && !at.tracks
+    }
+
+    /// Whether a light of `seconds` ends before the mount has tracked as
+    /// far as it may.
+    fn fits(&self, at: &Standing, flip: &MeridianFlip, seconds: f64) -> bool {
+        // past the meridian, a mount may stop at a limit of its own
+        let at_limit = self.stands_still(at) && at.past > 0.0;
+        at.past + seconds / 60.0 <= flip.track_until() && !at_limit
+    }
+
+    async fn stop_tracking(&self) -> Result<(), DeviceError> {
+        let Some(mount) = self.mount() else {
+            return Ok(());
+        };
+        mount
+            .command(DeviceCommand::Tracking { enabled: false })
+            .await
+    }
+
+    /// Waits for the flip, if a light of `seconds` would last too long
+    /// before it. Returns whether the mount has to be sent to the target
+    /// anew; None if a person wants something else meanwhile.
+    async fn await_flip(
+        &mut self,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+        seconds: f64,
+    ) -> Result<Option<bool>, Miss> {
+        let mut waited = false;
+        loop {
+            let at = self.standing(on, flip)?;
+            let left = flip.at_minutes - at.past;
+            let due = left <= 0.0;
+            if due || self.fits(&at, flip, seconds) {
+                if waited {
+                    self.update(|kept| {
+                        if matches!(kept.run.stage, ExposureStage::AwaitingFlip { .. }) {
+                            kept.run.stage = ExposureStage::Running {};
+                        }
+                        false
+                    });
+                }
+                return Ok(Some(due || waited));
+            }
+            if self.stands_still(&at) && !self.halted && at.past <= 0.0 {
+                return Err(Miss::Pause("The mount no longer tracks".into()));
+            }
+            waited = true;
+            self.stop_guiding().await;
+            let mut next = left;
+            if at.tracks && !at.astray && self.centered_at.is_some() {
+                next = flip.track_until() - at.past;
+                if next <= 0.0 {
+                    self.stop_tracking().await?;
+                    self.halted = true;
+                    continue;
+                }
+                next = next.min(left);
+            }
+            let at_ms = now_ms() + minutes(left).as_millis() as u64;
+            self.update(|kept| {
+                // the next look finds what else is wanted
+                if *kept.wanted.borrow() == Wanted::Frames {
+                    kept.run.stage = ExposureStage::AwaitingFlip { at_ms };
+                }
+                false
+            });
+            let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+            tokio::select! {
+                biased;
+                () = camera.stopped(self.stops) => {
+                    return Err(Miss::Pause("Someone stopped the equipment".into()));
+                }
+                _ = self.wanted.changed() => return Ok(None),
+                () = tokio::time::sleep(minutes(next)) => {}
+            }
+        }
+    }
+
+    /// Sees which side of its pier the mount went to. One that is on the
+    /// wrong side is stopped, since nobody knows how much further it can
+    /// go.
+    async fn check_side(&mut self, on: &CenterOn, flip: &MeridianFlip) -> Result<(), Miss> {
+        let (mount, hour_angle) = self.target_from(on)?;
+        let side = mount.pier_side;
+        let late = side.is_none_or(|side| meridian::past(hour_angle, side) >= flip.at_minutes);
+        if late {
+            self.centered_at = None;
+            let stopped = match self.stop_tracking().await {
+                Ok(()) => "so it was stopped".into(),
+                Err(e) => format!("and could not be stopped: {e}"),
+            };
+            let where_ = match side {
+                Some(side) => format!("stayed on the {} side of its pier", meridian::name(side)),
+                None => "does not say which side of its pier it is on".into(),
+            };
+            let why = format!("The mount {where_}, {stopped}");
+            return Err(Miss::Failed(DeviceError::Failed(why)));
+        }
+        if let (Some(before), Some(now), Some(mount)) = (self.side, side, self.mount())
+            && before != now
+        {
+            let record = JournalRecord::MeridianFlipped {
+                camera: self.camera.clone(),
+                mount: mount.id().clone(),
+                pier_side: now,
+            };
+            if let Err(e) = self.rig.record(record) {
+                tracing::error!(error = %e, "journal");
+            }
+        }
+        self.side = side;
+        Ok(())
+    }
+
+    /// Once the run rests, stops the mount from tracking its target further
+    /// than it may, since nobody flips it then.
+    async fn watch_meridian(&mut self) {
+        let Plan {
+            on: Some(on),
+            flip: Some(flip),
+            ..
+        } = self.plan()
+        else {
+            return;
+        };
+        loop {
+            let left = match self.mount().and_then(mount_state) {
+                // one that does not answer may do so later
+                None => 1.0,
+                Some(mount) => {
+                    let now = now_ms();
+                    let there = j2000(mount.ra_hours, mount.dec_degrees, now);
+                    let near = separation_arcsec(there, target(&on)) <= NEAR;
+                    // by its own account, as it may never have been centred
+                    let angle = angle_from(&mount, mount.ra_hours, now);
+                    match (angle, mount.pier_side) {
+                        (Some(angle), Some(side)) if near && mount.tracking => {
+                            flip.track_until() - meridian::past(angle, side)
+                        }
+                        _ => return,
+                    }
+                }
+            };
+            if left <= 0.0 {
+                tracing::warn!(camera = %self.camera, "the mount reached the run's meridian limit");
+                if let Err(e) = self.stop_tracking().await {
+                    tracing::error!(error = %e, "the mount could not be stopped");
+                }
+                return;
+            }
+            tokio::select! {
+                changed = self.wanted.changed() => {
+                    // another worker has it now
+                    if changed.is_err() || *self.wanted.borrow() == Wanted::Frames {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(minutes(left)) => {}
+            }
+        }
     }
 
     /// Whether the mount has yet to be centred, or was moved since.
@@ -619,6 +900,7 @@ impl Worker {
         let mount = self.rig.behind(&self.camera, DeviceClass::Mount);
         self.centered_at = mount.and_then(place);
         self.tracked = true;
+        self.halted = false;
         Ok(())
     }
 
@@ -701,6 +983,70 @@ impl Worker {
         }
     }
 
+    async fn select_filter(&self, step: &ExposureStep) -> Result<(), DeviceError> {
+        if let Some(filter) = &step.filter {
+            let (wheel, slot, there) = self.rig.filter_slot(&self.camera, filter)?;
+            if !there {
+                wheel.command(DeviceCommand::SelectFilter { slot }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gets everything ready for a light. `false` if a person wants
+    /// something else meanwhile.
+    async fn prepare(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
+        let Plan { on, guide, flip } = self.plan();
+        let flip = on.as_ref().zip(flip.as_ref());
+        let mut centred = false;
+        loop {
+            let mut due = false;
+            if let Some((on, flip)) = flip {
+                match self.await_flip(on, flip, step.seconds).await? {
+                    Some(flips) => due = flips,
+                    None => return Ok(false),
+                }
+            }
+            let there = on.is_none() || self.centered_at.is_some();
+            let path = self.rig.light_path(&self.camera);
+            if there && !due && self.tracked && path.iter().any(|d| tracks(d) == Some(false)) {
+                return Err(Miss::Pause("The mount no longer tracks".into()));
+            }
+            if let Some(on) = &on
+                && (due || !centred && self.astray())
+            {
+                // the mount is about to move
+                self.stop_guiding().await;
+                let ended = self.center(on).await;
+                if let Some((on, flip)) = flip {
+                    let side = self.check_side(on, flip).await;
+                    ended.and(side)?;
+                } else {
+                    ended?;
+                }
+                centred = true;
+                // a person may have paused it meanwhile
+                if *self.wanted.borrow() != Wanted::Frames {
+                    return Ok(false);
+                }
+            }
+            if let Some(plan) = &guide
+                && !self.guide(plan).await?
+            {
+                return Ok(false);
+            }
+            self.select_filter(step).await?;
+            let Some((on, flip)) = flip else {
+                return Ok(true);
+            };
+            // all of that takes its time, and so does autofocus
+            self.focus.ready(&self.camera, self.stops).await?;
+            if self.fits(&self.standing(on, flip)?, flip, step.seconds) {
+                return Ok(true);
+            }
+        }
+    }
+
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
@@ -721,34 +1067,13 @@ impl Worker {
             _ = self.wanted.wait_for(|wanted| *wanted != Wanted::Frames) => return Ok(false),
             () = free => {}
         }
-        if step.image_type == ImageType::Light {
-            let (on, guide) = self.plan();
-            let centered = on.is_none() || self.centered_at.is_some();
-            if centered && self.tracked && path.iter().any(|d| tracks(d) == Some(false)) {
-                return Err(Miss::Pause("The mount no longer tracks".into()));
-            }
-            if let Some(on) = on
-                && self.astray()
-            {
-                // the mount is about to move
-                self.stop_guiding().await;
-                self.center(&on).await?;
-                // a person may have paused it meanwhile
-                if *self.wanted.borrow() != Wanted::Frames {
+        match step.image_type {
+            ImageType::Light => {
+                if !self.prepare(step).await? {
                     return Ok(false);
                 }
             }
-            if let Some(plan) = guide
-                && !self.guide(&plan).await?
-            {
-                return Ok(false);
-            }
-        }
-        if let Some(filter) = &step.filter {
-            let (wheel, slot, there) = self.rig.filter_slot(&self.camera, filter)?;
-            if !there {
-                wheel.command(DeviceCommand::SelectFilter { slot }).await?;
-            }
+            _ => self.select_filter(step).await?,
         }
         let expose = DeviceCommand::Expose {
             seconds: step.seconds,

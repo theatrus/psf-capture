@@ -3,16 +3,15 @@
 //! tomoshibi's calls block, on its session's own thread, so each waits
 //! there for the device's owner.
 
+use crate::calibration::guider_side;
 use crate::mount_state;
 use capture_device::{Claim, DeviceError, Frame, Rig};
-use capture_types::{
-    DeviceCommand, DeviceId, GuideDirection, ImageType, LONGEST_PULSE_MS, PierSide,
-};
+use capture_types::{DeviceCommand, DeviceId, GuideDirection, ImageType, LONGEST_PULSE_MS};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tomoshibi::calibration::Coordinates;
-use tomoshibi::transform::{self, GuidePulse, Pointing};
+use tomoshibi::transform::{GuidePulse, Pointing};
 use tomoshibi::{Direction, GuideFrame};
 use tomoshibi_runtime::device::{
     CameraProperties, DeviceError as Fault, GuideCamera, GuideOutput, MountReport,
@@ -132,11 +131,7 @@ impl GuideOutput for Mount {
             pointing: Pointing {
                 declination: Some(mount.dec_degrees.to_radians()),
                 right_ascension: Some((mount.ra_hours * 15.0).to_radians()),
-                pier_side: match mount.pier_side {
-                    Some(PierSide::East) => transform::PierSide::East,
-                    Some(PierSide::West) => transform::PierSide::West,
-                    None => transform::PierSide::Unknown,
-                },
+                pier_side: guider_side(mount.pier_side),
                 ..Pointing::default()
             },
             coordinates: Some(Coordinates {

@@ -13,7 +13,8 @@
 //! takes the same place.
 
 use anyhow::Result;
-use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
+use capture_astro::sidereal_zero;
+use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, frame::now_ms, not_for};
 use capture_types::{
     Backend, DeviceClass, DeviceCommand, DeviceState, GuideDirection, Homing, MountState, PierSide,
     PositionState,
@@ -27,6 +28,8 @@ use std::time::{Duration, Instant};
 pub struct RegainMount {
     name: String,
     mount: Guarded,
+    /// A moment at which it was 0 h local sidereal time.
+    sidereal_zero_ms: Option<u64>,
 }
 
 impl RegainMount {
@@ -41,13 +44,25 @@ impl RegainMount {
         Ok(Self {
             name: name.into(),
             mount: Guarded::open(mount, state)?,
+            sidereal_zero_ms: None,
         })
+    }
+
+    /// With the local sidereal time, in hours, as it is now. Without it
+    /// nobody can say when a target crosses the meridian.
+    pub fn with_sidereal_time(mut self, hours: f64) -> Self {
+        self.sidereal_zero_ms = Some(sidereal_zero(hours, now_ms()));
+        self
     }
 
     /// regain's simulated iOptron CEM40, answering at the wire level.
     pub fn simulated_ioptron(state: Option<PathBuf>) -> Result<Self> {
-        let driver = regain_ioptron::IoptronMount::new(regain_ioptron::simulation::new())?;
-        Self::new("Simulated mount", Box::new(driver), state)
+        let simulation = regain_ioptron::simulation::new();
+        // its sky starts at a set time, whatever the clock says
+        let hours = simulation.mount.lst(Instant::now());
+        let driver = regain_ioptron::IoptronMount::new(simulation)?;
+        let mount = Self::new("Simulated mount", Box::new(driver), state)?;
+        Ok(mount.with_sidereal_time(hours))
     }
 
     /// Guides, until the pulse is over.
@@ -138,6 +153,7 @@ impl Driver for RegainMount {
             can_set_home: can.set_home,
             can_guide: can.pulse_guide,
             guide_rate: s.guide_rate,
+            sidereal_zero_ms: self.sidereal_zero_ms,
             fault: s.fault,
         }))
     }

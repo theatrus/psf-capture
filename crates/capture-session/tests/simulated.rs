@@ -1,5 +1,6 @@
 //! Exposure runs on a simulated rig.
 
+use capture_device::frame::now_ms;
 use capture_device::images::{Exposure, Saved};
 use capture_device::{
     Analyst, DeviceError, Driver, DriverInfo, Frame, Images, InProcess, Interrupt, OwnerConfig,
@@ -24,8 +25,10 @@ fn id(id: &str) -> DeviceId {
 /// How far guide pulses have moved the guide camera's stars, in pixels.
 type Shift = Arc<Mutex<(f64, f64)>>;
 
-/// A mount that says it is where it was sent, at once.
-struct Mount(MountState, Shift);
+/// A mount that says it is where it was sent, at once. It takes the side of
+/// the pier the meridian asks for, if it has a sidereal time and does not
+/// balk.
+struct Mount(MountState, Shift, Arc<AtomicBool>);
 
 const MOUNT: MountState = MountState {
     ra_hours: 5.0,
@@ -40,6 +43,7 @@ const MOUNT: MountState = MountState {
     can_set_home: true,
     can_guide: true,
     guide_rate: None,
+    sidereal_zero_ms: None,
     fault: None,
 };
 
@@ -59,7 +63,15 @@ impl Driver for Mount {
             DeviceCommand::Slew {
                 ra_hours,
                 dec_degrees,
-            } => (self.0.ra_hours, self.0.dec_degrees) = (ra_hours, dec_degrees),
+            } => {
+                (self.0.ra_hours, self.0.dec_degrees) = (ra_hours, dec_degrees);
+                let balks = self.2.load(Ordering::SeqCst);
+                if let Some(zero) = self.0.sidereal_zero_ms.filter(|_| !balks) {
+                    let past = capture_astro::hour_angle(ra_hours, zero, now_ms()) >= 0.0;
+                    let side = if past { PierSide::East } else { PierSide::West };
+                    self.0.pier_side = Some(side);
+                }
+            }
             DeviceCommand::Tracking { enabled } => self.0.tracking = enabled,
             DeviceCommand::Park {} => self.0.parked = true,
             DeviceCommand::Abort {} => {}
@@ -147,6 +159,8 @@ struct Bench {
     runs: ExposureRuns,
     /// Neither the frames to centre with nor the guide camera see stars.
     clouds: Arc<AtomicBool>,
+    /// The mount stays on its side of the pier.
+    balks: Arc<AtomicBool>,
     /// Where the frames go.
     dir: tempfile::TempDir,
 }
@@ -166,6 +180,15 @@ const LOST: Duration = Duration::from_millis(300);
 /// A rig whose exposures take their time if `real_time`, and whose disk
 /// fails for the first `failures` frames.
 async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
+    bench_with(MOUNT, real_time, failures, waits).await
+}
+
+async fn bench_with(
+    mount: MountState,
+    real_time: bool,
+    failures: usize,
+    waits: &[Duration],
+) -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let folder = ImageFolder::open(dir.path(), 0).unwrap();
     let images = Failing(folder, AtomicUsize::new(failures));
@@ -182,6 +205,7 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
     let focuser = SimFocuser::new(4_900, 10_000, 0, link).with_step_time(Duration::from_nanos(100));
     let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
     let clouds = Arc::new(AtomicBool::new(false));
+    let balks = Arc::new(AtomicBool::new(false));
     let (shift, sky) = (Shift::default(), clouds.clone());
     let seen = shift.clone();
     let guide = SimCamera::new(320, 240)
@@ -197,7 +221,7 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
         ("camera", Box::new(camera)),
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
-        ("mount", Box::new(Mount(MOUNT, shift))),
+        ("mount", Box::new(Mount(mount, shift, balks.clone()))),
         ("guide", Box::new(guide)),
         ("other", Box::new(SimCamera::new(320, 240))),
     ];
@@ -228,6 +252,7 @@ async fn bench(real_time: bool, failures: usize, waits: &[Duration]) -> Bench {
         pointing,
         guider,
         clouds,
+        balks,
         rig,
         focus,
         dir,
@@ -302,6 +327,7 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         rounds,
         center_on: None,
         guide: None,
+        flip: None,
     }
 }
 
@@ -974,5 +1000,209 @@ async fn someone_elses_guiding_will_do_and_is_left_on() {
     assert_eq!(guiding.stage, GuideStage::Guiding {});
     bench.guider.stop();
     bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+/// A rig whose target crosses the meridian in so many seconds.
+async fn crossing_in(seconds: f64) -> Bench {
+    let on = target(Vec::new()).center_on.unwrap();
+    let now = now_ms();
+    let (ra_hours, _) = capture_astro::apparent((on.ra_hours * 15.0, on.dec_degrees), now);
+    let sidereal = (ra_hours - seconds / 3600.0).rem_euclid(24.0);
+    let mount = MountState {
+        pier_side: Some(PierSide::West),
+        sidereal_zero_ms: Some(capture_astro::sidereal_zero(sidereal, now)),
+        ..MOUNT
+    };
+    bench_with(mount, true, 0, &SOON).await
+}
+
+/// Flips so many seconds after the meridian, and tracks until then or until
+/// `track_until`.
+fn flips(at: f64, track_until: Option<f64>) -> Option<MeridianFlip> {
+    Some(MeridianFlip {
+        at_minutes: at / 60.0,
+        track_until_minutes: track_until.map(|seconds| seconds / 60.0),
+    })
+}
+
+impl Bench {
+    /// The sides the mount has flipped to, oldest first.
+    fn flipped(&self) -> Vec<PierSide> {
+        let entries = self.rig.journal().recent_of("meridian_flipped", 9);
+        let sides = entries.unwrap().into_iter().map(|e| match e.record {
+            JournalRecord::MeridianFlipped { pier_side, .. } => pier_side,
+            other => panic!("{other:?}"),
+        });
+        let mut sides: Vec<_> = sides.collect();
+        sides.reverse();
+        sides
+    }
+
+    async fn until_mount(&self, is: impl Fn(&MountState) -> bool) {
+        for _ in 0..2_000 {
+            if is(&self.mount()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("never: {:?}", self.mount());
+    }
+}
+
+const AWAITS: fn(&ExposureRun) -> bool =
+    |run| matches!(run.stage, ExposureStage::AwaitingFlip { .. });
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_flips_once_the_target_has_crossed_the_meridian() {
+    let bench = crossing_in(2.0).await;
+    let run = ExposureRequest {
+        flip: flips(2.0, None),
+        ..target(vec![step(None, 0.3, 4), step(None, 1.5, 4)])
+    };
+    bench.runs.start(run).unwrap();
+    // the longer lights do not all fit before it
+    let waits = bench.until(AWAITS).await;
+    assert!(waits.taken[1] < 4, "{waits:?}");
+    assert_eq!(bench.mount().pier_side, Some(PierSide::West));
+    assert!(bench.mount().tracking && bench.flipped().is_empty());
+    let ExposureStage::AwaitingFlip { at_ms } = waits.stage else {
+        unreachable!()
+    };
+    // it no longer waits once the mount is on its way
+    let flips = bench.until(|run| !AWAITS(run)).await;
+    assert_eq!(flips.stage, ExposureStage::Running {});
+    assert_eq!(flips.taken, waits.taken);
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4, 4]));
+    assert_eq!(bench.mount().pier_side, Some(PierSide::East));
+    assert_eq!(bench.flipped(), [PierSide::East]);
+    assert_eq!(bench.centerings().len(), 2);
+    let entries = bench.rig.journal().recent_of("meridian_flipped", 1);
+    let late = entries.unwrap()[0].at_ms.checked_sub(at_ms);
+    assert!(late.is_some_and(|late| late < 3_000), "{late:?}");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tracking_stops_where_it_is_told_to_until_the_flip() {
+    let bench = crossing_in(3.0).await;
+    let run = ExposureRequest {
+        flip: flips(1.0, Some(-2.0)),
+        ..target(vec![step(None, 0.3, 12)])
+    };
+    bench.runs.start(run).unwrap();
+    bench.until(AWAITS).await;
+    bench.until_mount(|m| !m.tracking).await;
+    assert_eq!(bench.mount().pier_side, Some(PierSide::West));
+    // whoever pauses it there does not have it flip
+    bench.runs.pause(&id("camera")).unwrap();
+    let (run, reason) = bench.paused().await;
+    assert_eq!(reason, None);
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    assert!(!bench.mount().tracking);
+    assert_eq!(bench.mount().pier_side, Some(PierSide::West));
+    bench.runs.resume(&id("camera")).unwrap();
+    let left = 12 - run.taken[0];
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert!(left > 0 && run.taken == [12], "{left}");
+    let mount = bench.mount();
+    assert_eq!(
+        (mount.pier_side, mount.tracking),
+        (Some(PierSide::East), true)
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_that_does_not_flip_is_stopped() {
+    let bench = crossing_in(4.0).await;
+    let run = ExposureRequest {
+        flip: flips(1.0, None),
+        ..target(vec![step(None, 0.3, 30)])
+    };
+    bench.runs.start(run).unwrap();
+    bench.until(|run| run.taken[0] > 0).await;
+    assert_eq!(bench.mount().pier_side, Some(PierSide::West));
+    bench.balks.store(true, Ordering::SeqCst);
+    let (_, reason) = bench.paused().await;
+    let reason = reason.unwrap();
+    assert!(reason.contains("stayed on the west side"), "{reason}");
+    assert!(reason.contains("failure 3 in a row"), "{reason}");
+    assert!(!bench.mount().tracking && bench.flipped().is_empty());
+    // the person frees it, and has the run go on
+    bench.balks.store(false, Ordering::SeqCst);
+    bench.runs.resume(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![30]));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_rests_does_not_track_past_the_meridian() {
+    let bench = crossing_in(2.0).await;
+    let run = ExposureRequest {
+        flip: flips(1.0, None),
+        ..target(vec![step(None, 0.1, 1)])
+    };
+    bench.runs.start(run).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert!(bench.mount().tracking);
+    bench.until_mount(|m| !m.tracking).await;
+    assert!(bench.flipped().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guiding_goes_on_after_a_flip_with_a_calibration_of_its_own() {
+    let bench = crossing_in(8.0).await;
+    let run = guided(6, None);
+    let run = ExposureRequest {
+        flip: flips(1.0, None),
+        center_on: target(Vec::new()).center_on,
+        steps: vec![step(None, 0.5, 30)],
+        ..run
+    };
+    bench.runs.start(run).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![30]));
+    assert_eq!(bench.flipped(), [PierSide::East]);
+    let calibrated = bench.rig.journal().recent_of("guiding_calibrated", 9);
+    assert_eq!(calibrated.unwrap().len(), 2);
+    let ended = bench
+        .rig
+        .journal()
+        .recent_of("guiding_finished", 9)
+        .unwrap();
+    for entry in ended {
+        let JournalRecord::GuidingFinished { guiding } = entry.record else {
+            unreachable!()
+        };
+        assert_eq!(guiding.stage, GuideStage::Ended {}, "the run stopped it");
+    }
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flip_that_cannot_work_is_refused() {
+    let bench = crossing_in(60.0).await;
+    let run = |flip| ExposureRequest {
+        flip,
+        ..target(vec![step(None, 0.1, 1)])
+    };
+    let nowhere = ExposureRequest {
+        center_on: None,
+        ..run(flips(60.0, None))
+    };
+    refused(bench.runs.start(nowhere), "needs a target");
+    refused(bench.runs.start(run(flips(-60.0, None))), "after the");
+    refused(bench.runs.start(run(flips(9e9, None))), "after the");
+    refused(bench.runs.start(run(flips(f64::NAN, None))), "after the");
+    refused(bench.runs.start(run(flips(60.0, Some(61.0)))), "until the");
+    bench.rig.shutdown(Duration::from_secs(5));
+
+    let bench = self::bench(false, 0, &SOON).await;
+    refused(bench.runs.start(run(flips(60.0, None))), "it has no site");
     bench.rig.shutdown(Duration::from_secs(5));
 }

@@ -152,6 +152,7 @@ async fn bench(
             can_set_home: true,
             can_guide: true,
             guide_rate: None,
+            sidereal_zero_ms: None,
             fault: None,
         },
         slew: None,

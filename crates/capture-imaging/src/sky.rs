@@ -2,7 +2,7 @@
 //! what a simulated rig sees can be solved.
 
 use capture_astro::j2000;
-use capture_types::MountState;
+use capture_types::{MountState, PierSide};
 use seiza::Wcs;
 use seiza::catalog::{StarCatalog, TileCatalog};
 use std::path::Path;
@@ -31,7 +31,8 @@ impl Sky {
     }
 
     /// The stars in a frame of `width` × `height` pixels, `scale_arcsec`
-    /// each, with north up. Its middle is `off_arcsec` east and north of
+    /// each, with north up, or down once the mount has flipped to the east
+    /// side of its pier. Its middle is `off_arcsec` east and north of
     /// where the mount says it points at `at_ms`.
     pub fn stars(
         &self,
@@ -45,9 +46,16 @@ impl Sky {
         // a tangent plane's own centre, so that it works at a pole too
         let (x, y) = seiza::image_center(width, height);
         // west is to the right, and south further down
+        let (turned, ahead) = match mount.pier_side {
+            Some(PierSide::East) => (180.0, -1.0),
+            _ => (0.0, 1.0),
+        };
         let (east, north) = off_arcsec;
-        let crpix = (x + east / scale_arcsec, y + north / scale_arcsec);
-        let wcs = Wcs::from_center_scale_rotation((ra, dec), crpix, scale_arcsec, 0.0, false);
+        let crpix = (
+            x + ahead * east / scale_arcsec,
+            y + ahead * north / scale_arcsec,
+        );
+        let wcs = Wcs::from_center_scale_rotation((ra, dec), crpix, scale_arcsec, turned, false);
         let (x, y) = (f64::from(width), f64::from(height));
         let radius = (x.hypot(y) / 2.0 * scale_arcsec + east.hypot(north)) / 3600.0;
         self.0

@@ -13,6 +13,7 @@ name = "regain-device"
 path = "src/bin/regain-device.rs"
 
 [dependencies]
+capture-astro.workspace = true
 capture-device.workspace = true
 capture-types.workspace = true
 anyhow.workspace = true
