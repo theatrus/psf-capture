@@ -16,7 +16,7 @@ use capture_store::Journal;
 use capture_types::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn id(id: &str) -> DeviceId {
     DeviceId::new(id)
@@ -174,6 +174,8 @@ fn pointing(rig: &Arc<Rig>) -> Pointing {
     Pointing::with_patience(rig.clone(), patience)
 }
 
+/// How long something may take to happen.
+const PATIENCE: Duration = Duration::from_secs(30);
 const SOON: [Duration; 2] = [Duration::from_millis(20); 2];
 /// How long a run waits for a lost guide star.
 const LOST: Duration = Duration::from_millis(300);
@@ -267,14 +269,29 @@ impl Bench {
     }
 
     /// Waits for the main camera's run to be as `is` says.
-    async fn until(&self, is: impl Fn(&ExposureRun) -> bool) -> ExposureRun {
-        for _ in 0..12_000 {
+    #[track_caller]
+    fn until(&self, is: impl Fn(&ExposureRun) -> bool) -> impl Future<Output = ExposureRun> {
+        let from = std::panic::Location::caller();
+        self.wait_until(is, from)
+    }
+
+    async fn wait_until(
+        &self,
+        is: impl Fn(&ExposureRun) -> bool,
+        from: &std::panic::Location<'_>,
+    ) -> ExposureRun {
+        let begun = Instant::now();
+        while begun.elapsed() < PATIENCE {
             if let Some(run) = self.run("camera").filter(&is) {
                 return run;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("never: {:?}", self.run("camera"));
+        let journal = self.rig.journal().recent(None, 60).unwrap();
+        for entry in journal.iter().rev() {
+            eprintln!("{} {:?} {:?}", entry.at_ms, entry.device, entry.record);
+        }
+        panic!("never, from {from}: {:?}", self.run("camera"));
     }
 
     async fn paused(&self) -> (ExposureRun, Option<String>) {
@@ -915,7 +932,7 @@ async fn it_guides_its_lights_and_dithers_between_them() {
 async fn guiding_that_ends_is_started_again_unless_a_person_ended_it() {
     let bench = bench(true, 0, &SOON).await;
     let camera = id("camera");
-    bench.runs.start(guided(8, None)).unwrap();
+    bench.runs.start(guided(30, None)).unwrap();
     bench.until(|run| run.taken == [1]).await;
     assert!(bench.guider.stop());
     let (_, reason) = bench.paused().await;
