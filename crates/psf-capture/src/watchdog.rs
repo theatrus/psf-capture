@@ -328,8 +328,8 @@ struct Watch<'a> {
 enum Try {
     /// A daemon is back, and sees to it.
     Back,
-    /// It does what it should. True if it tracks, or may.
-    Fine(bool),
+    /// It does what it should.
+    Fine,
     Failed(String),
 }
 
@@ -349,11 +349,13 @@ impl Watch<'_> {
                     tracing::info!("a daemon is back");
                     return Ok(());
                 }
-                Try::Fine(false) => {
+                Try::Fine if motion == MountMotion::Tracking => {
                     tracing::info!("the mount stands still");
                     return Ok(());
                 }
-                Try::Fine(true) => {
+                // even if it does not track: one whose slew was cut short
+                // may be about to, so it is looked at once more
+                Try::Fine => {
                     tracing::info!(minutes = after.as_secs() / 60, "the mount may track for");
                     if !self.nobody_until(gone + after)? {
                         tracing::info!("a daemon is back");
@@ -411,13 +413,16 @@ impl Watch<'_> {
                     MountMotion::Slew => was.slewing,
                     MountMotion::Tracking => was.slewing || was.tracking,
                 };
-                // one whose slew was cut short may only now start to track
-                let tracks = motion == MountMotion::Slew && (was.slewing || was.still_tracking);
-                tracing::info!(?motion, stopped, tracks, "the mount answered");
+                tracing::info!(
+                    ?motion,
+                    stopped,
+                    tracks = was.still_tracking,
+                    "the mount answered"
+                );
                 if !stopped {
-                    return Ok(Try::Fine(tracks));
+                    return Ok(Try::Fine);
                 }
-                (Try::Fine(tracks), None)
+                (Try::Fine, None)
             }
             Err(e) => {
                 let problem = format!("{e:#}");

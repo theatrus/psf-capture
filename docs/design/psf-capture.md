@@ -1248,6 +1248,8 @@ on towards its pier.
   steps of a second, so a computer that wakes from sleep is not a hung daemon.
 - **A slew is stopped at once**, and has to be seen to stop. A mount that does
   not answer is tried again and again, up to an hour past its time.
+  Except on Windows, regain's own worker outlives the daemon for a moment and
+  may stop the slew first. Then the journal has nothing of it.
 - **The tracking is stopped later**, after 5 minutes unless set otherwise,
   if no daemon is back. A daemon that starts again within that time finds the
   mount still tracking and can go on with the night.

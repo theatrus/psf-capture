@@ -109,8 +109,8 @@ fn wait(what: &str, limit: Duration, is: impl Fn() -> bool) {
     }
 }
 
-/// A daemon with a mount on the network that is on a long slew.
-fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
+/// A daemon with a mount on the network, and with its watchdog.
+fn watched(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
     let address = fake.address.to_string();
     let daemon = Daemon::start(
         data,
@@ -125,7 +125,18 @@ fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
             minutes,
         ],
     );
-    let devices = daemon.until(|d| d.len() == 1 && connected(d));
+    daemon.until(|d| d.len() == 1 && connected(d));
+    let log = data.join("watchdog.log");
+    wait("a watchdog", Duration::from_secs(10), || log.exists());
+    // until it has been told of the mount
+    std::thread::sleep(Duration::from_millis(500));
+    daemon
+}
+
+/// The same, with the mount on a long slew.
+fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
+    let daemon = watched(data, fake, minutes);
+    let devices = daemon.until(connected);
     let ra = devices[0]["state"]["ra_hours"].as_f64().unwrap();
     fake.mount(|m| m.slew_rate = 0.5);
     let track = json!({"command": "tracking", "enabled": true});
@@ -133,10 +144,6 @@ fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
     let start = json!({"command": "slew", "ra_hours": (ra + 20.0) % 24.0, "dec_degrees": 20.0});
     daemon.call("POST", "/devices/mount/commands", Some(start));
     daemon.until(|d| d[0]["state"]["slewing"] == true);
-    // the watchdog has been told of the mount by now
-    let log = data.join("watchdog.log");
-    wait("a watchdog", Duration::from_secs(10), || log.exists());
-    std::thread::sleep(Duration::from_millis(500));
     daemon
 }
 
@@ -164,15 +171,32 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
 
     let daemon = Daemon::start(data.path(), &["--simulate"]);
     let records = watchdog_records(&daemon);
-    assert_eq!(records.len(), 1, "{records:?}");
-    assert_eq!(records[0]["motion"], "slew");
-    assert_eq!(records[0]["problem"], Value::Null);
+    let stopped = json!({"kind": "watchdog_stopped", "motion": "slew", "problem": null});
+    // elsewhere regain's worker outlives the daemon for a moment, and may
+    // stop the slew before the watchdog has to
+    if cfg!(windows) || !records.is_empty() {
+        assert_eq!(records, [stopped]);
+    }
     // which ends the watch
     let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
     wait("it still watches", soon, || {
         log().contains("a daemon is back")
     });
     assert!(fake.mount(|m| m.tracking));
+}
+
+#[test]
+fn a_mount_that_stands_still_is_looked_at_once_more() {
+    let data = tempfile::tempdir().unwrap();
+    let fake = fake_mount();
+    let daemon = watched(data.path(), &fake, "5");
+    daemon.crash();
+    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
+    let soon = Duration::from_secs(20);
+    wait("no wait", soon, || log().contains("may track for"));
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    wait("it left", soon, || log().contains("a daemon is back"));
+    assert!(watchdog_records(&daemon).is_empty(), "nothing had to stop");
 }
 
 #[test]
