@@ -335,7 +335,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
 /**
  * What it was to end.
  */
@@ -1229,6 +1229,11 @@ sun_below_degrees: number,
  * Whether the mount parks once the night is over.
  */
 park: boolean, 
+/**
+ * Whether a plan goes on by itself when the daemon is back after a
+ * crash or a restart, for as long as its night lasts.
+ */
+resume: boolean, 
 /**
  * Whether the frames are sent to PSF Guard.
  */

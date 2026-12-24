@@ -165,6 +165,9 @@ pub struct DirectorSettings {
     pub sun_below_degrees: f64,
     /// Whether the mount parks once the night is over.
     pub park: bool,
+    /// Whether a plan goes on by itself when the daemon is back after a
+    /// crash or a restart, for as long as its night lasts.
+    pub resume: bool,
     /// Whether the frames are sent to PSF Guard.
     pub upload: bool,
 }
@@ -182,6 +185,7 @@ impl Default for DirectorSettings {
             // as PSF Guard counts a night
             sun_below_degrees: 12.0,
             park: true,
+            resume: true,
             upload: true,
         }
     }

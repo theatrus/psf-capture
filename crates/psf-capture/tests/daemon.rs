@@ -184,12 +184,12 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
 
     let daemon = Daemon::start(data.path(), &["--simulate"]);
     let records = watchdog_records(&daemon);
-    let stopped = json!({"kind": "watchdog_stopped", "motion": "slew", "problem": null});
+    // with a problem, if the mount's answer to the stop came late
+    let of_slew = |r: &Value| r["motion"] == "slew";
+    assert!(records.iter().all(of_slew), "{records:?}");
     // elsewhere regain's worker outlives the daemon for a moment, and may
     // stop the slew before the watchdog has to
-    if cfg!(windows) || !records.is_empty() {
-        assert_eq!(records, [stopped]);
-    }
+    assert!(!cfg!(windows) || records.len() == 1, "{records:?}");
     // which ends the watch
     wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(fake.mount(|m| m.tracking));

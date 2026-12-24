@@ -3,7 +3,9 @@
 //! The credential is in it, as it has to be on a computer nobody signs in
 //! to. The file is readable by its owner only.
 
+use crate::night::Night;
 use capture_types::DirectorSettings;
+use psf_guard_director_core::visibility::Site;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -64,6 +66,12 @@ pub(crate) struct Kept {
 pub(crate) struct Running {
     pub(crate) since_ms: u64,
     pub(crate) taken: u32,
+    /// The night it is for, and where. None if an older version began it.
+    #[serde(default)]
+    pub(crate) tonight: Option<(Night, Site)>,
+    /// How often the daemon came back since the last frame.
+    #[serde(default)]
+    pub(crate) restarts: u32,
 }
 
 /// Work the rig asked for, by the id it asked under.

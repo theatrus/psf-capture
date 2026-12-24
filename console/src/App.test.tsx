@@ -916,6 +916,7 @@ describe('the console', () => {
     center_seconds: 5,
     sun_below_degrees: 12,
     park: true,
+    resume: true,
     upload: true,
   };
   const director = (change: Partial<DirectorState> = {}): DirectorState => ({

@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use bench::{Bench, all_night, goals, guided, id, until_dawn};
 use capture_device::DeviceError;
 use capture_device::frame::now_ms;
+use capture_director::Timing;
 use capture_types::*;
+use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -246,10 +248,15 @@ async fn the_mount_flips_when_the_target_has_crossed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restart_ends_the_run_and_keeps_its_work() {
+async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
     let mut wanted = goals();
     (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
     let mut bench = Bench::new(all_night(), wanted).await;
+    let settings = DirectorSettings {
+        resume: false,
+        ..bench.director.state().settings
+    };
+    bench.director.set(settings).unwrap();
     bench.director.start().unwrap();
     let exposing = |run: &PlanRun| {
         let step = PlanStep::Exposing;
@@ -274,6 +281,112 @@ async fn a_restart_ends_the_run_and_keeps_its_work() {
     assert_eq!(said.saved("first"), 4);
     assert!(said.back.is_empty(), "{:?}", said.back);
     drop(said);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+/// A plan with a frame taken and the next one under way.
+async fn under_way(timing: Timing) -> Bench {
+    let mut wanted = goals();
+    (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
+    let bench = Bench::new(timing, wanted).await;
+    bench.director.start().unwrap();
+    let exposing = |run: &PlanRun| {
+        let step = PlanStep::Exposing;
+        run.taken == 1 && run.stage == PlanStage::Working { step }
+    };
+    bench.until(exposing).await;
+    bench
+}
+
+fn stopped_as(run: &PlanRun, why: &str) {
+    let PlanStage::Stopped { reason } = &run.stage else {
+        panic!("{run:?}")
+    };
+    assert!(reason.contains(why), "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_goes_on_when_the_daemon_is_back() {
+    let mut bench = under_way(all_night()).await;
+    let started_at_ms = bench.run().unwrap().started_at_ms;
+    bench.restart(all_night()).await;
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.started_at_ms, started_at_ms);
+    bench.heard(|said| said.saved("second") == 1).await;
+    assert_eq!(bench.guard.said().saved("first"), 4);
+    let resumed = |record: &&JournalRecord| matches!(record, JournalRecord::PlanResumed {});
+    assert_eq!(bench.story().iter().filter(resumed).count(), 1);
+
+    // the wait before that can be stopped, by either button
+    let slow = Timing {
+        back: Duration::from_secs(60),
+        ..all_night()
+    };
+    bench.restart(slow.clone()).await;
+    let waits = |run: &PlanRun| matches!(&run.stage, PlanStage::Waiting { reason, .. } if reason.contains("shortly"));
+    bench.until(waits).await;
+    refused(bench.director.start(), "already");
+    bench.director.stop().unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    stopped_as(&run, "Someone");
+    // nor does one that was stopped go on
+    bench.restart(all_night()).await;
+    assert_eq!(bench.run(), None);
+    bench.director.start().unwrap();
+    bench.until(waits_for_judgement).await;
+    bench.restart(slow).await;
+    bench.until(waits).await;
+    let camera = bench.rig.get("camera").unwrap();
+    camera.command(DeviceCommand::Abort {}).await.unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    stopped_as(&run, "stopped the equipment");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_that_is_back_after_dawn_parks_the_mount() {
+    let mut bench = under_way(until_dawn(4_000)).await;
+    bench.director.close();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!bench.mount().parked);
+    // it does not take the next night for its own
+    bench.restart(all_night()).await;
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert!(matches!(run.stage, PlanStage::Done { .. }), "{run:?}");
+    assert!(bench.mount().parked);
+    bench.heard(|said| said.back.len() == 1).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_does_not_go_on_for_ever() {
+    // long after its night, someone may be at the rig
+    let mut bench = under_way(all_night()).await;
+    let over = |kept: &mut Value| {
+        kept["running"]["tonight"][0]["dawn_ms"] = json!(now_ms() - 2 * 3_600_000);
+    };
+    bench.restart_with(all_night(), over).await;
+    stopped_as(&bench.run().unwrap(), "See whether the mount is parked");
+    assert!(!bench.mount().parked, "nothing moves");
+
+    // the plan may be what ends the daemon
+    bench.director.start().unwrap();
+    bench
+        .until(|run| matches!(run.stage, PlanStage::Waiting { .. }) || run.taken > 0)
+        .await;
+    let often = |kept: &mut Value| kept["running"]["restarts"] = json!(5);
+    bench.restart_with(all_night(), often).await;
+    stopped_as(&bench.run().unwrap(), "5 times");
+
+    // an older version did not say which night it was for
+    bench.director.start().unwrap();
+    let older = |kept: &mut Value| {
+        let running = kept["running"].as_object_mut().unwrap();
+        running.remove("tonight");
+        running.remove("restarts");
+    };
+    bench.restart_with(all_night(), older).await;
+    stopped_as(&bench.run().unwrap(), "The daemon stopped");
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

@@ -59,6 +59,9 @@ jobs:
         run: cargo test --workspace --locked
       - name: Test the console's generated types
         run: cargo test -p capture-types --features ts --locked
+      # It really installs the daemon, so nobody's own computer runs this.
+      - name: Test starting with the computer
+        run: cargo test -p psf-capture --test service --locked -- --ignored --nocapture
       - name: Build the daemon
         run: cargo build -p psf-capture --release --locked
 

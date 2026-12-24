@@ -28,7 +28,7 @@ use kept::{Held, Kept, Pairing, Running, Standing, Upload};
 use night::Night;
 use psf_guard_director_core::visibility::Site;
 use serde_json::{Value, json};
-use session::{NoWork, Session};
+use session::{LATE_MS, NoWork, RESTARTS, Session};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -78,6 +78,8 @@ pub struct Timing {
     /// How long a step before a frame is reckoned to take at most, when the
     /// planner looks for one that ends before dawn.
     pub longest_step: Duration,
+    /// How long a daemon that is back waits before it goes on.
+    pub back: Duration,
 }
 
 impl Default for Timing {
@@ -86,6 +88,7 @@ impl Default for Timing {
             waits: session::WAITS.into(),
             night: None,
             longest_step: Duration::from_secs(600),
+            back: Duration::from_secs(60),
         }
     }
 }
@@ -604,7 +607,7 @@ impl Shared {
         let taken = now.run.as_ref().map_or(0, |run| run.taken);
         let kept = now.keep(|kept| {
             if let Some(running) = &mut kept.running {
-                running.taken = taken;
+                (running.taken, running.restarts) = (taken, 0);
             }
         });
         if let Err(e) = kept {
@@ -627,7 +630,8 @@ impl Shared {
         });
     }
 
-    /// Opens the work the last daemon had, and ends what that left behind.
+    /// Opens the work the last daemon had. The run it left under way shows
+    /// until [`Shared::go_on`] says what becomes of it.
     fn reopen(&self) {
         let now = self.lock();
         let (folder, held, running) = (
@@ -656,15 +660,90 @@ impl Shared {
         if let Some(running) = running {
             self.lock().run = Some(PlanRun {
                 started_at_ms: running.since_ms,
-                stage: PlanStage::Working {
-                    step: PlanStep::Asking,
+                stage: PlanStage::Waiting {
+                    reason: "The daemon is starting".into(),
+                    until_ms: None,
                 },
                 taken: running.taken,
                 frame: None,
             });
-            let reason = "The daemon stopped during the plan".into();
+        }
+    }
+
+    /// Goes on with the run the last daemon left under way, or ends it.
+    fn go_on(self: &Arc<Self>) {
+        let Some(running) = self.lock().kept.running.clone() else {
+            return;
+        };
+        if let Err(reason) = self.come_back(running) {
             self.ended(PlanStage::Stopped { reason });
         }
+    }
+
+    /// Why the run cannot go on, if not.
+    fn come_back(self: &Arc<Self>, mut running: Running) -> Result<(), String> {
+        let settings = self.settings();
+        let Some((night, site)) = running.tonight.filter(|_| settings.resume) else {
+            return Err("The daemon stopped during the plan".into());
+        };
+        if now_ms() > night.dawn_ms + LATE_MS {
+            return Err(
+                "The night was over before the daemon came back. See whether the mount is parked"
+                    .into(),
+            );
+        }
+        if running.restarts >= RESTARTS {
+            return Err(format!(
+                "The daemon came back {RESTARTS} times without a frame in between"
+            ));
+        }
+        running.restarts += 1;
+        let since_ms = running.since_ms;
+        let camera = report::camera(&self.rig, &settings).ok_or("The rig has no camera")?;
+        let ops = self.runs.lend(&camera, self.wanted.subscribe());
+        let ops = ops.map_err(|e| e.to_string())?;
+        let kept = self.lock().keep(|kept| kept.running = Some(running));
+        kept.map_err(|e| format!("The plan's restart could not be kept: {e}"))?;
+        self.record(JournalRecord::PlanResumed {});
+        self.carry_out(Session::new(
+            self.clone(),
+            ops,
+            settings,
+            site,
+            night,
+            Some(since_ms),
+        ));
+        Ok(())
+    }
+
+    fn carry_out(self: &Arc<Self>, session: Session) {
+        let task = tokio::spawn(session.go());
+        // one that crashed must not seem to go on
+        let watching = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = task.await {
+                tracing::error!(error = %e, "the plan's run crashed");
+                let reason = "The plan's run crashed".into();
+                watching.ended(PlanStage::Stopped { reason });
+            }
+        });
+    }
+
+    /// Whether the rig can begin a plan's frames with `camera`.
+    fn ready(&self, camera: &DeviceId, settings: &DirectorSettings) -> Result<(), DeviceError> {
+        if self.rig.behind(camera, DeviceClass::Mount).is_none() {
+            return Err(rejected(format!("{camera} has no mount to point it")));
+        }
+        let images = self.rig.images();
+        let images = images.ok_or_else(|| rejected("The rig has no folder to save images in"))?;
+        images.ready().map_err(rejected)?;
+        if let Some(guide) = &settings.guide {
+            self.runs.check_guiding(camera, guide)?;
+        }
+        if let Some(flip) = &settings.flip {
+            self.runs.check_flip(camera, flip)?;
+        }
+        Ok(())
     }
 
     /// What the rig does, in the words PSF Guard shows.
@@ -771,8 +850,10 @@ impl Director {
         self.shared.reopen();
     }
 
-    /// Stays in touch with PSF Guard until [`Director::close`].
+    /// Stays in touch with PSF Guard until [`Director::close`], and goes on
+    /// with the plan that the last daemon left under way.
     pub fn begin(&self) {
+        self.shared.go_on();
         let shared = self.shared.clone();
         tokio::spawn(async move {
             let mut closing = shared.closing.subscribe();
@@ -803,18 +884,7 @@ impl Director {
         }
         let camera = report::camera(&shared.rig, &settings);
         let camera = camera.ok_or_else(|| rejected("The rig has no camera"))?;
-        if shared.rig.behind(&camera, DeviceClass::Mount).is_none() {
-            return Err(rejected(format!("{camera} has no mount to point it")));
-        }
-        let images = shared.rig.images();
-        let images = images.ok_or_else(|| rejected("The rig has no folder to save images in"))?;
-        images.ready().map_err(rejected)?;
-        if let Some(guide) = &settings.guide {
-            shared.runs.check_guiding(&camera, guide)?;
-        }
-        if let Some(flip) = &settings.flip {
-            shared.runs.check_flip(&camera, flip)?;
-        }
+        shared.ready(&camera, &settings)?;
         let site = {
             let now = shared.lock();
             let planned = now.issued.as_ref().and_then(|(plan, _)| plan.rig.site);
@@ -835,6 +905,8 @@ impl Director {
             let running = Running {
                 since_ms: started_at_ms,
                 taken: 0,
+                tonight: Some((night, site)),
+                restarts: 0,
             };
             now.keep(|kept| kept.running = Some(running)).map_err(|e| {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
@@ -851,17 +923,14 @@ impl Director {
         shared.wanted.send_replace(Wanted::Frames);
         shared.record(JournalRecord::PlanStarted {});
         shared.publish();
-        let session = Session::new(shared.clone(), ops, settings, site, night);
-        let task = tokio::spawn(session.go());
-        // one that crashed must not seem to go on
-        let watching = shared.clone();
-        tokio::spawn(async move {
-            if let Err(e) = task.await {
-                tracing::error!(error = %e, "the plan's run crashed");
-                let reason = "The plan's run crashed".into();
-                watching.ended(PlanStage::Stopped { reason });
-            }
-        });
+        shared.carry_out(Session::new(
+            shared.clone(),
+            ops,
+            settings,
+            site,
+            night,
+            None,
+        ));
         Ok(shared.state())
     }
 

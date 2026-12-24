@@ -270,6 +270,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line('No longer paired with PSF Guard');
     case 'plan_started':
       return line('Started to carry the plan out');
+    case 'plan_resumed':
+      return line('The daemon is back, and goes on with the plan');
     case 'plan_ended':
       return line(`The plan ended after ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
     case 'plan_frame':

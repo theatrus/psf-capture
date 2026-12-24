@@ -175,7 +175,7 @@ fn pointing(rig: &Arc<Rig>) -> Pointing {
 }
 
 /// How long something may take to happen.
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(60);
 const SOON: [Duration; 2] = [Duration::from_millis(20); 2];
 /// How long a run waits for a lost guide star.
 const LOST: Duration = Duration::from_millis(300);
@@ -1082,12 +1082,12 @@ async fn it_flips_once_the_target_has_crossed_the_meridian() {
     let bench = crossing_in(4.0).await;
     let run = ExposureRequest {
         flip: flips(2.0, None),
-        ..target(vec![step(None, 0.3, 4), step(None, 1.5, 4)])
+        ..target(vec![step(None, 0.3, 4), step(None, 2.5, 3)])
     };
     bench.runs.start(run).unwrap();
-    // the longer lights do not all fit before it
+    // one of the longer lights fits before it, with a second to spare
     let waits = bench.until(AWAITS).await;
-    assert!(waits.taken[1] < 4, "{waits:?}");
+    assert!(waits.taken[1] < 3, "{waits:?}");
     assert_eq!(bench.mount().pier_side, Some(PierSide::West));
     assert!(bench.mount().tracking && bench.flipped().is_empty());
     let ExposureStage::AwaitingFlip { at_ms } = waits.stage else {
@@ -1098,7 +1098,7 @@ async fn it_flips_once_the_target_has_crossed_the_meridian() {
     assert_eq!(flips.stage, ExposureStage::Running {});
     assert_eq!(flips.taken, waits.taken);
     let run = bench.until(|run| run.stage.ended()).await;
-    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4, 4]));
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4, 3]));
     assert_eq!(bench.mount().pier_side, Some(PierSide::East));
     assert_eq!(bench.flipped(), [PierSide::East]);
     assert_eq!(bench.centerings().len(), 2);

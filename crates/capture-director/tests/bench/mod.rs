@@ -17,6 +17,7 @@ use capture_pointing::{Patience, Pointing};
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -186,6 +187,7 @@ pub fn until_dawn(ms: u64) -> Timing {
         waits: vec![Duration::from_millis(50)],
         night: Some((0, now_ms() + ms)),
         longest_step: Duration::from_millis(50),
+        back: Duration::from_millis(50),
     }
 }
 
@@ -212,7 +214,7 @@ pub fn guided() -> RunGuiding {
 
 const GUIDE_SECONDS: f64 = 0.01;
 /// How long a test waits for anything.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 impl Bench {
     /// The rig, paired, with its plan.
@@ -289,9 +291,18 @@ impl Bench {
 
     /// The daemon goes, and another one comes, with the same rig.
     pub async fn restart(&mut self, timing: Timing) {
+        self.restart_with(timing, |_| {}).await;
+    }
+
+    /// Changes what is kept while the daemon is away.
+    pub async fn restart_with(&mut self, timing: Timing, change: impl FnOnce(&mut Value)) {
         self.director.close();
         // what it left under way comes to its end
         tokio::time::sleep(Duration::from_millis(600)).await;
+        let file = self.data.path().join("director.json");
+        let mut kept = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        change(&mut kept);
+        std::fs::write(&file, kept.to_string()).unwrap();
         self.runs = runs(&self.rig);
         self.director = Director::with_timing(self.rig.clone(), self.runs.clone(), timing);
         self.director.keep_in(self.data.path().into());

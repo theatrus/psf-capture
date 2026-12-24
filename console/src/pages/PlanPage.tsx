@@ -358,6 +358,10 @@ function SettingsForm({ director }: { director: DirectorState }) {
         Park at dawn
       </label>
       <label className="check">
+        <input type="checkbox" checked={draft.resume} onChange={(e) => change({ resume: e.target.checked })} />
+        Go on after a restart
+      </label>
+      <label className="check">
         <input type="checkbox" checked={draft.upload} onChange={(e) => change({ upload: e.target.checked })} />
         Send the frames to PSF Guard
       </label>

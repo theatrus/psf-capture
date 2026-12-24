@@ -641,6 +641,8 @@ pub enum JournalRecord {
     DirectorUnpaired {},
     /// The rig began to carry out PSF Guard's plan.
     PlanStarted {},
+    /// The daemon is back after a crash or a restart, and goes on with it.
+    PlanResumed {},
     /// It ended, after so many frames.
     PlanEnded { reason: String, taken: u32 },
     /// A frame of the plan is on the disk. PSF Guard knows it by its id.

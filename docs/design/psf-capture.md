@@ -137,7 +137,8 @@ backend can implement the contract later". PSF Capture is that backend.
 ```
 
 - **Daemon.** One per rig. The operating system's service manager starts
-  and restarts it (a Windows service, a systemd unit, a launchd job). It
+  and restarts it (a Windows task, a systemd unit, a launchd job; see
+  [how](#starting-with-the-computer-as-built)). It
   holds no state that is not also in the journal. A Windows rig with COM
   drivers starts it at sign-in instead; see
   [ASCOM COM drivers](#ascom-com-drivers).
@@ -1118,8 +1119,19 @@ above until dawn.
 - **The end.** At dawn the rig parks, and releases the work. A plan that is
   stopped keeps it for the next start. If a flip is set, the mount is still
   stopped at its limit.
-- **A restart** leaves the plan stopped. A frame that was saved while the
-  daemon went down is found in the journal, and counts.
+- **A restart.** The run is in `director.json`: when it began, its night and
+  the site. A daemon that finds one waits a minute, for the devices to
+  connect and for a person to stop it, and goes on. What a person's start
+  checks is checked again then, and tried again until it holds. A frame that
+  was saved while the daemon went down is found in the journal, and counts.
+  - Up to an hour after dawn it sees the plan to its end, which parks the
+    mount. Later than that nothing moves, as someone may be at the rig.
+  - After five restarts without a frame in between it stops, since the plan
+    may be what ends the daemon.
+  - A clock that is behind the plan's start is waited out.
+  - A mount that lost its position is not homed by itself. The plan waits
+    until it is found.
+  - A setting turns all of this off. Exposure runs still stay paused.
 - **Uploads.** One at a time, the oldest first, with the file's SHA-256. A
   frame that PSF Guard refuses for good stays on the rig, and the journal has
   the reason.
@@ -1130,7 +1142,7 @@ above until dawn.
 - **PSF Guard's limits.** Its program has no altitude floor for a project of
   its own. The rig's holds for all of them. A rejected frame stays among
   those that wait to be judged, so no program asks for another in its place.
-- **Still to do:** starting by itself and going on after a restart, a
+- **Still to do:** starting by itself each night, a
   weather and roof monitor, rotation, readout modes and binning, horizon
   profiles in the flip, filter offsets, waiting for a cold sensor, and
   PSF Guard's own `PG` keywords.
@@ -1549,6 +1561,30 @@ input:
   operator's commands and originates none, so its rule that it sends no
   hardware commands holds. The rig stays operable on its own network when
   PSF Guard is unreachable.
+
+#### Starting with the computer as built
+
+`psf-capture service install` has the computer start the daemon, and start it
+again when it ends without being told to.
+
+- **As whom.** As the person who installs it, not as an account of its own.
+  It then has the data, catalogs, vendor libraries and rights to devices that
+  it had when that person started it by hand.
+- **Linux** has a systemd unit with `Restart=always` and no limit to how
+  often. `KillMode=process` lets the mount's watchdog outlive the daemon.
+- **macOS** has a launchd daemon with `KeepAlive`, and `AbandonProcessGroup`
+  for the watchdog.
+- **Windows** has a scheduled task, not a service. A service that runs as a
+  person needs that person's password, and a task does not. Its first trigger
+  is the computer's start. A second one, every minute, does nothing while the
+  daemon runs, and so starts one that crashed. The scheduler's own restart
+  setting is not used, since it is for tasks that could not be started.
+  Without the password the task reaches no network drives.
+- **A stop** is one the daemon hears of, and lasts until a start, also across
+  restarts of the computer. The task scheduler can only kill a task, so there
+  the daemon looks for a file.
+- **Tested** in CI, which installs it, kills it, stops, starts and removes it
+  on all three systems. No computer was restarted with it yet.
 
 ## Fault tolerance
 
@@ -2478,8 +2514,8 @@ PSF Guard grades and counts.
 - The watchdog and emergency routine, with each mount driver's
   stand-alone stop.
 - The 10Micron pointing model run.
-- Service installers for Windows, systemd and launchd, start at sign-in
-  for Windows rigs with COM drivers, and updates.
+- Start at sign-in for Windows rigs with COM drivers, and updates. The
+  installers for Windows, systemd and launchd are built.
 - Alerts, disk retention.
 
 Exit: a 72-hour accelerated soak with random faults leaves no stuck

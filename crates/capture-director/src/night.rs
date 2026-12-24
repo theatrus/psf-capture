@@ -2,13 +2,14 @@
 
 use psf_guard_director_core::night::{NightDate, NightSky};
 use psf_guard_director_core::visibility::Site;
+use serde::{Deserialize, Serialize};
 
 const DAY_MS: u64 = 86_400_000;
 /// How finely the Sun is looked at.
 const STEP_MS: u64 = 120_000;
 
 /// From dusk to dawn, in milliseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Night {
     pub(crate) dusk_ms: u64,
     pub(crate) dawn_ms: u64,

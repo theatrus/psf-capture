@@ -45,6 +45,12 @@ const LOOK: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_secs(1);
 /// Work is not begun this close to its end, in milliseconds.
 const LAST_MS: u64 = 60_000;
+/// How often the daemon may come back without a frame in between. After that
+/// the plan itself may be what ends it.
+pub(crate) const RESTARTS: u32 = 5;
+/// How long after dawn a daemon that comes back still sees its plan to the
+/// end, which parks the mount. Later on, someone may be at the rig.
+pub(crate) const LATE_MS: u64 = 3_600_000;
 /// How far a comet may move before it is centred again, in arcseconds.
 const DRIFTED: f64 = 120.0;
 /// How far the guide star is moved if only the plan asks for a dither.
@@ -86,6 +92,9 @@ pub(crate) struct Session {
     resting: bool,
     /// The latest time the ledger was given, which must not go back.
     clock_ms: u64,
+    /// When the run was started, if the daemon came back to it and has yet
+    /// to see whether the rig is ready.
+    back: Option<u64>,
 }
 
 fn failed(why: impl Into<String>) -> Miss {
@@ -128,6 +137,7 @@ impl Session {
         settings: DirectorSettings,
         site: Site,
         night: Night,
+        back: Option<u64>,
     ) -> Self {
         Self {
             shared,
@@ -141,6 +151,7 @@ impl Session {
             failures: 0,
             resting: false,
             clock_ms: 0,
+            back,
         }
     }
 
@@ -205,7 +216,33 @@ impl Session {
         }
     }
 
+    /// Gives the devices time to connect, and whoever is at the rig time to
+    /// stop it.
+    async fn come_back(&mut self) -> Result<(), Miss> {
+        let wait = self.shared.timing.back;
+        self.stage(PlanStage::Waiting {
+            reason: "The daemon is back, and the plan goes on shortly".into(),
+            until_ms: Some(now_ms() + wait.as_millis() as u64),
+        });
+        self.ops.wait(wait).await
+    }
+
+    /// What is seen to when a person starts a plan.
+    fn ready(&self, since_ms: u64) -> Result<(), Miss> {
+        if now_ms() < since_ms {
+            // one without a battery is wrong until it has asked the network
+            return Err(failed("The computer's clock is behind"));
+        }
+        let camera = self.ops.camera().id();
+        Ok(self.shared.ready(camera, &self.settings)?)
+    }
+
     async fn carry_out(&mut self) -> End {
+        if self.back.is_some()
+            && let Err(Miss::Pause(reason)) = self.come_back().await
+        {
+            return End::Stopped(reason);
+        }
         loop {
             if self.ops.wanted() != Wanted::Frames {
                 return End::Stopped("Someone stopped the plan".into());
@@ -246,6 +283,10 @@ impl Session {
         let (now, dawn) = self.times();
         if now >= dawn {
             return Ok(Some(End::Done("The night is over".into())));
+        }
+        if let Some(since_ms) = self.back {
+            self.ready(since_ms)?;
+            self.back = None;
         }
         // before dusk too, so that a person learns early if there is none
         let Some(work) = self.work().await? else {

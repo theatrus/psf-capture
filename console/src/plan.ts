@@ -33,6 +33,7 @@ export interface PlanDraft {
   centerSeconds: string;
   sunBelow: string;
   park: boolean;
+  resume: boolean;
   upload: boolean;
 }
 
@@ -47,6 +48,7 @@ export const planDraft = (settings: DirectorSettings, guiders: readonly DeviceSu
   centerSeconds: String(settings.center_seconds),
   sunBelow: String(settings.sun_below_degrees),
   park: settings.park,
+  resume: settings.resume,
   upload: settings.upload,
 });
 
@@ -69,6 +71,7 @@ export function planSettings(draft: PlanDraft): DirectorSettings | null {
     center_seconds: seconds,
     sun_below_degrees: below,
     park: draft.park,
+    resume: draft.resume,
     upload: draft.upload,
   };
 }

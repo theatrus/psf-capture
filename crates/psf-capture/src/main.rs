@@ -2,6 +2,7 @@
 
 mod bridge;
 mod equipment;
+mod service;
 mod watchdog;
 
 use anyhow::{Context, Result, bail};
@@ -20,6 +21,7 @@ use capture_types::{
 };
 use clap::{Parser, Subcommand};
 use equipment::{Built, Parts, RigSetup};
+use std::fs::File;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,6 +71,11 @@ enum Command {
     /// another computer. A program that opens MCP servers by their address
     /// does without: give it http://HOST:7340/api/mcp.
     Mcp(bridge::BridgeArgs),
+    /// Has the computer start the daemon by itself.
+    Service {
+        #[command(subcommand)]
+        command: service::ServiceCommand,
+    },
     /// Lists the serial ports, to find a mount's.
     Ports,
     /// Lists the cameras, focusers, filter wheels and serial ports of this
@@ -121,6 +128,14 @@ struct RunArgs {
     /// simulated one.
     #[arg(long)]
     mount_state: Option<PathBuf>,
+    /// Writes the log to this file instead of the terminal. It is begun anew
+    /// if it is over 20 MB when the daemon starts, and the last one kept
+    /// beside it.
+    #[arg(long, value_name = "PATH")]
+    log_file: Option<PathBuf>,
+    /// Stops the daemon once this file is there, and removes it.
+    #[arg(long, hide = true)]
+    quit_file: Option<PathBuf>,
     #[command(flatten)]
     images: ImageArgs,
     /// The folder with Seiza's star catalog and blind index, which frames
@@ -616,6 +631,35 @@ fn open_journal(folder: &Path) -> Result<(PathBuf, Journal)> {
     Ok((path, journal))
 }
 
+/// How large a log file may be when the daemon starts.
+const LOG_BYTES: u64 = 20_000_000;
+
+fn log_file(path: &Path) -> Result<File> {
+    let open = || -> std::io::Result<File> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        if std::fs::metadata(path).is_ok_and(|now| now.len() > LOG_BYTES) {
+            let mut last = path.as_os_str().to_owned();
+            last.push(".1");
+            std::fs::rename(path, last)?;
+        }
+        File::options().create(true).append(true).open(path)
+    };
+    open().with_context(|| format!("Could not open the log {}", path.display()))
+}
+
+/// Waits until the file is there.
+async fn appears(file: &Path) {
+    let mut looks = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        looks.tick().await;
+        if file.exists() {
+            return;
+        }
+    }
+}
+
 /// Waits until someone or the system stops the daemon.
 async fn told_to_stop() {
     #[cfg(windows)]
@@ -649,6 +693,7 @@ async fn told_to_stop() {
 }
 
 async fn run(args: RunArgs, log: Log) -> Result<()> {
+    tracing::info!(version = VERSION, process = std::process::id(), "starting");
     let named = args.setup()?;
     let RunArgs {
         listen,
@@ -657,11 +702,16 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         images,
         catalogs,
         regain,
+        quit_file,
         ..
     } = args;
     let folder = data_folder(data_dir)?;
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
     let _claim = watchdog::claim(&folder)?;
+    if let Some(file) = &quit_file {
+        // it was for the last daemon
+        let _ = std::fs::remove_file(file);
+    }
     let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
     let images = images.open(&folder)?;
@@ -705,8 +755,18 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     let watched = tokio::spawn(keeper.keep(equipment.clone(), done.clone()));
     let stop = Arc::new(Notify::new());
     let stopped = stop.clone();
+    let quits = quit_file.clone();
     tokio::spawn(async move {
-        told_to_stop().await;
+        let quits = async {
+            match &quits {
+                Some(file) => appears(file).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = told_to_stop() => {}
+            () = quits => {}
+        }
         tracing::info!("stopping");
         stopped.notify_one();
     });
@@ -757,7 +817,12 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         if stops {
             // only now, since the mount had to be let go of first
             done.notify_one();
-            return Ok(watched.await?);
+            watched.await?;
+            if let Some(file) = &quit_file {
+                // whoever put it there waits for that
+                let _ = std::fs::remove_file(file);
+            }
+            return Ok(());
         }
     }
 }
@@ -780,6 +845,14 @@ fn main() -> Result<()> {
             let lines = lines.with_ansi(false).with_writer(file);
             subscriber.with(lines).init();
         }
+        Command::Run(args) if args.log_file.is_some() => {
+            let path = args.log_file.as_deref().expect("just seen");
+            let file = std::sync::Mutex::new(log_file(path)?);
+            let lines = lines.with_ansi(false).with_writer(file);
+            subscriber.with(lines).with(log.clone()).init();
+            // standard error may go nowhere
+            std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
+        }
         _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
@@ -787,7 +860,23 @@ fn main() -> Result<()> {
             worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
                 .context("The daemon's end of the pipe failed")
         }
-        Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args, log)),
+        Command::Run(args) => {
+            let ran = tokio::runtime::Runtime::new()?.block_on(run(*args, log));
+            ran.inspect_err(|e| tracing::error!("the daemon ends: {e:#}"))
+        }
+        Command::Service { command } => service::run(command, |options| {
+            let command = ["psf-capture", "run"].map(String::from);
+            let options = command.iter().chain(options);
+            match Cli::try_parse_from(options)?.command {
+                Command::Run(args) => {
+                    args.setup()?;
+                    let folder = data_folder(args.data_dir)?;
+                    check_listen(args.listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
+                    Ok(folder)
+                }
+                _ => bail!("These are not options of psf-capture run"),
+            }
+        }),
         Command::Watchdog(args) => watchdog::run(&args),
         Command::Mcp(args) => {
             let runtime = tokio::runtime::Runtime::new()?;

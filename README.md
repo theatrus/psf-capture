@@ -148,10 +148,39 @@ psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
   folder say what was done.
 - The watchdog only stops the mount: it does not park it or close a roof. It
   cannot help when the computer itself stops, or when something ends it along
-  with the daemon. A systemd service needs `KillMode=process` for that reason.
+  with the daemon. A systemd unit of your own needs `KillMode=process` for that reason.
 - To go on with another program after a crash, start the daemon again and
   stop it with Ctrl+C. Otherwise the watchdog stops that program's tracking.
 - A Sky-Watcher has no limits of its own, so do not leave one alone.
+
+### Start with the computer
+
+This has the computer start the daemon, and start it again when it crashes.
+What follows `--` is what `psf-capture run` is given:
+
+```sh
+psf-capture service install -- --listen 0.0.0.0:7340
+```
+
+- On Linux and macOS, run it as yourself. It asks for the password with
+  `sudo`. On Windows, run it in a terminal opened as administrator.
+- The daemon runs as you, with nobody signed in, from where the program and
+  the folder you are in are now. To move or update it, stop it first, and
+  install it again.
+- `psf-capture service stop` stops it, also when the computer starts anew,
+  until `psf-capture service start`. `psf-capture service remove` undoes the
+  installation and leaves the data.
+- It is started again after 5 to 10 seconds on Linux and macOS, and within a
+  minute on Windows.
+- Its log is `journalctl -u psf-capture` on Linux, and `daemon.log` in the
+  data folder elsewhere.
+- On Windows it is a task in the Task Scheduler. It reaches no network
+  drives, so keep the images on a disk of the computer.
+- Have the computer never sleep, and set its firmware to switch on when the
+  power is back. A computer without a clock battery has the wrong time until
+  it reaches the network.
+
+### Use it from a phone
 
 To open the console on a phone, add an account, then serve your network:
 
@@ -433,7 +462,11 @@ rig with it on the Plan page:
   still while it waits for a minute or more.
 - **Stop the plan** lets the frame under way finish, and leaves the mount
   where it is. **Stop** ends everything at once, and the plan too.
-- After a restart the plan is stopped. Start it again to go on.
+- **After a crash or a restart** it goes on by itself, a minute after the
+  daemon is back, and the mount moves then. So stop the plan before you work
+  on the rig. If the mount lost its position meanwhile, it does not move until it is
+  found again. **Go on after a restart**, under **Settings**, turns this off.
+  See [starting with the computer](#start-with-the-computer).
 - While it runs, its camera takes no other runs, and the settings stay as
   they are.
 - A plan may leave the gain and the offset to the camera. Set those under
