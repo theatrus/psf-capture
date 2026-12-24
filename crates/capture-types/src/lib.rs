@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// A device's name within the rig, unique and stable across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceId(pub String);
 
@@ -360,6 +361,7 @@ pub struct StarSummary {
 /// A command for one device. The daemon runs it through the device's
 /// owner, the only code that talks to the device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceCommand {
@@ -420,6 +422,7 @@ pub const LONGEST_PULSE_MS: u32 = 3_000;
 
 /// Which way a guide pulse moves the mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum GuideDirection {
@@ -435,6 +438,7 @@ fn yes() -> bool {
 
 /// What a frame is of.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageType {
@@ -638,6 +642,7 @@ pub enum JournalRecord {
 
 /// A request to find best focus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct AutofocusRequest {
@@ -667,6 +672,7 @@ fn four() -> u32 {
 /// or that could not put the focuser back, does not count: the next light
 /// starts another.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct AutofocusTriggers {
@@ -852,6 +858,7 @@ pub struct Target {
 
 /// Where a camera is to point, and how to get there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CenterOn {
@@ -879,6 +886,7 @@ fn arcminute() -> f64 {
 
 /// A request to have a camera's mount centre a target in its frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CenteringRequest {
@@ -948,6 +956,7 @@ impl CenteringStage {
 
 /// How a camera guides its mount. What is not here is as PHD2 has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct GuideSettings {
@@ -1000,6 +1009,7 @@ impl GuideSettings {
 
 /// A request to guide.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
@@ -1141,6 +1151,7 @@ impl GuideRms {
 
 /// How an exposure run guides.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct RunGuiding {
@@ -1152,6 +1163,7 @@ pub struct RunGuiding {
 
 /// Moving the guide star a little between frames.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Dither {
@@ -1163,6 +1175,7 @@ pub struct Dither {
 
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureRequest {
@@ -1191,6 +1204,7 @@ pub struct ExposureRequest {
 /// mount has to change to the other side of its pier. All of it is in
 /// minutes by which the target is past the meridian; before it is negative.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct MeridianFlip {
@@ -1217,6 +1231,7 @@ impl MeridianFlip {
 
 /// Frames of one kind in a run. All of them are saved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureStep {

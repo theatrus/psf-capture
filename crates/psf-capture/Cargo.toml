@@ -19,6 +19,7 @@ capture-types.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
+rmcp = { workspace = true, features = ["client", "reqwest", "server", "transport-io", "transport-streamable-http-client-reqwest"] }
 rpassword.workspace = true
 tokio.workspace = true
 tracing.workspace = true

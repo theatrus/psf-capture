@@ -36,7 +36,9 @@
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
+//! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
+//! | `POST /api/mcp` | All of it as tools for an agent (MCP) |
 //! | `GET /` | The console |
 //!
 //! The event stream sends a snapshot of the rig, then each change.
@@ -62,7 +64,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any_service, get, post};
 use axum::{Json, Router};
 use capture_astro::Names;
 use capture_device::{DeviceError, Rig};
@@ -76,6 +78,7 @@ use capture_types::{
     Guiding, Health, JournalEntry, RigEvent, Role, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
+use log::{Log, LogLine};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::future::Future;
@@ -88,6 +91,8 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 pub mod access;
 pub mod accounts;
 mod console;
+pub mod log;
+mod mcp;
 mod preview;
 
 /// The most journal entries one request returns.
@@ -113,6 +118,7 @@ pub struct AppState {
     exposures: Arc<ExposureRuns>,
     names: Arc<Names>,
     access: Arc<Access>,
+    log: Log,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
     stopping: Arc<watch::Sender<bool>>,
@@ -134,6 +140,7 @@ impl AppState {
             rig,
             version,
             access: Arc::new(access),
+            log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
     }
@@ -142,6 +149,12 @@ impl AppState {
     /// one installed.
     pub fn with_catalogs(mut self, folder: Option<PathBuf>) -> Self {
         self.names = Arc::new(Names::new(folder));
+        self
+    }
+
+    /// Serves the lines that the daemon's subscriber writes to `log`.
+    pub fn with_log(mut self, log: Log) -> Self {
+        self.log = log;
         self
     }
 
@@ -246,14 +259,19 @@ pub fn router(state: AppState) -> Router {
         .route("/exposures/{camera}/end", post(end_exposures))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
+        .route("/log", get(log_lines))
         .route("/events", get(events))
         .fallback(|| async { ApiError::NotFound("No such route".into()) })
         .layer(middleware::from_fn_with_state(state.clone(), allowed_only))
         // outside the check above, or nobody could sign in
         .route("/session", get(session).post(sign_in).delete(sign_out))
         .route("/session/pairing", post(pairing));
+    let tools = mcp::service(state.clone(), api.clone().with_state(state.clone()));
+    // each call is a POST, and its tool asks for the role it needs
+    let tools = any_service(tools).layer(middleware::from_fn_with_state(state.clone(), known_only));
     Router::new()
         .nest("/api/v1", api)
+        .route("/api/mcp", tools)
         .fallback(get(console::asset))
         .layer(middleware::from_fn(own_site_only))
         .with_state(state)
@@ -268,6 +286,13 @@ async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -
         Role::Operate
     };
     match s.access.check(request.headers(), needs) {
+        Ok(()) => next.run(request).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn known_only(State(s): State<AppState>, request: Request, next: Next) -> Response {
+    match s.access.check(request.headers(), Role::View) {
         Ok(()) => next.run(request).await,
         Err(e) => e.into_response(),
     }
@@ -334,6 +359,29 @@ async fn journal(
         .recent(q.before, limit)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(ok(entries))
+}
+
+#[derive(Debug, Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    after: u64,
+    level: Option<String>,
+    limit: Option<usize>,
+}
+
+/// A line may show what someone typed, such as a name at a failed sign-in,
+/// so watching is not enough.
+async fn log_lines(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<LogQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Vec<LogLine>> {
+    s.access.check(&headers, Role::Operate)?;
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let level = q.level.as_deref().unwrap_or("info").parse();
+    let level = level.map_err(|_| ApiError::BadRequest("There is no such level".into()))?;
+    let limit = q.limit.unwrap_or(100).clamp(1, JOURNAL_PAGE_MAX);
+    Ok(ok(s.log.after(q.after, level, limit)))
 }
 
 fn snapshot(s: &AppState, version: u64) -> RigEvent {

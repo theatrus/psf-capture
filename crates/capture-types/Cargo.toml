@@ -11,8 +11,11 @@ publish.workspace = true
 [features]
 # TypeScript declarations for the console.
 ts = ["dep:ts-rs"]
+# JSON schemas of what the API is sent, for the MCP tools.
+schema = ["dep:schemars"]
 
 [dependencies]
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 ts-rs = { workspace = true, optional = true }
 

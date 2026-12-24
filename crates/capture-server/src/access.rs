@@ -14,6 +14,10 @@
 //! in to the same account. The console shows it as a QR code. It works
 //! once, for a few minutes, and only the newest of an account does. Codes
 //! are kept in memory, so a restart drops them.
+//!
+//! A program sends an API token instead, as `Authorization: Bearer psfc_…`.
+//! It works for one request at a time, and makes neither a session nor a
+//! pairing code, so one that got out cannot outlive its end.
 
 use crate::ApiError;
 use crate::accounts::{self, Account, Accounts};
@@ -94,13 +98,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A secret nobody can guess, so tries at one need no limit.
-fn secret() -> String {
+pub(crate) fn secret() -> String {
     let bytes = rand::random::<[u8; 16]>();
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -193,6 +197,22 @@ impl Access {
                 role: (self.trusts_loopback && names_loopback(headers)).then_some(Role::Configure),
             });
         }
+        if let Some(token) = bearer(headers) {
+            // a wrong one is not made up for by a cookie
+            let secret = sha256(token);
+            let mut tokens = known.accounts.tokens.iter();
+            let token =
+                tokens.find(|t| t.secret == secret && t.ends_at.is_none_or(|at| at > now()));
+            let grant = token.and_then(|token| {
+                let account = known.accounts.get(&token.account)?;
+                Some((account.name.clone(), account.role.min(token.role)))
+            });
+            return Ok(Session {
+                accounts: true,
+                role: grant.as_ref().map(|(_, role)| *role),
+                name: grant.map(|(name, _)| name),
+            });
+        }
         let account = self.secret(headers).and_then(|secret| {
             let secret = sha256(secret);
             let sessions = lock(&self.sessions);
@@ -221,6 +241,9 @@ impl Access {
             Session { role: Some(_), .. } => Err(ApiError::Forbidden(
                 "Your account may watch the rig, but not operate it".into(),
             )),
+            Session { accounts: true, .. } if bearer(headers).is_some() => Err(
+                ApiError::SignedOut("This API token is wrong, was revoked, or has ended".into()),
+            ),
             Session { accounts: true, .. } => Err(ApiError::SignedOut("Sign in first".into())),
             _ => Err(ApiError::Forbidden(
                 "This daemon has no accounts, so it answers only at this computer's own address. \
@@ -286,6 +309,11 @@ impl Access {
 
     /// Makes a pairing code for the account these headers are signed in to.
     pub fn pairing(&self, headers: &HeaderMap) -> Result<PairingCode, ApiError> {
+        if bearer(headers).is_some() {
+            return Err(ApiError::Forbidden(
+                "An API token cannot sign a device in".into(),
+            ));
+        }
         let Session {
             name: Some(name), ..
         } = self.session(headers)?
@@ -407,6 +435,16 @@ impl Access {
         ))
         .expect("the cookie is plain ASCII")
     }
+}
+
+/// The API token a request brings. A proxy's own sign-in may use the same
+/// header, in another scheme.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let sent = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = sent.split_once(' ').unwrap_or((sent, ""));
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
 }
 
 /// Whether the address the client used is this computer's own. A page
@@ -550,6 +588,71 @@ mod tests {
             access.check(&cookie, Role::View),
             Err(ApiError::Internal(_))
         ));
+    }
+
+    #[test]
+    fn a_token_does_what_its_account_may_or_less() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let (mut full, mut less, mut over) = Default::default();
+        write(folder, |a| {
+            a.add(Account::new("ada", Role::Operate, PASSWORD).unwrap())
+                .unwrap();
+            full = a.add_token("ada", "agent", None, None).unwrap().1;
+            less = a
+                .add_token("ada", "graph", Some(Role::View), None)
+                .unwrap()
+                .1;
+            over = a.add_token("ada", "old", None, Some(now() - 1)).unwrap().1;
+            assert!(a.add_token("bob", "agent", None, None).is_err());
+            assert!(a.add_token("ada", " ", None, None).is_err());
+        });
+        let access = Access::new(folder, "0.0.0.0:7340".parse().unwrap()).unwrap();
+        let sent = |token: &str| headers(&[("authorization", &format!("Bearer {token}"))]);
+        access.check(&sent(&full), Role::Operate).unwrap();
+        access.check(&sent(&less), Role::View).unwrap();
+        assert!(matches!(
+            access.check(&sent(&less), Role::Operate),
+            Err(ApiError::Forbidden(_))
+        ));
+        let signed_out = |token: &str| {
+            matches!(
+                access.check(&sent(token), Role::View),
+                Err(ApiError::SignedOut(_))
+            )
+        };
+        assert!(signed_out(&over) && signed_out("psfc_00") && signed_out(""));
+        assert!(matches!(
+            access.pairing(&sent(&full)),
+            Err(ApiError::Forbidden(_))
+        ));
+        // a cookie beside a wrong one does not help
+        let mut both = sign_in(&access);
+        both.extend(sent("psfc_00"));
+        assert!(access.check(&both, Role::View).is_err());
+        let mut proxy = sign_in(&access);
+        proxy.extend(headers(&[("authorization", "Basic YTpi")]));
+        access.check(&proxy, Role::View).unwrap();
+
+        let text = std::fs::read_to_string(folder.join(accounts::FILE)).unwrap();
+        assert!(!text.contains(&full) && !text.contains(&less));
+        write(folder, |a| a.get_mut("ada").unwrap().role = Role::View);
+        assert!(access.check(&sent(&full), Role::Operate).is_err());
+        write(folder, |a| {
+            let id = a.tokens[0].id.clone();
+            assert_eq!(a.revoke_token(&id).unwrap().label, "agent");
+            assert!(a.revoke_token(&id).is_err());
+        });
+        assert!(signed_out(&full));
+        access.check(&sent(&less), Role::View).unwrap();
+        write(folder, |a| a.set_password("ada", PASSWORD).unwrap());
+        assert!(signed_out(&less), "a new password");
+        write(folder, |a| {
+            less = a.add_token("ada", "graph", None, None).unwrap().1;
+        });
+        access.check(&sent(&less), Role::View).unwrap();
+        write(folder, |a| a.remove("ada").unwrap());
+        assert!(access.check(&sent(&less), Role::View).is_err());
     }
 
     #[test]

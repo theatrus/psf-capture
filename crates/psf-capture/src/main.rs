@@ -1,5 +1,7 @@
 //! `psf-capture`: the daemon and its subcommands.
 
+mod bridge;
+
 use anyhow::{Context, Result, bail};
 use capture_device::{
     Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig, frame::now_ms,
@@ -12,13 +14,16 @@ use capture_imaging::worker::{self, Worker};
 use capture_server::AppState;
 use capture_server::access::{Access, reach};
 use capture_server::accounts::{self, Account, Accounts};
+use capture_server::log::Log;
 use capture_store::Journal;
 use capture_types::{DeviceId, DeviceState, FocusDirection, JournalRecord, Role};
 use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -46,8 +51,13 @@ enum Command {
         #[arg(long)]
         catalogs: Option<PathBuf>,
     },
-    /// Manages the accounts that may sign in. A running daemon follows a
-    /// change at once.
+    /// Is a daemon's MCP server for a program that starts one, such as a
+    /// desktop app, and passes its calls on to the daemon, here or on
+    /// another computer. A program that opens MCP servers by their address
+    /// does without: give it http://HOST:7340/api/mcp.
+    Mcp(bridge::BridgeArgs),
+    /// Manages the accounts that may sign in, and their API tokens. A
+    /// running daemon follows a change at once.
     Users {
         /// The daemon's data folder, if it was given one.
         #[arg(long, global = true)]
@@ -101,7 +111,8 @@ enum UsersCommand {
     },
     /// Lists the accounts.
     List,
-    /// Changes an account's password, which signs it out everywhere.
+    /// Changes an account's password, which signs it out everywhere and
+    /// ends its tokens.
     Password {
         name: String,
         #[command(flatten)]
@@ -115,6 +126,87 @@ enum UsersCommand {
     },
     /// Removes an account, which signs it out everywhere.
     Remove { name: String },
+    /// Manages API tokens, with which a program such as an agent does what
+    /// an account may.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Makes a token and shows it, this once.
+    Create {
+        /// The account it acts as.
+        name: String,
+        /// What it is for, such as "claude on my laptop".
+        #[arg(long)]
+        label: String,
+        /// The most it may do. The account's own role, if not given.
+        #[arg(long, value_enum)]
+        role: Option<RoleName>,
+        /// Ends it after so many days.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=3650))]
+        days: Option<u32>,
+    },
+    /// Lists the tokens, without their secrets.
+    List,
+    /// Ends a token at once.
+    Revoke {
+        /// Its ID in the list.
+        id: String,
+    },
+}
+
+fn unix_seconds() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
+
+/// Returns what to print, and whether the accounts changed.
+fn token(accounts: &mut Accounts, command: TokenCommand) -> Result<(String, bool)> {
+    Ok(match command {
+        TokenCommand::Create {
+            name,
+            label,
+            role,
+            days,
+        } => {
+            let ends_at = days.map(|days| unix_seconds() + u64::from(days) * 86_400);
+            let (made, text) = accounts.add_token(&name, &label, role.map(Role::from), ends_at)?;
+            let what = format!(
+                "Token {} for {name}, {:?}. It is not shown again:",
+                made.id, made.role
+            );
+            (format!("{what}\n{text}"), true)
+        }
+        TokenCommand::Revoke { id } => {
+            let gone = accounts.revoke_token(&id)?;
+            (format!("Revoked {id}, {}", gone.label), true)
+        }
+        TokenCommand::List => {
+            let lines = accounts.tokens.iter().map(|t| {
+                let ends = match t.ends_at {
+                    None => "does not end".into(),
+                    Some(at) => match at.saturating_sub(unix_seconds()).div_ceil(86_400) {
+                        0 => "has ended".into(),
+                        days => format!("ends in {days} days"),
+                    },
+                };
+                format!("{}\t{}\t{:?}\t{ends}\t{}", t.id, t.account, t.role, t.label)
+            });
+            let list = lines.collect::<Vec<_>>().join("\n");
+            (
+                if list.is_empty() {
+                    "No tokens".into()
+                } else {
+                    list
+                },
+                false,
+            )
+        }
+    })
 }
 
 #[derive(clap::Args)]
@@ -186,12 +278,20 @@ fn users(folder: &std::path::Path, command: UsersCommand) -> Result<()> {
             format!("Added {name}")
         }
         UsersCommand::Password { name, password } => {
-            accounts.get_mut(&name)?.set_password(&password.read()?)?;
+            accounts.set_password(&name, &password.read()?)?;
             format!("Changed the password of {name}")
         }
         UsersCommand::Role { name, role } => {
             accounts.get_mut(&name)?.role = role.into();
             format!("Changed the role of {name}")
+        }
+        UsersCommand::Token { command } => {
+            let (text, changed) = token(&mut accounts, command)?;
+            if !changed {
+                println!("{text}");
+                return Ok(());
+            }
+            text
         }
         UsersCommand::Remove { name } => {
             accounts.remove(&name)?;
@@ -579,7 +679,7 @@ fn open_journal(folder: &std::path::Path) -> Result<(PathBuf, Journal)> {
     Ok((path, journal))
 }
 
-async fn run(args: RunArgs) -> Result<()> {
+async fn run(args: RunArgs, log: Log) -> Result<()> {
     let RunArgs {
         listen,
         simulate,
@@ -628,6 +728,7 @@ async fn run(args: RunArgs) -> Result<()> {
     }
     let state = AppState::new(rig.clone(), VERSION, Access::new(&folder, address)?)
         .with_catalogs(catalogs)
+        .with_log(log)
         .with_guiding_in(folder.join("guiding"));
     capture_server::serve(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
@@ -646,20 +747,31 @@ async fn run(args: RunArgs) -> Result<()> {
 
 fn main() -> Result<()> {
     let command = Cli::parse().command;
-    let log = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-    );
-    // a worker's replies have its standard output to themselves
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let lines = tracing_subscriber::fmt::layer();
+    let log = Log::default();
+    let subscriber = tracing_subscriber::registry().with(filter);
     match command {
-        Command::Worker { .. } => log.with_writer(std::io::stderr).init(),
-        _ => log.init(),
+        // their replies have standard output to themselves
+        Command::Worker { .. } | Command::Mcp(_) => subscriber
+            .with(lines.with_ansi(false).with_writer(std::io::stderr))
+            .init(),
+        _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
         Command::Worker { catalogs } => {
             worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
                 .context("The daemon's end of the pipe failed")
         }
-        Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args)),
+        Command::Run(args) => tokio::runtime::Runtime::new()?.block_on(run(*args, log)),
+        Command::Mcp(args) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let served = runtime.block_on(bridge::run(args));
+            // a read of standard input cannot be ended, so do not wait for it
+            runtime.shutdown_background();
+            served
+        }
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
 }
@@ -697,6 +809,24 @@ mod tests {
         };
         users(folder.path(), role).unwrap();
         assert_eq!(accounts().get("ada").unwrap().role, Role::View);
+        let create = |days| UsersCommand::Token {
+            command: TokenCommand::Create {
+                name: "ada".into(),
+                label: "agent".into(),
+                role: Some(RoleName::Configure),
+                days,
+            },
+        };
+        users(folder.path(), create(Some(30))).unwrap();
+        let made = accounts().tokens[0].clone();
+        assert_eq!(made.role, Role::View, "no more than its account");
+        assert!(made.ends_at.unwrap() > unix_seconds() + 29 * 86_400);
+        let list = token(&mut accounts(), TokenCommand::List).unwrap().0;
+        assert!(list.contains("ends in 30 days\tagent"), "{list}");
+        let revoke = TokenCommand::Revoke { id: made.id };
+        users(folder.path(), UsersCommand::Token { command: revoke }).unwrap();
+        assert!(accounts().tokens.is_empty());
+
         std::fs::write(&file, "too short\n").unwrap();
         assert!(users(folder.path(), add("bob")).is_err());
         users(folder.path(), UsersCommand::Remove { name: "ada".into() }).unwrap();

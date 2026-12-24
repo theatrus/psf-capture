@@ -304,6 +304,40 @@ curl -X POST -H 'content-type: application/json' \
 - After a restart the run is there, paused. It goes on when you say so.
 - It does not know when dawn comes.
 
+**Agents.** The daemon is also an MCP server, so that Claude Code or
+another agent can do what the console can: read every device, the journal and
+the daemon's log, look at frames, and start, follow and stop the work. Its
+address is `/api/mcp`. For a daemon on the same computer, with no accounts:
+
+```sh
+claude mcp add --transport http my-rig http://127.0.0.1:7340/api/mcp
+```
+
+For a rig elsewhere, the agent needs an API token. Make one on the rig, for
+an account it has. The token is shown once:
+
+```sh
+psf-capture users token create yourname --label "claude on my laptop" --days 90
+claude mcp add --transport http my-rig http://RIG:7340/api/mcp \
+  --header "Authorization: Bearer psfc_…"
+```
+
+- A token does what its account may, or less with `--role view`, which only
+  watches. `users token list` and `revoke` manage them. A new password ends
+  an account's tokens.
+- Nothing encrypts the connection. Over the internet, use a VPN, an HTTPS
+  proxy, or an SSH tunnel: with `ssh -L 7340:127.0.0.1:7340 RIG` running, the
+  rig is at `127.0.0.1:7340` on your computer too.
+- An agent with the operate role moves the real mount. Watch it, or keep it
+  to `--role view`. **Stop** works at any time, whoever started what.
+- What takes long goes on by itself. The agent follows it with the `wait` and
+  `get_events` tools, which listen to the same events as the console.
+- For a program that can only start its MCP servers, `psf-capture mcp --url
+  http://RIG:7340 --token-file PATH` is one, and passes everything on to the
+  daemon.
+- The daemon's options, such as which camera it uses, cannot be changed this
+  way, nor can the daemon be started.
+
 The journal is a SQLite database in `--data-dir`, by default a
 `psf-capture` folder in the user's local application data. Every command
 is written to it before it is sent. The event stream is Server-Sent
@@ -324,8 +358,8 @@ what it missed.
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
-| `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the built console. |
-| `psf-capture` | The executable. |
+| `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the MCP server; accounts and their API tokens; the built console. |
+| `psf-capture` | The executable: the daemon, its accounts, and the bridge to a daemon's MCP server. |
 
 tomoshibi and PHD2 are under the BSD 3-Clause licence. A binary built from
 this repository has their code in it, so whoever passes one on has to add

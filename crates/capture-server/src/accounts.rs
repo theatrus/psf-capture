@@ -1,9 +1,14 @@
 //! Who may use the rig, kept in `accounts.json` in the data folder.
 //!
+//! An account can have API tokens, for programs that cannot sign in, such
+//! as an agent. A token does what its account may, or less. The file has
+//! the SHA-256 of each, and never the token.
+//!
 //! Only the `psf-capture users` commands write the file. The daemon reads
 //! it again when it changes, so none of them needs a restart. The model is
 //! PSF Guard's: a name, a role and an Argon2 hash of the password.
 
+use crate::access;
 use anyhow::{Context, Result, bail, ensure};
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
@@ -18,6 +23,10 @@ pub const MIN_PASSWORD: usize = 12;
 /// Enough for any passphrase, and little enough to hash.
 pub const MAX_PASSWORD: usize = 1024;
 const MAX_NAME: usize = 64;
+/// How every token starts, so that one that got out is known for what it is.
+pub const TOKEN_PREFIX: &str = "psfc_";
+/// Longer than any program needs its label.
+const MAX_LABEL: usize = 100;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -78,9 +87,27 @@ fn hash(password: &str) -> Result<String> {
         .to_string())
 }
 
+/// An API token, as the file has it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Token {
+    /// What it is revoked by.
+    pub id: String,
+    pub account: String,
+    /// What it is for.
+    pub label: String,
+    /// The most it may do, however much its account may.
+    pub role: Role,
+    /// The SHA-256 of the token.
+    pub(crate) secret: String,
+    /// Seconds since the Unix epoch. None if it does not end.
+    pub ends_at: Option<u64>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Accounts {
     pub accounts: Vec<Account>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<Token>,
 }
 
 impl Accounts {
@@ -131,7 +158,51 @@ impl Accounts {
     pub fn remove(&mut self, name: &str) -> Result<()> {
         self.get_mut(name)?;
         self.accounts.retain(|a| a.name != name);
+        self.tokens.retain(|t| t.account != name);
         Ok(())
+    }
+
+    /// Changes a password, which ends the account's tokens too.
+    pub fn set_password(&mut self, name: &str, password: &str) -> Result<()> {
+        self.get_mut(name)?.set_password(password)?;
+        self.tokens.retain(|t| t.account != name);
+        Ok(())
+    }
+
+    /// Makes a token for an account and returns it. Nobody can read it
+    /// again.
+    pub fn add_token(
+        &mut self,
+        account: &str,
+        label: &str,
+        role: Option<Role>,
+        ends_at: Option<u64>,
+    ) -> Result<(Token, String)> {
+        let most = self.get_mut(account)?.role;
+        ensure!(
+            !label.trim().is_empty()
+                && label.len() <= MAX_LABEL
+                && !label.contains(char::is_control),
+            "A token needs a label, of up to {MAX_LABEL} characters"
+        );
+        let text = format!("{TOKEN_PREFIX}{}{}", access::secret(), access::secret());
+        let token = Token {
+            id: access::secret()[..8].into(),
+            account: account.into(),
+            label: label.trim().into(),
+            role: role.unwrap_or(most).min(most),
+            secret: access::sha256(&text),
+            ends_at,
+        };
+        self.tokens.push(token.clone());
+        Ok((token, text))
+    }
+
+    pub fn revoke_token(&mut self, id: &str) -> Result<Token> {
+        let at = self.tokens.iter().position(|t| t.id == id);
+        Ok(self
+            .tokens
+            .remove(at.with_context(|| format!("There is no token {id}"))?))
     }
 }
 

@@ -1290,15 +1290,14 @@ input:
   regions, as binary over HTTP. A capture's images never change, so they
   cache by capture ID.
 - **Accounts** follow PSF Guard's model: trusted loopback with no
-  accounts, accounts with roles, API tokens, pairing codes. Accounts and
-  roles, and pairing by QR code, are
-  [built](#accounts-the-console-on-a-phone). PSF Capture
+  accounts, accounts with roles, API tokens, pairing codes. All of
+  it is [built](#accounts-the-console-on-a-phone). PSF Capture
   adds a role split: **view**, **operate** (command equipment) and
   **configure** (devices, limits, safety). A safety override needs an
   interactive session, never a token.
 - **MCP** at `/api/mcp`, as in PSF Guard: each tool calls back through the
-  same router, so roles apply to an agent too. Read tools first; control
-  tools need the operate role.
+  same router, so roles apply to an agent too. It is
+  [built](#agents-the-mcp-server-as-built).
 - **Command line.** `psf-capture status`, `devices`, `op run`, `doctor`
   talk to the local daemon over the same API.
 - **Reaching a rig.** On the local network, open the daemon's address.
@@ -1961,8 +1960,49 @@ refuses to listen anywhere but loopback.
   certificate the daemon made itself would show a warning on every phone.
   An HTTPS proxy, a VPN or, later, PSF Guard's tunnel covers the rest.
 - **Still to do:** a real phone; a list of signed-in devices, to end one
-  without a new password; API tokens for scripts; the account behind each
-  command in the journal.
+  without a new password; the account behind each command in the journal.
+
+#### Agents: the MCP server as built
+
+`/api/mcp` has 23 tools that cover the whole API, so that an agent can work
+on a rig that is somewhere else.
+
+- **Through the same router.** A tool sends an API request with its caller's
+  own credentials, in the same process, as PSF Guard's do. No check exists
+  twice. A test reads the list of routes and fails for one without a tool.
+  Only signing in and out and pairing a phone have none.
+- **No sessions.** Each call stands alone, over streamable HTTP with JSON
+  answers. A daemon that restarts breaks no agent's connection, and a proxy
+  needs nothing set.
+- **Waiting.** MCP has no use for a stream of the rig's events: agents do not
+  act on what they did not ask for. So two tools listen to the event bus for
+  the length of a call. `wait` returns when an operation ends, a run took
+  another frame or a device is idle. `get_events` returns the events since
+  the last call, with the event stream's own IDs, so nothing is missed. Most
+  clients end a call after a minute or more, so both return after 50 s unless
+  told otherwise.
+- **Commands** wait as long, and then go on by themselves.
+- **Short answers.** Lists of stars and guide steps are cut to 20, with their
+  number. The whole rig is about 2 kB when idle.
+- **Pictures** are cropped and scaled from the console's preview, so an agent
+  can look at the stars' shapes. A sensor beyond 2048 pixels is binned.
+- **The log.** The daemon keeps its last 5,000 lines in memory, and serves
+  them at `/api/v1/log`. The journal says what happened, the log more often
+  why. It needs the operate role, since a line can show what somebody typed.
+- **API tokens** are made on the rig, with `psf-capture users token`. The
+  accounts file keeps their SHA-256. A token has a role of its own that can
+  only be less than its account's, and may end by itself. It makes neither a
+  session nor a pairing code, so a stolen one ends when it is revoked.
+- **The bridge**, `psf-capture mcp`, is an MCP server on standard input and
+  output that passes calls on to a daemon. It is for programs that cannot
+  open an address. It keeps its tools when the daemon restarts.
+- **Tried** through the bridge with a token, on the simulated rig on the same
+  computer: centring, autofocus, a run, looking at a frame, Stop while
+  another call waited, and a daemon that restarted.
+- **Still to do:** a rig that really is elsewhere; an agent for a whole
+  night; the account or token behind each command in the journal; saved files,
+  to look at an older frame; changing the daemon's setup, once it has a
+  settings file.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the safety banner
@@ -2198,7 +2238,7 @@ PSF Guard grades and counts.
 - The 10Micron pointing model run.
 - Service installers for Windows, systemd and launchd, start at sign-in
   for Windows rigs with COM drivers, and updates.
-- Alerts, MCP, disk retention.
+- Alerts, disk retention.
 
 Exit: a 72-hour accelerated soak with random faults leaves no stuck
 operation and no leaked claim. A remote rig runs a week unattended,

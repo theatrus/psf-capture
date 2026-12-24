@@ -85,6 +85,11 @@ argon2 = "0.6"
 rand = "0.10"
 sha2 = "0.11"
 rpassword = "7"
+# The MCP server, and the bridge to it for programs that start one; the same
+# crate as PSF Guard's.
+rmcp = { version = "3.12", default-features = false }
+schemars = "1"
+base64 = "0.22"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
