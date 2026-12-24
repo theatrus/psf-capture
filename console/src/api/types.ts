@@ -311,7 +311,11 @@ image_type: ImageType,
  * Save the frame as a FITS file. The exposure is not done until
  * the file is on the disk. Yes, if not given.
  */
-save: boolean, } | { "command": "set_camera", gain: number | null, offset: number | null, } | { "command": "cool", target_c: number, } | { "command": "cooler_off", } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
+save: boolean, 
+/**
+ * What is in the picture, for the file's header.
+ */
+object?: string, } | { "command": "set_camera", gain: number | null, offset: number | null, } | { "command": "cool", target_c: number, } | { "command": "cooler_off", } | { "command": "move_focuser", position: number, } | { "command": "select_filter", slot: number, };
 
 /**
  * How a device command ended: the six results.

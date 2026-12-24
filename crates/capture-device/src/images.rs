@@ -7,6 +7,7 @@
 
 use crate::Frame;
 use capture_types::{DeviceId, DeviceSummary, ImageType};
+use std::path::PathBuf;
 
 /// Where frames are saved.
 pub trait Images: Send + Sync {
@@ -28,6 +29,12 @@ pub trait Images: Send + Sync {
     /// Writes a file that goes with the frames in `folder`, as whole as
     /// they are.
     fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String>;
+    /// Where a saved file is. None if it is not in a folder of this
+    /// computer.
+    fn path(&self, file: &str) -> Option<PathBuf> {
+        let _ = file;
+        None
+    }
 }
 
 /// A frame, with the rig around it.
@@ -42,6 +49,8 @@ pub struct Exposure<'a> {
     /// The folder it goes in, from [`Images::new_folder`]. None for the
     /// usual one, by night and image type.
     pub folder: Option<&'a str>,
+    /// What is in the picture, if whoever had it taken said so.
+    pub object: Option<&'a str>,
 }
 
 /// A file that was written.

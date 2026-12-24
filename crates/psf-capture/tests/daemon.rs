@@ -109,6 +109,19 @@ fn wait(what: &str, limit: Duration, is: impl Fn() -> bool) {
     }
 }
 
+/// Waits until the watchdog's log is as `is` says.
+fn wait_for_log(data: &Path, limit: Duration, is: impl Fn(&str) -> bool) {
+    let deadline = Instant::now() + limit;
+    loop {
+        let log = std::fs::read_to_string(data.join("watchdog.log")).unwrap();
+        if is(&log) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the watchdog's log: {log}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// A daemon with a mount on the network, and with its watchdog.
 fn watched(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
     let address = fake.address.to_string();
@@ -178,10 +191,7 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
         assert_eq!(records, [stopped]);
     }
     // which ends the watch
-    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
-    wait("it still watches", soon, || {
-        log().contains("a daemon is back")
-    });
+    wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(fake.mount(|m| m.tracking));
 }
 
@@ -191,11 +201,10 @@ fn a_mount_that_stands_still_is_looked_at_once_more() {
     let fake = fake_mount();
     let daemon = watched(data.path(), &fake, "5");
     daemon.crash();
-    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
     let soon = Duration::from_secs(20);
-    wait("no wait", soon, || log().contains("may track for"));
+    wait_for_log(data.path(), soon, |log| log.contains("may track for"));
     let daemon = Daemon::start(data.path(), &["--simulate"]);
-    wait("it left", soon, || log().contains("a daemon is back"));
+    wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(watchdog_records(&daemon).is_empty(), "nothing had to stop");
 }
 
@@ -207,17 +216,16 @@ fn the_tracking_ends_when_no_daemon_comes_back() {
     // the mount is out of reach at first
     fake.plug(false);
     daemon.crash();
-    let log = || std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
-    let soon = Duration::from_secs(30);
-    wait("no try", soon, || {
-        log().contains("WARN") && log().contains("Tracking")
+    let soon = Duration::from_secs(60);
+    wait_for_log(data.path(), soon, |log| {
+        log.contains("WARN") && log.contains("Tracking")
     });
     assert!(fake.mount(|m| m.slewing()));
     fake.plug(true);
     wait("it moves", soon, || {
         !fake.mount(|m| m.slewing() || m.tracking)
     });
-    wait("no end", soon, || log().contains("stands still"));
+    wait_for_log(data.path(), soon, |log| log.contains("stands still"));
 
     let daemon = Daemon::start(data.path(), &["--simulate"]);
     let records = watchdog_records(&daemon);

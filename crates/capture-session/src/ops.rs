@@ -1,0 +1,609 @@
+//! What a camera's lights need around them: a centred target, guiding, the
+//! right filter and focus, and a mount on the right side of its pier.
+//!
+//! An exposure run does all of it for its list of frames. A plan from PSF
+//! Guard does the same, in an order PSF Guard's planner decides. Both do it
+//! with [`Operations`], which one of them has for a camera at a time.
+
+use crate::meridian;
+use crate::turns::{Loan, Turn};
+use capture_astro::{Place, apparent, hour_angle, j2000, separation_arcsec};
+use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
+use capture_focus::Autofocus;
+use capture_guide::Guider;
+use capture_pointing::Pointing;
+use capture_types::{
+    CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
+    DeviceState, GuideRequest, GuideSettings, GuideStage, Guiding, ImageType, JournalRecord,
+    MeridianFlip, MountState, PierSide,
+};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// How far a mount may be from where it was centred, in arcseconds, by its
+/// own account, before it is centred again. Guiding moves it by less.
+const MOVED: f64 = 300.0;
+/// How close to its target a mount is taken to be on it still, once the work
+/// rests, in arcseconds. No mount that centres is further off.
+const NEAR: f64 = 10.0 * 3600.0;
+
+/// What a person wants of the work under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Frames,
+    Pause,
+    End,
+}
+
+/// Why something was not done.
+#[derive(Debug)]
+pub enum Miss {
+    /// Another try may help.
+    Failed(DeviceError),
+    /// It has to wait for a person.
+    Pause(String),
+}
+
+impl From<DeviceError> for Miss {
+    fn from(e: DeviceError) -> Self {
+        match e {
+            DeviceError::Aborted(_) => stopped(),
+            e => Self::Failed(e),
+        }
+    }
+}
+
+fn stopped() -> Miss {
+    Miss::Pause("Someone stopped the equipment".into())
+}
+
+fn rejected(why: impl Into<String>) -> DeviceError {
+    DeviceError::Rejected(why.into())
+}
+
+/// Centring `camera` on a target.
+pub(crate) fn centering(camera: &DeviceId, on: &CenterOn) -> CenteringRequest {
+    CenteringRequest {
+        camera: camera.clone(),
+        on: on.clone(),
+    }
+}
+
+/// A mount's state. None if it cannot be asked.
+pub(crate) fn mount_state(mount: &DeviceHandle) -> Option<MountState> {
+    let now = mount.snapshot();
+    match now.state {
+        Some(DeviceState::Mount(m)) if now.connection == Connection::Connected => Some(m),
+        _ => None,
+    }
+}
+
+pub(crate) fn tracks(mount: &DeviceHandle) -> Option<bool> {
+    mount_state(mount).map(|m| m.tracking)
+}
+
+/// Where a mount says it points.
+fn place(mount: &DeviceHandle) -> Option<Place> {
+    mount_state(mount).map(|m| j2000(m.ra_hours, m.dec_degrees, now_ms()))
+}
+
+/// Where a target is.
+fn target(on: &CenterOn) -> Place {
+    (on.ra_hours * 15.0, on.dec_degrees)
+}
+
+/// The hour angle of a right ascension (J-now) where a mount stands.
+fn angle_from(mount: &MountState, ra_hours: f64, at_ms: u64) -> Option<f64> {
+    Some(hour_angle(ra_hours, mount.sidereal_zero_ms?, at_ms))
+}
+
+fn minutes(minutes: f64) -> Duration {
+    // a wait that ends early only looks again
+    Duration::from_secs_f64((minutes * 60.0).max(0.001))
+}
+
+/// How a target stands to the meridian.
+struct Standing {
+    /// By how many minutes the mount is late to change sides.
+    past: f64,
+    tracks: bool,
+    /// The mount is not on the target.
+    astray: bool,
+}
+
+/// What the work with one camera is made of. Each of them ends early with
+/// `false` or `None` when a person wants something other than frames, and
+/// with [`Miss::Pause`] when someone stops the equipment.
+pub struct Operations {
+    pub(crate) rig: Arc<Rig>,
+    pub(crate) focus: Arc<Autofocus>,
+    pub(crate) pointing: Arc<Pointing>,
+    pub(crate) guider: Arc<Guider>,
+    pub(crate) lost: Duration,
+    pub(crate) wanted: watch::Receiver<Wanted>,
+    pub(crate) camera: DeviceId,
+    /// Ends when other work with the camera begins.
+    pub(crate) turn: Turn,
+    /// Keeps exposure runs off the camera until it is dropped. None for the
+    /// runs' own.
+    pub(crate) loan: Option<Loan>,
+    /// The camera's aborts when the work was started or resumed.
+    pub(crate) stops: u64,
+    /// Whether the mount tracked then, or since it was centred.
+    pub(crate) tracked: bool,
+    /// Where the mount said it pointed once it had been centred.
+    centered_at: Option<Place>,
+    /// The side of the pier it was on then.
+    side: Option<PierSide>,
+    /// Its tracking was stopped, to wait for the flip.
+    halted: bool,
+    /// The guiding this work started, by when it did.
+    guided: Option<u64>,
+}
+
+/// What [`Operations`] are made of.
+pub(crate) struct Tools {
+    pub(crate) rig: Arc<Rig>,
+    pub(crate) focus: Arc<Autofocus>,
+    pub(crate) pointing: Arc<Pointing>,
+    pub(crate) guider: Arc<Guider>,
+    pub(crate) lost: Duration,
+}
+
+impl Operations {
+    pub(crate) fn new(
+        tools: Tools,
+        camera: DeviceId,
+        turn: Turn,
+        loan: Option<Loan>,
+        wanted: watch::Receiver<Wanted>,
+        tracked: bool,
+    ) -> Self {
+        let Tools {
+            rig,
+            focus,
+            pointing,
+            guider,
+            lost,
+        } = tools;
+        Self {
+            stops: rig.get(&camera.0).map_or(0, DeviceHandle::stops),
+            rig,
+            focus,
+            pointing,
+            guider,
+            lost,
+            wanted,
+            camera,
+            turn,
+            loan,
+            tracked,
+            centered_at: None,
+            side: None,
+            halted: false,
+            guided: None,
+        }
+    }
+
+    /// The camera it is for, which was there when the work began.
+    pub fn camera(&self) -> &DeviceHandle {
+        let camera = self.rig.get(&self.camera.0);
+        camera.expect("a rig keeps its devices")
+    }
+
+    pub fn mount(&self) -> Option<&DeviceHandle> {
+        self.rig.behind(&self.camera, DeviceClass::Mount)
+    }
+
+    /// The mount's state. None if it cannot be asked.
+    pub fn mount_state(&self) -> Option<MountState> {
+        self.mount().and_then(mount_state)
+    }
+
+    pub fn wanted(&self) -> Wanted {
+        *self.wanted.borrow()
+    }
+
+    /// The guiding under way, if this work started it.
+    fn own_guiding(&self) -> Option<Guiding> {
+        let guiding = self.guider.latest()?;
+        (Some(guiding.started_at_ms) == self.guided).then_some(guiding)
+    }
+
+    /// Stops what guiding this work started.
+    pub async fn stop_guiding(&mut self) {
+        if self.own_guiding().is_some_and(|g| !g.stage.ended()) {
+            self.guider.stop();
+            self.guider.ended().await;
+        }
+        // so that its end is not taken for a person's doing
+        self.guided = None;
+    }
+
+    /// Waits, until a person wants something else.
+    pub async fn wait(&mut self, wait: Duration) -> Result<(), Miss> {
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        tokio::select! {
+            () = tokio::time::sleep(wait) => Ok(()),
+            _ = self.wanted.changed() => Ok(()),
+            () = camera.stopped(self.stops) => Err(stopped()),
+        }
+    }
+
+    /// Waits until nobody else uses the camera or what it looks through.
+    pub async fn free(&mut self) -> Result<bool, Miss> {
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        let path = self.rig.light_path(&self.camera);
+        let free = async {
+            camera.free().await;
+            for device in &path {
+                device.free().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = camera.stopped(self.stops) => Err(stopped()),
+            // a person who pauses need not wait for whoever has the camera
+            _ = self.wanted.wait_for(|wanted| *wanted != Wanted::Frames) => Ok(false),
+            () = free => Ok(true),
+        }
+    }
+
+    /// The mount's state, and the target's hour angle.
+    fn target_from(&self, on: &CenterOn) -> Result<(MountState, f64), DeviceError> {
+        let mount = self.mount_state();
+        let mount = mount.ok_or_else(|| DeviceError::Lost("The mount is not connected".into()))?;
+        let now = now_ms();
+        let (ra_hours, _) = apparent(target(on), now);
+        let angle = angle_from(&mount, ra_hours, now);
+        let angle = angle.ok_or_else(|| rejected("The mount has no site"))?;
+        Ok((mount, angle))
+    }
+
+    /// Fails if the mount does not say enough.
+    fn standing(&self, on: &CenterOn, flip: &MeridianFlip) -> Result<Standing, DeviceError> {
+        let (mount, hour_angle) = self.target_from(on)?;
+        // one that stands still for the flip is behind the sky, no more
+        let astray = !self.halted && self.astray();
+        let side = match astray {
+            true => meridian::usual_side(hour_angle, flip.at_minutes),
+            false => mount.pier_side.ok_or_else(|| {
+                DeviceError::Failed("The mount does not say which side of its pier it is on".into())
+            })?,
+        };
+        Ok(Standing {
+            past: meridian::past(hour_angle, side),
+            tracks: mount.tracking,
+            astray,
+        })
+    }
+
+    /// Whether the mount was on the target and tracked, and now does not
+    /// track.
+    fn stands_still(&self, at: &Standing) -> bool {
+        self.centered_at.is_some() && self.tracked && !at.tracks
+    }
+
+    /// Whether a light of `seconds` ends before the mount has tracked as
+    /// far as it may.
+    pub fn fits(
+        &self,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+        seconds: f64,
+    ) -> Result<bool, DeviceError> {
+        Ok(self.fits_at(&self.standing(on, flip)?, flip, seconds))
+    }
+
+    fn fits_at(&self, at: &Standing, flip: &MeridianFlip, seconds: f64) -> bool {
+        // past the meridian, a mount may stop at a limit of its own
+        let at_limit = self.stands_still(at) && at.past > 0.0;
+        at.past + seconds / 60.0 <= flip.track_until() && !at_limit
+    }
+
+    /// Whether the mount was on its target and tracked, and something else
+    /// than this work stopped it.
+    pub fn stalled(&self) -> bool {
+        let path = self.rig.light_path(&self.camera);
+        self.tracked && !self.halted && path.iter().any(|d| tracks(d) == Some(false))
+    }
+
+    pub async fn stop_tracking(&self) -> Result<(), DeviceError> {
+        let Some(mount) = self.mount() else {
+            return Ok(());
+        };
+        mount
+            .command(DeviceCommand::Tracking { enabled: false })
+            .await
+    }
+
+    /// Lets the mount stand still while there is nothing to take. It is
+    /// centred again before the next light.
+    pub async fn rest(&mut self) -> Result<(), DeviceError> {
+        self.stop_guiding().await;
+        self.centered_at = None;
+        self.tracked = false;
+        self.halted = false;
+        match self.mount_state() {
+            Some(m) if m.tracking => self.stop_tracking().await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Waits for the flip, if a light of `seconds` would last too long
+    /// before it. Returns whether the mount has to be sent to the target
+    /// anew; None if a person wants something else meanwhile. `tell` hears
+    /// when the flip is due while it waits, and None once it goes on.
+    pub async fn await_flip(
+        &mut self,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+        seconds: f64,
+        tell: &(dyn Fn(Option<u64>) + Send + Sync),
+    ) -> Result<Option<bool>, Miss> {
+        let mut waited = false;
+        loop {
+            let at = self.standing(on, flip)?;
+            let left = flip.at_minutes - at.past;
+            let due = left <= 0.0;
+            if due || self.fits_at(&at, flip, seconds) {
+                if waited {
+                    tell(None);
+                }
+                return Ok(Some(due || waited));
+            }
+            if self.stands_still(&at) && !self.halted && at.past <= 0.0 {
+                return Err(Miss::Pause("The mount no longer tracks".into()));
+            }
+            waited = true;
+            self.stop_guiding().await;
+            let mut next = left;
+            if at.tracks && !at.astray && self.centered_at.is_some() {
+                next = flip.track_until() - at.past;
+                if next <= 0.0 {
+                    self.stop_tracking().await?;
+                    self.halted = true;
+                    continue;
+                }
+                next = next.min(left);
+            }
+            tell(Some(now_ms() + minutes(left).as_millis() as u64));
+            let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+            tokio::select! {
+                biased;
+                () = camera.stopped(self.stops) => return Err(stopped()),
+                _ = self.wanted.changed() => return Ok(None),
+                () = tokio::time::sleep(minutes(next)) => {}
+            }
+        }
+    }
+
+    /// Sees which side of its pier the mount went to. One that is on the
+    /// wrong side is stopped, since nobody knows how much further it can
+    /// go.
+    async fn check_side(&mut self, on: &CenterOn, flip: &MeridianFlip) -> Result<(), Miss> {
+        let (mount, hour_angle) = self.target_from(on)?;
+        let side = mount.pier_side;
+        let late = side.is_none_or(|side| meridian::past(hour_angle, side) >= flip.at_minutes);
+        if late {
+            self.centered_at = None;
+            let stopped = match self.stop_tracking().await {
+                Ok(()) => "so it was stopped".into(),
+                Err(e) => format!("and could not be stopped: {e}"),
+            };
+            let where_ = match side {
+                Some(side) => format!("stayed on the {} side of its pier", meridian::name(side)),
+                None => "does not say which side of its pier it is on".into(),
+            };
+            let why = format!("The mount {where_}, {stopped}");
+            return Err(Miss::Failed(DeviceError::Failed(why)));
+        }
+        if let (Some(before), Some(now), Some(mount)) = (self.side, side, self.mount())
+            && before != now
+        {
+            let record = JournalRecord::MeridianFlipped {
+                camera: self.camera.clone(),
+                mount: mount.id().clone(),
+                pier_side: now,
+            };
+            if let Err(e) = self.rig.record(record) {
+                tracing::error!(error = %e, "journal");
+            }
+        }
+        self.side = side;
+        Ok(())
+    }
+
+    /// Once the work rests, stops the mount from tracking its target further
+    /// than it may, since nobody flips it then. Ends when other work with
+    /// the camera begins.
+    pub async fn watch_meridian(&mut self, on: &CenterOn, flip: &MeridianFlip) {
+        // others may have the camera from now on
+        self.loan = None;
+        loop {
+            let left = match self.mount_state() {
+                // one that does not answer may do so later
+                None => 1.0,
+                Some(mount) => {
+                    let now = now_ms();
+                    let there = j2000(mount.ra_hours, mount.dec_degrees, now);
+                    let near = separation_arcsec(there, target(on)) <= NEAR;
+                    // by its own account, as it may never have been centred
+                    let angle = angle_from(&mount, mount.ra_hours, now);
+                    match (angle, mount.pier_side) {
+                        (Some(angle), Some(side)) if near && mount.tracking => {
+                            flip.track_until() - meridian::past(angle, side)
+                        }
+                        _ => return,
+                    }
+                }
+            };
+            if left <= 0.0 {
+                tracing::warn!(camera = %self.camera, "the mount reached its meridian limit");
+                if let Err(e) = self.stop_tracking().await {
+                    tracing::error!(error = %e, "the mount could not be stopped");
+                }
+                return;
+            }
+            tokio::select! {
+                () = self.turn.over() => return,
+                () = tokio::time::sleep(minutes(left)) => {}
+            }
+        }
+    }
+
+    /// Whether the mount was centred since the work began.
+    pub fn centered(&self) -> bool {
+        self.centered_at.is_some()
+    }
+
+    /// Whether the mount has yet to be centred, or was moved since.
+    pub fn astray(&self) -> bool {
+        let now = self.mount_state();
+        if now.is_some_and(|m| m.slewing) {
+            return true;
+        }
+        match (self.centered_at, self.mount().and_then(place)) {
+            (None, _) => true,
+            (Some(then), Some(now)) => separation_arcsec(then, now) > MOVED,
+            // a mount that cannot be asked cannot be centred either
+            (Some(_), None) => false,
+        }
+    }
+
+    /// Has the mount centre a target, and sees that it is on the right side
+    /// of its pier then.
+    pub async fn center(&mut self, on: &CenterOn, flip: Option<&MeridianFlip>) -> Result<(), Miss> {
+        // the mount is about to move
+        self.stop_guiding().await;
+        let ended = self.send_to(on).await;
+        let Some(flip) = flip else {
+            return ended;
+        };
+        let side = self.check_side(on, flip).await;
+        ended.and(side)
+    }
+
+    async fn send_to(&mut self, on: &CenterOn) -> Result<(), Miss> {
+        self.centered_at = None;
+        let request = centering(&self.camera, on);
+        let ended = self.pointing.center(request, self.stops).await?;
+        match ended.stage {
+            CenteringStage::Centered { .. } => {}
+            CenteringStage::Failed { reason } => {
+                let why = format!("The target could not be centred: {reason}");
+                return Err(Miss::Failed(DeviceError::Failed(why)));
+            }
+            CenteringStage::Cancelled {} => {
+                return Err(Miss::Pause("Someone cancelled the centring".into()));
+            }
+            _ => return Err(stopped()),
+        }
+        self.centered_at = self.mount().and_then(place);
+        self.tracked = true;
+        self.halted = false;
+        Ok(())
+    }
+
+    /// Has a guide camera guide, if it does not yet, and waits until that
+    /// has settled. Guiding that someone else started on the same camera
+    /// will do.
+    pub async fn guide(&mut self, settings: &GuideSettings) -> Result<bool, Miss> {
+        if let Some(own) = self.own_guiding() {
+            match own.stage {
+                GuideStage::Ended {} => {
+                    return Err(Miss::Pause("Someone stopped the guiding".into()));
+                }
+                GuideStage::Stopped {} => return Err(stopped()),
+                _ => {}
+            }
+        }
+        match self.guider.latest().filter(|g| !g.stage.ended()) {
+            Some(now) if now.request.settings.camera == settings.camera => {}
+            Some(now) => {
+                let other = now.request.settings.camera;
+                return Err(Miss::Failed(rejected(format!("{other} is guiding"))));
+            }
+            None => {
+                let started = self.guider.start(GuideRequest {
+                    settings: settings.clone(),
+                    recalibrate: false,
+                })?;
+                self.guided = Some(started.started_at_ms);
+            }
+        }
+        self.settle(0).await
+    }
+
+    /// Moves the guide star a little, and waits until guiding has settled.
+    pub async fn dither(&mut self, pixels: f64) -> Result<bool, Miss> {
+        let before = self.guider.dither(pixels).await?;
+        self.settle(before).await
+    }
+
+    /// Waits until guiding has settled more than `before` times.
+    async fn settle(&mut self, before: u64) -> Result<bool, Miss> {
+        let failed = |why: String| Miss::Failed(DeviceError::Failed(why));
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        loop {
+            let guiding = tokio::select! {
+                biased;
+                () = camera.stopped(self.stops) => return Err(stopped()),
+                _ = self.wanted.wait_for(|wanted| *wanted != Wanted::Frames) => return Ok(false),
+                guiding = self.guider.settled(before) => guiding,
+                () = tokio::time::sleep(self.lost) => self.guider.latest(),
+            };
+            return match guiding.map(|g| g.stage) {
+                Some(GuideStage::Guiding {}) => Ok(true),
+                Some(GuideStage::StarLost {}) => {
+                    // the next try may find another star
+                    self.stop_guiding().await;
+                    Err(failed("The guide star is lost".into()))
+                }
+                Some(GuideStage::Failed { reason }) => {
+                    Err(failed(format!("Guiding failed: {reason}")))
+                }
+                Some(GuideStage::Ended {}) => {
+                    Err(Miss::Pause("Someone stopped the guiding".into()))
+                }
+                Some(GuideStage::Stopped {}) => Err(stopped()),
+                // calibrating or settling takes longer
+                _ => continue,
+            };
+        }
+    }
+
+    /// Turns the camera's wheel to a filter, by its name.
+    pub async fn select_filter(&self, filter: &str) -> Result<(), DeviceError> {
+        let (wheel, slot, there) = self.rig.filter_slot(&self.camera, filter)?;
+        match there {
+            true => Ok(()),
+            false => wheel.command(DeviceCommand::SelectFilter { slot }).await,
+        }
+    }
+
+    /// Focuses, if that is due before a light.
+    pub async fn focus(&self) -> Result<(), DeviceError> {
+        self.focus.ready(&self.camera, self.stops).await
+    }
+
+    /// Takes one frame and saves it. A light has its camera focused first
+    /// when that is due. `object` is what is in the picture.
+    pub async fn expose(
+        &self,
+        seconds: f64,
+        image_type: ImageType,
+        object: Option<String>,
+    ) -> Result<(), DeviceError> {
+        let expose = DeviceCommand::Expose {
+            seconds,
+            image_type,
+            save: true,
+            object,
+        };
+        self.focus
+            .command_unless_stopped(&self.camera, expose, self.stops)
+            .await
+    }
+}

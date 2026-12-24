@@ -455,6 +455,10 @@ pub enum DeviceCommand {
         /// the file is on the disk. Yes, if not given.
         #[serde(default = "yes")]
         save: bool,
+        /// What is in the picture, for the file's header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        object: Option<String>,
     },
     /// Camera: set its gain, its offset or both, in the maker's own units.
     /// What is not given stays. Its state has the limits.
@@ -531,6 +535,7 @@ impl DeviceCommand {
             seconds,
             image_type: ImageType::Light,
             save: false,
+            object: None,
         }
     }
 

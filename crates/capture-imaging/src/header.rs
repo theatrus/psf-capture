@@ -127,6 +127,8 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
     let seconds = summary.exposure_seconds;
 
     cards.text("IMAGETYP", image_type(summary.image_type));
+    // PSF Guard finds a frame's target by it
+    cards.text("OBJECT", exposure.object.unwrap_or_default());
     cards.float("EXPOSURE", Some(seconds), "[s] Exposure duration");
     cards.float("EXPTIME", Some(seconds), "[s] Exposure duration");
     let start = started(exposure);

@@ -119,6 +119,7 @@ impl Folder {
                 before,
                 after,
                 folder: None,
+                object: Some("M 31"),
             })
             .unwrap()
     }
@@ -150,6 +151,7 @@ fn a_saved_frame_reads_back_the_same() {
 
     let text = |key| image.header_str(key).map(str::trim_end);
     assert_eq!(text("IMAGETYP"), Some("LIGHT"));
+    assert_eq!(text("OBJECT"), Some("M 31"));
     assert_eq!(text("DATE-OBS"), Some("2026-12-21T07:15:02.123"));
     assert_eq!(text("DATE-AVG"), Some("2026-12-21T07:17:32.123"));
     assert_eq!(text("INSTRUME"), Some("ZWO ASI2600MC Pro"));
@@ -215,6 +217,7 @@ fn a_night_is_one_folder_and_names_are_plain() {
             before: &rig,
             after: &rig,
             folder: None,
+            object: None,
         };
         let time = time.parse().unwrap();
         format!(
@@ -268,6 +271,7 @@ fn an_operation_has_a_folder_of_its_own() {
         before: &rig(),
         after: &rig(),
         folder: Some(&second),
+        object: None,
     });
     let saved = saved.unwrap();
     assert!(saved.file.starts_with(&format!("{second}/")), "{saved:?}");
@@ -296,6 +300,7 @@ fn a_long_folder_still_takes_files() {
             before: &rig(),
             after: &rig(),
             folder: None,
+            object: None,
         })
         .unwrap();
     assert!(deep.join(&saved.file).exists());

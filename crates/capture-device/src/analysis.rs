@@ -51,6 +51,8 @@ pub(crate) struct Job {
     pub after: Vec<DeviceSummary>,
     /// Where it is saved, if not in the usual folder.
     pub folder: Option<String>,
+    /// What is in the picture.
+    pub object: Option<String>,
 }
 
 /// Makes the analyst for each camera.
@@ -145,6 +147,7 @@ impl Desk {
                         before: &job.before,
                         after: &job.after,
                         folder: job.folder.as_deref(),
+                        object: job.object.as_deref(),
                     }),
                 };
                 done(Finding::Solve(match solved {

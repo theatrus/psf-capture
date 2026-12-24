@@ -756,7 +756,11 @@ impl Owner {
                 let before = self.shared.light_path(&self.id);
                 self.announce(&command);
                 self.driver.command(&command, &self.interrupt)?;
-                self.keep(images.as_deref(), issued, before, folder)
+                let object = match &command {
+                    DeviceCommand::Expose { object, .. } => object.clone(),
+                    _ => None,
+                };
+                self.keep(images.as_deref(), issued, before, folder, object)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -826,6 +830,7 @@ impl Owner {
         issued: u64,
         before: Vec<DeviceSummary>,
         folder: Option<String>,
+        object: Option<String>,
     ) -> Result<(), DeviceError> {
         let frame = self
             .driver
@@ -837,6 +842,7 @@ impl Owner {
             before,
             frame,
             folder,
+            object,
         };
         let saved = images.map(|images| self.save(images, &job, issued));
         let sequence = job.frame.summary.sequence;
@@ -856,6 +862,7 @@ impl Owner {
                 before: &job.before,
                 after: &job.after,
                 folder: job.folder.as_deref(),
+                object: job.object.as_deref(),
             })
             .map_err(|e| {
                 DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
@@ -1718,6 +1725,7 @@ mod tests {
             seconds: 1.0,
             image_type: ImageType::Light,
             save: true,
+            object: None,
         };
         let newest = || {
             let Some(DeviceState::Camera(state)) = camera.summary().state else {
@@ -1961,6 +1969,7 @@ mod tests {
                 seconds: 1.0,
                 image_type,
                 save: false,
+                object: None,
             };
             camera.command(command).await.unwrap();
         };

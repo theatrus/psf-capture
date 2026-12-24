@@ -598,6 +598,7 @@ mod tests {
             seconds: 0.01,
             image_type: ImageType::Light,
             save: true,
+            object: None,
         };
         let mut files = Vec::new();
         for id in ["main-camera", "guide-camera"] {

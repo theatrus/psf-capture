@@ -36,6 +36,7 @@ impl Devices {
             seconds,
             image_type: ImageType::Guide,
             save: false,
+            object: None,
         };
         self.runtime
             .block_on(self.claim.command(&self.camera, expose))?;

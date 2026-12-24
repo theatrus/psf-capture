@@ -560,6 +560,7 @@ fn light(seconds: f64) -> DeviceCommand {
         seconds,
         image_type: ImageType::Light,
         save: true,
+        object: None,
     }
 }
 

@@ -243,6 +243,7 @@ impl Autofocus {
                 seconds,
                 image_type: ImageType::Light,
                 save: true,
+                ..
             } if seconds.is_finite() && seconds > 0.0 => Some(seconds),
             _ => None,
         };
@@ -985,6 +986,7 @@ impl Sweep {
             seconds: self.run.request.seconds,
             image_type: ImageType::Focus,
             save,
+            object: None,
         };
         self.claim.command(&self.run.request.camera, command).await
     }

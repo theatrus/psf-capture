@@ -193,6 +193,10 @@ impl Images for ImageFolder {
         self.write(exposure).map_err(|e| e.to_string())
     }
 
+    fn path(&self, file: &str) -> Option<PathBuf> {
+        Some(self.folder.join(file))
+    }
+
     fn new_folder(
         &self,
         camera: &DeviceId,
