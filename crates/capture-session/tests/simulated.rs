@@ -432,6 +432,11 @@ async fn a_person_can_pause_it_go_on_and_end_it() {
     bench.runs.start(other).unwrap();
 
     bench.until(|run| run.taken == [1]).await;
+    // between two frames it would pause at once
+    let handle = bench.rig.get("camera").unwrap();
+    while handle.snapshot().running.is_none() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let run = bench.runs.pause(&camera).unwrap();
     assert_eq!(run.stage, ExposureStage::Pausing {});
     let (run, reason) = bench.paused().await;
