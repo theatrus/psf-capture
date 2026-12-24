@@ -141,6 +141,7 @@ fn made_up_catalog(folder: &Path, (ra, dec): (f64, f64)) {
 /// A mount that says it is at (J-now) hours and degrees.
 fn mount_at(ra_hours: f64, dec_degrees: f64) -> MountState {
     MountState {
+        model: None,
         ra_hours,
         dec_degrees,
         pier_side: None,

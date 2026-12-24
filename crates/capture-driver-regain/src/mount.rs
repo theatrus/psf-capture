@@ -5,12 +5,9 @@
 //! away from home, a sync far from where it points) refuses motion until
 //! its position is re-established.
 //!
-//! This first adapter runs the driver in the daemon's process, on the
-//! device's owner thread. regain's mount drivers are plain Rust over a
-//! serial or TCP link, with no vendor SDK, but the design still puts every
-//! driver in a worker process that can be killed when it hangs. The
-//! adapter for `regain-device VENDOR mount serve` workers comes next, and
-//! takes the same place.
+//! A real mount's driver runs in a worker process that can be killed when
+//! it hangs; see [`crate::mount_worker`]. Only the simulated mount of the
+//! simulated rig, and tests, run theirs in this process.
 
 use anyhow::Result;
 use capture_astro::sidereal_zero;
@@ -27,7 +24,8 @@ use std::time::{Duration, Instant};
 /// A regain mount driver behind regain's position guard.
 pub struct RegainMount {
     name: String,
-    mount: Guarded,
+    /// Guarded, here or at the other end of a worker's pipes.
+    mount: Box<dyn Mount>,
     /// A moment at which it was 0 h local sidereal time.
     sidereal_zero_ms: Option<u64>,
 }
@@ -41,11 +39,24 @@ impl RegainMount {
         mount: Box<dyn Mount>,
         state: Option<PathBuf>,
     ) -> Result<Self> {
-        Ok(Self {
+        let mount = Box::new(Guarded::open(mount, state)?);
+        let mut this = Self::over(name, mount);
+        this.name = format!("{} ({})", this.name, this.model());
+        Ok(this)
+    }
+
+    /// Uses a mount that is guarded already.
+    pub(crate) fn over(name: impl Into<String>, mount: Box<dyn Mount>) -> Self {
+        Self {
             name: name.into(),
-            mount: Guarded::open(mount, state)?,
+            mount,
             sidereal_zero_ms: None,
-        })
+        }
+    }
+
+    pub(crate) fn model(&self) -> String {
+        let identity = self.mount.identity();
+        format!("{}, firmware {}", identity.model, identity.firmware)
     }
 
     /// With the local sidereal time, in hours, as it is now. Without it
@@ -109,12 +120,7 @@ impl Driver for RegainMount {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Mount,
-            name: format!(
-                "{} ({}, firmware {})",
-                self.name,
-                self.mount.identity().model,
-                self.mount.identity().firmware
-            ),
+            name: self.name.clone(),
             backend: Backend::Regain,
         }
     }
@@ -130,6 +136,7 @@ impl Driver for RegainMount {
             .map_err(|e| DeviceError::Lost(format!("{e:#}")))?;
         let can = self.mount.capabilities();
         Ok(DeviceState::Mount(MountState {
+            model: Some(self.model()),
             ra_hours: s.position.ra_hours,
             dec_degrees: s.position.dec_degrees,
             position_state: match s.position_state {

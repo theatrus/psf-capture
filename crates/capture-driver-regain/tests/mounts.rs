@@ -1,0 +1,261 @@
+//! Mounts through the worker this crate builds: each make's simulator, and
+//! one over a real connection that breaks.
+
+mod fake;
+
+use capture_device::{DeviceError, OwnerConfig, Rig};
+use capture_driver_regain::{MountAddress, MountMake, MountSelection, Site, WorkerMount, Workers};
+use capture_types::{
+    Connection, DeviceCommand, DeviceId, DeviceState, GuideDirection, Homing, MountState,
+    PositionState,
+};
+use fake::FakeMount;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const HERE: Site = Site {
+    latitude: 40.0,
+    longitude: -75.0,
+};
+
+fn rig_with(selection: MountSelection) -> Rig {
+    let worker = Path::new(env!("CARGO_BIN_EXE_regain-device"));
+    let workers = Workers::new(worker.parent().unwrap(), false).unwrap();
+    let mut rig = Rig::in_memory().unwrap();
+    rig.add(
+        DeviceId::new("mount"),
+        Box::new(WorkerMount::new(&workers, selection)),
+        OwnerConfig {
+            poll_interval: Duration::from_millis(50),
+            command_deadline: Duration::from_secs(30),
+        },
+    )
+    .unwrap();
+    rig
+}
+
+fn over_tcp(fake: &FakeMount, state: &Path) -> Rig {
+    rig_with(MountSelection {
+        make: MountMake::Ioptron,
+        address: MountAddress::Tcp(fake.address.to_string()),
+        baud: None,
+        site: HERE,
+        state: Some(state.into()),
+    })
+}
+
+fn connection(rig: &Rig) -> Connection {
+    rig.get("mount").unwrap().summary().connection
+}
+
+async fn until(rig: &Rig, what: &str, is: impl Fn(&MountState) -> bool) -> MountState {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = rig.get("mount").unwrap().summary();
+        if let (Connection::Connected, Some(DeviceState::Mount(m))) = (&now.connection, &now.state)
+            && is(m)
+        {
+            return m.clone();
+        }
+        assert!(Instant::now() < deadline, "never {what}: {now:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn until_lost(rig: &Rig) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Connection::Lost { reason } = connection(rig) {
+            return reason;
+        }
+        assert!(Instant::now() < deadline, "still {:?}", connection(rig));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn send(rig: &Rig, command: DeviceCommand) -> Result<(), DeviceError> {
+    rig.get("mount").unwrap().command(command).await
+}
+
+/// A slew to what crosses the meridian in two hours.
+fn away(mount: &MountState) -> DeviceCommand {
+    let now = capture_device::frame::now_ms();
+    let zero = mount.sidereal_zero_ms.expect("its site is known");
+    DeviceCommand::Slew {
+        ra_hours: (capture_astro::hour_angle(0.0, zero, now) + 2.0).rem_euclid(24.0),
+        dec_degrees: 45.0,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_make_slews_guides_and_parks_through_its_worker() {
+    let makes = [
+        (MountMake::ZwoAm, "ZWO"),
+        (MountMake::Ioptron, "iOptron CEM40"),
+        (MountMake::SkyWatcher, "Sky-Watcher"),
+        (MountMake::TenMicron, "10micron"),
+    ];
+    let runs = makes.map(|(make, model)| async move {
+        let folder = tempfile::tempdir().unwrap();
+        let rig = rig_with(MountSelection {
+            make,
+            address: MountAddress::Simulation,
+            baud: None,
+            site: HERE,
+            state: Some(folder.path().join(make.state_file())),
+        });
+        let start = until(&rig, "connected", |_| true).await;
+        assert!(start.model.as_ref().unwrap().contains(model), "{start:?}");
+        assert_ne!(start.position_state, PositionState::Unknown, "{make:?}");
+        if start.parked {
+            send(&rig, DeviceCommand::Unpark {}).await.unwrap();
+        }
+        send(&rig, away(&start)).await.unwrap();
+        let there = until(&rig, "there", |m| {
+            !m.slewing && m.tracking && (m.dec_degrees - 45.0).abs() < 0.1
+        })
+        .await;
+        let zero = there.sidereal_zero_ms.unwrap();
+        let now = capture_device::frame::now_ms();
+        let angle = capture_astro::hour_angle(there.ra_hours, zero, now);
+        assert!(
+            (angle + 2.0).abs() < 0.05,
+            "{make:?} at {angle} h: {there:?}"
+        );
+
+        let north = DeviceCommand::PulseGuide {
+            direction: GuideDirection::North,
+            milliseconds: 1_000,
+        };
+        send(&rig, north).await.unwrap();
+        let moved = until(&rig, "tracking", |m| m.tracking).await;
+        assert!(moved.dec_degrees > there.dec_degrees, "{make:?}");
+        send(&rig, DeviceCommand::Park {}).await.unwrap();
+        until(&rig, "parked", |m| m.parked && !m.slewing).await;
+        let refused = send(&rig, away(&start)).await;
+        assert!(
+            matches!(refused, Err(DeviceError::Rejected(_))),
+            "{refused:?}"
+        );
+        assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+        assert!(folder.path().join(make.state_file()).exists());
+    });
+    let tasks: Vec<_> = runs.into_iter().map(tokio::spawn).collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_is_told_where_it_is_unless_it_moves() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("mount.json");
+    let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    let told = |heard: &[String]| {
+        let any = |start: &str| heard.iter().any(|c| c.starts_with(start));
+        [any(":SLO-27000000#"), any(":SLA+14400000#"), any(":SUT")]
+    };
+    let rig = over_tcp(&fake, &state);
+    let start = until(&rig, "connected", |_| true).await;
+    assert!(start.model.as_ref().unwrap().contains("CEM120-EC2"));
+    assert_eq!(start.homing, Homing::Search);
+    let heard = fake.heard();
+    assert_eq!(told(&heard), [true; 3], "{heard:?}");
+    // the time it was told is the time it is
+    let time = heard.iter().find_map(|c| c.strip_prefix(":SUT")).unwrap();
+    let time: i64 = time.trim_end_matches('#').parse().unwrap();
+    let now = i64::try_from(capture_device::frame::now_ms()).unwrap();
+    let off = now - (time + regain_ioptron::J2000_UNIX * 1_000);
+    assert!((0..5_000).contains(&off), "{off} ms");
+    send(&rig, away(&start)).await.unwrap();
+    until(&rig, "there", |m| m.tracking && !m.slewing).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert!(fake.mount(|m| m.tracking), "it goes on without the daemon");
+    fake.heard();
+
+    let rig = over_tcp(&fake, &state);
+    let again = until(&rig, "connected", |_| true).await;
+    assert!(again.tracking);
+    assert_eq!(told(&fake.heard()), [false; 3]);
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pulled_cable_is_survived_and_a_lost_position_noticed() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("mount.json");
+    let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    // its power is off when the daemon starts
+    fake.plug(false);
+    let rig = over_tcp(&fake, &state);
+    until_lost(&rig).await;
+    let refused = send(&rig, DeviceCommand::Unpark {}).await;
+    assert!(matches!(refused, Err(DeviceError::Lost(_))), "{refused:?}");
+    fake.plug(true);
+    let start = until(&rig, "connected", |_| true).await;
+    send(&rig, away(&start)).await.unwrap();
+    let there = until(&rig, "there", |m| m.tracking && !m.slewing).await;
+
+    // the cable: the mount tracks on, and nothing is sent to move it
+    fake.heard();
+    fake.plug(false);
+    until_lost(&rig).await;
+    fake.plug(true);
+    let back = until(&rig, "back", |_| true).await;
+    assert!(back.tracking);
+    assert_eq!(back.position_state, PositionState::Assumed);
+    assert!((back.dec_degrees - there.dec_degrees).abs() < 0.01);
+    let heard = fake.heard();
+    let harmless =
+        |c: &String| [":MountInfo#", ":FW1#", ":GLS#", ":GEP#", ":AG#"].contains(&c.as_str());
+    assert!(heard.iter().all(harmless), "{heard:?}");
+
+    // the power: it says it is at home, and is not
+    fake.plug(false);
+    fake.mount(|m| m.power_cycle(Instant::now()));
+    until_lost(&rig).await;
+    fake.plug(true);
+    let lost = until(&rig, "back", |_| true).await;
+    assert_eq!(lost.position_state, PositionState::Unknown);
+    let refused = send(&rig, away(&lost)).await;
+    assert!(
+        matches!(refused, Err(DeviceError::Rejected(_))),
+        "{refused:?}"
+    );
+    send(&rig, DeviceCommand::FindHome {}).await.unwrap();
+    until(&rig, "found", |m| m.position_state == PositionState::Known).await;
+    send(&rig, away(&lost)).await.unwrap();
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert!(!fake.mount(|m| m.slewing()), "no slew outlives the daemon");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_gets_through_a_link_that_has_just_failed() {
+    let folder = tempfile::tempdir().unwrap();
+    let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    let rig = over_tcp(&fake, &folder.path().join("mount.json"));
+    let start = until(&rig, "connected", |_| true).await;
+    fake.mount(|m| m.slew_rate = 2.0);
+    send(&rig, away(&start)).await.unwrap();
+    until(&rig, "slewing", |m| m.slewing).await;
+    fake.plug(false);
+    fake.plug(true);
+    send(&rig, DeviceCommand::Abort {}).await.unwrap();
+    assert!(!fake.mount(|m| m.slewing()));
+    until(&rig, "still", |m| !m.slewing).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_that_is_not_there_is_named() {
+    let rig = rig_with(MountSelection {
+        make: MountMake::SkyWatcher,
+        address: MountAddress::Serial("NOPORT77".into()),
+        baud: None,
+        site: HERE,
+        state: None,
+    });
+    let reason = until_lost(&rig).await;
+    assert!(reason.contains("NOPORT77"), "{reason}");
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}

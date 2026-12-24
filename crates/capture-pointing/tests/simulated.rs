@@ -140,6 +140,7 @@ async fn bench(
     let mount = Mount {
         told: told.clone(),
         state: MountState {
+            model: None,
             ra_hours: 1.0,
             dec_degrees: 60.0,
             position_state: PositionState::Assumed,

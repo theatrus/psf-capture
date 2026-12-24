@@ -31,6 +31,7 @@ type Shift = Arc<Mutex<(f64, f64)>>;
 struct Mount(MountState, Shift, Arc<AtomicBool>);
 
 const MOUNT: MountState = MountState {
+    model: None,
     ra_hours: 5.0,
     dec_degrees: 20.0,
     position_state: PositionState::Assumed,

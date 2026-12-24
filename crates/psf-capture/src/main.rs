@@ -6,7 +6,10 @@ use anyhow::{Context, Result, bail};
 use capture_device::{
     Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig, frame::now_ms,
 };
-use capture_driver_regain::{CameraSelection, RegainCamera, RegainFilterWheel, RegainFocuser};
+use capture_driver_regain::{
+    CameraSelection, MountAddress, MountMake, MountSelection, RegainCamera, RegainFilterWheel,
+    RegainFocuser, RegainMount, Site, WorkerMount,
+};
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::ImageFolder;
 use capture_imaging::sky::Sky;
@@ -56,6 +59,8 @@ enum Command {
     /// another computer. A program that opens MCP servers by their address
     /// does without: give it http://HOST:7340/api/mcp.
     Mcp(bridge::BridgeArgs),
+    /// Lists the serial ports, to find a mount's.
+    Ports,
     /// Manages the accounts that may sign in, and their API tokens. A
     /// running daemon follows a change at once.
     Users {
@@ -85,7 +90,9 @@ struct RunArgs {
     /// local application data.
     #[arg(long)]
     data_dir: Option<PathBuf>,
-    /// Where the mount keeps its position state between runs.
+    /// Where the mount keeps its position state between runs. Defaults to
+    /// a file in the data folder for a real mount, and to none for the
+    /// simulated one.
     #[arg(long)]
     mount_state: Option<PathBuf>,
     #[command(flatten)]
@@ -96,7 +103,98 @@ struct RunArgs {
     #[arg(long, value_name = "DIR")]
     catalogs: Option<PathBuf>,
     #[command(flatten)]
+    mount: MountArgs,
+    #[command(flatten)]
     regain: RegainArgs,
+}
+
+/// A mount through regain's own driver. With --simulate it takes the place
+/// of the simulated mount, and the simulated cameras look where it points.
+#[derive(clap::Args, Debug, Clone, Default)]
+#[command(group = clap::ArgGroup::new("mount_at").args(["mount_port", "mount_tcp", "mount_simulate"]))]
+struct MountArgs {
+    /// Adds a mount by its make.
+    #[arg(long, value_enum, value_name = "MAKE", requires_all = ["mount_at", "site"])]
+    regain_mount: Option<Make>,
+    /// The serial port it is on, such as COM4 or /dev/ttyUSB0. See
+    /// `psf-capture ports`.
+    #[arg(long, value_name = "PORT", requires = "regain_mount")]
+    mount_port: Option<String>,
+    /// The port's rate, if it is not the make's usual one: 115200 for
+    /// iOptron, 9600 for the others.
+    #[arg(long, value_name = "RATE", requires = "mount_port")]
+    mount_baud: Option<u32>,
+    /// Its address on the network, such as 192.168.1.40:8899.
+    #[arg(long, value_name = "HOST:PORT", requires = "regain_mount")]
+    mount_tcp: Option<String>,
+    /// Takes regain's simulated mount of that make, through the same worker
+    /// as a real one.
+    #[arg(long, requires = "regain_mount")]
+    mount_simulate: bool,
+    /// Where the mount stands, in degrees, north and east positive, such as
+    /// 40.7,-74. A minus sign first needs --site=-33.9,18.4.
+    #[arg(long, value_name = "LAT,LON", value_parser = site, requires = "regain_mount")]
+    site: Option<Site>,
+}
+
+/// The makes regain has a mount driver for.
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum Make {
+    /// AM3, AM5 and their successors.
+    Zwo,
+    /// The CEM, GEM and HEM mounts that speak version 3 of its language.
+    Ioptron,
+    /// Its motor controllers, without SynScan.
+    Skywatcher,
+    #[value(name = "10micron")]
+    TenMicron,
+}
+
+fn site(text: &str) -> Result<Site, String> {
+    let (latitude, longitude) = text.split_once(',').ok_or("a site is LAT,LON")?;
+    let degrees = |text: &str| text.trim().parse().map_err(|_| "not a number of degrees");
+    Site::new(degrees(latitude)?, degrees(longitude)?).map_err(|e| e.to_string())
+}
+
+/// The rig's mount.
+enum RigMount {
+    /// The simulated rig's own, with the file for its position state. There
+    /// is none without --simulate.
+    Simulated(Option<PathBuf>),
+    /// One that was asked for.
+    Worker(MountSelection),
+}
+
+impl MountArgs {
+    /// The mount, if there is one, with its position state in `folder`
+    /// unless it is kept elsewhere.
+    fn selection(
+        &self,
+        state: Option<PathBuf>,
+        folder: &std::path::Path,
+    ) -> Option<MountSelection> {
+        let make = match self.regain_mount? {
+            Make::Zwo => MountMake::ZwoAm,
+            Make::Ioptron => MountMake::Ioptron,
+            Make::Skywatcher => MountMake::SkyWatcher,
+            Make::TenMicron => MountMake::TenMicron,
+        };
+        let address = match (&self.mount_port, &self.mount_tcp) {
+            (Some(port), _) => MountAddress::Serial(port.clone()),
+            (_, Some(address)) => MountAddress::Tcp(address.clone()),
+            _ => MountAddress::Simulation,
+        };
+        // a simulated mount starts anew each time, and must not spoil what
+        // is known of a real one
+        let kept = (address != MountAddress::Simulation).then(|| folder.join(make.state_file()));
+        Some(MountSelection {
+            make,
+            address,
+            baud: self.mount_baud,
+            site: self.site?,
+            state: state.or(kept),
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -414,6 +512,8 @@ const SIM_BEST_FOCUS: i32 = 25_300;
 const REGAIN_CAMERA_DEADLINE: Duration = Duration::from_secs(120);
 const REGAIN_FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
 const REGAIN_WHEEL_DEADLINE: Duration = Duration::from_secs(90);
+/// A command may wait for an attempt to connect the mount.
+const REGAIN_MOUNT_DEADLINE: Duration = Duration::from_secs(40);
 
 /// The id for a regain device: the plain one, or regain- in front when the
 /// simulated rig already has it.
@@ -425,12 +525,17 @@ fn regain_id(rig: &Rig, id: &str) -> DeviceId {
     }
 }
 
+fn workers(args: &RegainArgs) -> Result<capture_driver_regain::Workers> {
+    let simulate = args.regain_simulate;
+    match &args.regain_workers {
+        Some(dir) => capture_driver_regain::Workers::new(dir, simulate),
+        None => capture_driver_regain::Workers::beside_executable(simulate),
+    }
+}
+
 fn add_regain(rig: &mut Rig, args: &RegainArgs) -> Result<()> {
     let simulate = args.regain_simulate;
-    let workers = match &args.regain_workers {
-        Some(dir) => capture_driver_regain::Workers::new(dir, simulate)?,
-        None => capture_driver_regain::Workers::beside_executable(simulate)?,
-    };
+    let workers = workers(args)?;
     let camera = if simulate {
         Some(CameraSelection::simulated())
     } else {
@@ -574,7 +679,7 @@ fn build_rig(
     analysts: Option<Analysts>,
     simulate: bool,
     sky: Option<Sky>,
-    mount_state: Option<PathBuf>,
+    mount: RigMount,
     regain: &RegainArgs,
 ) -> Result<Rig> {
     let mut rig = match images {
@@ -584,6 +689,22 @@ fn build_rig(
     if let Some(analysts) = analysts {
         rig.set_analysts(analysts);
     }
+    match mount {
+        RigMount::Worker(mount) => rig.add(
+            DeviceId::new("mount"),
+            Box::new(WorkerMount::new(&workers(regain)?, mount)),
+            OwnerConfig {
+                command_deadline: REGAIN_MOUNT_DEADLINE,
+                ..OwnerConfig::default()
+            },
+        )?,
+        RigMount::Simulated(state) if simulate => rig.add(
+            DeviceId::new("mount"),
+            Box::new(RegainMount::simulated_ioptron(state)?),
+            OwnerConfig::default(),
+        )?,
+        RigMount::Simulated(_) => {}
+    }
     if simulate {
         let path = |ids: &[&str]| ids.iter().copied().map(DeviceId::new).collect();
         rig.set_light_path(DeviceId::new("guide-camera"), path(&["mount"]));
@@ -591,13 +712,6 @@ fn build_rig(
             DeviceId::new("main-camera"),
             path(&["mount", "focuser", "filter-wheel"]),
         );
-        rig.add(
-            DeviceId::new("mount"),
-            Box::new(capture_driver_regain::RegainMount::simulated_ioptron(
-                mount_state,
-            )?),
-            OwnerConfig::default(),
-        )?;
         let (sky, since) = (sky.map(Arc::new), Instant::now());
         let look = |camera: SimCamera, scale: f64, size: (u32, u32)| {
             let sky = sky.as_ref();
@@ -687,9 +801,14 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         mount_state,
         images,
         catalogs,
+        mount,
         regain,
     } = args;
     let folder = data_folder(data_dir)?;
+    let mount = match mount.selection(mount_state.clone(), &folder) {
+        Some(mount) => RigMount::Worker(mount),
+        None => RigMount::Simulated(mount_state),
+    };
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
     let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
@@ -713,7 +832,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         Some(analysts(catalogs.clone())?),
         simulate,
         sky,
-        mount_state,
+        mount,
         &regain,
     )?);
     let listener = tokio::net::TcpListener::bind(listen)
@@ -771,6 +890,16 @@ fn main() -> Result<()> {
             // a read of standard input cannot be ended, so do not wait for it
             runtime.shutdown_background();
             served
+        }
+        Command::Ports => {
+            let ports = capture_driver_regain::serial_ports()?;
+            if ports.is_empty() {
+                println!("No serial ports. Is the mount switched on, and its driver installed?");
+            }
+            for (port, what) in ports {
+                println!("{port}\t{what}");
+            }
+            Ok(())
         }
         Command::Users { data_dir, command } => users(&data_folder(data_dir)?, command),
     }
@@ -845,7 +974,7 @@ mod tests {
             None,
             true,
             None,
-            None,
+            RigMount::Simulated(None),
             &RegainArgs::default(),
         )
         .unwrap();
@@ -876,7 +1005,7 @@ mod tests {
                 None,
                 false,
                 None,
-                None,
+                RigMount::Simulated(None),
                 &RegainArgs::default()
             )
             .unwrap()
@@ -894,7 +1023,16 @@ mod tests {
         };
         let images = Arc::new(args.open(dir.path()).unwrap());
         let regain = RegainArgs::default();
-        let rig = build_rig(memory(), Some(images), None, true, None, None, &regain).unwrap();
+        let rig = build_rig(
+            memory(),
+            Some(images),
+            None,
+            true,
+            None,
+            RigMount::Simulated(None),
+            &regain,
+        )
+        .unwrap();
         for id in ["mount", "focuser", "filter-wheel"] {
             assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
         }
@@ -924,7 +1062,15 @@ mod tests {
             regain_workers: Some(std::env::temp_dir().join("psf-capture-no-workers-here")),
             ..RegainArgs::default()
         };
-        let Err(error) = build_rig(memory(), None, None, false, None, None, &regain) else {
+        let Err(error) = build_rig(
+            memory(),
+            None,
+            None,
+            false,
+            None,
+            RigMount::Simulated(None),
+            &regain,
+        ) else {
             panic!("a rig without its worker")
         };
         assert!(format!("{error:#}").contains("missing"), "{error:#}");
@@ -988,5 +1134,47 @@ mod tests {
             .is_err()
         );
         assert!(Cli::try_parse_from(["psf-capture", "run", "--regain-direct"]).is_err());
+    }
+
+    #[test]
+    fn a_mount_needs_its_address_and_its_site() {
+        let parse = |more: &[&str]| {
+            let args = ["psf-capture", "run", "--regain-mount"];
+            Cli::try_parse_from(args.iter().chain(more))
+        };
+        let selection = |more: &[&str]| {
+            let Command::Run(args) = parse(more).unwrap().command else {
+                panic!("not run")
+            };
+            let folder = Path::new("data");
+            args.mount.selection(args.mount_state, folder).unwrap()
+        };
+        let serial = selection(&["ioptron", "--mount-port", "COM4", "--site=-33.9,18.4"]);
+        assert_eq!(serial.address, MountAddress::Serial("COM4".into()));
+        assert_eq!(serial.site, Site::new(-33.9, 18.4).unwrap());
+        let kept = serial.state.expect("a file");
+        assert_eq!(kept, Path::new("data").join("mount-ioptron.json"));
+        let made_up = selection(&["10micron", "--mount-simulate", "--site", "40,-75"]);
+        assert_eq!(made_up.address, MountAddress::Simulation);
+        assert_eq!(made_up.state, None);
+        for wrong in [
+            &["ioptron", "--mount-port", "COM4"][..],
+            &["ioptron", "--site", "40,-75"],
+            &["ioptron", "--mount-port", "COM4", "--site", "95,0"],
+            &["ioptron", "--mount-port", "COM4", "--site", "40"],
+            &[
+                "ioptron",
+                "--mount-port",
+                "COM4",
+                "--mount-simulate",
+                "--site",
+                "4,5",
+            ],
+            &["meade", "--mount-port", "COM4", "--site", "40,-75"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
+        let alone = ["psf-capture", "run", "--mount-port", "COM4"];
+        assert!(Cli::try_parse_from(alone).is_err());
     }
 }

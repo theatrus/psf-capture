@@ -1226,6 +1226,7 @@ mod tests {
                 return Err(DeviceError::Lost("unplugged".into()));
             }
             Ok(DeviceState::Mount(MountState {
+                model: None,
                 ra_hours: self.0.slews.load(Ordering::SeqCst) as f64,
                 dec_degrees: 0.0,
                 position_state: PositionState::Assumed,

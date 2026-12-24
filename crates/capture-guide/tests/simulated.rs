@@ -134,6 +134,7 @@ async fn bench() -> Bench {
     let mount = Mount {
         sky: sky.clone(),
         state: MountState {
+            model: None,
             ra_hours: 1.0,
             dec_degrees: 0.0,
             position_state: PositionState::Assumed,

@@ -20,10 +20,14 @@ anyhow.workspace = true
 chrono.workspace = true
 regain-core.workspace = true
 regain-mount.workspace = true
+regain-10micron.workspace = true
 regain-ioptron.workspace = true
+regain-skywatcher.workspace = true
 regain-transport.workspace = true
 regain-zwo.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+serialport.workspace = true
 tokio = { workspace = true, features = ["process", "rt-multi-thread"] }
 tracing.workspace = true
 

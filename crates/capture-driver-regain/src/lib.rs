@@ -1,7 +1,8 @@
 //! regain's native drivers as PSF Capture devices.
 //!
-//! - [`RegainMount`]: regain's mount drivers behind its position guard,
-//!   in the daemon's process for now.
+//! - [`WorkerMount`]: a mount through its own `regain-device` worker, with
+//!   regain's position guard, connected again whenever it is lost.
+//!   [`RegainMount`] is the same in this process, for the simulated rig.
 //! - [`RegainCamera`]: a ZWO or QHY camera through `regain-core`'s camera
 //!   session, which keeps regain's recovery ladder and remembered
 //!   settings. The vendor SDK or the Direct USB code runs in a
@@ -24,10 +25,14 @@
 mod accessory;
 mod camera;
 mod mount;
+mod mount_worker;
 
 pub use accessory::{RegainFilterWheel, RegainFocuser};
 pub use camera::{CameraSelection, RegainCamera};
 pub use mount::RegainMount;
+pub use mount_worker::{MountMake, MountSelection, WorkerMount};
+pub use regain_mount::Site;
+pub use regain_mount::worker::Address as MountAddress;
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -84,6 +89,26 @@ impl Workers {
         self.directory
             .join(format!("{WORKER}{}", std::env::consts::EXE_SUFFIX))
     }
+}
+
+/// The computer's serial ports, each with what is known of what is on it.
+pub fn serial_ports() -> Result<Vec<(String, String)>> {
+    use serialport::SerialPortType;
+    let ports = serialport::available_ports().context("Could not list the serial ports")?;
+    let ports = ports.into_iter().map(|port| {
+        let what = match port.port_type {
+            SerialPortType::UsbPort(usb) => {
+                let known = [usb.manufacturer, usb.product, usb.serial_number];
+                let known: Vec<_> = known.into_iter().flatten().collect();
+                format!("USB {:04x}:{:04x} {}", usb.vid, usb.pid, known.join(", "))
+            }
+            SerialPortType::BluetoothPort => "Bluetooth".into(),
+            SerialPortType::PciPort => "built in".into(),
+            SerialPortType::Unknown => "unknown".into(),
+        };
+        (port.port_name, what)
+    });
+    Ok(ports.collect())
 }
 
 /// A runtime for one device's regain calls, with one thread of its own.

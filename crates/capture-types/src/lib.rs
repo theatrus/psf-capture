@@ -211,6 +211,9 @@ pub enum Homing {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MountState {
+    /// What the mount says it is, with its firmware.
+    #[serde(default)]
+    pub model: Option<String>,
     pub ra_hours: f64,
     pub dec_degrees: f64,
     pub position_state: PositionState,
@@ -232,8 +235,8 @@ pub struct MountState {
     /// meridian. None if nobody knows where the mount stands.
     #[serde(default)]
     pub sidereal_zero_ms: Option<u64>,
-    /// A fault the mount latched, after which motion is refused until it
-    /// reconnects; or why the last home search failed, for a while.
+    /// A fault the mount latched, after which motion is refused until it is
+    /// connected again; or why the last home search failed, for a while.
     pub fault: Option<String>,
 }
 
@@ -1443,6 +1446,7 @@ mod tests {
             running: None,
             held_by: None,
             state: Some(DeviceState::Mount(MountState {
+                model: None,
                 ra_hours: 5.5,
                 dec_degrees: -5.0,
                 position_state: PositionState::Assumed,

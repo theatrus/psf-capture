@@ -101,7 +101,11 @@ export type PositionState = "known" | "assumed" | "unknown";
 
 export type PierSide = "east" | "west";
 
-export type MountState = { ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, homing: Homing, 
+export type MountState = { 
+/**
+ * What the mount says it is, with its firmware.
+ */
+model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, homing: Homing, 
 /**
  * Whether it can be told that it stands at home.
  */
@@ -122,8 +126,8 @@ guide_rate: number | null,
  */
 sidereal_zero_ms: number | null, 
 /**
- * A fault the mount latched, after which motion is refused until it
- * reconnects; or why the last home search failed, for a while.
+ * A fault the mount latched, after which motion is refused until it is
+ * connected again; or why the last home search failed, for a while.
  */
 fault: string | null, };
 

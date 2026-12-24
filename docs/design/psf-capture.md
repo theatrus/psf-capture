@@ -1117,7 +1117,7 @@ command for it by itself yet.
 - **Sidereal time** is in the mount's state as one number, a moment at which
   it was 0 h. It does not change, so it costs no events, and the console
   can say when a target crosses. A rig that does not know it refuses the
-  flip. Connecting a real mount has to provide its site.
+  flip. For a real mount it comes from its site and the computer's clock.
 - **After it**, the target is centred as always, and the mount has to say
   that it is on the other side. One that is not is stopped at once, since
   nobody knows how much further it can go. That is a failed try, with the
@@ -1185,6 +1185,51 @@ Mount page and an exposure run use the same routine.
 - **Still to do:** planets, comets and asteroids by name, which move and so
   need the time, the target's name in the FITS header, rotation, horizon
   and pier limits of our own, and a sync where a mount needs one.
+
+#### Connecting a mount as built
+
+`--regain-mount MAKE` with a port or an address, and `--site`, connects a
+mount of any of the four makes. None has been tried on a real mount.
+
+- **A worker for each mount**, `regain-device MAKE mount serve`, holds the
+  link and regain's position guard. The daemon ends one that hangs. The
+  position state is a file for each make in the data folder.
+- **regain gives up a link after one failed exchange**, so that nothing is
+  sent into an unknown state. The daemon then ends the worker and starts
+  another, at first after a second and later every 30 s. Opening a link only
+  reads. No command is repeated.
+- **The mount need not be there** when the daemon starts. A rig's computer
+  often starts before its mount has power. A wrong port or address looks the
+  same, and the mount's card gives the reason.
+- **What a reconnect proves** is left to the guard. A mount that says it is
+  at home, and was last seen elsewhere, has lost power, and its position is
+  unknown. One that went on tracking is trusted as before.
+- **Stop is the exception.** Mounts do not answer a stop, so one written to
+  a dead link looks sent. A stop therefore counts only once the mount has
+  answered a status read after it. If it does not, the daemon connects again
+  and sends the stop once more.
+- **Site and time** go to the mounts that need both, iOptron and ZWO, and
+  only while they stand still: a new time shifts the right ascension they
+  report. The time goes out on the whole second, since half of one is 7.5″.
+  A mount that refuses them twice is used without. 10Micron keeps its own,
+  which its pointing model was made with. Sky-Watcher's driver computes with
+  the site itself.
+- **Sidereal time** comes from the site and the computer's clock. A clock
+  that is a minute off flips a minute off.
+- **The name** is the make's, since the model is known only once the mount
+  answers. The model and firmware are in its state.
+- **Tried** with regain's simulators of all four makes through their
+  workers, and with a simulated CEM120-EC2 on a TCP port. On that one, the
+  mount was switched on after the daemon, centred, guided and taken away in
+  the middle of a run. Guiding failed after five pulses. The mount came back
+  tracking, and the run started guiding again by itself. After a power cut
+  the mount said it was at home. It was refused every move until it had
+  searched for it. `cargo run -p capture-driver-regain --example fake-mount`
+  is that mount.
+- **Still to do:** a real mount of each make, over its real port; a stop
+  that works while the daemon is down; the mount's own meridian setting,
+  which has to be set at the mount for now; a real guide camera; choosing
+  all this in the console.
 
 #### Finding home as built
 
@@ -1806,7 +1851,7 @@ Linux and macOS. Real hardware is still to do.
   fixed name, `regain-device`, from a folder its caller names. So
   `capture-driver-regain` builds its own `regain-device` at the pinned
   regain revision. It carries only ZWO cameras (SDK and Direct USB),
-  the EAF and EFW, and USB recovery, and it always speaks the same wire
+  the EAF and EFW, USB recovery and the mounts, and it always speaks the same wire
   version as the session. This is the one exception to one executable
   with subcommands. Keep it: the vendor SDK code stays out of the
   daemon's binary, and the cost is one more file to install. regain

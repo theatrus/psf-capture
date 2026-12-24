@@ -4,14 +4,20 @@
 //! `regain-device` and talk to it on its pipes. This one is built from the
 //! regain revision the workspace pins, so it always matches the session
 //! that drives it. It carries only the backends capture uses: ZWO cameras
-//! (SDK and Direct USB), the EAF and EFW, and USB port recovery.
+//! (SDK and Direct USB), the EAF and EFW, USB port recovery, and mounts.
 
 use anyhow::{Result, bail};
+use std::process::ExitCode;
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let result = run();
     regain_zwo::asi::flush_diagnostics();
-    result
+    if let Err(e) = result {
+        // on one line, which the daemon shows as the reason
+        eprintln!("Error: {e:#}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 fn run() -> Result<()> {
@@ -28,9 +34,15 @@ fn run() -> Result<()> {
         ("zwo", "efw" | "eaf") => {
             regain_zwo::accessories::worker::run(std::iter::once(device).chain(rest).collect())
         }
+        ("zwo", "mount") => regain_zwo::mount::worker::run(rest),
+        ("ioptron", "mount") => regain_ioptron::worker::run(rest),
+        ("skywatcher", "mount") => regain_skywatcher::worker::run(rest),
+        ("10micron", "mount") => regain_10micron::worker::run(rest),
         _ => bail!(
             "PSF Capture's regain worker\nUsage: regain-device zwo camera-sdk|camera-direct|efw|eaf \
-             [arguments]\n       regain-device usb reset|cycle TARGET"
+             [arguments]\n       regain-device zwo|ioptron|skywatcher|10micron mount status|serve \
+             --port PATH|--tcp HOST:PORT [--baud N] [--site LAT,LON] [--state PATH]\n       \
+             regain-device usb reset|cycle TARGET"
         ),
     }
 }

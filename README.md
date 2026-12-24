@@ -57,6 +57,41 @@ cargo build --workspace
 With `--simulate` as well, regain's devices are listed as
 `regain-main-camera`, `regain-focuser` and `regain-filter-wheel`.
 
+To **connect a mount**, give its make, where it is connected, and where it
+stands:
+
+```sh
+psf-capture ports                       # which serial port is it on?
+# ask it who it is and where it points; this moves nothing
+regain-device ioptron mount status --port COM4
+psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
+```
+
+- The makes are `ioptron` (the CEM, GEM and HEM mounts), `zwo` (AM),
+  `skywatcher` and `10micron`. **None of the drivers has moved a real mount
+  yet**, only simulated ones. Stand beside it the first time, with its power
+  switch in reach: a short slew first, then **Stop**, then park and home.
+- `--mount-tcp HOST:PORT` reaches a mount on the network. `--mount-baud`
+  is for a port with an unusual rate. `--mount-simulate` tries regain's
+  simulator of that make, without a mount.
+- With `--simulate`, the mount takes the simulated one's place, and the
+  simulated cameras see the sky where it says it points. So centring,
+  guiding and a whole run can be tried on a real mount indoors.
+- The site is in degrees, north and east positive. The daemon needs it to
+  know when a target crosses the meridian. A minus sign in front needs
+  `--site=-33.9,18.4`.
+- iOptron and ZWO mounts are told the site and the computer's time as they
+  connect, unless they track or slew. So **the computer's clock has to be
+  right**. A 10Micron keeps its own.
+- The mount may be off when the daemon starts, and may go away: the daemon
+  keeps trying, and connects it as soon as it answers. A guided run goes on
+  by itself then. If the mount lost its position meanwhile, it does not move
+  until it is found again.
+- Stopping the daemon ends a slew, but not the tracking. Park the mount
+  first. If the daemon is killed or crashes, a slew goes on to its end.
+- A Sky-Watcher has no limits of its own, so do not leave one alone.
+- There is no option for a real guide camera yet.
+
 To open the console on a phone, add an account, then serve your network:
 
 ```sh
@@ -179,9 +214,9 @@ With the API they are the mount commands `find_home`, `set_home` and
 run that was under way stays paused until you resume it.
 
 To notice after a restart that the position was lost, the daemon needs a
-file to remember it in: `--mount-state FILE`. The only mount it can open so
-far is the simulated one. regain has the drivers for real ones, but there is
-no option to choose one yet.
+file to remember it in. For a real mount that is one in the data folder,
+unless `--mount-state FILE` names another. The simulated one has a file only
+if you name it.
 
 **Autofocus** sweeps the focuser through focus, fits a curve to the stars'
 HFR as Hocus Focus does, and moves to its lowest point. Set the step so

@@ -43,9 +43,11 @@ capture-server = { path = "crates/capture-server" }
 # regain v0.6.3.0, pinned to one revision for every crate, as AutoPierCam pins it.
 regain-mount = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-ioptron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-skywatcher = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
+regain-10micron = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-core = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
 regain-transport = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928" }
-regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories"] }
+regain-zwo = { git = "https://github.com/pulsarfab/regain", rev = "fff70a9cdd75bdab0717aa6e09cd90da2ea5a928", default-features = false, features = ["asi-sdk", "asi-direct", "accessories", "mount"] }
 
 # tomoshibi, the guider: a Rust port of PHD2's core, under its BSD 3-Clause
 # licence. Its synthetic frames are what the simulated cameras see.
@@ -89,6 +91,8 @@ rpassword = "7"
 # crate as PSF Guard's.
 rmcp = { version = "3.12", default-features = false }
 schemars = "1"
+# as regain-transport has it
+serialport = { version = "4.9", default-features = false }
 base64 = "0.22"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

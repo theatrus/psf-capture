@@ -351,6 +351,7 @@ describe('the console', () => {
       can_set_home: true,
       can_guide: true,
       guide_rate: 0.5,
+      model: 'iOptron CEM120-EC2, firmware 210105210105',
       sidereal_zero_ms: null,
       fault: null,
     },
@@ -461,6 +462,20 @@ describe('the console', () => {
     expect(await form.findByText(/There is no object catalog/)).toBeInTheDocument();
     expect(ra).toHaveValue('6');
     expect(go).toBeEnabled();
+  });
+
+  it('names the mount it found, and says why it has none', () => {
+    const lost = {
+      ...mount,
+      connection: { state: 'lost', reason: 'Open serial port COM4 exclusively: not found. The daemon keeps trying' },
+      state: null,
+    } as DeviceSummary;
+    open('/devices', [lost]);
+    const card = within(screen.getByRole('article', { name: 'The mount' }));
+    expect(card.getByText(/serial port COM4/)).toBeInTheDocument();
+    send({ type: 'device', device: mount });
+    expect(card.getByText('iOptron CEM120-EC2, firmware 210105210105')).toBeInTheDocument();
+    expect(card.queryByText(/serial port COM4/)).toBeNull();
   });
 
   it('flips the mount during a run, if it is known when the target crosses the meridian', async () => {

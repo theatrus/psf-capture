@@ -17,6 +17,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
   switch (state.class) {
     case 'mount':
       return [
+        ...(state.model ? [['Model', state.model] as [string, ReactNode]] : []),
         ['RA', hms(state.ra_hours)],
         ['Dec', dms(state.dec_degrees)],
         ['Position', state.position_state === 'unknown' ? attention('Unknown') : words(state.position_state)],

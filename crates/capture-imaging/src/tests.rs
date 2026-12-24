@@ -48,6 +48,7 @@ fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
 
 fn mount(position_state: PositionState) -> DeviceSummary {
     let state = MountState {
+        model: None,
         ra_hours: 5.6,
         dec_degrees: -5.4,
         position_state,
