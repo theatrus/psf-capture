@@ -60,6 +60,7 @@ tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f
 
 # PSF Guard's plans, in its own types. Not published, so pinned to a revision.
 psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "c6259517469a74be75f67a84f6141b2e4f74d030" }
+psf-guard-director-ledger = { git = "https://github.com/theatrus/psf-guard", rev = "c6259517469a74be75f67a84f6141b2e4f74d030" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["macros"] }
@@ -92,7 +93,7 @@ chrono = "0.4"
 argon2 = "0.6"
 rand = "0.10"
 uuid = { version = "1", features = ["serde", "v4"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }
 sha2 = "0.11"
 rpassword = "7"
 # The MCP server, and the bridge to it for programs that start one; the same
@@ -119,6 +120,9 @@ blake2.opt-level = 3
 sha2.opt-level = 3
 # Every frame is measured.
 seiza-stars.opt-level = 3
+# Every plan needs the sky of a whole day.
+psf-guard-director-core.opt-level = 3
+sofars.opt-level = 3
 seiza-imgproc.opt-level = 3
 # the guider looks at every guide frame
 tomoshibi.opt-level = 3

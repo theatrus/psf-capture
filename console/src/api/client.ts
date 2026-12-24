@@ -176,6 +176,12 @@ export const unpairDirector = () => request<DirectorState>('/director/unpair', {
 /** Asks PSF Guard for the plan now. */
 export const refreshDirector = () => request<DirectorState>('/director/refresh', { method: 'POST' });
 
+/** Carries the plan out, for one night. */
+export const startPlan = () => request<DirectorState>('/director/start', { method: 'POST' });
+
+/** Stops that, once the frame under way is done. */
+export const stopPlan = () => request<DirectorState>('/director/stop', { method: 'POST' });
+
 /** Sets what plans need to know of the rig. */
 export const setDirector = (wanted: DirectorSettings) =>
   request<DirectorState>('/director/settings', {

@@ -60,6 +60,11 @@ fn default(setting: Option<&CameraSetting>, wanted: Option<i32>) -> Option<i32> 
     wanted.filter(|value| control(setting).accepts(Some(*value)))
 }
 
+/// The wheel's slot of a filter in the report. None if there is no wheel.
+pub(crate) fn slot(filter_id: &str) -> Option<u32> {
+    filter_id.strip_prefix("filter-")?.parse().ok()
+}
+
 /// The report, or what it still waits for.
 pub(crate) fn report(
     rig: &Rig,
@@ -115,7 +120,10 @@ pub(crate) fn report(
         exposure_min_ms: 1,
         exposure_max_ms: LONGEST_MS,
         enable_slew_center: rig.behind(&camera, DeviceClass::Mount).is_some(),
-        dither_every: 0,
+        // without guiding, nothing can be dithered
+        dither_every: (settings.guide.as_ref())
+            .and_then(|guide| guide.dither.as_ref())
+            .map_or(0, |dither| dither.every),
     };
     // another name whenever something in it changes
     let said = serde_json::to_vec(&(&configuration, &names)).map_err(|e| e.to_string())?;

@@ -335,7 +335,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "watchdog_stopped", 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
 /**
  * What it was to end.
  */
@@ -1104,7 +1104,59 @@ plan: DirectorPlan | null,
 /**
  * Why PSF Guard has no plan for the rig, in its own words.
  */
-no_plan: string | null, };
+no_plan: string | null, 
+/**
+ * The plan being carried out, or the last one that was.
+ */
+run: PlanRun | null, 
+/**
+ * The plan's frames on their way to PSF Guard.
+ */
+uploads: FrameUploads, };
+
+/**
+ * The rig carrying out its plan, for one night.
+ */
+export type PlanRun = { 
+/**
+ * In milliseconds since the Unix epoch.
+ */
+started_at_ms: number, stage: PlanStage, 
+/**
+ * The frames taken since then.
+ */
+taken: number, 
+/**
+ * The frame it is about to take, or takes.
+ */
+frame: PlanFrame | null, };
+
+export type PlanFrame = { goal_id: string, target: string, filter: string, seconds: number, };
+
+/**
+ * How far a plan's run is.
+ */
+export type PlanStage = { "stage": "working", step: PlanStep, } | { "stage": "waiting", reason: string, 
+/**
+ * When it goes on, if that is known.
+ */
+until_ms: number | null, } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "stopping", } | { "stage": "finishing", } | { "stage": "stopped", reason: string, } | { "stage": "done", reason: string, };
+
+export type PlanStep = "asking" | "unparking" | "centering" | "guiding" | "dithering" | "preparing" | "exposing";
+
+/**
+ * The plan's frames on their way to PSF Guard, counted since the daemon
+ * started, but for those that wait.
+ */
+export type FrameUploads = { waiting: number, sent: number, 
+/**
+ * Those PSF Guard did not want. They stay on the rig.
+ */
+refused: number, 
+/**
+ * Why they wait. None if they do not, or are being sent.
+ */
+problem: string | null, };
 
 /**
  * A pairing with one PSF Guard. The credential is not in it.
@@ -1154,7 +1206,33 @@ gain: number | null,
 /**
  * The offset for exposures whose plan leaves it to the camera.
  */
-offset: number | null, };
+offset: number | null, 
+/**
+ * How frames are guided, and how often PSF Guard is to plan a dither.
+ * None does neither.
+ */
+guide: RunGuiding | null, 
+/**
+ * How the mount changes sides at the meridian. None never flips it.
+ */
+flip: MeridianFlip | null, 
+/**
+ * The exposure of the frames to centre targets with, in seconds.
+ */
+center_seconds: number, 
+/**
+ * Frames are taken while the Sun is at least this many degrees below
+ * the horizon.
+ */
+sun_below_degrees: number, 
+/**
+ * Whether the mount parks once the night is over.
+ */
+park: boolean, 
+/**
+ * Whether the frames are sent to PSF Guard.
+ */
+upload: boolean, };
 
 /**
  * What PSF Guard wants of the rig, for the day from when it was made.

@@ -1,0 +1,697 @@
+//! The rig carrying out its plan, for one night.
+//!
+//! PSF Guard's planner, which runs here too, says before each frame which
+//! one is next. The rest is as in an exposure run, done with the same
+//! [`Operations`]. A failure is tried again until dawn, since clouds pass.
+
+use crate::Shared;
+use crate::changed::Change;
+use crate::client::{Granted, Trouble};
+use crate::kept::{Held, Standing};
+use crate::night::Night;
+use crate::report;
+use crate::work::{self, Broken, Work};
+use capture_astro::separation_arcsec;
+use capture_device::DeviceError;
+use capture_device::frame::now_ms;
+use capture_session::{Miss, Operations, Wanted};
+use capture_types::{
+    CenterOn, DeviceCommand, DirectorSettings, ImageType, PlanFrame, PlanStage, PlanStep,
+};
+use psf_guard_director_core::Decision;
+use psf_guard_director_core::preparation::{Estimates, Next, Operation};
+use psf_guard_director_core::program::{LocalState, PointingContext, Recipe, Target};
+use psf_guard_director_core::visibility::Site;
+use reqwest::StatusCode;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// How long to wait after each failure in a row. The last one is for all
+/// that follow.
+pub(crate) const WAITS: [Duration; 5] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+/// The mount does not track through waits from this one on.
+const LONG: Duration = Duration::from_secs(60);
+/// How often a rig with nothing to take looks again.
+const LOOK: Duration = Duration::from_secs(60);
+/// How long to wait if a frame was not begun after all.
+const PAUSE: Duration = Duration::from_secs(1);
+/// Work is not begun this close to its end, in milliseconds.
+const LAST_MS: u64 = 60_000;
+/// How far a comet may move before it is centred again, in arcseconds.
+const DRIFTED: f64 = 120.0;
+/// How far the guide star is moved if only the plan asks for a dither.
+const DITHER: f64 = 5.0;
+/// How far off a target may end up, in arcseconds.
+const TOLERANCE: f64 = 60.0;
+/// How long the steps before a frame take, for the planner.
+const ESTIMATES: Estimates = Estimates {
+    unpark_ms: 30_000,
+    center_ms: 120_000,
+    before_target_ms: 60_000,
+    dither_ms: 20_000,
+    filter_ms: 10_000,
+    readout_ms: 0,
+    capture_overhead_ms: 10_000,
+};
+
+/// How a plan's run ended.
+enum End {
+    /// Before the night did.
+    Stopped(String),
+    Done(String),
+}
+
+pub(crate) struct Session {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) ops: Operations,
+    pub(crate) settings: DirectorSettings,
+    pub(crate) site: Site,
+    pub(crate) night: Night,
+    /// The ledger failed, so this work cannot go on.
+    broken: bool,
+    /// The target the mount was centred on, and where that was.
+    on: Option<(String, CenterOn)>,
+    /// The lights through each filter since the last dither.
+    undithered: BTreeMap<String, u32>,
+    failures: usize,
+    /// The mount stands still, as there is nothing to take.
+    resting: bool,
+    /// The latest time the ledger was given, which must not go back.
+    clock_ms: u64,
+}
+
+fn failed(why: impl Into<String>) -> Miss {
+    Miss::Failed(DeviceError::Failed(why.into()))
+}
+
+/// How an operation ended, for the ledger. One that a person cut short did
+/// not succeed.
+fn outcome<T>(result: &Result<T, Miss>, done: impl Fn(&T) -> bool) -> Result<(), work::Miss> {
+    match result {
+        Ok(t) if done(t) => Ok(()),
+        Ok(_) => Err(work::Miss::Failed("a person stopped the plan".into())),
+        Err(Miss::Pause(why)) => Err(work::Miss::Failed(why.clone())),
+        Err(Miss::Failed(e @ DeviceError::Uncertain(_))) => {
+            Err(work::Miss::Uncertain(e.to_string()))
+        }
+        Err(Miss::Failed(e)) => Err(work::Miss::Failed(e.to_string())),
+    }
+}
+
+/// Why the planner has nothing, as a person reads it.
+fn why(reason: &str) -> String {
+    match reason {
+        "pending_assessment" => "Every frame is taken, and PSF Guard has yet to judge them",
+        "accepted_goal_met" => "The plan has every frame it wants",
+        "future_window" => "The plan's targets are not up yet",
+        "assignment_not_started" => "The plan has not begun yet",
+        "observing_night_window_too_short" => "No frame of the plan ends before dawn",
+        "moon_avoidance" => "The Moon is too close to what is left of the plan",
+        "no_authorized_feasible_work" => "Nothing in the plan can be taken for now",
+        other => return format!("The planner waits: {other}"),
+    }
+    .into()
+}
+
+impl Session {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        ops: Operations,
+        settings: DirectorSettings,
+        site: Site,
+        night: Night,
+    ) -> Self {
+        Self {
+            shared,
+            ops,
+            settings,
+            site,
+            night,
+            broken: false,
+            on: None,
+            undithered: BTreeMap::new(),
+            failures: 0,
+            resting: false,
+            clock_ms: 0,
+        }
+    }
+
+    pub(crate) async fn go(mut self) {
+        let mut closing = self.shared.closing.subscribe();
+        tokio::select! {
+            biased;
+            // the ledger says how far it was, and a restart that it ended
+            _ = closing.wait_for(|closing| *closing) => {}
+            () = async {
+                let ended = match self.carry_out().await {
+                    End::Done(reason) => {
+                        self.stage(PlanStage::Finishing {});
+                        self.finish().await;
+                        self.ops.give_back();
+                        self.shared.ended(PlanStage::Done { reason });
+                        return;
+                    }
+                    End::Stopped(reason) => PlanStage::Stopped { reason },
+                };
+                self.ops.stop_guiding().await;
+                self.ops.give_back();
+                self.shared.ended(ended);
+                if let Some(((_, on), flip)) = self.on.take().zip(self.settings.flip.take()) {
+                    self.ops.watch_meridian(&on, &flip).await;
+                }
+            } => {}
+        }
+    }
+
+    fn stage(&self, stage: PlanStage) {
+        self.shared.change_run(|run| run.stage = stage);
+    }
+
+    fn step(&self, step: PlanStep) {
+        self.stage(PlanStage::Working { step });
+    }
+
+    fn times(&mut self) -> (u64, u64) {
+        self.clock_ms = self.clock_ms.max(now_ms());
+        (self.clock_ms, self.night.dawn_ms)
+    }
+
+    /// What the ledger said. One that fails is not used again.
+    fn wrote<T>(&mut self, result: Result<T, Broken>) -> Result<T, Miss> {
+        result.map_err(|e| {
+            self.broken = true;
+            failed(e.to_string())
+        })
+    }
+
+    fn estimates(&self) -> Estimates {
+        let most = self.shared.timing.longest_step.as_millis() as u64;
+        Estimates {
+            unpark_ms: ESTIMATES.unpark_ms.min(most),
+            center_ms: ESTIMATES.center_ms.min(most),
+            before_target_ms: ESTIMATES.before_target_ms.min(most),
+            dither_ms: ESTIMATES.dither_ms.min(most),
+            filter_ms: ESTIMATES.filter_ms.min(most),
+            readout_ms: ESTIMATES.readout_ms,
+            capture_overhead_ms: ESTIMATES.capture_overhead_ms.min(most),
+        }
+    }
+
+    async fn carry_out(&mut self) -> End {
+        loop {
+            if self.ops.wanted() != Wanted::Frames {
+                return End::Stopped("Someone stopped the plan".into());
+            }
+            let e = match self.turn().await {
+                Ok(None) => continue,
+                Ok(Some(end)) => return end,
+                Err(Miss::Pause(reason)) => return End::Stopped(reason),
+                Err(Miss::Failed(e)) => e,
+            };
+            let waits = &self.shared.timing.waits;
+            let last = waits.len().saturating_sub(1);
+            let wait = waits.get(self.failures.min(last)).copied();
+            // but not past dawn, when the mount parks
+            let (now, dawn) = self.times();
+            let left = Duration::from_millis(dawn.saturating_sub(now));
+            let wait = wait.unwrap_or_default().min(left);
+            self.failures += 1;
+            tracing::warn!(error = %e, "the plan has to try again");
+            self.stage(PlanStage::Retrying {
+                reason: e.to_string(),
+                at_ms: now_ms() + wait.as_millis() as u64,
+            });
+            if wait >= LONG
+                && let Err(e) = self.rest().await
+            {
+                tracing::warn!(error = %e, "the mount could not be stopped");
+            }
+            if let Err(Miss::Pause(reason)) = self.ops.wait(wait).await {
+                return End::Stopped(reason);
+            }
+        }
+    }
+
+    /// Does the next thing. None to go on after it.
+    async fn turn(&mut self) -> Result<Option<End>, Miss> {
+        self.ops.check()?;
+        let (now, dawn) = self.times();
+        if now >= dawn {
+            return Ok(Some(End::Done("The night is over".into())));
+        }
+        // before dusk too, so that a person learns early if there is none
+        let Some(work) = self.work().await? else {
+            return Ok(None);
+        };
+        if now < self.night.dusk_ms {
+            let dusk = Some(self.night.dusk_ms);
+            self.idle("It is not dark yet".into(), dusk).await?;
+            return Ok(None);
+        }
+        let (now, dawn) = self.times();
+        let next = work.next(now, dawn);
+        let reason = match self.wrote(next)? {
+            Decision::Acquire { goal_id, .. } => {
+                self.resting = false;
+                if !self.frame(&work, &goal_id).await? {
+                    // whatever was in the way, it is not looked at in haste
+                    self.ops.wait(PAUSE).await?;
+                }
+                return Ok(None);
+            }
+            Decision::Complete { reason } if reason == "observing_night_ended" => {
+                return Ok(Some(End::Done("The night is over".into())));
+            }
+            Decision::Wait { reason }
+            | Decision::Complete { reason }
+            | Decision::CheckIn { reason }
+            | Decision::Continue { reason }
+            | Decision::Stop { reason } => reason,
+        };
+        self.idle(why(&reason), None).await?;
+        Ok(None)
+    }
+
+    /// Lets the mount stand still, for as long as there is nothing to take.
+    async fn rest(&mut self) -> Result<(), DeviceError> {
+        self.on = None;
+        self.undithered.clear();
+        self.ops.rest().await
+    }
+
+    /// Waits a while, or until PSF Guard has another plan.
+    async fn idle(&mut self, reason: String, until_ms: Option<u64>) -> Result<(), Miss> {
+        if !self.resting {
+            self.rest().await?;
+            self.resting = true;
+        }
+        self.stage(PlanStage::Waiting { reason, until_ms });
+        let next = until_ms.unwrap_or(self.night.dawn_ms);
+        let wait = LOOK.min(Duration::from_millis(next.saturating_sub(now_ms())));
+        let changed = self.shared.changed.notified();
+        tokio::select! {
+            waited = self.ops.wait(wait) => waited,
+            () = changed => Ok(()),
+        }
+    }
+
+    /// The work to take frames of: what the rig has, or else new work. None
+    /// if there is none yet, once it has waited.
+    async fn work(&mut self) -> Result<Option<Arc<Work>>, Miss> {
+        let (now, _) = self.times();
+        let has = self.shared.lock().work.clone();
+        let mut old = None;
+        if let Some(work) = has {
+            let clean = work.clean();
+            let good = self.wrote(clean).unwrap_or(false)
+                && !self.broken
+                && self.shared.begun(&work)
+                && work.assignment().expires_at_ms > now + LAST_MS;
+            let change = self.shared.change(&work, now);
+            let leave = change == Change::Other || change == Change::More && self.resting;
+            if good && !leave {
+                return Ok(Some(work));
+            }
+            tracing::info!(good, ?change, "the plan needs new work");
+            // what the rig has will do for as long as PSF Guard is away
+            if good {
+                old = Some(work);
+            }
+        }
+        self.step(PlanStep::Asking);
+        match self.renew().await {
+            Ok(work) => {
+                self.broken = false;
+                Ok(Some(work))
+            }
+            Err(NoWork::Miss(miss)) => Err(miss),
+            Err(NoWork::Away(why)) if old.is_some() => {
+                tracing::warn!(why, "PSF Guard is away, so the plan goes on as it was");
+                Ok(old)
+            }
+            Err(NoWork::Away(why) | NoWork::Not(why)) => {
+                self.idle(why, None).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Gives back what work the rig has, and gets new work.
+    async fn renew(&mut self) -> Result<Arc<Work>, NoWork> {
+        let shared = self.shared.clone();
+        let configuration_id = shared.planned_for().ok_or_else(|| {
+            NoWork::Not("PSF Guard does not plan for the rig's equipment yet".into())
+        })?;
+        let held = shared.lock().kept.work.clone();
+        let mut id = None;
+        if let Some(held) = held {
+            match held.standing {
+                Standing::Asked => id = Some(held.id),
+                Standing::Given | Standing::Started => {
+                    shared.look().await?;
+                    // PSF Guard takes the rig's word that nothing moves
+                    self.rest().await.map_err(|e| NoWork::Miss(e.into()))?;
+                    shared.give_back(None).await?;
+                }
+            }
+        }
+        let id = match id {
+            Some(id) => id,
+            None => {
+                let id = Uuid::new_v4();
+                shared.hold(Some(Held {
+                    id,
+                    standing: Standing::Asked,
+                    events: 0,
+                    operations: 0,
+                }))?;
+                id
+            }
+        };
+        let (client, pairing, profile) = shared.paired()?;
+        let issued = match client.work(&pairing, profile, id, &configuration_id).await {
+            Ok(Granted::Work(issued)) => issued,
+            Ok(Granted::Over) => {
+                shared.hold(None)?;
+                return Err(NoWork::Not("PSF Guard ended the rig's work".into()));
+            }
+            Ok(Granted::Wait(seconds)) => {
+                return Err(NoWork::Not(format!(
+                    "PSF Guard has no work for the rig. It is asked again in {seconds} s"
+                )));
+            }
+            Err(Trouble::Refused { status, message }) if status == StatusCode::CONFLICT => {
+                // it may have been given for other equipment, and the answer lost
+                shared.give_back(None).await?;
+                return Err(NoWork::Not(format!(
+                    "PSF Guard gives this rig no work. Allow it in the rig's setup there. \
+                     PSF Guard says: {message}"
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let folder = shared.folder().map_err(NoWork::Not)?;
+        let (site, now) = (self.site, now_ms());
+        // the sky for a whole day is worked out here
+        let kept =
+            tokio::task::spawn_blocking(move || Work::keep(&folder, id, *issued, site, now)).await;
+        let kept = kept.map_err(|e| NoWork::Not(format!("The plan could not be read: {e}")))?;
+        let work = Arc::new(kept.map_err(NoWork::Not)?);
+        shared.stand(Standing::Given)?;
+        client.start(&pairing, profile, id, work.ledger_id).await?;
+        shared.stand(Standing::Started)?;
+        shared.lock().work = Some(work.clone());
+        tracing::info!(goals = work.assignment().goals.len(), "PSF Guard gave work");
+        shared.wake.notify_one();
+        Ok(work)
+    }
+
+    /// Takes one frame, with all that it needs first. False if something
+    /// else is to be done instead.
+    async fn frame(&mut self, work: &Arc<Work>, goal_id: &str) -> Result<bool, Miss> {
+        let goal = self.wrote(work.goal(goal_id))?;
+        let (target, recipe) = (goal.target.clone(), goal.recipe.clone());
+        let configuration = goal.configuration.clone();
+        let seconds = recipe.exposure_ms as f64 / 1000.0;
+        let place = target.position_at(now_ms() + recipe.exposure_ms / 2);
+        let on = CenterOn {
+            name: Some(target.name.clone()),
+            ra_hours: (place.ra_degrees / 15.0).rem_euclid(24.0),
+            dec_degrees: place.dec_degrees,
+            seconds: self.settings.center_seconds,
+            filter: None,
+            tolerance_arcsec: TOLERANCE,
+        };
+        let frame = PlanFrame {
+            goal_id: goal_id.into(),
+            target: target.name.clone(),
+            filter: self.shared.filter_name(&recipe.filter_id),
+            seconds,
+        };
+        self.shared.change_run(|run| run.frame = Some(frame));
+        self.step(PlanStep::Preparing);
+        let flip = self.settings.flip.clone();
+        let mut due = false;
+        if let Some(flip) = &flip {
+            let shared = self.shared.clone();
+            let tell = move |at_ms: Option<u64>| {
+                let stage = match at_ms {
+                    Some(at_ms) => PlanStage::AwaitingFlip { at_ms },
+                    None => PlanStage::Working {
+                        step: PlanStep::Preparing,
+                    },
+                };
+                shared.change_run(|run| run.stage = stage);
+            };
+            match self.ops.await_flip(&on, flip, seconds, &tell).await? {
+                Some(flips) => due = flips,
+                None => return Ok(false),
+            }
+        }
+        let place = |on: &CenterOn| (on.ra_hours * 15.0, on.dec_degrees);
+        let same = self.on.as_ref().is_some_and(|(id, was)| {
+            *id == target.id && separation_arcsec(place(was), place(&on)) <= DRIFTED
+        });
+        let there = same && !due && !self.ops.astray();
+        if there && self.ops.stalled() {
+            return Err(Miss::Pause("The mount no longer tracks".into()));
+        }
+        let guides = self.settings.guide.is_some();
+        let undithered = self.undithered.get(&recipe.filter_id).copied();
+        let local = LocalState {
+            previous_pointing: there.then(|| PointingContext {
+                configuration_id: configuration.id.clone(),
+                target: target.clone(),
+            }),
+            configuration,
+            mount_parked: self.ops.mount_state().is_some_and(|m| m.parked),
+            rotator_connected: false,
+            // without guiding, nothing can be dithered
+            filter_exposures_since_dither: undithered.filter(|_| guides).unwrap_or(0),
+        };
+        let id = Uuid::new_v4().to_string();
+        let times = self.times();
+        let begun = work.begin(&id, goal_id, local, self.estimates(), times);
+        if !self.wrote(begun)? {
+            // the planner picks another one once this does not fit at all
+            let reason = "The next frame would not end in time".into();
+            self.idle(reason, None).await?;
+            return Ok(false);
+        }
+        let ready = self.get_ready(work, &id, (&target, &recipe), &on).await;
+        let ready = match ready {
+            Ok(true) => self.see_to_it(&recipe, &on).await,
+            other => other,
+        };
+        if !matches!(ready, Ok(true)) {
+            // one whose end nobody knows stays open, and ends this work
+            if let Err(e) = work.close(&id) {
+                tracing::warn!(error = %e, "the plan's ledger");
+            }
+            return ready;
+        }
+        let (capture, times) = (Uuid::new_v4().to_string(), self.times());
+        let reserved = work.reserve(&id, &capture, times);
+        if !self.wrote(reserved)? {
+            let closed = work.close(&id);
+            self.wrote(closed)?;
+            return Ok(false);
+        }
+        self.step(PlanStep::Exposing);
+        let began = Instant::now();
+        let name = Some(target.name.clone());
+        let taken = self.ops.expose(seconds, ImageType::Light, name).await;
+        let taken = taken.map_err(Miss::from);
+        let elapsed = began.elapsed().as_millis() as u64;
+        let recorded = work.exposed(&capture, elapsed, outcome(&taken, |()| true));
+        self.wrote(recorded)?;
+        taken?;
+        self.failures = 0;
+        *self.undithered.entry(recipe.filter_id).or_default() += 1;
+        self.shared.taken(&capture, goal_id, &target.name);
+        Ok(true)
+    }
+
+    /// Does what the planner wants before the frame. False if it, or a
+    /// person, wants something else instead.
+    async fn get_ready(
+        &mut self,
+        work: &Arc<Work>,
+        id: &str,
+        what: (&Target, &Recipe),
+        on: &CenterOn,
+    ) -> Result<bool, Miss> {
+        loop {
+            let times = self.times();
+            let next = work.advance(id, times);
+            let command = match self.wrote(next)? {
+                Next::Run(command) => command,
+                Next::ReadyToReserve { .. } => return Ok(true),
+                Next::InFlight { .. } | Next::Decision(_) => return Ok(false),
+            };
+            let began = Instant::now();
+            let went = self.operate(&command.operation, what.0, on).await;
+            let elapsed = began.elapsed().as_millis() as u64;
+            let (now, _) = self.times();
+            let ended = outcome(&went, |went| *went);
+            let told = work.completed(&command, now, elapsed, ended);
+            self.wrote(told)?;
+            if !went? {
+                return Ok(false);
+            }
+        }
+    }
+
+    async fn operate(
+        &mut self,
+        operation: &Operation,
+        target: &Target,
+        on: &CenterOn,
+    ) -> Result<bool, Miss> {
+        // it may have been while PSF Guard was asked
+        self.ops.check()?;
+        match operation {
+            Operation::Unpark => {
+                self.step(PlanStep::Unparking);
+                self.ops.park(false).await?;
+                Ok(true)
+            }
+            Operation::Center { .. } => {
+                self.step(PlanStep::Centering);
+                self.on = None;
+                self.undithered.clear();
+                let flip = self.settings.flip.as_ref();
+                self.ops.center(on, flip).await?;
+                self.on = Some((target.id.clone(), on.clone()));
+                Ok(self.ops.wanted() == Wanted::Frames)
+            }
+            Operation::BeforeTarget => self.guide().await,
+            Operation::Dither => {
+                self.step(PlanStep::Dithering);
+                let guide = self.settings.guide.as_ref();
+                let dither = guide.and_then(|guide| guide.dither.as_ref());
+                let pixels = dither.map_or(DITHER, |dither| dither.pixels);
+                // the guiding may have ended since
+                if !self.guide().await? || !self.ops.dither(pixels).await? {
+                    return Ok(false);
+                }
+                self.undithered.clear();
+                Ok(true)
+            }
+            Operation::SwitchFilter { filter_id } => {
+                self.step(PlanStep::Preparing);
+                if let Some(slot) = report::slot(filter_id) {
+                    self.ops.select_slot(slot).await?;
+                }
+                self.ops.focus().await?;
+                Ok(true)
+            }
+            // the only one there is
+            Operation::SetReadoutMode { mode: 0 } => Ok(true),
+            Operation::SetReadoutMode { mode } => {
+                Err(failed(format!("The camera has no readout mode {mode}")))
+            }
+        }
+    }
+
+    /// Sees that something guides, if that is wanted.
+    async fn guide(&mut self) -> Result<bool, Miss> {
+        let Some(guide) = self.settings.guide.clone() else {
+            return Ok(true);
+        };
+        self.step(PlanStep::Guiding);
+        self.ops.guide(&guide.settings).await
+    }
+
+    /// What has to be right as the frame begins, whatever the plan says.
+    async fn see_to_it(&mut self, recipe: &Recipe, on: &CenterOn) -> Result<bool, Miss> {
+        if !self.guide().await? {
+            return Ok(false);
+        }
+        self.step(PlanStep::Preparing);
+        if recipe.gain.is_some() || recipe.offset.is_some() {
+            let (gain, offset) = (recipe.gain, recipe.offset);
+            let set = DeviceCommand::SetCamera { gain, offset };
+            self.ops.camera().command(set).await?;
+        }
+        if !self.ops.free().await? {
+            return Ok(false);
+        }
+        if self.ops.stalled() {
+            return Err(Miss::Pause("The mount no longer tracks".into()));
+        }
+        let seconds = recipe.exposure_ms as f64 / 1000.0;
+        match &self.settings.flip {
+            // all of that took its time
+            Some(flip) => Ok(self.ops.fits(on, flip, seconds)?),
+            None => Ok(true),
+        }
+    }
+
+    /// Parks, and gives PSF Guard what is left to tell.
+    async fn finish(&mut self) {
+        self.ops.stop_guiding().await;
+        let mut parked = false;
+        if self.settings.park {
+            match self.ops.park(true).await {
+                Ok(()) => parked = true,
+                Err(e) => tracing::error!(error = %NoWork::Miss(e), "the mount did not park"),
+            }
+        }
+        if !parked {
+            let rested = self.rest().await;
+            if let Err(e) = &rested {
+                tracing::error!(error = %e, "the mount could not be stopped");
+            }
+            // PSF Guard must not hear that nothing moves
+            if rested.is_err() || self.ops.mount_state().is_none_or(|m| m.slewing) {
+                return;
+            }
+        }
+        let work = self.shared.lock().work.clone();
+        let whole = work.filter(|work| {
+            parked && !self.broken && work.clean().unwrap_or(false) && self.shared.begun(work)
+        });
+        if let Err(e) = self.shared.give_back(whole.as_deref()).await {
+            tracing::warn!(why = %e, "the plan's work is given back the next time");
+        }
+    }
+}
+
+/// Why the rig has no work.
+pub(crate) enum NoWork {
+    /// PSF Guard cannot be reached.
+    Away(String),
+    /// It gives none, or what it gives cannot be used.
+    Not(String),
+    /// The rig is not ready to give back what it has.
+    Miss(Miss),
+}
+
+impl std::fmt::Display for NoWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Away(why) | Self::Not(why) | Self::Miss(Miss::Pause(why)) => f.write_str(why),
+            Self::Miss(Miss::Failed(e)) => e.fmt(f),
+        }
+    }
+}
+
+impl From<Trouble> for NoWork {
+    fn from(trouble: Trouble) -> Self {
+        let why = trouble.to_string();
+        match trouble {
+            Trouble::Unreachable(_) | Trouble::Forgotten => Self::Away(why),
+            Trouble::Refused { status, .. } if status.is_server_error() => Self::Away(why),
+            _ => Self::Not(why),
+        }
+    }
+}

@@ -47,6 +47,52 @@ pub(crate) struct Kept {
     pub(crate) profile_id: Option<Uuid>,
     pub(crate) pairing: Option<Pairing>,
     pub(crate) settings: DirectorSettings,
+    /// The work PSF Guard counts the rig as having.
+    pub(crate) work: Option<Held>,
+    /// Whose work and frames these are: PSF Guard's catalog, and the rig in
+    /// it.
+    pub(crate) work_of: Option<(Uuid, Uuid)>,
+    /// The run of the plan under way. Still there after a restart if the
+    /// daemon did not get to end it.
+    pub(crate) running: Option<Running>,
+    /// The frames PSF Guard has yet to get, the oldest first.
+    pub(crate) uploads: Vec<Upload>,
+}
+
+/// A run of the plan: when it was started, and the frames it took.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Running {
+    pub(crate) since_ms: u64,
+    pub(crate) taken: u32,
+}
+
+/// Work the rig asked for, by the id it asked under.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Held {
+    pub(crate) id: Uuid,
+    pub(crate) standing: Standing,
+    /// The last event and the last operation that PSF Guard has.
+    pub(crate) events: u64,
+    pub(crate) operations: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Standing {
+    /// Nobody knows whether PSF Guard heard of it.
+    Asked,
+    /// The rig has it, and PSF Guard may not know that it began.
+    Given,
+    /// Both know that it began.
+    Started,
+}
+
+/// A frame on its way to PSF Guard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Upload {
+    /// Inside the image folder.
+    pub(crate) file: String,
+    pub(crate) sha256: String,
 }
 
 impl Kept {

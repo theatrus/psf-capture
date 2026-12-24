@@ -415,11 +415,32 @@ rig with it on the Plan page:
   and what PSF Guard left out and why. It asks for the plan every minute.
 - PSF Guard shows the rig under **Rigs › Live**: where it points and what it
   does.
-- **Nothing moves yet.** The rig does not run the plan so far.
+- **Carry it out tonight** starts it, for one night. Nothing moves before
+  that. At dusk the rig unparks, centres on what PSF Guard's planner picks,
+  guides, dithers and exposes. At dawn it parks. How it guides, when it
+  flips, and what counts as dark are under **Settings**. The flip is off
+  until you set it, and the mount then tracks past the meridian until its own
+  limits stop it.
+- **It watches neither the weather nor the roof.** Start it only when both
+  are fine, and stay within reach.
+- The rig tells PSF Guard of each frame, and sends it there once uploads are
+  turned on in the rig's setup, under **Plugins**.
+- A frame you reject in PSF Guard is not taken again. PSF Guard goes on
+  counting it as one that waits to be judged.
+- It goes on when PSF Guard cannot be reached, with the plan it has, for up
+  to a day. What it took is told and sent afterwards.
+- What fails is tried again until dawn, since clouds pass. The mount stands
+  still while it waits for a minute or more.
+- **Stop the plan** lets the frame under way finish, and leaves the mount
+  where it is. **Stop** ends everything at once, and the plan too.
+- After a restart the plan is stopped. Start it again to go on.
+- While it runs, its camera takes no other runs, and the settings stay as
+  they are.
 - A plan may leave the gain and the offset to the camera. Set those under
   **Settings** on the Plan page. They begin as what the camera is set to.
 - The rig keeps its key to PSF Guard in `director.json` in the data folder,
-  readable to whoever can read that folder. Nothing encrypts what goes to an
+  readable to whoever can read that folder. What it did for the plan is
+  beside it, in `plans`. Nothing encrypts what goes to an
   `http://` address on another computer.
 
 **Agents.** The daemon is also an MCP server, so that Claude Code or
@@ -473,7 +494,7 @@ what it missed.
 | `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
 | `capture-guide` | Guiding: runs tomoshibi on the rig's guide camera and mount, keeps its calibrations and logs. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
-| `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, and its plan. |
+| `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, its plan, and carrying that out. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |

@@ -3,6 +3,10 @@
 use capture_device::{Driver, OwnerConfig, Rig};
 use capture_director::Director;
 use capture_driver_sim::{FocusLink, SimCamera, SimFilterWheel, SimFocuser};
+use capture_focus::Autofocus;
+use capture_guide::Guider;
+use capture_pointing::Pointing;
+use capture_session::ExposureRuns;
 use capture_types::*;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +42,14 @@ async fn rig() -> Arc<Rig> {
     Arc::new(rig)
 }
 
+fn tied(rig: Arc<Rig>) -> Director {
+    let focus = Arc::new(Autofocus::new(rig.clone()));
+    let pointing = Arc::new(Pointing::new(rig.clone()));
+    let guider = Arc::new(Guider::new(rig.clone()));
+    let runs = ExposureRuns::new(rig.clone(), focus, pointing, guider);
+    Director::new(rig, Arc::new(runs))
+}
+
 fn with(guard: &Guard) -> DirectorPairing {
     DirectorPairing {
         address: guard.address.clone(),
@@ -50,7 +62,7 @@ async fn a_paired_rig_says_what_it_has_and_gets_a_plan() {
     let guard = Guard::start().await;
     let rig = rig().await;
     let folder = tempfile::tempdir().unwrap();
-    let director = Director::new(rig.clone());
+    let director = tied(rig.clone());
     director.keep_in(folder.path().into());
     let before = director.state();
     assert_eq!((before.link, before.plan), (None, None));
@@ -111,7 +123,7 @@ async fn a_paired_rig_says_what_it_has_and_gets_a_plan() {
     assert!(journal.contains("DirectorPaired"));
 
     // another run of the daemon goes on with it
-    let again = Director::new(rig.clone());
+    let again = tied(rig.clone());
     again.keep_in(folder.path().into());
     assert!(again.refresh().await.unwrap().plan.is_some());
 
@@ -132,7 +144,7 @@ async fn frames_that_leave_the_gain_to_the_camera_have_the_one_it_was_set_to() {
     let rig = Arc::new(rig);
     let main = rig.get("main").unwrap();
     assert!(main.settled(Duration::from_secs(10)).await);
-    let director = Director::new(rig.clone());
+    let director = tied(rig.clone());
     // left empty, they are filled in; a chosen one stays
     let chosen = DirectorSettings {
         offset: Some(12),
@@ -158,7 +170,7 @@ async fn frames_that_leave_the_gain_to_the_camera_have_the_one_it_was_set_to() {
 #[tokio::test]
 async fn a_code_that_does_not_work_changes_nothing() {
     let guard = Guard::start().await;
-    let director = Director::new(rig().await);
+    let director = tied(rig().await);
     let refused = |code: &str| {
         let wanted = DirectorPairing {
             code: code.into(),
@@ -188,7 +200,7 @@ async fn a_code_that_does_not_work_changes_nothing() {
 #[tokio::test]
 async fn trouble_keeps_the_plan_and_says_what_is_wrong() {
     let guard = Guard::start().await;
-    let director = Director::new(rig().await);
+    let director = tied(rig().await);
     director.pair(with(&guard)).await.unwrap();
     guard.said().down = true;
     let why = director.refresh().await.unwrap_err().to_string();
@@ -209,7 +221,7 @@ async fn trouble_keeps_the_plan_and_says_what_is_wrong() {
 async fn a_change_of_what_the_rig_is_goes_to_psf_guard() {
     let guard = Guard::start().await;
     guard.said().anothers = true;
-    let director = Director::new(rig().await);
+    let director = tied(rig().await);
     let state = director.pair(with(&guard)).await.unwrap();
     assert_eq!(state.link.unwrap().report, EquipmentReport::Offered {});
     assert!(state.no_plan.is_some());

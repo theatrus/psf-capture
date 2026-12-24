@@ -1044,9 +1044,8 @@ in PSF Guard, whose Director plans PSF Capture runs. A simple form of it exists:
 [Exposure runs as built](#exposure-runs-as-built).
 
 What PSF Guard's server takes from a Director client today is enough to
-start with. This was read from its code and documents on 2026-12-23. The
-pairing, the report, the program and the status have been tried against a
-real server, the rest not yet:
+start with. This was read from its code and documents on 2026-12-23, and
+tried against a real server since:
 
 - **Without changing PSF Guard:** pairing with a code, the equipment report,
   the program, the status that **Rigs › Live** shows, workloads in the mode
@@ -1060,8 +1059,9 @@ The console is the control surface, and PSF Guard links to it.
 
 #### The tie to PSF Guard as built
 
-`capture-director` is a Director client. It uses PSF Guard's own types from
-`psf-guard-director-core`, pinned to a revision, and changes nothing there.
+`capture-director` is a Director client. It uses PSF Guard's own
+`psf-guard-director-core` and `psf-guard-director-ledger`, pinned to a
+revision, and changes nothing there.
 
 - **Pairing.** A code from PSF Guard is exchanged for a token. The rig makes
   up the N.I.N.A. profile's UUID that the pairing asks for, and keeps it when
@@ -1077,16 +1077,71 @@ The console is the control surface, and PSF Guard links to it.
   waits there to be accepted, and the console says so.
 - **Plan.** Asked for every minute, with its ETag. While PSF Guard
   cannot be reached the last plan stays in sight, with the reason.
-- **Status.** Sent every minute, with where the mount points.
-- **Who may.** Pairing and settings need the configure role, and asking for
-  the plan the operate role.
+- **Status.** Sent every minute, and every 15 s while a plan is carried
+  out: what the rig does, for which target, and where the mount points.
+- **Who may.** Pairing and settings need the configure role. Asking for the
+  plan, starting it and stopping it need the operate role.
+
+#### Carrying out a plan as built
+
+A person starts the plan, for one night. The rig then follows the loop
+above until dawn.
+
+- **The same operations as an exposure run.** `capture-session` lends them:
+  centring, guiding, dithering, the flip, autofocus and the light. While they
+  are lent, that camera takes no other run. The planner says which one is
+  next, except that the flip, autofocus and a guiding that ended are seen to
+  before each frame whatever it says.
+- **The work.** PSF Guard gives a rig one workload at a time. Its program and
+  its ledger are in `plans` in the data folder, and `director.json` says how
+  far PSF Guard has come with it. The request's identifier is on the disk
+  before it is sent, so an answer that was lost is asked for again. A start
+  whose answer was lost is never repeated. That workload is reconciled, and
+  another one requested.
+- **Another plan** takes the place of the work between two frames. That the
+  frames just taken now count is no change. That it wants more of what was
+  taken is one, but it waits until nothing else is left to take.
+- **Without PSF Guard** the work goes on until it expires, which is after a
+  day. Frames and events wait on the disk.
+- **The night** is from dusk to dawn at the rig's own site, or at the one
+  PSF Guard has. Dusk is where the Sun is 12° down, unless set otherwise. The
+  planner begins no frame that would end after dawn.
+- **Failures** are tried again after 10 s, 30 s, 1, 2 and 5 minutes, and then
+  every 5 minutes until dawn. An exposure run pauses after six, but here
+  nobody may be there to resume it. The mount does not track through the
+  longer waits.
+- **An unknown outcome.** A command that may or may not have run is recorded
+  as uncertain. The ledger then takes no more frames, so the work is given
+  back and new work requested.
+- **Stop** ends the plan, as does an abort of the camera. It is looked for
+  before each operation, since it may have come while PSF Guard was asked.
+- **The end.** At dawn the rig parks, and releases the work. A plan that is
+  stopped keeps it for the next start. If a flip is set, the mount is still
+  stopped at its limit.
+- **A restart** leaves the plan stopped. A frame that was saved while the
+  daemon went down is found in the journal, and counts.
+- **Uploads.** One at a time, the oldest first, with the file's SHA-256. A
+  frame that PSF Guard refuses for good stays on the rig, and the journal has
+  the reason.
+- **Tried** on the simulated rig with a real PSF Guard, and in tests with a
+  stand-in for it. No plan has run on real equipment or for a whole night.
+- **No safety monitor.** The rig has none yet, so the planner is told that
+  conditions are safe. The person who starts the plan answers for that.
+- **PSF Guard's limits.** Its program has no altitude floor for a project of
+  its own. The rig's holds for all of them. A rejected frame stays among
+  those that wait to be judged, so no program asks for another in its place.
+- **Still to do:** starting by itself and going on after a restart, a
+  weather and roof monitor, rotation, readout modes and binning, horizon
+  profiles in the flip, filter offsets, waiting for a cold sensor, and
+  PSF Guard's own `PG` keywords.
 
 #### Exposure runs as built
 
 `capture-session` begins with runs of exposures: steps of a filter, an
 exposure, a type and a count, gone through round by round. It uses neither
-the Director core nor its ledger yet. It will become a program for them
-once the executor exists.
+the Director core nor its ledger. Those are for
+[PSF Guard's plans](#carrying-out-a-plan-as-built), which borrow its
+operations.
 
 - **It runs in the daemon.** The console starts it and shows it; closing
   the console changes nothing. Each camera can have one run at a time.
@@ -1131,8 +1186,7 @@ once the executor exists.
 - **Still to do:** telling a frame during which the mount was moved from a
   good one, centring again when the lights' own solutions show a drift,
   ending a light early whose guide star is gone, an end by time, altitude or
-  dawn, named and saved runs, flats that find their exposure, and the
-  Director's core and ledger.
+  dawn, named and saved runs, and flats that find their exposure.
 
 #### The meridian flip as built
 
@@ -1220,8 +1274,7 @@ Mount page and an exposure run use the same routine.
   to the last target under a new name. Enter in the name field picks the
   first match and does not start a slew.
 - **Still to do:** planets, comets and asteroids by name, which move and so
-  need the time, the target's name in the FITS header, rotation, horizon
-  and pier limits of our own, and a sync where a mount needs one.
+  need the time, rotation, horizon and pier limits of our own, and a sync where a mount needs one.
 
 #### Connecting a mount as built
 
@@ -2228,10 +2281,10 @@ frame is measured after that, [elsewhere](#the-analysis-worker).
   a retry does not shift it.
 - **Measured.** On a development computer a 61-megapixel frame, 122 MB,
   was saved in 0.2 s, and the next exposure waits for no more than that.
-- **Still to do:** a real camera; the site, telescope and object in the
-  header; Director's `PG` keywords; a deadline for the write alone;
-  another try for a frame that could not be saved; removing `.part`
-  files after a crash; XISF; the upload queue.
+- **Still to do:** a real camera; the site and telescope in the header, and
+  the object for lights outside a run or a plan; Director's `PG` keywords; a
+  deadline for the write alone; another try for a frame that could not be
+  saved; removing `.part` files after a crash; XISF.
 
 #### The analysis worker
 
@@ -2408,7 +2461,8 @@ rig's own PHD2 logs.
   typed status report, and the tunnel from **Rigs › Live** to a rig.
 - The session executor and Director client: pairing, equipment reports,
   program, workloads, receipts, check-in, status and uploads; offline
-  work; reconcile.
+  work; reconcile. [They exist](#carrying-out-a-plan-as-built), without
+  hooks, rotation and a safety monitor.
 - Hooks and routines, ad hoc runs on the executor, flats and darks. A
   simple exposure run [exists already](#exposure-runs-as-built).
 - The guider: predictive PEC with its tests, and the guiding assistant.

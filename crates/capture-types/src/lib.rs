@@ -639,6 +639,19 @@ pub enum JournalRecord {
     DirectorPaired { address: String },
     /// Someone ended that.
     DirectorUnpaired {},
+    /// The rig began to carry out PSF Guard's plan.
+    PlanStarted {},
+    /// It ended, after so many frames.
+    PlanEnded { reason: String, taken: u32 },
+    /// A frame of the plan is on the disk. PSF Guard knows it by its id.
+    PlanFrame {
+        capture_id: String,
+        goal_id: String,
+        target: String,
+        file: String,
+    },
+    /// PSF Guard did not want a frame. It stays where it is.
+    UploadRefused { file: String, reason: String },
     /// The daemon was gone, so its watchdog stopped the mount.
     WatchdogStopped {
         /// What it was to end.

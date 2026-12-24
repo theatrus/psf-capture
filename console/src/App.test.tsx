@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorState, ExposureRun, Guiding, GuideStep, Session, Setup, SetupState, Target } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorSettings, DirectorState, ExposureRun, Guiding, GuideStep, PlanStage, Session, Setup, SetupState, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -906,6 +906,18 @@ describe('the console', () => {
     pending: 1,
     problem: null,
   });
+  const planSettings: DirectorSettings = {
+    camera: null,
+    filter: null,
+    gain: 100,
+    offset: null,
+    guide: null,
+    flip: null,
+    center_seconds: 5,
+    sun_below_degrees: 12,
+    park: true,
+    upload: true,
+  };
   const director = (change: Partial<DirectorState> = {}): DirectorState => ({
     link: {
       address: 'http://guard.lan:3000',
@@ -914,8 +926,10 @@ describe('the console', () => {
       problem: null,
       report: { standing: 'taken' },
     },
-    settings: { camera: null, filter: null, gain: 100, offset: null },
+    settings: planSettings,
     camera: 'main',
+    run: null,
+    uploads: { waiting: 0, sent: 0, refused: 0, problem: null },
     plan: {
       revision: 'r1',
       issued_at_ms: 1_700_000_000_000,
@@ -970,12 +984,49 @@ describe('the console', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     expect([url, sent!.method]).toEqual(['api/v1/director/settings', 'PUT']);
-    expect(JSON.parse(sent!.body as string)).toEqual({ camera: null, filter: null, gain: 120, offset: null });
+    expect(JSON.parse(sent!.body as string)).toEqual({ ...planSettings, gain: 120 });
 
     await user.click(screen.getByRole('button', { name: 'Unpair' }));
     expect(fetch).not.toHaveBeenCalledWith('api/v1/director/unpair', { method: 'POST' });
     await user.click(screen.getByRole('button', { name: 'Yes, unpair' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/director/unpair', { method: 'POST' });
+  });
+
+  it('starts the plan, shows what it does, and stops it', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    expect(await screen.findByText(/neither the weather nor the roof/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Carry it out tonight' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/start', { method: 'POST' });
+
+    const frame = { goal_id: 'a', target: 'M 31', filter: 'Ha', seconds: 300 };
+    const run = (stage: PlanStage) => ({ started_at_ms: 1_700_000_000_000, stage, taken: 3, frame });
+    const uploads = { waiting: 2, sent: 1, refused: 0, problem: 'Uploads are off there' };
+    send({ type: 'director', director: director({ run: run({ stage: 'working', step: 'exposing' }), uploads }) });
+    const part = screen.getByRole('region', { name: 'Carrying it out' });
+    expect(within(part).getByRole('status')).toHaveTextContent('Exposing');
+    expect(within(part).getByText('M 31, Ha, 5 min')).toBeInTheDocument();
+    expect(within(part).getByText(/1 sent, 2 waiting. Uploads are off there/)).toBeInTheDocument();
+    await user.click(within(part).getByRole('button', { name: 'Stop the plan' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/stop', { method: 'POST' });
+
+    const reason = 'The night is over';
+    send({ type: 'director', director: director({ run: run({ stage: 'done', reason }) }) });
+    expect(within(part).getByRole('status')).toHaveTextContent(reason);
+    expect(within(part).getByRole('button', { name: 'Carry it out tonight' })).toBeEnabled();
+  });
+
+  it('warns that a plan without a flip tracks past the meridian', async () => {
+    stubFetch(role('operate'));
+    const timed = { ...mount, state: { ...mount.state, sidereal_zero_ms: 1_700_000_000_000 } } as DeviceSummary;
+    open('/plan', [timed]);
+    send({ type: 'director', director: director() });
+    expect(await screen.findByText(/tracks past the meridian.*Set one/)).toBeInTheDocument();
+    const flip = { at_minutes: 5, track_until_minutes: null };
+    send({ type: 'director', director: director({ settings: { ...planSettings, flip } }) });
+    expect(screen.queryByText(/tracks past the meridian/)).toBeNull();
   });
 
   it('says why there is no plan, and lets a viewer only look', async () => {

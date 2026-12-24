@@ -1,12 +1,16 @@
-//! A PSF Guard that plans one target, for tests. It takes one pairing code,
-//! and holds each call to what the real one asks for.
+//! A PSF Guard that plans a few targets, for tests. It takes one pairing
+//! code, and holds each call to what the real one asks for.
 
-use axum::extract::{Path, Query, State};
+// each test takes what it needs
+#![allow(dead_code)]
+
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -36,6 +40,69 @@ pub struct Said {
     pub nothing: Option<String>,
     /// Answers nothing sensible.
     pub down: bool,
+    pub goals: Vec<Goal>,
+    /// Where the rig is, in degrees.
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Whether the rig may have work.
+    pub allows: bool,
+    /// The work the rig has: its id, and what it was given.
+    pub work: Option<(String, Value)>,
+    /// The ledger that work was started with.
+    pub ledger: Option<String>,
+    /// How each piece of work came back: `released` or `reconciled`.
+    pub back: Vec<&'static str>,
+    /// Every event, and every operation, of every ledger.
+    pub events: Vec<Value>,
+    pub operations: Vec<Value>,
+    /// Whether it takes frames.
+    pub takes: bool,
+    /// The names and the contents of those it has.
+    pub images: Vec<(String, Vec<u8>)>,
+    /// The answer to a frame, if it is not to be taken.
+    pub refuses: Option<StatusCode>,
+}
+
+/// So many frames of a target, whose recipe takes `seconds` through the
+/// filter in that place of the report.
+#[derive(Clone)]
+pub struct Goal {
+    pub id: &'static str,
+    pub target: &'static str,
+    /// In degrees.
+    pub place: (f64, f64),
+    pub angle: Option<u32>,
+    pub priority: u32,
+    pub seconds: f64,
+    pub filter: usize,
+    pub requested: u32,
+    pub accepted: u32,
+    pub pending: u32,
+}
+
+/// Two goals on two targets.
+fn goals() -> Vec<Goal> {
+    let second = Goal {
+        id: "second",
+        target: "M45",
+        place: (56.667, 24.0),
+        angle: Some(90),
+        priority: 10,
+        seconds: 120.0,
+        filter: 1,
+        requested: 10,
+        accepted: 2,
+        pending: 1,
+    };
+    let first = Goal {
+        id: "first",
+        target: "M42",
+        place: (83.75, -5.389),
+        angle: None,
+        priority: 90,
+        ..second.clone()
+    };
+    vec![second, first]
 }
 
 type Shared = State<Arc<Mutex<Said>>>;
@@ -74,11 +141,32 @@ impl Guard {
             revision: 1,
             nothing: None,
             down: false,
+            goals: goals(),
+            latitude: 40.0,
+            longitude: -3.0,
+            allows: true,
+            work: None,
+            ledger: None,
+            back: Vec::new(),
+            events: Vec::new(),
+            operations: Vec::new(),
+            takes: true,
+            images: Vec::new(),
+            refuses: None,
         }));
         let rig = Router::new()
             .route("/equipment-reports", post(report))
             .route("/status", post(status))
-            .route("/program", get(program));
+            .route("/program", get(program))
+            .route("/workloads/request", post(request))
+            .route("/allocation/start", post(start))
+            .route("/workloads/release", post(release))
+            .route("/workloads/{id}/reconcile", post(reconcile))
+            .route("/checkin", post(checkin))
+            .route("/operations", post(operations))
+            .route("/uploads", get(uploads))
+            .route("/images", post(image))
+            .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
         let api = Router::new()
             .route("/pair", post(pair))
             .nest("/rigs/{rig}", rig)
@@ -101,7 +189,7 @@ impl Guard {
 
 impl Said {
     /// Refuses whoever is not the paired rig.
-    fn check(&self, headers: &HeaderMap, rig: &str, names: &Value) -> Result<(), Response> {
+    fn known(&self, headers: &HeaderMap, rig: &str) -> Result<(), Response> {
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
         let bearer = format!("Bearer {}", self.token);
         if header("authorization") != Some(bearer.as_str())
@@ -113,6 +201,11 @@ impl Said {
         if self.down {
             return Err(no(StatusCode::SERVICE_UNAVAILABLE, "Director is busy."));
         }
+        Ok(())
+    }
+
+    fn check(&self, headers: &HeaderMap, rig: &str, names: &Value) -> Result<(), Response> {
+        self.known(headers, rig)?;
         let same = names["coordinator_instance_id"] == json!(self.instance)
             && names["catalog_id"] == json!(self.catalog);
         match same {
@@ -190,7 +283,7 @@ async fn program(
     if let Some(why) = &said.nothing {
         return no(StatusCode::UNPROCESSABLE_ENTITY, why);
     }
-    let Some(report) = said.reports.last().filter(|_| !said.anothers) else {
+    let Some(report) = said.reports.last().filter(|_| !said.anothers).cloned() else {
         let why = "This rig has not reported its equipment yet";
         return no(StatusCode::UNPROCESSABLE_ENTITY, why);
     };
@@ -198,72 +291,306 @@ async fn program(
     if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some(&tag) {
         return StatusCode::NOT_MODIFIED.into_response();
     }
-    let answer = json!({
-        "coordinator_instance_id": said.instance,
-        "catalog_id": said.catalog,
-        "rig_id": said.rig,
-        "revision": said.revision.to_string(),
-        "issued_at_ms": now_ms(),
-        "program": plan(&report["configuration"]),
-        "links": [
-            { "goal_id": "first", "project_id": Uuid::new_v4(), "project_name": "Winter" },
-            { "goal_id": "second", "project_id": Uuid::new_v4(), "project_name": "Winter" },
-        ],
-        "rig": {
-            "profile_revision": 1,
-            "site": { "latitude_degrees": 40.0, "longitude_degrees": -3.0, "elevation_meters": 600.0 },
-            "horizon": { "mode": "fixed_minimum" },
-            "limits": {
-                "minimum_altitude_degrees": 20.0,
-                "maximum_altitude_degrees": 90.0,
-                "meridian_exclusion": { "before_ms": 0, "after_ms": 0 },
-            },
-            "rotation": null,
-        },
-        "omitted": ["Winter: template 'Ha' has no filter"],
-    });
+    let answer = said.issued(&report["configuration"], "assignment");
     said.sent += 1;
     ([("etag", tag)], ok(answer)).into_response()
 }
 
-/// Two goals on two targets, for the equipment that was reported.
-fn plan(configuration: &Value) -> Value {
-    let now = now_ms();
-    let end = now + 86_400_000;
-    let goal = |id: &str, priority: u32| {
+impl Said {
+    /// The plan for the equipment that was reported.
+    fn issued(&self, configuration: &Value, id: &str) -> Value {
+        let links = self.goals.iter().map(|goal| {
+            json!({ "goal_id": goal.id, "project_id": Uuid::new_v4(), "project_name": "Winter" })
+        });
         json!({
-            "id": id, "priority": priority, "requested": 10, "accepted": 2, "pending": 1,
-            "attempts_remaining": 7, "exposure_ms": 120_000, "overhead_ms": 0,
-            "eligible_windows": [{ "start_ms": now, "end_ms": end }], "transits": null,
+            "coordinator_instance_id": self.instance,
+            "catalog_id": self.catalog,
+            "rig_id": self.rig,
+            "revision": self.revision.to_string(),
+            "issued_at_ms": now_ms(),
+            "program": self.plan(configuration, id),
+            "links": links.collect::<Vec<_>>(),
+            "rig": {
+                "profile_revision": 1,
+                "site": {
+                    "latitude_degrees": self.latitude, "longitude_degrees": self.longitude,
+                    "elevation_meters": 600.0,
+                },
+                "horizon": { "mode": "fixed_minimum" },
+                "limits": {
+                    "minimum_altitude_degrees": 20.0,
+                    "maximum_altitude_degrees": 90.0,
+                    "meridian_exclusion": { "before_ms": 0, "after_ms": 0 },
+                },
+                "rotation": null,
+            },
+            "omitted": ["Winter: template 'Ha' has no filter"],
         })
-    };
-    let target = |id: &str, ra: u32, dec: i32, angle: Option<u32>| {
+    }
+
+    fn plan(&self, configuration: &Value, id: &str) -> Value {
+        let now = now_ms();
+        let end = now + 86_400_000;
+        let mas = |degrees: f64| (degrees * 3_600_000.0).round() as i64;
+        let wanted = self.goals.iter().filter(|g| {
+            // the real one leaves out what is done as well
+            g.accepted + g.pending < g.requested
+        });
+        let wanted: Vec<_> = wanted.collect();
+        let each = |of: &dyn Fn(&Goal) -> Value| wanted.iter().map(|g| of(g)).collect::<Vec<_>>();
+        let filter = |place: usize| {
+            let named = configuration["filters"][place]["id"].as_str();
+            named.unwrap_or("filter-only").to_owned()
+        };
         json!({
-            "id": id, "name": id, "icrs_ra_mas": ra, "icrs_dec_mas": dec,
-            "position_angle_mas": angle,
+            "schema_version": 1,
+            "assignment": {
+                "id": id, "revision": self.revision, "rig_id": configuration["rig_id"],
+                "configuration_id": configuration["id"], "valid_from_ms": now,
+                "expires_at_ms": end,
+                "goals": each(&|g| json!({
+                    "id": g.id, "priority": g.priority, "requested": g.requested,
+                    "accepted": g.accepted, "pending": g.pending, "attempts_remaining": 200,
+                    "exposure_ms": (g.seconds * 1000.0) as u64, "overhead_ms": 0,
+                    "eligible_windows": [{ "start_ms": now, "end_ms": end }], "transits": null,
+                })),
+            },
+            "configuration": configuration,
+            "targets": each(&|g| json!({
+                "id": format!("target-{}", g.id), "name": g.target,
+                "icrs_ra_mas": mas(g.place.0), "icrs_dec_mas": mas(g.place.1),
+                "position_angle_mas": g.angle.map(|a| a * 3_600_000),
+            })),
+            "recipes": each(&|g| json!({
+                "id": format!("recipe-{}", g.id), "exposure_ms": (g.seconds * 1000.0) as u64,
+                "filter_id": filter(g.filter), "binning": { "x": 1, "y": 1 }, "gain": null,
+                "offset": null, "readout_mode": 0, "dither_override": null,
+            })),
+            "bindings": each(&|g| json!({
+                "goal_id": g.id, "target_id": format!("target-{}", g.id),
+                "recipe_id": format!("recipe-{}", g.id),
+            })),
         })
-    };
-    json!({
-        "schema_version": 3,
-        "assignment": {
-            "id": "assignment", "revision": 1, "rig_id": configuration["rig_id"],
-            "configuration_id": configuration["id"], "valid_from_ms": now, "expires_at_ms": end,
-            "goals": [goal("second", 10), goal("first", 90)],
+    }
+
+    /// How many frames of a goal arrived in good order.
+    pub fn saved(&self, goal: &str) -> usize {
+        let of = |e: &&Value| e["attempt"]["goal_id"] == goal;
+        let saved = |e: &&Value| e["attempt"]["evidence"]["state"] == "saved";
+        self.events.iter().filter(of).filter(saved).count()
+    }
+
+    /// Changes the plan.
+    pub fn plan_anew(&mut self, change: impl FnOnce(&mut Vec<Goal>)) {
+        change(&mut self.goals);
+        self.revision += 1;
+    }
+
+    /// Whether it is the work the rig has, and that was started with it.
+    fn working(&self, id: &Value, ledger: &Value) -> bool {
+        let id = id.as_str();
+        id.is_some()
+            && id == self.work.as_ref().map(|(id, _)| id.as_str())
+            && self.ledger.as_deref() == ledger.as_str()
+    }
+
+    fn end(&mut self, how: &'static str) -> Response {
+        self.back.push(how);
+        (self.work, self.ledger) = (None, None);
+        ok(json!({ "retired": true }))
+    }
+
+    /// Takes a page of events, which has to go on where the last one ended.
+    fn take(&mut self, body: &Value, most: usize, prepares: bool) -> Response {
+        let ledger = &body["ledger_id"];
+        let page = body["events"].as_array().unwrap().clone();
+        if page.is_empty() || page.len() > most || self.ledger.as_deref() != ledger.as_str() {
+            return no(StatusCode::BAD_REQUEST, "Events do not fit");
+        }
+        let all = match prepares {
+            true => &mut self.operations,
+            false => &mut self.events,
+        };
+        for event in page {
+            assert_eq!(event["ledger_id"], *ledger);
+            let had = all.iter().filter(|e| e["ledger_id"] == *ledger).count() as u64;
+            let sequence = event["sequence"].as_u64().unwrap();
+            if sequence > had + 1 {
+                return no(StatusCode::CONFLICT, "Events are missing");
+            }
+            if sequence == had + 1 {
+                all.push(event);
+            }
+        }
+        let had = all.iter().filter(|e| e["ledger_id"] == *ledger).count();
+        ok(json!({ "acknowledged_through": had, "highest_seen": had, "conflicts": [] }))
+    }
+}
+
+async fn request(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    if let Err(refused) = said.check(&headers, &rig, &body) {
+        return refused;
+    }
+    assert_eq!(body["execution_mode"], "native_imaging_v1");
+    let id = body["request_id"].as_str().unwrap().to_owned();
+    let configuration = said.reports.last().unwrap()["configuration"].clone();
+    if let Some((held, given)) = &said.work
+        && *held == id
+    {
+        return ok(given.clone());
+    }
+    if !said.allows || said.work.is_some() || body["configuration_id"] != configuration["id"] {
+        let why = "This record changed since it was loaded. Reload, then try again.";
+        return no(StatusCode::CONFLICT, why);
+    }
+    if let Some(why) = &said.nothing {
+        return no(StatusCode::UNPROCESSABLE_ENTITY, why);
+    }
+    let given = json!({
+        "request_id": id, "state": "issued", "retry_after_seconds": null,
+        "workload": {
+            "allocation": {
+                "schema_version": 1, "allocation_id": id,
+                "snapshot": said.issued(&configuration, &format!("allocation-{id}")),
+            },
+            "released": false, "ledger_id": null, "terminal_sequence": null,
         },
-        "configuration": configuration,
-        "targets": [
-            target("M42", 301_500_000, -19_400_000, None),
-            target("M45", 204_000_000, 86_400_000, Some(324_000_000)),
-        ],
-        "recipes": [{
-            "id": "recipe", "exposure_ms": 120_000,
-            "filter_id": configuration["filters"][1]["id"].as_str().unwrap_or("filter-only"),
-            "binning": { "x": 1, "y": 1 }, "gain": null, "offset": null, "readout_mode": 0,
-            "dither_override": null,
-        }],
-        "bindings": [
-            { "goal_id": "first", "target_id": "M42", "recipe_id": "recipe" },
-            { "goal_id": "second", "target_id": "M45", "recipe_id": "recipe" },
-        ],
-    })
+    });
+    said.work = Some((id, given.clone()));
+    ok(given)
+}
+
+async fn start(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    if let Err(refused) = said.check(&headers, &rig, &body) {
+        return refused;
+    }
+    let same = said
+        .work
+        .as_ref()
+        .is_some_and(|(id, _)| body["allocation_id"] == *id);
+    if !same || said.ledger.is_some() {
+        return no(StatusCode::CONFLICT, "It cannot be started");
+    }
+    said.ledger = Some(body["ledger_id"].as_str().unwrap().to_owned());
+    ok(json!({}))
+}
+
+async fn release(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    if let Err(refused) = said.check(&headers, &rig, &body) {
+        return refused;
+    }
+    let of = |e: &&Value| e["ledger_id"] == body["ledger_id"];
+    let whole = body["terminal_sequence"] == json!(said.events.iter().filter(of).count());
+    let quiet = body["parked"] == true && body["operations_quiescent"] == true;
+    if !said.working(&body["allocation_id"], &body["ledger_id"]) || !whole || !quiet {
+        return no(StatusCode::CONFLICT, "The work is not over");
+    }
+    said.end("released")
+}
+
+async fn reconcile(
+    State(said): Shared,
+    Path((rig, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    if let Err(refused) = said.check(&headers, &rig, &body) {
+        return refused;
+    }
+    for what in ["camera_idle", "mount_stopped", "guider_stopped"] {
+        assert_eq!(body[what], true, "{what}");
+    }
+    match said.work.as_ref().is_some_and(|(held, _)| *held == id) {
+        true => said.end("reconciled"),
+        false => no(StatusCode::NOT_FOUND, "The rig has no such work"),
+    }
+}
+
+async fn checkin(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    if let Err(refused) = said.check(&headers, &rig, &body) {
+        return refused;
+    }
+    let before: Vec<_> = said.goals.iter().map(|g| said.saved(g.id)).collect();
+    let answer = said.take(&body, 256, false);
+    let after: Vec<_> = said.goals.iter().map(|g| said.saved(g.id)).collect();
+    for (goal, (before, after)) in before.into_iter().zip(after).enumerate() {
+        // what arrives waits to be judged, which makes the plan another one
+        let more = u32::try_from(after - before).unwrap();
+        said.goals[goal].pending += more;
+        said.revision += more;
+    }
+    answer
+}
+
+async fn operations(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut said = lock(&said);
+    match said.check(&headers, &rig, &body) {
+        Err(refused) => refused,
+        Ok(()) => said.take(&body, 32, true),
+    }
+}
+
+async fn uploads(State(said): Shared, Path(rig): Path<String>, headers: HeaderMap) -> Response {
+    let said = lock(&said);
+    if let Err(refused) = said.known(&headers, &rig) {
+        return refused;
+    }
+    let reason = (!said.takes).then_some("Uploads are off for this database");
+    ok(json!({ "enabled": said.takes, "reason": reason, "max_bytes": 64 * 1024 * 1024 }))
+}
+
+async fn image(
+    State(said): Shared,
+    Path(rig): Path<String>,
+    headers: HeaderMap,
+    mut form: Multipart,
+) -> Response {
+    if let Err(refused) = lock(&said).known(&headers, &rig) {
+        return refused;
+    }
+    let part = form.next_field().await.unwrap().unwrap();
+    assert_eq!(part.name(), Some("image"));
+    let name = part.file_name().unwrap().to_owned();
+    let bytes = part.bytes().await.unwrap().to_vec();
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(headers["x-content-sha256"], sha256);
+    let mut said = lock(&said);
+    if let Some(status) = said.refuses {
+        return no(status, "It has another frame of that name");
+    }
+    said.images.push((name, bytes));
+    ok(json!({ "stored": true }))
 }

@@ -71,7 +71,8 @@ park the mount.
 - change_setup says which equipment the rig has. It ends every connection for some seconds, so \
 do not use it to repair one. It is the user's to decide.
 - PSF Guard plans what the rig takes. get_plan shows its plan, once the rig is paired with it. \
-Change the plan in PSF Guard, not here.
+Change the plan in PSF Guard, not here. start_plan carries it out for one night, and the \
+camera takes no other exposure runs meanwhile.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";
@@ -238,6 +239,8 @@ enum Until {
     RunStopped { camera: DeviceId },
     /// The run has taken more than so many frames in all, or has stopped.
     RunTook { camera: DeviceId, more_than: u32 },
+    /// The plan is no longer being carried out.
+    PlanEnded {},
     /// A device runs no command.
     DeviceIdle { device: DeviceId },
 }
@@ -555,6 +558,7 @@ impl Mcp {
             Until::CenteringEnded {} => "/centering".into(),
             Until::GuidingSettled {} | Until::GuidingEnded {} => "/guiding".into(),
             Until::RunStopped { .. } | Until::RunTook { .. } => "/exposures".into(),
+            Until::PlanEnded {} => "/director".into(),
             Until::DeviceIdle { device } => format!("/devices/{}", api::encode(&device.0)),
         };
         // read as the caller, so that nobody sees more here than elsewhere
@@ -597,6 +601,10 @@ impl Mcp {
                     _ => false,
                 };
                 took || run.stage.ended() || matches!(run.stage, ExposureStage::Paused { .. })
+            }
+            Until::PlanEnded {} => {
+                let run = s.director.state().run;
+                run.ok_or("No plan has been carried out yet")?.stage.ended()
             }
             Until::DeviceIdle { device } => {
                 let handle = s.rig.get(&device.0);
@@ -835,7 +843,8 @@ impl Mcp {
 
     /// Whether the rig is paired with a PSF Guard, and the plan it has from
     /// there: each target's frames, how many are accepted, what was left out
-    /// and why, or why there is no plan.
+    /// and why, or why there is no plan. `run` is the plan being carried
+    /// out, and `uploads` its frames on their way to PSF Guard.
     #[tool(annotations(read_only_hint = true))]
     async fn get_plan(&self, context: RequestContext<RoleServer>) -> Answer {
         self.get(&context, "/director").await
@@ -846,6 +855,25 @@ impl Mcp {
     #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
     async fn refresh_plan(&self, context: RequestContext<RoleServer>) -> Answer {
         self.post(&context, "/director/refresh", None).await
+    }
+
+    /// Carries PSF Guard's plan out for the night under way, or for the next
+    /// one: centres, guides, dithers and exposes as the plan asks, tells PSF
+    /// Guard of each frame and sends it. Returns at once. `run` in get_plan
+    /// says what it does. The mount moves and, at dawn, parks. The rig
+    /// watches neither the weather nor the roof, so ask the user first
+    /// whether both are fine.
+    #[tool(annotations(destructive_hint = true))]
+    async fn start_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/start", None).await
+    }
+
+    /// Stops carrying the plan out, once the frame under way is done. The
+    /// mount stays where it is, and may go on tracking. stop_all is the one
+    /// for an emergency.
+    #[tool(annotations(destructive_hint = false))]
+    async fn stop_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/stop", None).await
     }
 
     /// Pairs the rig with a PSF Guard, whose plans it then gets. The user

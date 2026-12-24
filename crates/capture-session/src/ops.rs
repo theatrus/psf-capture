@@ -28,6 +28,11 @@ const MOVED: f64 = 300.0;
 /// rests, in arcseconds. No mount that centres is further off.
 const NEAR: f64 = 10.0 * 3600.0;
 
+/// How long a mount may take to park, or to unpark.
+const PARKS: Duration = Duration::from_secs(300);
+/// How often it is looked at meanwhile.
+const GLANCE: Duration = Duration::from_millis(100);
+
 /// What a person wants of the work under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
@@ -231,6 +236,15 @@ impl Operations {
         }
     }
 
+    /// Fails if a person stopped the equipment, which nothing may move after.
+    pub fn check(&self) -> Result<(), Miss> {
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        match camera.stops() == self.stops {
+            true => Ok(()),
+            false => Err(stopped()),
+        }
+    }
+
     /// Waits until nobody else uses the camera or what it looks through.
     pub async fn free(&mut self) -> Result<bool, Miss> {
         let camera = self.rig.get(&self.camera.0).expect("checked at the start");
@@ -316,6 +330,40 @@ impl Operations {
         mount
             .command(DeviceCommand::Tracking { enabled: false })
             .await
+    }
+
+    /// Parks the mount, or unparks it, and waits until it says that it is.
+    /// Many take the command at once and are on their way for minutes.
+    pub async fn park(&self, parked: bool) -> Result<(), Miss> {
+        self.check()?;
+        let mount = self.mount();
+        let mount = mount.ok_or_else(|| rejected("The camera has no mount"))?;
+        let there = || mount_state(mount).is_some_and(|m| m.parked == parked && !m.slewing);
+        if there() {
+            return Ok(());
+        }
+        mount
+            .command(match parked {
+                true => DeviceCommand::Park {},
+                false => DeviceCommand::Unpark {},
+            })
+            .await?;
+        let arrives = async {
+            while !there() {
+                tokio::time::sleep(GLANCE).await;
+            }
+        };
+        let camera = self.rig.get(&self.camera.0).expect("checked at the start");
+        tokio::select! {
+            biased;
+            () = camera.stopped(self.stops) => Err(stopped()),
+            arrived = tokio::time::timeout(PARKS, arrives) => arrived.map_err(|_| {
+                let what = if parked { "parked" } else { "unparked" };
+                let minutes = PARKS.as_secs() / 60;
+                let why = format!("The mount had not {what} after {minutes} minutes");
+                Miss::Failed(DeviceError::Failed(why))
+            }),
+        }
     }
 
     /// Lets the mount stand still while there is nothing to take. It is
@@ -415,12 +463,16 @@ impl Operations {
         Ok(())
     }
 
+    /// Lets others have the camera, as the work is over.
+    pub fn give_back(&mut self) {
+        self.loan = None;
+    }
+
     /// Once the work rests, stops the mount from tracking its target further
     /// than it may, since nobody flips it then. Ends when other work with
     /// the camera begins.
     pub async fn watch_meridian(&mut self, on: &CenterOn, flip: &MeridianFlip) {
-        // others may have the camera from now on
-        self.loan = None;
+        self.give_back();
         loop {
             let left = match self.mount_state() {
                 // one that does not answer may do so later
@@ -580,6 +632,16 @@ impl Operations {
         match there {
             true => Ok(()),
             false => wheel.command(DeviceCommand::SelectFilter { slot }).await,
+        }
+    }
+
+    /// Turns the camera's wheel to a slot, counted from 0.
+    pub async fn select_slot(&self, slot: u32) -> Result<(), DeviceError> {
+        let wheel = self.rig.behind(&self.camera, DeviceClass::FilterWheel);
+        let wheel = wheel.ok_or_else(|| rejected("The camera has no filter wheel"))?;
+        match wheel.snapshot().state {
+            Some(DeviceState::FilterWheel(now)) if now.current == Some(slot) => Ok(()),
+            _ => wheel.command(DeviceCommand::SelectFilter { slot }).await,
         }
     }
 

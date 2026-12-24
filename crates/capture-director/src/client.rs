@@ -8,17 +8,22 @@ use psf_guard_director_core::program::{Configuration, Program};
 use psf_guard_director_core::visibility::{Horizon, Site};
 use psf_guard_director_core::windows::MeridianExclusion;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
-use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, redirect};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, Url, multipart, redirect};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
 
 const PROTOCOL: u32 = 1;
 const CONNECT: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(60);
+/// How long a frame may take on its way, over a slow link.
+const UPLOAD: Duration = Duration::from_secs(900);
+/// How long to wait before asking for work again, unless PSF Guard says.
+const AGAIN: u64 = 30;
 /// The largest answer that is read, in bytes. A whole plan is far smaller.
 const LARGEST: usize = 16 * 1024 * 1024;
 /// The longest reason that is passed on, in characters.
@@ -44,6 +49,8 @@ pub(crate) enum Trouble {
     Refused { status: StatusCode, message: String },
     #[error("PSF Guard's answer makes no sense: {0}")]
     Odd(String),
+    #[error("{0}")]
+    Own(String),
 }
 
 type Result<T> = std::result::Result<T, Trouble>;
@@ -161,12 +168,14 @@ pub(crate) struct Link {
 /// Where the rig stands and how far it may point, as set in PSF Guard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Limits {
+    #[serde(default)]
+    pub(crate) profile_revision: u64,
     pub(crate) site: Option<Site>,
     pub(crate) horizon: Horizon,
     pub(crate) limits: Altitudes,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Altitudes {
     pub(crate) minimum_altitude_degrees: f64,
     pub(crate) maximum_altitude_degrees: f64,
@@ -182,6 +191,32 @@ pub(crate) enum Pulled {
     Unchanged,
     /// There is none, and why.
     None(String),
+}
+
+/// How PSF Guard answers a rig that asks for work.
+pub(crate) enum Granted {
+    /// This is it, until it is given back.
+    Work(Box<Issued>),
+    /// It was given back already, so another request has to be made.
+    Over,
+    /// There is none for now. Ask the same again after so many seconds.
+    Wait(u64),
+}
+
+/// How far PSF Guard has what it was told.
+#[derive(Deserialize)]
+pub(crate) struct Received {
+    pub(crate) acknowledged_through: u64,
+}
+
+/// Whether PSF Guard takes frames.
+#[derive(Deserialize)]
+pub(crate) struct Takes {
+    pub(crate) enabled: bool,
+    #[serde(default)]
+    pub(crate) reason: Option<String>,
+    #[serde(default)]
+    pub(crate) max_bytes: Option<u64>,
 }
 
 pub(crate) struct Client {
@@ -397,6 +432,145 @@ impl Client {
         }
         let issued = Box::new(issued);
         Ok(Pulled::New { issued, tag })
+    }
+
+    /// Asks for work under an id of the rig's. Asking again with the same
+    /// one gets the same work.
+    pub(crate) async fn work(
+        &self,
+        on: &Pairing,
+        profile: Uuid,
+        id: Uuid,
+        configuration_id: &str,
+    ) -> Result<Granted> {
+        #[derive(Deserialize)]
+        struct Answer {
+            request_id: Uuid,
+            state: String,
+            workload: Option<Workload>,
+            retry_after_seconds: Option<u64>,
+        }
+        #[derive(Deserialize)]
+        struct Workload {
+            allocation: Allocation,
+        }
+        #[derive(Deserialize)]
+        struct Allocation {
+            allocation_id: Uuid,
+            snapshot: Issued,
+        }
+        let what = json!({
+            "request_id": id,
+            "configuration_id": configuration_id,
+            "execution_mode": "native_imaging_v1",
+        });
+        let answer: Answer = self.post(on, profile, "workloads/request", what).await?;
+        if answer.request_id != id {
+            return Err(Trouble::Odd("it answered another request".into()));
+        }
+        match (answer.state.as_str(), answer.workload) {
+            ("released", _) => Ok(Granted::Over),
+            ("waiting", _) => Ok(Granted::Wait(answer.retry_after_seconds.unwrap_or(AGAIN))),
+            ("issued", Some(work)) => {
+                let issued = work.allocation.snapshot;
+                if work.allocation.allocation_id != id
+                    || issued.rig_id != on.rig_id
+                    || issued.catalog_id != on.catalog_id
+                    || issued.program.configuration.id != configuration_id
+                {
+                    return Err(Trouble::Odd("the work is for something else".into()));
+                }
+                Ok(Granted::Work(Box::new(issued)))
+            }
+            (state, _) => Err(Trouble::Odd(format!("the work is {state:?}"))),
+        }
+    }
+
+    /// Says that the work begins, with this ledger.
+    pub(crate) async fn start(
+        &self,
+        on: &Pairing,
+        profile: Uuid,
+        id: Uuid,
+        ledger_id: Uuid,
+    ) -> Result<()> {
+        let what = json!({ "allocation_id": id, "ledger_id": ledger_id });
+        let _: Value = self.post(on, profile, "allocation/start", what).await?;
+        Ok(())
+    }
+
+    /// Gives work back once all of it was told, and the mount is parked.
+    pub(crate) async fn release(
+        &self,
+        on: &Pairing,
+        profile: Uuid,
+        id: Uuid,
+        ledger_id: Uuid,
+        last_event: u64,
+    ) -> Result<()> {
+        let what = json!({
+            "allocation_id": id,
+            "ledger_id": ledger_id,
+            "terminal_sequence": last_event,
+            "operations_quiescent": true,
+            "parked": true,
+        });
+        let _: Value = self.post(on, profile, "workloads/release", what).await?;
+        Ok(())
+    }
+
+    /// Gives work back that did not end as planned. Only once the camera is
+    /// idle, the mount stands still and nothing guides.
+    pub(crate) async fn reconcile(&self, on: &Pairing, profile: Uuid, id: Uuid) -> Result<()> {
+        let what = json!({ "camera_idle": true, "mount_stopped": true, "guider_stopped": true });
+        let path = format!("workloads/{id}/reconcile");
+        match self.post::<Value>(on, profile, &path, what).await {
+            // the rig's work is another by now, or none
+            Err(Trouble::Refused { status, .. }) if status == StatusCode::NOT_FOUND => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }
+
+    /// Tells it a page of a ledger, in order: `checkin` takes the frames and
+    /// `operations` what came before them.
+    pub(crate) async fn tell(
+        &self,
+        on: &Pairing,
+        profile: Uuid,
+        path: &str,
+        ledger_id: Uuid,
+        events: Value,
+    ) -> Result<Received> {
+        let what = json!({ "ledger_id": ledger_id, "events": events });
+        self.post(on, profile, path, what).await
+    }
+
+    pub(crate) async fn takes(&self, on: &Pairing, profile: Uuid) -> Result<Takes> {
+        let sent = self.call(on, profile, Method::GET, "uploads");
+        data(sent.send().await.map_err(unreachable)?).await
+    }
+
+    /// Sends a frame's file under `name`.
+    pub(crate) async fn upload(
+        &self,
+        on: &Pairing,
+        profile: Uuid,
+        file: &Path,
+        name: String,
+        sha256: &str,
+    ) -> Result<()> {
+        let unread = |e: std::io::Error| Trouble::Own(format!("The frame cannot be read: {e}"));
+        let opened = tokio::fs::File::open(file).await.map_err(unread)?;
+        let bytes = opened.metadata().await.map_err(unread)?.len();
+        // read as it goes, since a frame can be larger than what is free
+        let part = multipart::Part::stream_with_length(opened, bytes).file_name(name);
+        let sent = self
+            .call(on, profile, Method::POST, "images")
+            .timeout(UPLOAD)
+            .header("x-content-sha256", sha256)
+            .multipart(multipart::Form::new().part("image", part));
+        let _: Value = data(sent.send().await.map_err(unreachable)?).await?;
+        Ok(())
     }
 }
 

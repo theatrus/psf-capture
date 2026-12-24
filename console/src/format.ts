@@ -268,6 +268,14 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Paired with PSF Guard at ${record.address}`);
     case 'director_unpaired':
       return line('No longer paired with PSF Guard');
+    case 'plan_started':
+      return line('Started to carry the plan out');
+    case 'plan_ended':
+      return line(`The plan ended after ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
+    case 'plan_frame':
+      return line(`A frame of ${record.target} for the plan: ${record.file}`);
+    case 'upload_refused':
+      return line(`PSF Guard does not want ${record.file}. ${record.reason}`, true);
     case 'watchdog_stopped': {
       const what = record.motion === 'slew' ? 'slew' : 'motion';
       return line(

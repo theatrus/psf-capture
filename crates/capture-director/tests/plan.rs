@@ -1,0 +1,346 @@
+//! Whole plans, carried out on a simulated rig.
+
+mod bench;
+mod fake;
+
+use axum::http::StatusCode;
+use bench::{Bench, all_night, goals, guided, id, until_dawn};
+use capture_device::DeviceError;
+use capture_device::frame::now_ms;
+use capture_types::*;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
+    match result {
+        Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn waits_for_judgement(run: &PlanRun) -> bool {
+    matches!(&run.stage, PlanStage::Waiting { reason, .. } if reason.contains("judge"))
+}
+
+/// The goals of the frames that were saved, in order.
+fn frames(story: &[JournalRecord]) -> Vec<&str> {
+    let of = story.iter().filter_map(|record| match record {
+        JournalRecord::PlanFrame { goal_id, .. } => Some(goal_id.as_str()),
+        _ => None,
+    });
+    of.collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_carried_out_told_and_sent() {
+    let bench = Bench::new(all_night(), goals()).await;
+    let settings = DirectorSettings {
+        guide: Some(guided()),
+        ..bench.director.state().settings
+    };
+    bench.director.set(settings).unwrap();
+    bench.director.refresh().await.unwrap();
+    let state = bench.director.start().unwrap();
+    assert!(!state.run.unwrap().stage.ended());
+
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!((run.taken, run.stage.ended()), (3, false));
+    // each frame is in the ledger that PSF Guard got, and was sent to it
+    bench.heard(|said| said.images.len() == 3).await;
+    bench.heard(|said| said.saved("second") == 1).await;
+    {
+        let said = bench.guard.said();
+        assert_eq!(said.saved("first"), 2);
+        let done: Vec<_> = (said.operations.iter())
+            .filter(|e| e.to_string().contains("dither"))
+            .collect();
+        assert!(!done.is_empty(), "nothing was dithered");
+        for (name, bytes) in &said.images {
+            assert!(name.ends_with(".fits"), "{name}");
+            let header = String::from_utf8_lossy(&bytes[..2880 * 2]).into_owned();
+            assert!(
+                header.contains("'M81'") || header.contains("'M101'"),
+                "{header}"
+            );
+        }
+        assert!(said.back.is_empty());
+    }
+    let story = bench.story();
+    assert_eq!(frames(&story), ["first", "first", "second"]);
+    let dithers = story
+        .iter()
+        .filter(|r| matches!(r, JournalRecord::GuidingDithered { .. }));
+    assert_eq!(dithers.count(), 1);
+    assert_eq!(bench.emptied().await.sent, 3);
+    // nothing is left to take, so nothing tracks
+    assert!(!bench.mount().tracking && !bench.mount().parked);
+
+    // one frame was no good, which the rig learns and mends
+    bench.guard.said().plan_anew(|goals| {
+        (goals[0].accepted, goals[0].pending) = (1, 0);
+    });
+    bench.director.refresh().await.unwrap();
+    bench.until(|run| run.taken == 4).await;
+    bench.heard(|said| said.saved("first") == 3).await;
+    assert_eq!(bench.guard.said().back, ["reconciled"]);
+
+    let state = bench.director.stop().unwrap();
+    assert_eq!(state.run.unwrap().stage, PlanStage::Stopping {});
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert!(matches!(run.stage, PlanStage::Stopped { .. }), "{run:?}");
+    refused(bench.director.stop(), "not being carried out");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_dawn_the_mount_parks_and_the_work_goes_back() {
+    let mut wanted = goals();
+    wanted[0].requested = 1000;
+    let bench = Bench::new(until_dawn(8_000), wanted).await;
+    bench.director.start().unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    let reason = "The night is over".to_owned();
+    assert_eq!(run.stage, PlanStage::Done { reason });
+    assert!(run.taken > 0);
+    assert!(bench.mount().parked);
+    let said = bench.guard.said();
+    assert_eq!(said.back, ["released"]);
+    let saved = said.saved("first") + said.saved("second");
+    assert_eq!(saved, run.taken as usize);
+    let story = bench.story();
+    assert!(matches!(
+        story.last(),
+        Some(JournalRecord::PlanEnded { taken, .. }) if *taken == run.taken
+    ));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frame_that_cannot_be_got_ready_before_dawn_is_not_begun() {
+    let mut timing = until_dawn(4_000);
+    timing.longest_step = Duration::from_secs(3);
+    let bench = Bench::new(timing, goals()).await;
+    bench.director.start().unwrap();
+    let run = bench
+        .until(|run| !matches!(run.stage, PlanStage::Working { .. }))
+        .await;
+    assert!(matches!(run.stage, PlanStage::Waiting { .. }), "{run:?}");
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert!(matches!(run.stage, PlanStage::Done { .. }), "{run:?}");
+    assert_eq!(run.taken, 0);
+    assert!(bench.mount().parked);
+    assert_eq!(bench.guard.said().back, ["released"]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plan_goes_on_without_psf_guard() {
+    let mut wanted = goals();
+    wanted[0].requested = 6;
+    let bench = Bench::new(all_night(), wanted).await;
+    bench.director.start().unwrap();
+    bench.until(|run| run.taken == 1).await;
+    bench.guard.said().down = true;
+    let run = bench.until(|run| run.taken == 7).await;
+    assert!(!run.stage.ended());
+    assert!(bench.guard.said().events.len() < 14);
+    let state = bench.director.state();
+    assert!(state.uploads.waiting >= 5, "{:?}", state.uploads);
+    // and it hears of all once it is back
+    bench.guard.said().down = false;
+    bench.director.refresh().await.unwrap();
+    let said = bench.guard.said();
+    assert_eq!((said.saved("first"), said.saved("second")), (6, 1));
+    assert!(said.back.is_empty());
+    drop(said);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clouds_are_waited_out() {
+    let bench = Bench::new(all_night(), goals()).await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    bench.director.start().unwrap();
+    let run = bench
+        .until(|run| matches!(run.stage, PlanStage::Retrying { .. }))
+        .await;
+    assert_eq!(run.taken, 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    bench.clouds.store(false, Ordering::SeqCst);
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 3);
+    // a failed try is no frame, and needs no other work
+    bench.heard(|said| said.saved("second") == 1).await;
+    assert!(bench.guard.said().back.is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_the_plan_even_while_it_waits() {
+    let mut timing = all_night();
+    timing.waits = vec![Duration::from_secs(600)];
+    let bench = Bench::new(timing, goals()).await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    bench.director.start().unwrap();
+    bench
+        .until(|run| matches!(run.stage, PlanStage::Retrying { .. }))
+        .await;
+    let camera = bench.rig.get("camera").unwrap();
+    camera.command(DeviceCommand::Abort {}).await.unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert!(
+        matches!(&run.stage, PlanStage::Stopped { reason } if reason.contains("equipment")),
+        "{run:?}"
+    );
+    assert!(!bench.mount().tracking && !bench.mount().parked);
+
+    // another one goes on with the same work
+    bench.clouds.store(false, Ordering::SeqCst);
+    bench.director.start().unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 3);
+    assert!(bench.guard.said().back.is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mount_flips_when_the_target_has_crossed() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 60;
+    // it crosses the meridian in eight seconds, and is flipped a second
+    // later
+    let (ra, dec) = wanted[0].place;
+    let now = now_ms();
+    let (ra_hours, _) = capture_astro::apparent((ra, dec), now);
+    let sidereal = (ra_hours - 8.0 / 3600.0).rem_euclid(24.0);
+    let mount = MountState {
+        pier_side: Some(PierSide::West),
+        sidereal_zero_ms: Some(capture_astro::sidereal_zero(sidereal, now)),
+        ..bench::MOUNT
+    };
+    let bench = Bench::with(mount, all_night(), wanted).await;
+    let settings = DirectorSettings {
+        flip: Some(MeridianFlip {
+            at_minutes: 1.0 / 60.0,
+            track_until_minutes: Some(0.0),
+        }),
+        ..bench.director.state().settings
+    };
+    bench.director.set(settings).unwrap();
+    bench.director.refresh().await.unwrap();
+    bench.director.start().unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 60);
+    assert_eq!(bench.mount().pier_side, Some(PierSide::East));
+    let flipped = |r: &JournalRecord| matches!(r, JournalRecord::MeridianFlipped { .. });
+    let story = bench.story();
+    let flip = story.iter().position(flipped).unwrap();
+    let before = frames(&story[..flip]).len();
+    assert!((1..60).contains(&before), "{before} before the flip");
+    assert_eq!(story.iter().filter(|r| flipped(r)).count(), 1);
+    // it centred before, and again after
+    let centred = |r: &&JournalRecord| matches!(r, JournalRecord::CenteringFinished { .. });
+    assert_eq!(story.iter().filter(centred).count(), 2);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_ends_the_run_and_keeps_its_work() {
+    let mut wanted = goals();
+    (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
+    let mut bench = Bench::new(all_night(), wanted).await;
+    bench.director.start().unwrap();
+    let exposing = |run: &PlanRun| {
+        let step = PlanStep::Exposing;
+        run.taken == 1 && run.stage == PlanStage::Working { step }
+    };
+    bench.until(exposing).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    bench.restart(all_night()).await;
+    let run = bench.run().unwrap();
+    assert_eq!(run.taken, 1);
+    assert!(
+        matches!(&run.stage, PlanStage::Stopped { reason } if reason.contains("daemon")),
+        "{run:?}"
+    );
+    // the frame under way was saved, which the journal tells the ledger
+    bench.heard(|said| said.saved("first") == 2).await;
+    bench.heard(|said| said.images.len() == 2).await;
+    bench.director.start().unwrap();
+    bench.until(waits_for_judgement).await;
+    bench.heard(|said| said.saved("second") == 1).await;
+    let said = bench.guard.said();
+    assert_eq!(said.saved("first"), 4);
+    assert!(said.back.is_empty(), "{:?}", said.back);
+    drop(said);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rig_without_leave_says_what_to_do() {
+    let bench = Bench::new(all_night(), goals()).await;
+    bench.guard.said().allows = false;
+    bench.director.start().unwrap();
+    let run = bench
+        .until(|run| matches!(run.stage, PlanStage::Waiting { .. }))
+        .await;
+    assert!(
+        matches!(&run.stage, PlanStage::Waiting { reason, .. } if reason.contains("Allow it")),
+        "{run:?}"
+    );
+
+    // nothing changes under a plan
+    let again = bench.director.start();
+    refused(again, "already");
+    let settings = bench.director.state().settings;
+    refused(bench.director.set(settings), "Stop it first");
+    refused(bench.director.unpair().await, "Stop it first");
+    let request = ExposureRequest {
+        camera: id("camera"),
+        steps: vec![ExposureStep {
+            filter: None,
+            seconds: 0.1,
+            image_type: ImageType::Light,
+            count: 1,
+        }],
+        rounds: 1,
+        center_on: None,
+        guide: None,
+        flip: None,
+    };
+    refused(bench.runs.start(request.clone()), "plan");
+    bench.director.stop().unwrap();
+    bench.until(|run| run.stage.ended()).await;
+    bench.runs.start(request).unwrap();
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn frames_wait_until_psf_guard_takes_them() {
+    let bench = Bench::new(all_night(), goals()).await;
+    bench.guard.said().takes = false;
+    bench.director.start().unwrap();
+    bench.until(waits_for_judgement).await;
+    let state = bench.director.state();
+    assert_eq!(state.uploads.waiting, 3);
+    let problem = state.uploads.problem.unwrap();
+    assert!(problem.contains("off"), "{problem}");
+    bench.director.stop().unwrap();
+    bench.until(|run| run.stage.ended()).await;
+
+    // one that it never wants does not hold up the others
+    {
+        let mut said = bench.guard.said();
+        (said.takes, said.refuses) = (true, Some(StatusCode::CONFLICT));
+    }
+    let settings = bench.director.state().settings;
+    bench.director.set(settings).unwrap();
+    assert_eq!(bench.emptied().await.refused, 3);
+    let refusals = bench.story();
+    let refusals = refusals
+        .iter()
+        .filter(|r| matches!(r, JournalRecord::UploadRefused { .. }));
+    assert_eq!(refusals.count(), 3);
+    bench.rig.shutdown(Duration::from_secs(5));
+}

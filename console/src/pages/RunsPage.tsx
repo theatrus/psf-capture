@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
-import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType, MeridianFlip, RunGuiding } from '../api/types';
-import GuideFields from '../components/GuideFields';
+import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType } from '../api/types';
+import FlipFields from '../components/FlipFields';
+import RunGuideFields from '../components/RunGuideFields';
 import TargetFields from '../components/TargetFields';
+import { flipDraft, flipOf, isTimed } from '../flip';
 import { centeringEnded, centeringStage, dms, duration, guideEnded, guideStage, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
-import { guideCameras, guideDraft, settingsOf } from '../guide';
+import { guideCameras, runGuideDraft, runGuidingOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { filtersOf, mostEquipped } from '../rig';
@@ -60,25 +62,13 @@ function StartForm({
   const [center, setCenter] = useState(!!last?.request.center_on);
   const [draftTarget, setDraftTarget] = useState(() => targetDraft(last?.request.center_on ?? target));
   // whoever has not chosen gets it, or the mount tracks into its limit
-  const [flips, setFlips] = useState(last?.request.center_on ? !!last.request.flip : timed);
-  const [flipAt, setFlipAt] = useState(String(last?.request.flip?.at_minutes ?? 5));
-  const [trackUntil, setTrackUntil] = useState(String(last?.request.flip?.track_until_minutes ?? ''));
-  const [guides, setGuides] = useState(!!last?.request.guide);
-  const [draftGuide, setDraftGuide] = useState(() => guideDraft(guiders, last?.request.guide?.settings ?? guided));
-  const { dither: before } = last?.request.guide ?? {};
-  const [dithers, setDithers] = useState(before !== null);
-  const [every, setEvery] = useState(String(before?.every ?? 1));
-  const [pixels, setPixels] = useState(String(before?.pixels ?? 5));
+  const [draftFlip, setDraftFlip] = useState(() =>
+    flipDraft(last?.request.flip, last?.request.center_on ? undefined : timed),
+  );
+  const [draftGuide, setDraftGuide] = useState(() => runGuideDraft(guiders, last?.request.guide, guided));
   const { sending, error, send } = useSend();
-  const settings = guides ? settingsOf(draftGuide) : null;
-  const guide: RunGuiding | null = settings && {
-    settings,
-    dither: dithers ? { every: Number(every), pixels: Number(pixels) } : null,
-  };
-  const flip: MeridianFlip | null =
-    center && flips
-      ? { at_minutes: Number(flipAt || NaN), track_until_minutes: trackUntil.trim() ? Number(trackUntil) : null }
-      : null;
+  const guide = runGuidingOf(draftGuide);
+  const flip = center ? flipOf(draftFlip) : null;
   const change = (key: number, to: Partial<Draft>) =>
     setSteps((all) => all.map((s) => (s.key === key ? { ...s, ...to } : s)));
   const request = {
@@ -91,13 +81,13 @@ function StartForm({
     })),
     rounds: Number(rounds),
     center_on: center ? targetOf(draftTarget) : null,
-    guide,
-    flip,
+    guide: guide ?? null,
+    flip: flip ?? null,
   };
   const complete =
-    (!flip || (flip.at_minutes >= 0 && (flip.track_until_minutes ?? flip.at_minutes) <= flip.at_minutes)) &&
+    flip !== undefined &&
     (!center || request.center_on !== null) &&
-    (!guides || (guide !== null && (!guide.dither || (whole(guide.dither.every) && guide.dither.pixels > 0)))) &&
+    guide !== undefined &&
     whole(request.rounds) &&
     request.steps.every((s) => s.seconds > 0 && whole(s.count));
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
@@ -119,70 +109,11 @@ function StartForm({
       {center && (
         <div className="run-target">
           <TargetFields draft={draftTarget} filters={filters} onChange={setDraftTarget} />
-          {(timed || flips) && (
-            <label className="check">
-              <input type="checkbox" checked={flips} onChange={(e) => setFlips(e.target.checked)} />
-              Flip the mount after the meridian
-            </label>
-          )}
-          {flips && (
-            <div className="row">
-              <label>
-                Flip, min past it
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  value={flipAt}
-                  onChange={(e) => setFlipAt(e.target.value)}
-                />
-              </label>
-              <label>
-                Track until, min past it
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="The flip"
-                  value={trackUntil}
-                  onChange={(e) => setTrackUntil(e.target.value)}
-                />
-              </label>
-            </div>
-          )}
+          {(timed || draftFlip.flips) && <FlipFields draft={draftFlip} onChange={setDraftFlip} />}
         </div>
       )}
-      {(guiders.length > 0 || guides) && (
-        <label className="check">
-          <input type="checkbox" checked={guides} onChange={(e) => setGuides(e.target.checked)} />
-          Guide the lights
-        </label>
-      )}
-      {guides && (
-        <div className="run-target controls">
-          <GuideFields draft={draftGuide} cameras={guiders} onChange={setDraftGuide} />
-          <label className="check">
-            <input type="checkbox" checked={dithers} onChange={(e) => setDithers(e.target.checked)} />
-            Dither between lights
-          </label>
-          {dithers && (
-            <div className="row">
-              <label>
-                After every, lights
-                <input type="number" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} />
-              </label>
-              <label>
-                Up to, guide px
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  value={pixels}
-                  onChange={(e) => setPixels(e.target.value)}
-                />
-              </label>
-            </div>
-          )}
-        </div>
+      {(guiders.length > 0 || draftGuide.guides) && (
+        <RunGuideFields draft={draftGuide} cameras={guiders} onChange={setDraftGuide} />
       )}
       <ol className="run-steps">
         {steps.map((step, index) => (
@@ -423,7 +354,7 @@ export default function RunsPage() {
           filters={filtersOf(devices, camera.id)}
           last={run}
           target={mounted ? (centering?.request.on ?? null) : undefined}
-          timed={mount?.state?.class === 'mount' && mount.state.sidereal_zero_ms !== null}
+          timed={isTimed(mount)}
           guiders={mounted ? guideCameras(devices).filter((c) => c.id !== camera.id) : []}
           guided={guiding?.request.settings}
         />

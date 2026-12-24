@@ -1,7 +1,7 @@
 //! PSF Guard as the rig's Director: whether the rig is paired with it, and
 //! what it plans for the rig.
 
-use crate::DeviceId;
+use crate::{DeviceId, MeridianFlip, RunGuiding};
 use serde::{Deserialize, Serialize};
 
 /// The rig's tie to PSF Guard, and the plan that came by it.
@@ -18,6 +18,93 @@ pub struct DirectorState {
     pub plan: Option<DirectorPlan>,
     /// Why PSF Guard has no plan for the rig, in its own words.
     pub no_plan: Option<String>,
+    /// The plan being carried out, or the last one that was.
+    pub run: Option<PlanRun>,
+    /// The plan's frames on their way to PSF Guard.
+    pub uploads: FrameUploads,
+}
+
+/// The rig carrying out its plan, for one night.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanRun {
+    /// In milliseconds since the Unix epoch.
+    pub started_at_ms: u64,
+    pub stage: PlanStage,
+    /// The frames taken since then.
+    pub taken: u32,
+    /// The frame it is about to take, or takes.
+    pub frame: Option<PlanFrame>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanFrame {
+    pub goal_id: String,
+    pub target: String,
+    pub filter: String,
+    pub seconds: f64,
+}
+
+/// How far a plan's run is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum PlanStage {
+    /// It does something for its next frame.
+    Working { step: PlanStep },
+    /// There is nothing to take for now, and the mount rests.
+    Waiting {
+        reason: String,
+        /// When it goes on, if that is known.
+        until_ms: Option<u64>,
+    },
+    /// Something failed. It is tried again then.
+    Retrying { reason: String, at_ms: u64 },
+    /// The mount has to change sides before the next frame.
+    AwaitingFlip { at_ms: u64 },
+    /// Someone wants it to stop. The frame under way is taken first.
+    Stopping {},
+    /// The night is over: the mount parks, and PSF Guard is told.
+    Finishing {},
+    /// It ended before the night did.
+    Stopped { reason: String },
+    /// The night is over.
+    Done { reason: String },
+}
+
+impl PlanStage {
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Stopped { .. } | Self::Done { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStep {
+    /// It gets its work from PSF Guard.
+    Asking,
+    Unparking,
+    Centering,
+    Guiding,
+    Dithering,
+    /// The filter, the focus and the camera's settings.
+    Preparing,
+    Exposing,
+}
+
+/// The plan's frames on their way to PSF Guard, counted since the daemon
+/// started, but for those that wait.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FrameUploads {
+    pub waiting: u32,
+    pub sent: u32,
+    /// Those PSF Guard did not want. They stay on the rig.
+    pub refused: u32,
+    /// Why they wait. None if they do not, or are being sent.
+    pub problem: Option<String>,
 }
 
 /// A pairing with one PSF Guard. The credential is not in it.
@@ -51,7 +138,7 @@ pub enum EquipmentReport {
 }
 
 /// What the rig needs to know to run plans, which no plan says.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
@@ -66,6 +153,38 @@ pub struct DirectorSettings {
     pub gain: Option<i32>,
     /// The offset for exposures whose plan leaves it to the camera.
     pub offset: Option<i32>,
+    /// How frames are guided, and how often PSF Guard is to plan a dither.
+    /// None does neither.
+    pub guide: Option<RunGuiding>,
+    /// How the mount changes sides at the meridian. None never flips it.
+    pub flip: Option<MeridianFlip>,
+    /// The exposure of the frames to centre targets with, in seconds.
+    pub center_seconds: f64,
+    /// Frames are taken while the Sun is at least this many degrees below
+    /// the horizon.
+    pub sun_below_degrees: f64,
+    /// Whether the mount parks once the night is over.
+    pub park: bool,
+    /// Whether the frames are sent to PSF Guard.
+    pub upload: bool,
+}
+
+impl Default for DirectorSettings {
+    fn default() -> Self {
+        Self {
+            camera: None,
+            filter: None,
+            gain: None,
+            offset: None,
+            guide: None,
+            flip: None,
+            center_seconds: 5.0,
+            // as PSF Guard counts a night
+            sun_below_degrees: 12.0,
+            park: true,
+            upload: true,
+        }
+    }
 }
 
 /// What PSF Guard wants of the rig, for the day from when it was made.

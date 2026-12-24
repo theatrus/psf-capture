@@ -121,6 +121,8 @@ fn tool_for(route: &str) -> &'static str {
         "POST /director/unpair" => "unpair_psf_guard",
         "PUT /director/settings" => "set_plan_settings",
         "POST /director/refresh" => "refresh_plan",
+        "POST /director/start" => "start_plan",
+        "POST /director/stop" => "stop_plan",
         "GET /setup" => "get_setup",
         "PUT /setup" => "change_setup",
         "POST /setup/search" => "find_equipment",

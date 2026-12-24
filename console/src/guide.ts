@@ -1,4 +1,4 @@
-import type { DeviceSummary, GuideSettings } from './api/types';
+import type { DeviceSummary, GuideSettings, RunGuiding } from './api/types';
 
 /** How to guide, as it is typed. */
 export interface GuideDraft {
@@ -65,4 +65,40 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
     settle_seconds: settle,
     settle_within_seconds: within,
   };
+}
+
+/** How to guide lights and dither between them, as it is typed. */
+export interface RunGuideDraft {
+  guides: boolean;
+  guide: GuideDraft;
+  dithers: boolean;
+  every: string;
+  pixels: string;
+}
+
+/** The last guiding of lights. For who had none, how the mount was `guided`
+ *  otherwise. */
+export function runGuideDraft(
+  cameras: readonly DeviceSummary[],
+  last: RunGuiding | null | undefined,
+  guided?: GuideSettings,
+): RunGuideDraft {
+  return {
+    guides: !!last,
+    guide: guideDraft(cameras, last?.settings ?? guided),
+    dithers: last?.dither !== null,
+    every: String(last?.dither?.every ?? 1),
+    pixels: String(last?.dither?.pixels ?? 5),
+  };
+}
+
+/** The guiding a draft means: null for none, undefined until it is
+ *  complete. */
+export function runGuidingOf(draft: RunGuideDraft): RunGuiding | null | undefined {
+  if (!draft.guides) return null;
+  const settings = settingsOf(draft.guide);
+  if (!settings) return undefined;
+  if (!draft.dithers) return { settings, dither: null };
+  const [every, pixels] = [whole(draft.every), Number(draft.pixels)];
+  return every && pixels > 0 ? { settings, dither: { every, pixels } } : undefined;
 }

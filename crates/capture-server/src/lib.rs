@@ -42,6 +42,8 @@
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
 //! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
 //! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
+//! | `POST /api/v1/director/start` | Carry the plan out, for one night |
+//! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
@@ -157,9 +159,10 @@ impl AppState {
         let guider = Arc::new(Guider::new(rig.clone()));
         let exposures =
             ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone(), guider.clone());
+        let exposures = Arc::new(exposures);
         Self {
-            exposures: Arc::new(exposures),
-            director: Director::new(rig.clone()),
+            director: Director::new(rig.clone(), exposures.clone()),
+            exposures,
             focus,
             pointing,
             guider,
@@ -192,7 +195,13 @@ impl AppState {
         self
     }
 
-    /// Keeps the pairing with PSF Guard in `folder`.
+    /// Says where the rig stands, in degrees, north and east positive.
+    pub fn with_site(self, latitude: f64, longitude: f64) -> Self {
+        self.director.stands_at(latitude, longitude);
+        self
+    }
+
+    /// Keeps the pairing with PSF Guard, and the plan's work, in `folder`.
     pub fn with_director_in(self, folder: PathBuf) -> Self {
         self.director.keep_in(folder);
         self
@@ -302,6 +311,8 @@ pub fn router(state: AppState) -> Router {
         .route("/director/unpair", post(unpair_director))
         .route("/director/settings", put(set_director))
         .route("/director/refresh", post(refresh_director))
+        .route("/director/start", post(start_plan))
+        .route("/director/stop", post(stop_plan))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
         .route("/stop", post(stop))
@@ -756,6 +767,18 @@ async fn set_director(
 
 async fn refresh_director(State(s): State<AppState>) -> ApiResult<DirectorState> {
     Ok(ok(s.director.refresh().await.map_err(ApiError::Device)?))
+}
+
+/// Answers once the run has started.
+async fn start_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    // the night is worked out first, which takes a moment
+    let started = tokio::spawn(async move { s.director.start() }).await;
+    let started = started.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(started.map_err(ApiError::Device)?))
+}
+
+async fn stop_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.stop().map_err(ApiError::Device)?))
 }
 
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
@@ -1792,6 +1815,8 @@ mod tests {
             ("POST", "/director/unpair"),
             ("PUT", "/director/settings"),
             ("POST", "/director/refresh"),
+            ("POST", "/director/start"),
+            ("POST", "/director/stop"),
             ("GET", "/setup"),
             ("PUT", "/setup"),
             ("POST", "/setup/search"),

@@ -1,10 +1,14 @@
 import { useState } from 'react';
-import { pairDirector, refreshDirector, setDirector, unpairDirector } from '../api/client';
+import { pairDirector, refreshDirector, setDirector, startPlan, stopPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
+import FlipFields from '../components/FlipFields';
+import RunGuideFields from '../components/RunGuideFields';
+import { isTimed } from '../flip';
 import { dms, duration, hms } from '../format';
+import { guideCameras } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-import { hasWheel, planDraft, planSettings, progressOf, targetsOf } from '../plan';
+import { hasWheel, planDraft, planEnded, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
 
 function Trouble({ error }: { error: string | null }) {
   return error ? (
@@ -59,7 +63,7 @@ function PairForm() {
       </div>
       <p className="muted">
         In PSF Guard, open this rig’s setup, then Plugins, and generate a Director pairing code. It works once, for an
-        hour. Nothing moves when a plan arrives.
+        hour. Nothing moves until someone starts the plan.
       </p>
       <Trouble error={error} />
     </form>
@@ -141,6 +145,77 @@ function LinkPart({ link }: { link: DirectorLink }) {
   );
 }
 
+const NO_FLIP = 'Without a flip, the mount tracks past the meridian until its own limits stop it.';
+
+/** The plan being carried out, or how that ended. */
+function RunPart({ director }: { director: DirectorState }) {
+  const timed = useRig().devices.some(isTimed);
+  const mayOperate = useMayOperate();
+  const { sending, error, send } = useSend();
+  const { run, plan, uploads, settings } = director;
+  const runs = run !== null && !planEnded(run.stage);
+  const stage = run && planStage(run.stage);
+  const frames = uploadsText(uploads);
+  return (
+    <section className="controls" aria-label="Carrying it out">
+      {stage && (
+        <p className={`notice ${stage.tone ? `notice-${stage.tone}` : 'focus-stage'}`} role="status">
+          {stage.text}
+        </p>
+      )}
+      {run && (
+        <dl className="frame-facts">
+          {run.frame && (
+            <div>
+              <dt>Frame</dt>
+              <dd>
+                {run.frame.target}, {run.frame.filter}, {duration(run.frame.seconds)}
+              </dd>
+            </div>
+          )}
+          <div>
+            <dt>Taken</dt>
+            <dd>
+              {run.taken} since {new Date(run.started_at_ms).toLocaleString()}
+            </dd>
+          </div>
+        </dl>
+      )}
+      {frames && (
+        <p className={uploads.problem ? 'attention' : 'muted'}>
+          Frames for PSF Guard: {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
+        </p>
+      )}
+      {mayOperate && (runs || plan) && (
+        <>
+          <div className="row">
+            {runs ? (
+              <button
+                type="button"
+                disabled={sending || run.stage.stage === 'stopping'}
+                onClick={() => void send(stopPlan)}
+              >
+                Stop the plan
+              </button>
+            ) : (
+              <button type="button" className="primary" disabled={sending} onClick={() => void send(startPlan)}>
+                Carry it out tonight
+              </button>
+            )}
+          </div>
+          <p className="muted">
+            {runs
+              ? 'That lets the frame under way finish, and leaves the mount where it is. Stop ends everything at once.'
+              : `The rig then works by itself from dusk to dawn${settings.park ? ', and parks' : ''}. It watches neither the weather nor the roof.`}
+          </p>
+          {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Set one under Settings.</p>}
+        </>
+      )}
+      <Trouble error={error} />
+    </section>
+  );
+}
+
 function Plan({ plan }: { plan: DirectorPlan }) {
   const targets = targetsOf(plan);
   return (
@@ -195,10 +270,13 @@ function Plan({ plan }: { plan: DirectorPlan }) {
 
 function SettingsForm({ director }: { director: DirectorState }) {
   const { devices } = useRig();
-  const [draft, setDraft] = useState(() => planDraft(director.settings));
+  const guiders = guideCameras(devices);
+  const [draft, setDraft] = useState(() => planDraft(director.settings, guiders));
   const { sending, error, send } = useSend();
   const settings = planSettings(draft);
   const cameras = devices.filter((d) => d.class === 'camera');
+  const timed = devices.some(isTimed);
+  const runs = director.run !== null && !planEnded(director.run.stage);
   const change = (to: Partial<typeof draft>) => setDraft({ ...draft, ...to });
   return (
     <form
@@ -248,11 +326,48 @@ function SettingsForm({ director }: { director: DirectorState }) {
         </label>
       </div>
       <p className="muted">The gain and the offset are for frames whose plan leaves them to the camera. Left empty, they become what the camera is set to now.</p>
+      {(guiders.length > 0 || draft.guide.guides) && (
+        <RunGuideFields draft={draft.guide} cameras={guiders} onChange={(guide) => change({ guide })} />
+      )}
+      {(timed || draft.flip.flips) && <FlipFields draft={draft.flip} onChange={(flip) => change({ flip })} />}
+      {timed && !draft.flip.flips && <p className="muted">{NO_FLIP}</p>}
       <div className="row">
-        <button type="submit" disabled={sending || !settings}>
+        <label>
+          Centring exposure, s
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            value={draft.centerSeconds}
+            onChange={(e) => change({ centerSeconds: e.target.value })}
+          />
+        </label>
+        <label title="12 for narrow filters, 18 for the darkest sky">
+          Sun below the horizon, °
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            value={draft.sunBelow}
+            onChange={(e) => change({ sunBelow: e.target.value })}
+          />
+        </label>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={draft.park} onChange={(e) => change({ park: e.target.checked })} />
+        Park at dawn
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={draft.upload} onChange={(e) => change({ upload: e.target.checked })} />
+        Send the frames to PSF Guard
+      </label>
+      {draft.upload && <p className="muted">PSF Guard takes them once that is turned on there, in the rig’s setup under Plugins.</p>}
+      <div className="row">
+        <button type="submit" disabled={sending || runs || !settings}>
           Save
         </button>
       </div>
+      {runs && <p className="muted">These can change once the plan is stopped.</p>}
       <Trouble error={error} />
     </form>
   );
@@ -268,6 +383,7 @@ export default function PlanPage() {
     <div className="focus-page">
       {link ? (
         <>
+          <RunPart director={director} />
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'There is no plan yet.'}</p>}
           <LinkPart link={link} />
           {mayConfigure && (
