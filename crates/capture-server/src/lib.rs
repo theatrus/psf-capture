@@ -42,8 +42,13 @@
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
 //! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
 //! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
-//! | `POST /api/v1/director/start` | Carry the plan out, for one night |
+//! | `POST /api/v1/director/start` | Carry the plan out, for one night. Unless a safety source watches the rig, `attended` has to say that someone stays with it |
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
+//! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
+//! | `POST /api/v1/safety/override` | Answer for a source for some minutes, whatever it says |
+//! | `GET /api/v1/safety/settings` | The sources, with their addresses; needs the configure role |
+//! | `PUT /api/v1/safety/settings` | Change them; needs the configure role |
+//! | `POST /api/v1/safety/test` | Ask a source once, which counts for nothing; needs the configure role |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
@@ -83,12 +88,14 @@ use capture_director::Director;
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_pointing::Pointing;
+use capture_safety::Safety;
 use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
     DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState,
     EventKind, ExposureRequest, ExposureRun, ExposureStage, FoundEquipment, GuideRequest, Guiding,
-    Health, JournalEntry, RigEvent, Role, Setup, SetupState, SignIn, Target,
+    Health, JournalEntry, PlanStart, RigEvent, Role, SafetyOverride, SafetySettings, SafetySource,
+    SafetyState, SafetyTest, Setup, SetupState, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -143,6 +150,7 @@ pub struct AppState {
     guider: Arc<Guider>,
     exposures: Arc<ExposureRuns>,
     director: Director,
+    safety: Safety,
     names: Arc<Names>,
     access: Arc<Access>,
     equipment: Option<Arc<dyn Equipment>>,
@@ -157,12 +165,19 @@ impl AppState {
         let focus = Arc::new(Autofocus::new(rig.clone()));
         let pointing = Arc::new(Pointing::new(rig.clone()));
         let guider = Arc::new(Guider::new(rig.clone()));
-        let exposures =
-            ExposureRuns::new(rig.clone(), focus.clone(), pointing.clone(), guider.clone());
+        let safety = Safety::new(rig.clone());
+        let exposures = ExposureRuns::new(
+            rig.clone(),
+            focus.clone(),
+            pointing.clone(),
+            guider.clone(),
+            safety.clone(),
+        );
         let exposures = Arc::new(exposures);
         Self {
             director: Director::new(rig.clone(), exposures.clone()),
             exposures,
+            safety,
             focus,
             pointing,
             guider,
@@ -204,6 +219,12 @@ impl AppState {
     /// Keeps the pairing with PSF Guard, and the plan's work, in `folder`.
     pub fn with_director_in(self, folder: PathBuf) -> Self {
         self.director.keep_in(folder);
+        self
+    }
+
+    /// Keeps what watches the weather and the roof in `folder`.
+    pub fn with_safety_in(self, folder: PathBuf) -> Self {
+        self.safety.keep_in(folder);
         self
     }
 
@@ -313,6 +334,13 @@ pub fn router(state: AppState) -> Router {
         .route("/director/refresh", post(refresh_director))
         .route("/director/start", post(start_plan))
         .route("/director/stop", post(stop_plan))
+        .route("/safety", get(safety))
+        .route("/safety/override", post(answer_for_source))
+        .route(
+            "/safety/settings",
+            get(safety_settings).put(set_safety_settings),
+        )
+        .route("/safety/test", post(test_source))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
         .route("/stop", post(stop))
@@ -519,6 +547,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             exposure_runs: s.exposures.latest(),
             guiding: s.guider.latest().map(Box::new),
             director: Box::new(s.director.state()),
+            safety: Box::new(s.safety.state()),
         },
     }
 }
@@ -769,16 +798,65 @@ async fn refresh_director(State(s): State<AppState>) -> ApiResult<DirectorState>
     Ok(ok(s.director.refresh().await.map_err(ApiError::Device)?))
 }
 
-/// Answers once the run has started.
-async fn start_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
+/// Answers once the run has started. Without a body, nobody stays with the
+/// rig.
+async fn start_plan(
+    State(s): State<AppState>,
+    body: Result<Option<Json<PlanStart>>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    let how = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let how = how.map(|Json(how)| how).unwrap_or_default();
     // the night is worked out first, which takes a moment
-    let started = tokio::spawn(async move { s.director.start() }).await;
+    let started = tokio::spawn(async move { s.director.start(how) }).await;
     let started = started.map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(ok(started.map_err(ApiError::Device)?))
 }
 
 async fn stop_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
     Ok(ok(s.director.stop().map_err(ApiError::Device)?))
+}
+
+async fn safety(State(s): State<AppState>) -> ApiResponse<SafetyState> {
+    ok(s.safety.state())
+}
+
+async fn answer_for_source(
+    State(s): State<AppState>,
+    body: Result<Json<SafetyOverride>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .answer_for(&wanted)
+        .map_err(ApiError::Device)?))
+}
+
+async fn safety_settings(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<SafetySettings> {
+    s.access.check(&headers, Role::Configure)?;
+    Ok(ok(s.safety.settings()))
+}
+
+async fn set_safety_settings(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SafetySettings>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s.safety.set(wanted).map_err(ApiError::Device)?))
+}
+
+async fn test_source(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SafetySource>, JsonRejection>,
+) -> ApiResult<SafetyTest> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(source) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(Safety::test(source).await.map_err(ApiError::Device)?))
 }
 
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
@@ -912,7 +990,9 @@ pub async fn serve(
     let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
     let (exposures, guider) = (state.exposures.clone(), state.guider.clone());
     let guiding = guider.clone();
-    let director = state.director.clone();
+    let (director, safety) = (state.director.clone(), state.safety.clone());
+    // before a plan goes on that has to ask it
+    safety.begin();
     director.begin();
     axum::serve(Lasting(listener), router(state))
         .with_graceful_shutdown(async move {
@@ -923,6 +1003,7 @@ pub async fn serve(
             focus.close();
             director.close();
             exposures.close();
+            safety.close();
             guiding.stop();
         })
         .await?;
@@ -930,6 +1011,10 @@ pub async fn serve(
     let _ = tokio::time::timeout(GUIDING_END, guider.ended()).await;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../capture-safety/tests/fake/mod.rs"]
+mod fake;
 
 #[cfg(test)]
 mod tests {
@@ -979,6 +1064,47 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_watches_the_rig() {
+        let (app, rig) = app();
+        let (_, v) = call(&app, "GET", "/api/v1/safety", None).await;
+        assert_eq!(v["data"]["verdict"], json!({"is": "unwatched"}));
+        let server = fake::Server::start().await;
+        let weather = json!({
+            "name": "Weather", "kind": "monitor", "address": server.address, "response": "hold",
+        });
+        let test = Some(weather.clone());
+        let (status, v) = call(&app, "POST", "/api/v1/safety/test", test).await;
+        assert_eq!(
+            (status, &v["data"]["reading"]["safe"]),
+            (StatusCode::OK, &json!(true))
+        );
+
+        let path = "/api/v1/safety/settings";
+        let twice = json!({"sources": [weather, weather]});
+        let (status, v) = call(&app, "PUT", path, Some(twice)).await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::CONFLICT, &json!("rejected"))
+        );
+        let once = json!({"sources": [weather]});
+        let (status, v) = call(&app, "PUT", path, Some(once)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["data"]["verdict"]["is"], "unsafe");
+        let (_, v) = call(&app, "GET", path, None).await;
+        assert_eq!(v["data"]["sources"][0]["name"], "Weather");
+        let (_, v) = call(&app, "GET", "/api/v1/journal?limit=1", None).await;
+        assert_eq!(v["data"][0]["record"]["kind"], "safety_changed");
+
+        let mine = json!({"source": "Weather", "minutes": 5});
+        let (_, v) = call(&app, "POST", "/api/v1/safety/override", Some(mine)).await;
+        assert_eq!(v["data"]["verdict"]["is"], "safe", "{v}");
+        let other = json!({"source": "Rain", "minutes": 5});
+        let (status, _) = call(&app, "POST", "/api/v1/safety/override", Some(other)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        rig.shutdown(std::time::Duration::from_secs(1));
     }
 
     #[tokio::test]
@@ -1817,6 +1943,11 @@ mod tests {
             ("POST", "/director/refresh"),
             ("POST", "/director/start"),
             ("POST", "/director/stop"),
+            ("GET", "/safety"),
+            ("POST", "/safety/override"),
+            ("GET", "/safety/settings"),
+            ("PUT", "/safety/settings"),
+            ("POST", "/safety/test"),
             ("GET", "/setup"),
             ("PUT", "/setup"),
             ("POST", "/setup/search"),
@@ -1852,9 +1983,18 @@ mod tests {
                 ("POST", "/director/pair"),
                 ("POST", "/director/unpair"),
                 ("PUT", "/director/settings"),
+                ("PUT", "/safety/settings"),
+                ("POST", "/safety/test"),
             ] {
                 let (status, ..) = send(method, path, &cookie, Some(json!({}))).await;
                 assert_eq!(status, StatusCode::FORBIDDEN, "{name} {path}");
+            }
+            for (path, sees) in [
+                ("/safety", StatusCode::OK),
+                ("/safety/settings", StatusCode::FORBIDDEN),
+            ] {
+                let (status, ..) = send("GET", path, &cookie, None).await;
+                assert_eq!(status, sees, "{name} {path}");
             }
             // whoever signed in can sign another device in the same way
             let (status, _, made) = send("POST", "/session/pairing", &cookie, None).await;

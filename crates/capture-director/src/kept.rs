@@ -72,6 +72,14 @@ pub(crate) struct Running {
     /// How often the daemon came back since the last frame.
     #[serde(default)]
     pub(crate) restarts: u32,
+    /// Whether a person said that they stay with the rig. An older version
+    /// only ever began it so.
+    #[serde(default = "yes")]
+    pub(crate) attended: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Work the rig asked for, by the id it asked under.

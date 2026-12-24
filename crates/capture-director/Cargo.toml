@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 capture-astro.workspace = true
 capture-device.workspace = true
+capture-safety.workspace = true
 capture-session.workspace = true
 capture-types.workspace = true
 psf-guard-director-core.workspace = true

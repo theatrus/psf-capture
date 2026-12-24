@@ -364,6 +364,7 @@ dependencies = [
  "capture-guide",
  "capture-imaging",
  "capture-pointing",
+ "capture-safety",
  "capture-session",
  "capture-store",
  "capture-types",
@@ -483,6 +484,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "capture-safety"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "capture-device",
+ "capture-driver-sim",
+ "capture-store",
+ "capture-types",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "capture-server"
 version = "0.1.0"
 dependencies = [
@@ -498,6 +517,7 @@ dependencies = [
  "capture-guide",
  "capture-imaging",
  "capture-pointing",
+ "capture-safety",
  "capture-session",
  "capture-store",
  "capture-types",
@@ -524,6 +544,7 @@ dependencies = [
 name = "capture-session"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "capture-astro",
  "capture-device",
  "capture-driver-sim",
@@ -531,6 +552,7 @@ dependencies = [
  "capture-guide",
  "capture-imaging",
  "capture-pointing",
+ "capture-safety",
  "capture-store",
  "capture-types",
  "tempfile",

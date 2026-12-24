@@ -264,6 +264,20 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line('Daemon stopping');
     case 'setup_changed':
       return line('The equipment was changed');
+    case 'safety_changed':
+      return line('What watches the weather and the roof was changed');
+    case 'source_safe':
+      return line(`${record.source} says it is safe`);
+    case 'source_unsafe':
+      return line(`${record.source} is not safe. ${record.reason}`, true);
+    case 'safety_acted': {
+      const what = record.action === 'parked' ? 'The mount was parked, as it was not safe' : 'The equipment was stopped, as it was not safe';
+      return line(record.problem === null ? what : `${what}. ${record.problem}`, record.problem !== null);
+    }
+    case 'safety_overridden':
+      return line(`Someone answers for ${record.source} until ${new Date(record.until_ms).toLocaleTimeString()}`, true);
+    case 'safety_override_ended':
+      return line(`${record.source} counts again`);
     case 'director_paired':
       return line(`Paired with PSF Guard at ${record.address}`);
     case 'director_unpaired':

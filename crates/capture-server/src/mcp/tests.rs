@@ -123,6 +123,10 @@ fn tool_for(route: &str) -> &'static str {
         "POST /director/refresh" => "refresh_plan",
         "POST /director/start" => "start_plan",
         "POST /director/stop" => "stop_plan",
+        "GET /safety" => "get_safety",
+        "GET /safety/settings" => "get_safety_settings",
+        "PUT /safety/settings" => "set_safety_settings",
+        "POST /safety/test" => "test_safety_source",
         "GET /setup" => "get_setup",
         "PUT /setup" => "change_setup",
         "POST /setup/search" => "find_equipment",
@@ -135,7 +139,13 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 3] = ["POST /session", "POST /session/pairing", "DELETE /session"];
+const FOR_PEOPLE: [&str; 4] = [
+    "POST /session",
+    "POST /session/pairing",
+    "DELETE /session",
+    // it takes someone who can look at the sky
+    "POST /safety/override",
+];
 
 #[tokio::test]
 async fn every_route_has_a_tool_and_every_tool_a_route() {

@@ -335,7 +335,11 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction, 
+/**
+ * What did not work of it.
+ */
+problem: string | null, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
 /**
  * What it was to end.
  */
@@ -866,7 +870,11 @@ guiding: Guiding | null,
 /**
  * What PSF Guard is to the rig, and what it plans.
  */
-director: DirectorState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+director: DirectorState, 
+/**
+ * What watches the weather and the roof, and what it says.
+ */
+safety: SafetyState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -892,7 +900,11 @@ guiding: Guiding | null,
 /**
  * What PSF Guard is to the rig, and what it plans.
  */
-director: DirectorState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+director: DirectorState, 
+/**
+ * What watches the weather and the roof, and what it says.
+ */
+safety: SafetyState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.
@@ -1259,6 +1271,198 @@ goals: Array<PlannedGoal>,
  * What PSF Guard left out, and why, in its own words.
  */
 left_out: Array<string>, };
+
+/**
+ * What a source of safety is.
+ */
+export type SafetyKind = "monitor" | "roof";
+
+/**
+ * What the rig does once a source no longer says it is safe. Each does
+ * what the ones before it do, too.
+ */
+export type SafetyResponse = "hold" | "stop" | "park";
+
+/**
+ * How a source is asked, and what it takes to believe it.
+ */
+export type SafetyTiming = { 
+/**
+ * From one check to the next, in seconds.
+ */
+poll_seconds: number, 
+/**
+ * How long one request may take.
+ */
+timeout_seconds: number, 
+/**
+ * How often a request that fails is sent in one check.
+ */
+attempts: number, 
+/**
+ * So many failed checks in a row are unsafe.
+ */
+failed_checks: number, 
+/**
+ * So many unsafe readings in a row are unsafe.
+ */
+unsafe_readings: number, 
+/**
+ * So many safe readings in a row are safe again.
+ */
+safe_readings: number, 
+/**
+ * How long a safe reading holds, from when it was asked for.
+ */
+max_age_seconds: number, 
+/**
+ * How long it has to go on being safe as well.
+ */
+hold_seconds: number, };
+
+/**
+ * One device that says whether it is safe.
+ */
+export type SafetySource = { 
+/**
+ * What it is called. No two have the same name.
+ */
+name: string, kind: SafetyKind, 
+/**
+ * Where its Alpaca server answers, such as http://192.168.1.30:11111.
+ */
+address: string, 
+/**
+ * Its number among the server's devices of this kind, from 0.
+ */
+device: number, 
+/**
+ * One that is not is not asked, and does not count.
+ */
+enabled: boolean, 
+/**
+ * Asks the server to connect the device if it is not connected. Leave
+ * it off for a device that others look after. It is never disconnected.
+ */
+connect: boolean, response: SafetyResponse, 
+/**
+ * The telescope fits under the roof wherever it points, so the mount
+ * may move whatever the roof does. Only for a roof.
+ */
+clears: boolean, 
+/**
+ * The usual for its kind, if not given.
+ */
+timing: SafetyTiming | null, };
+
+/**
+ * All that watches over the rig.
+ */
+export type SafetySettings = { 
+/**
+ * Every one that is enabled has to be safe.
+ */
+sources: Array<SafetySource>, 
+/**
+ * A plan goes on once it has been safe again for so many minutes.
+ */
+resume_minutes: number, };
+
+/**
+ * How a roof stands, as it says itself.
+ */
+export type RoofState = "open" | "closed" | "opening" | "closing" | "error";
+
+/**
+ * What a source last said.
+ */
+export type SafetyReading = { safe: boolean, 
+/**
+ * Only from a roof. It is safe while it is open.
+ */
+roof: RoofState | null, };
+
+/**
+ * How far a source is believed.
+ */
+export type SafetyPhase = "unknown" | "confirming" | "safe" | "grace" | "doubtful" | "unsafe" | "stale" | "faulted";
+
+/**
+ * How one source stands.
+ */
+export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean, phase: SafetyPhase, 
+/**
+ * Whether it lets the rig take frames, by what it says alone.
+ */
+permits: boolean, reason: string, reading: SafetyReading | null, 
+/**
+ * When it was last asked with success, and when a safe reading was last
+ * asked for, in milliseconds since the Unix epoch.
+ */
+answered_at_ms: number | null, safe_at_ms: number | null, 
+/**
+ * So many in a row.
+ */
+failed_checks: number, unsafe_readings: number, safe_readings: number, 
+/**
+ * Someone answers for it until then, whatever it says.
+ */
+overridden_until_ms: number | null, };
+
+/**
+ * What all sources together say.
+ */
+export type SafetyVerdict = { "is": "unwatched", } | { "is": "safe", } | { "is": "settling", until_ms: number, } | { "is": "unsafe", reason: string, };
+
+/**
+ * The rig's safety.
+ */
+export type SafetyState = { verdict: SafetyVerdict, sources: Array<SafetySourceState>, 
+/**
+ * Why the mount may not move, for the roof's sake.
+ */
+blocked: string | null, 
+/**
+ * The rig is being stopped or parked.
+ */
+acting: boolean, };
+
+/**
+ * What the daemon did with the equipment as it was not safe.
+ */
+export type SafetyAction = "stopped" | "parked";
+
+/**
+ * Answers for a source for a while, or no longer.
+ */
+export type SafetyOverride = { 
+/**
+ * The source's name.
+ */
+source: string, 
+/**
+ * From now on, up to 720. 0 ends it.
+ */
+minutes: number, };
+
+/**
+ * What one request to a source came to. It does not count for safety.
+ */
+export type SafetyTest = { reading: SafetyReading | null, 
+/**
+ * Why there is no reading.
+ */
+problem: string | null, milliseconds: number, };
+
+/**
+ * How a plan is started.
+ */
+export type PlanStart = { 
+/**
+ * Someone stays with the rig tonight and watches the weather and the
+ * roof. Without it, a plan only starts if a safety source does.
+ */
+attended: boolean, };
 
 /**
  * So many frames of one kind of one target.

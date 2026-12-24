@@ -15,6 +15,7 @@ capture-director.workspace = true
 capture-focus.workspace = true
 capture-guide.workspace = true
 capture-pointing.workspace = true
+capture-safety.workspace = true
 capture-session.workspace = true
 capture-types = { workspace = true, features = ["schema"] }
 anyhow.workspace = true

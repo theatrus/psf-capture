@@ -118,8 +118,8 @@ fn state(constraints: &Constraints, now_ms: u64, dawn_ms: Option<u64>) -> State 
         now_ms,
         conditions_valid_until_ms: now_ms + LOOK_MS,
         completion_deadline_ms: dawn_ms,
-        // The rig has nothing yet that watches the weather or the roof. A
-        // person starts a plan, and Stop ends it.
+        // Nothing asks for a frame while the rig's own monitors, or who
+        // stays with it, do not say so.
         safety: Safety::Safe,
         at_boundary: true,
         operator_stop: false,

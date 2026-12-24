@@ -8,9 +8,11 @@
 use serde::{Deserialize, Serialize};
 
 mod director;
+mod safety;
 mod setup;
 
 pub use director::*;
+pub use safety::*;
 pub use setup::*;
 
 /// A device's name within the rig, unique and stable across restarts.
@@ -635,6 +637,27 @@ pub enum JournalRecord {
     /// Someone changed which equipment the rig has. The devices are added
     /// again after this.
     SetupChanged {},
+    /// Someone changed what watches the weather and the roof.
+    SafetyChanged {},
+    /// A source says that it is safe, or safe again.
+    SourceSafe { source: String },
+    /// A source is unsafe, or can no longer be believed.
+    SourceUnsafe {
+        source: String,
+        reason: String,
+        response: SafetyResponse,
+    },
+    /// The daemon stopped or parked the equipment, as it was not safe.
+    SafetyActed {
+        action: SafetyAction,
+        /// What did not work of it.
+        problem: Option<String>,
+    },
+    /// Someone answers for a source until then, in milliseconds since the
+    /// Unix epoch, whatever it says.
+    SafetyOverridden { source: String, until_ms: u64 },
+    /// Nobody does any more.
+    SafetyOverrideEnded { source: String },
     /// Someone paired the rig with a PSF Guard, whose plans it now gets.
     DirectorPaired { address: String },
     /// Someone ended that.
@@ -1460,6 +1483,8 @@ pub enum EventKind {
         guiding: Option<Box<Guiding>>,
         /// What PSF Guard is to the rig, and what it plans.
         director: Box<DirectorState>,
+        /// What watches the weather and the roof, and what it says.
+        safety: Box<SafetyState>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -1477,6 +1502,8 @@ pub enum EventKind {
     Guiding { guiding: Box<Guiding> },
     /// The tie to PSF Guard or its plan changed.
     Director { director: Box<DirectorState> },
+    /// What watches the weather or the roof said something.
+    Safety { safety: Box<SafetyState> },
     /// Guiding took another step, to go after the ones it has.
     GuideStep {
         step: GuideStep,

@@ -5,6 +5,7 @@ members = [
     "crates/capture-pointing",
     "crates/capture-focus",
     "crates/capture-guide",
+    "crates/capture-safety",
     "crates/capture-session",
     "crates/capture-director",
     "crates/focus-curve",
@@ -31,6 +32,7 @@ capture-astro = { path = "crates/capture-astro" }
 capture-pointing = { path = "crates/capture-pointing" }
 capture-focus = { path = "crates/capture-focus" }
 capture-guide = { path = "crates/capture-guide" }
+capture-safety = { path = "crates/capture-safety" }
 capture-session = { path = "crates/capture-session" }
 capture-director = { path = "crates/capture-director" }
 focus-curve = { path = "crates/focus-curve" }

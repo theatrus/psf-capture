@@ -22,8 +22,9 @@ use capture_types::{
     Outcome, PlateSolution, PositionState,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -70,6 +71,14 @@ struct Shared {
     bus: EventBus,
     images: Option<Arc<dyn Images>>,
     views: Mutex<Views>,
+    guard: OnceLock<Arc<dyn Guard>>,
+}
+
+/// Says whether a device may do something, for the rig's safety. It is asked
+/// for every command, whoever sends it.
+pub trait Guard: Send + Sync {
+    /// Why not, if not.
+    fn may(&self, class: DeviceClass, command: &DeviceCommand) -> Result<(), String>;
 }
 
 /// What a camera's owner may read of the other devices.
@@ -148,6 +157,8 @@ pub struct DeviceHandle {
     held: Mutex<Holds>,
     /// How many aborts anyone has sent. Counted under the lock above.
     stops: watch::Sender<u64>,
+    /// How many of them were for the rig's safety.
+    halts: AtomicU64,
 }
 
 impl DeviceHandle {
@@ -293,6 +304,25 @@ impl DeviceHandle {
         *self.stops.borrow()
     }
 
+    /// How many times a person has aborted the device.
+    pub fn stops_by_people(&self) -> u64 {
+        // both change under it
+        let _held = self.held();
+        self.stops() - self.halts.load(Ordering::SeqCst)
+    }
+
+    /// Aborts the device for the rig's safety. It does all that an abort
+    /// does, but is not taken for a person's.
+    pub async fn halt(&self) -> Result<(), DeviceError> {
+        let sent = {
+            let held = self.held();
+            self.halts.fetch_add(1, Ordering::SeqCst);
+            self.admit(&held, &DeviceCommand::Abort {}, None)?;
+            self.send(DeviceCommand::Abort {}, None)?
+        };
+        self.answer(sent).await
+    }
+
     /// Waits until someone aborts the device, since
     /// [`DeviceHandle::stops`] was `stops`.
     pub async fn stopped(&self, stops: u64) {
@@ -340,42 +370,65 @@ impl DeviceHandle {
     ) -> Result<(), DeviceError> {
         let sent = {
             let held = self.held();
-            if matches!(command, DeviceCommand::Abort {}) {
-                self.stops.send_modify(|stops| *stops += 1);
-            }
-            if stops.is_some_and(|stops| stops != self.stops()) {
-                return Err(DeviceError::Aborted(format!(
-                    "{} was stopped before the command was sent to it",
-                    self.info.name
-                )));
-            }
-            if let Some(hold) = &held.whole {
-                if !matches!(command, DeviceCommand::Abort {}) {
-                    return Err(DeviceError::Rejected(format!(
-                        "{} is using {}. Wait for it, or stop it first",
-                        hold.by, self.info.name
-                    )));
-                }
-                hold.end.stop();
-            }
-            if let Some(guiding) = &held.pulses {
-                match command {
-                    DeviceCommand::PulseGuide { .. } => {
-                        return Err(DeviceError::Rejected(format!(
-                            "{} is using {}. Stop it first",
-                            guiding.by, self.info.name
-                        )));
-                    }
-                    DeviceCommand::Abort {} => guiding.end.stop(),
-                    // neither moves it
-                    DeviceCommand::ConfirmPosition {}
-                    | DeviceCommand::Tracking { enabled: true } => {}
-                    _ => guiding.end.cancel(),
-                }
-            }
+            self.admit(&held, &command, stops)?;
             self.send(command, None)?
         };
         self.answer(sent).await
+    }
+
+    /// Whether a command may be sent, whoever has the device. An abort, or
+    /// one that moves a guided mount, ends what is under way.
+    fn admit(
+        &self,
+        held: &Holds,
+        command: &DeviceCommand,
+        stops: Option<u64>,
+    ) -> Result<(), DeviceError> {
+        if matches!(command, DeviceCommand::Abort {}) {
+            self.stops.send_modify(|stops| *stops += 1);
+        }
+        if stops.is_some_and(|stops| stops != self.stops()) {
+            return Err(DeviceError::Aborted(format!(
+                "{} was stopped before the command was sent to it",
+                self.info.name
+            )));
+        }
+        if let Some(hold) = &held.whole {
+            if !matches!(command, DeviceCommand::Abort {}) {
+                return Err(DeviceError::Rejected(format!(
+                    "{} is using {}. Wait for it, or stop it first",
+                    hold.by, self.info.name
+                )));
+            }
+            hold.end.stop();
+        }
+        // before the guiding is ended for nothing
+        self.may(command)?;
+        if let Some(guiding) = &held.pulses {
+            match command {
+                DeviceCommand::PulseGuide { .. } => {
+                    return Err(DeviceError::Rejected(format!(
+                        "{} is using {}. Stop it first",
+                        guiding.by, self.info.name
+                    )));
+                }
+                DeviceCommand::Abort {} => guiding.end.stop(),
+                // neither moves it
+                DeviceCommand::ConfirmPosition {} | DeviceCommand::Tracking { enabled: true } => {}
+                _ => guiding.end.cancel(),
+            }
+        }
+        Ok(())
+    }
+
+    fn may(&self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        match self.board.shared.guard.get() {
+            Some(guard) => {
+                let may = guard.may(self.info.class, command);
+                may.map_err(DeviceError::Rejected)
+            }
+            None => Ok(()),
+        }
     }
 
     /// Runs a command for the operation that holds the device. A frame it
@@ -390,6 +443,7 @@ impl DeviceHandle {
     }
 
     fn send(&self, command: DeviceCommand, folder: Option<String>) -> Result<Sent, DeviceError> {
+        self.may(&command)?;
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.config.command_deadline + command.duration();
@@ -649,6 +703,7 @@ fn spawn(
             board,
             held: Mutex::default(),
             stops: watch::Sender::new(0),
+            halts: AtomicU64::new(0),
         },
         thread,
     ))
@@ -1020,7 +1075,16 @@ impl Rig {
                 bus: EventBus::new(),
                 images,
                 views: Mutex::default(),
+                guard: OnceLock::new(),
             }),
+        }
+    }
+
+    /// Has `guard` asked about every command from now on. There is one for
+    /// as long as the rig lasts, so a second one is not taken.
+    pub fn set_guard(&self, guard: Arc<dyn Guard>) {
+        if self.shared.guard.set(guard).is_err() {
+            tracing::error!("the rig has a guard already");
         }
     }
 

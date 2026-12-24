@@ -1,4 +1,35 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState, ExposureRequest, ExposureRun, FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, Setup, SetupState, SignIn, Target } from './types';
+import type {
+  AutofocusRequest,
+  AutofocusRun,
+  AutofocusTriggers,
+  Centering,
+  CenteringRequest,
+  DeviceCommand,
+  DeviceId,
+  DeviceSummary,
+  DirectorPairing,
+  DirectorSettings,
+  DirectorState,
+  ExposureRequest,
+  ExposureRun,
+  FoundEquipment,
+  GuideRequest,
+  Guiding,
+  Health,
+  JournalEntry,
+  PairingCode,
+  PlanStart,
+  SafetyOverride,
+  SafetySettings,
+  SafetySource,
+  SafetyState,
+  SafetyTest,
+  Session,
+  Setup,
+  SetupState,
+  SignIn,
+  Target,
+} from './types';
 
 const SESSION = '/session';
 
@@ -177,7 +208,38 @@ export const unpairDirector = () => request<DirectorState>('/director/unpair', {
 export const refreshDirector = () => request<DirectorState>('/director/refresh', { method: 'POST' });
 
 /** Carries the plan out, for one night. */
-export const startPlan = () => request<DirectorState>('/director/start', { method: 'POST' });
+export const startPlan = (how: PlanStart) =>
+  request<DirectorState>('/director/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(how),
+  });
+
+/** The sources with their addresses. Only for who may change them. */
+export const getSafetySettings = () => request<SafetySettings>('/safety/settings');
+
+export const setSafety = (wanted: SafetySettings) =>
+  request<SafetyState>('/safety/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+/** Asks a source once, which counts for nothing. */
+export const testSafety = (source: SafetySource) =>
+  request<SafetyTest>('/safety/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(source),
+  });
+
+/** Answers for a source for some minutes, or no longer for 0. */
+export const overrideSafety = (wanted: SafetyOverride) =>
+  request<SafetyState>('/safety/override', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
 
 /** Stops that, once the frame under way is done. */
 export const stopPlan = () => request<DirectorState>('/director/stop', { method: 'POST' });

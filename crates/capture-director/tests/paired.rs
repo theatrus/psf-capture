@@ -6,6 +6,7 @@ use capture_driver_sim::{FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_pointing::Pointing;
+use capture_safety::Safety;
 use capture_session::ExposureRuns;
 use capture_types::*;
 use std::sync::Arc;
@@ -46,7 +47,8 @@ fn tied(rig: Arc<Rig>) -> Director {
     let focus = Arc::new(Autofocus::new(rig.clone()));
     let pointing = Arc::new(Pointing::new(rig.clone()));
     let guider = Arc::new(Guider::new(rig.clone()));
-    let runs = ExposureRuns::new(rig.clone(), focus, pointing, guider);
+    let safety = Safety::new(rig.clone());
+    let runs = ExposureRuns::new(rig.clone(), focus, pointing, guider, safety);
     Director::new(rig, Arc::new(runs))
 }
 

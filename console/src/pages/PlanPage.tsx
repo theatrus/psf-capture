@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { pairDirector, refreshDirector, setDirector, startPlan, stopPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
@@ -149,8 +150,11 @@ const NO_FLIP = 'Without a flip, the mount tracks past the meridian until its ow
 
 /** The plan being carried out, or how that ended. */
 function RunPart({ director }: { director: DirectorState }) {
-  const timed = useRig().devices.some(isTimed);
+  const { devices, safety } = useRig();
+  const timed = devices.some(isTimed);
   const mayOperate = useMayOperate();
+  const [attended, setAttended] = useState(false);
+  const unwatched = safety?.verdict.is === 'unwatched';
   const { sending, error, send } = useSend();
   const { run, plan, uploads, settings } = director;
   const runs = run !== null && !planEnded(run.stage);
@@ -188,6 +192,18 @@ function RunPart({ director }: { director: DirectorState }) {
       )}
       {mayOperate && (runs || plan) && (
         <>
+          {!runs && unwatched && (
+            <>
+              <p className="attention">
+                Nothing watches the weather or the roof. <Link to="/safety">Set something up</Link> that does, or stay
+                with the rig.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={attended} onChange={(e) => setAttended(e.target.checked)} />
+                Someone stays with the rig tonight
+              </label>
+            </>
+          )}
           <div className="row">
             {runs ? (
               <button
@@ -198,7 +214,18 @@ function RunPart({ director }: { director: DirectorState }) {
                 Stop the plan
               </button>
             ) : (
-              <button type="button" className="primary" disabled={sending} onClick={() => void send(startPlan)}>
+              <button
+                type="button"
+                className="primary"
+                disabled={sending || (unwatched && !attended)}
+                onClick={() =>
+                  void send(async () => {
+                    await startPlan({ attended: unwatched && attended });
+                    // which is for one night
+                    setAttended(false);
+                  })
+                }
+              >
                 Carry it out tonight
               </button>
             )}
@@ -206,7 +233,7 @@ function RunPart({ director }: { director: DirectorState }) {
           <p className="muted">
             {runs
               ? 'That lets the frame under way finish, and leaves the mount where it is. Stop ends everything at once.'
-              : `The rig then works by itself from dusk to dawn${settings.park ? ', and parks' : ''}. It watches neither the weather nor the roof.`}
+              : `The rig then works by itself from dusk to dawn${settings.park ? ', and parks' : ''}.${unwatched ? '' : ' It waits while it is not safe.'}`}
           </p>
           {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Set one under Settings.</p>}
         </>

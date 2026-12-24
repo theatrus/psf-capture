@@ -783,6 +783,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_catalogs(catalogs.clone())
             .with_log(log.clone())
             .with_guiding_in(folder.join("guiding"))
+            .with_safety_in(folder.clone())
             .with_director_in(folder.clone())
             .with_equipment(equipment.clone());
         if let Some(mount) = &setup.mount {

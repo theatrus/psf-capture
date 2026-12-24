@@ -12,6 +12,7 @@ use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_pointing::Pointing;
+use capture_safety::{Enlisted, Safety};
 use capture_types::{
     CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
     DeviceState, GuideRequest, GuideSettings, GuideStage, Guiding, ImageType, JournalRecord,
@@ -133,8 +134,17 @@ pub struct Operations {
     /// Keeps exposure runs off the camera until it is dropped. None for the
     /// runs' own.
     pub(crate) loan: Option<Loan>,
-    /// The camera's aborts when the work was started or resumed.
+    pub(crate) safety: Safety,
+    /// Says that the work goes on by itself. None once it is over, and for
+    /// work that needs no sky.
+    pub(crate) enlisted: Option<Enlisted>,
+    /// The camera's aborts when the work was started or resumed, or was last
+    /// interrupted for safety.
     pub(crate) stops: u64,
+    /// How many of them were a person's, and how often the rig had been
+    /// stopped for safety.
+    stops_by_people: u64,
+    acts: u64,
     /// Whether the mount tracked then, or since it was centred.
     pub(crate) tracked: bool,
     /// Where the mount said it pointed once it had been centred.
@@ -153,6 +163,7 @@ pub(crate) struct Tools {
     pub(crate) focus: Arc<Autofocus>,
     pub(crate) pointing: Arc<Pointing>,
     pub(crate) guider: Arc<Guider>,
+    pub(crate) safety: Safety,
     pub(crate) lost: Duration,
 }
 
@@ -170,10 +181,16 @@ impl Operations {
             focus,
             pointing,
             guider,
+            safety,
             lost,
         } = tools;
+        let device = rig.get(&camera.0);
         Self {
-            stops: rig.get(&camera.0).map_or(0, DeviceHandle::stops),
+            acts: safety.acts(),
+            stops_by_people: device.map_or(0, DeviceHandle::stops_by_people),
+            stops: device.map_or(0, DeviceHandle::stops),
+            enlisted: None,
+            safety,
             rig,
             focus,
             pointing,
@@ -243,6 +260,46 @@ impl Operations {
             true => Ok(()),
             false => Err(stopped()),
         }
+    }
+
+    /// What watches the weather and the roof.
+    pub fn safety(&self) -> &Safety {
+        &self.safety
+    }
+
+    fn stopped_by_a_person(&self) -> bool {
+        self.camera().stops_by_people() != self.stops_by_people
+    }
+
+    /// Whether the equipment was stopped for safety since the work began or
+    /// last recovered from that. What failed then did so for that reason,
+    /// and not because a person wants the equipment.
+    pub fn overruled(&self) -> bool {
+        self.safety.acts() != self.acts && !self.stopped_by_a_person()
+    }
+
+    /// Gets ready to go on after that, once nothing is being stopped or
+    /// parked any more. The target has to be centred again.
+    pub async fn recover(&mut self) -> Result<(), Miss> {
+        loop {
+            if self.stopped_by_a_person() {
+                return Err(stopped());
+            }
+            // in this order, so that one that begins now is not missed
+            let acts = self.safety.acts();
+            let stops = self.camera().stops();
+            if !self.safety.state().acting {
+                (self.acts, self.stops) = (acts, stops);
+                break;
+            }
+            if self.wanted() != Wanted::Frames {
+                return Ok(());
+            }
+            tokio::time::sleep(GLANCE).await;
+        }
+        self.stop_guiding().await;
+        (self.centered_at, self.tracked, self.halted) = (None, false, false);
+        Ok(())
     }
 
     /// Waits until nobody else uses the camera or what it looks through.
@@ -465,7 +522,7 @@ impl Operations {
 
     /// Lets others have the camera, as the work is over.
     pub fn give_back(&mut self) {
-        self.loan = None;
+        (self.loan, self.enlisted) = (None, None);
     }
 
     /// Once the work rests, stops the mount from tracking its target further

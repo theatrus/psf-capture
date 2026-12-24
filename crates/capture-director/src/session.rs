@@ -3,6 +3,10 @@
 //! PSF Guard's planner, which runs here too, says before each frame which
 //! one is next. The rest is as in an exposure run, done with the same
 //! [`Operations`]. A failure is tried again until dawn, since clouds pass.
+//!
+//! While it is not safe, the plan waits. The equipment may be stopped and
+//! parked meanwhile, which is not a person's stop: once it has been safe
+//! for a while, the plan goes on by itself.
 
 use crate::Shared;
 use crate::changed::Change;
@@ -17,6 +21,7 @@ use capture_device::frame::now_ms;
 use capture_session::{Miss, Operations, Wanted};
 use capture_types::{
     CenterOn, DeviceCommand, DirectorSettings, ImageType, PlanFrame, PlanStage, PlanStep,
+    SafetyVerdict,
 };
 use psf_guard_director_core::Decision;
 use psf_guard_director_core::preparation::{Estimates, Next, Operation};
@@ -51,6 +56,8 @@ pub(crate) const RESTARTS: u32 = 5;
 /// How long after dawn a daemon that comes back still sees its plan to the
 /// end, which parks the mount. Later on, someone may be at the rig.
 pub(crate) const LATE_MS: u64 = 3_600_000;
+/// How often the mount is told to park at dawn, if it is stopped on its way.
+const PARKS: u32 = 3;
 /// How far a comet may move before it is centred again, in arcseconds.
 const DRIFTED: f64 = 120.0;
 /// How far the guide star is moved if only the plan asks for a dither.
@@ -81,6 +88,10 @@ pub(crate) struct Session {
     pub(crate) settings: DirectorSettings,
     pub(crate) site: Site,
     pub(crate) night: Night,
+    /// Whether someone stays with the rig, if nothing else watches it.
+    attended: bool,
+    /// What was under way ended because it is not safe.
+    held: bool,
     /// The ledger failed, so this work cannot go on.
     broken: bool,
     /// The target the mount was centred on, and where that was.
@@ -95,6 +106,8 @@ pub(crate) struct Session {
     /// When the run was started, if the daemon came back to it and has yet
     /// to see whether the rig is ready.
     back: Option<u64>,
+    /// The daemon came back, and has yet to give the devices their time.
+    returns: bool,
 }
 
 fn failed(why: impl Into<String>) -> Miss {
@@ -137,6 +150,7 @@ impl Session {
         settings: DirectorSettings,
         site: Site,
         night: Night,
+        attended: bool,
         back: Option<u64>,
     ) -> Self {
         Self {
@@ -145,6 +159,8 @@ impl Session {
             settings,
             site,
             night,
+            attended,
+            held: false,
             broken: false,
             on: None,
             undithered: BTreeMap::new(),
@@ -152,6 +168,7 @@ impl Session {
             resting: false,
             clock_ms: 0,
             back,
+            returns: back.is_some(),
         }
     }
 
@@ -238,47 +255,84 @@ impl Session {
     }
 
     async fn carry_out(&mut self) -> End {
-        if self.back.is_some()
-            && let Err(Miss::Pause(reason)) = self.come_back().await
-        {
-            return End::Stopped(reason);
-        }
         loop {
             if self.ops.wanted() != Wanted::Frames {
                 return End::Stopped("Someone stopped the plan".into());
             }
-            let e = match self.turn().await {
-                Ok(None) => continue,
+            let went = match self.turn().await {
                 Ok(Some(end)) => return end,
-                Err(Miss::Pause(reason)) => return End::Stopped(reason),
-                Err(Miss::Failed(e)) => e,
+                Err(Miss::Failed(e)) if !self.held && !self.ops.overruled() => self.retry(e).await,
+                went => went.map(|_| ()),
             };
-            let waits = &self.shared.timing.waits;
-            let last = waits.len().saturating_sub(1);
-            let wait = waits.get(self.failures.min(last)).copied();
-            // but not past dawn, when the mount parks
-            let (now, dawn) = self.times();
-            let left = Duration::from_millis(dawn.saturating_sub(now));
-            let wait = wait.unwrap_or_default().min(left);
-            self.failures += 1;
-            tracing::warn!(error = %e, "the plan has to try again");
-            self.stage(PlanStage::Retrying {
-                reason: e.to_string(),
-                at_ms: now_ms() + wait.as_millis() as u64,
-            });
-            if wait >= LONG
-                && let Err(e) = self.rest().await
-            {
-                tracing::warn!(error = %e, "the mount could not be stopped");
+            let held = std::mem::take(&mut self.held);
+            let went = match went {
+                // the next turn waits for as long as it takes
+                Err(_) if self.ops.overruled() => {
+                    self.on = None;
+                    self.undithered.clear();
+                    self.ops.recover().await
+                }
+                Err(Miss::Failed(_)) if held => Ok(()),
+                went => went,
+            };
+            match went {
+                Ok(()) => {}
+                Err(Miss::Pause(reason)) => return End::Stopped(reason),
+                Err(Miss::Failed(e)) => return End::Stopped(e.to_string()),
             }
-            if let Err(Miss::Pause(reason)) = self.ops.wait(wait).await {
-                return End::Stopped(reason);
+        }
+    }
+
+    /// Waits before another try.
+    async fn retry(&mut self, e: DeviceError) -> Result<(), Miss> {
+        let waits = &self.shared.timing.waits;
+        let last = waits.len().saturating_sub(1);
+        let wait = waits.get(self.failures.min(last)).copied();
+        // but not past dawn, when the mount parks
+        let (now, dawn) = self.times();
+        let left = Duration::from_millis(dawn.saturating_sub(now));
+        let wait = wait.unwrap_or_default().min(left);
+        self.failures += 1;
+        tracing::warn!(error = %e, "the plan has to try again");
+        self.stage(PlanStage::Retrying {
+            reason: e.to_string(),
+            at_ms: now_ms() + wait.as_millis() as u64,
+        });
+        if wait >= LONG
+            && let Err(e) = self.rest().await
+        {
+            tracing::warn!(error = %e, "the mount could not be stopped");
+        }
+        self.ops.wait(wait).await
+    }
+
+    /// Fails while it is not safe to go on.
+    fn safe(&mut self) -> Result<(), Miss> {
+        let verdict = self.ops.safety().verdict();
+        match capture_safety::refuses(&verdict, self.attended) {
+            Some(refusal) => {
+                self.held = true;
+                Err(failed(refusal.reason))
             }
+            None => Ok(()),
+        }
+    }
+
+    /// What became of an operation, which a person did not end if the
+    /// equipment was stopped for safety.
+    fn judged<T>(&self, went: Result<T, Miss>) -> Result<T, Miss> {
+        match went {
+            Err(_) if self.ops.overruled() => Err(failed("It was not safe to go on")),
+            went => went,
         }
     }
 
     /// Does the next thing. None to go on after it.
     async fn turn(&mut self) -> Result<Option<End>, Miss> {
+        if std::mem::take(&mut self.returns) {
+            self.come_back().await?;
+            return Ok(None);
+        }
         self.ops.check()?;
         let (now, dawn) = self.times();
         if now >= dawn {
@@ -295,6 +349,12 @@ impl Session {
         if now < self.night.dusk_ms {
             let dusk = Some(self.night.dusk_ms);
             self.idle("It is not dark yet".into(), dusk).await?;
+            return Ok(None);
+        }
+        let verdict = self.ops.safety().verdict();
+        if let Some(refusal) = capture_safety::refuses(&verdict, self.attended) {
+            self.idle_while(&verdict, refusal.reason, refusal.until_ms)
+                .await?;
             return Ok(None);
         }
         let (now, dawn) = self.times();
@@ -330,6 +390,17 @@ impl Session {
 
     /// Waits a while, or until PSF Guard has another plan.
     async fn idle(&mut self, reason: String, until_ms: Option<u64>) -> Result<(), Miss> {
+        let verdict = self.ops.safety().verdict();
+        self.idle_while(&verdict, reason, until_ms).await
+    }
+
+    /// The same, and no longer than what watches the rig says `verdict`.
+    async fn idle_while(
+        &mut self,
+        verdict: &SafetyVerdict,
+        reason: String,
+        until_ms: Option<u64>,
+    ) -> Result<(), Miss> {
         if !self.resting {
             self.rest().await?;
             self.resting = true;
@@ -338,9 +409,11 @@ impl Session {
         let next = until_ms.unwrap_or(self.night.dawn_ms);
         let wait = LOOK.min(Duration::from_millis(next.saturating_sub(now_ms())));
         let changed = self.shared.changed.notified();
+        let safety = self.ops.safety().clone();
         tokio::select! {
             waited = self.ops.wait(wait) => waited,
             () = changed => Ok(()),
+            () = safety.other_than(verdict) => Ok(()),
         }
     }
 
@@ -550,7 +623,7 @@ impl Session {
         let began = Instant::now();
         let name = Some(target.name.clone());
         let taken = self.ops.expose(seconds, ImageType::Light, name).await;
-        let taken = taken.map_err(Miss::from);
+        let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
         let recorded = work.exposed(&capture, elapsed, outcome(&taken, |()| true));
         self.wrote(recorded)?;
@@ -580,6 +653,7 @@ impl Session {
             };
             let began = Instant::now();
             let went = self.operate(&command.operation, what.0, on).await;
+            let went = self.judged(went);
             let elapsed = began.elapsed().as_millis() as u64;
             let (now, _) = self.times();
             let ended = outcome(&went, |went| *went);
@@ -599,6 +673,7 @@ impl Session {
     ) -> Result<bool, Miss> {
         // it may have been while PSF Guard was asked
         self.ops.check()?;
+        self.safe()?;
         match operation {
             Operation::Unpark => {
                 self.step(PlanStep::Unparking);
@@ -666,6 +741,7 @@ impl Session {
         if !self.ops.free().await? {
             return Ok(false);
         }
+        self.safe()?;
         if self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
         }
@@ -681,10 +757,24 @@ impl Session {
     async fn finish(&mut self) {
         self.ops.stop_guiding().await;
         let mut parked = false;
-        if self.settings.park {
-            match self.ops.park(true).await {
-                Ok(()) => parked = true,
-                Err(e) => tracing::error!(error = %NoWork::Miss(e), "the mount did not park"),
+        // what is stopped for safety on its way has another chance
+        for _ in 0..PARKS {
+            if self.ops.overruled()
+                && let Err(e) = self.ops.recover().await
+            {
+                tracing::warn!(error = %NoWork::Miss(e), "the mount is left to whoever stopped it");
+                break;
+            }
+            if !self.settings.park {
+                break;
+            }
+            let went = self.ops.park(true).await;
+            parked = went.is_ok();
+            if let Err(e) = went {
+                tracing::error!(error = %NoWork::Miss(e), "the mount did not park");
+            }
+            if !self.ops.overruled() {
+                break;
             }
         }
         if !parked {

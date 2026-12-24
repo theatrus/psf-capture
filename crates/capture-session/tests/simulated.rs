@@ -1,5 +1,8 @@
 //! Exposure runs on a simulated rig.
 
+#[path = "../../capture-safety/tests/fake/mod.rs"]
+mod fake;
+
 use capture_device::frame::now_ms;
 use capture_device::images::{Exposure, Saved};
 use capture_device::{
@@ -11,6 +14,7 @@ use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_imaging::ImageFolder;
 use capture_pointing::{Patience, Pointing};
+use capture_safety::Safety;
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
@@ -153,6 +157,7 @@ impl Images for Failing {
 }
 
 struct Bench {
+    safety: Safety,
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
@@ -243,15 +248,18 @@ async fn bench_with(
     let focus = Arc::new(Autofocus::new(rig.clone()));
     let pointing = Arc::new(pointing(&rig));
     let guider = Arc::new(Guider::new(rig.clone()));
+    let safety = Safety::new(rig.clone());
     Bench {
         runs: ExposureRuns::with_waits(
             rig.clone(),
             focus.clone(),
             pointing.clone(),
             guider.clone(),
+            safety.clone(),
             waits,
             LOST,
         ),
+        safety,
         pointing,
         guider,
         clouds,
@@ -427,6 +435,7 @@ async fn a_run_that_cannot_work_is_refused() {
             focus,
             Arc::new(pointing(&rig)),
             Arc::new(Guider::new(rig.clone())),
+            Safety::new(rig.clone()),
         )
         .start(of("camera")),
         "no camera",
@@ -620,6 +629,7 @@ async fn a_restart_finds_it_paused_where_it_was() {
         bench.focus.clone(),
         bench.pointing.clone(),
         bench.guider.clone(),
+        bench.safety.clone(),
         &SOON,
         LOST,
     );
@@ -640,8 +650,70 @@ async fn a_restart_finds_it_paused_where_it_was() {
         bench.focus.clone(),
         bench.pointing.clone(),
         bench.guider.clone(),
+        bench.safety.clone(),
     );
     assert_eq!(again.latest(), bench.runs.latest());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_light_is_taken_while_it_is_not_safe() {
+    let bench = bench(true, 0, &SOON).await;
+    let server = fake::Server::start().await;
+    bench.safety.begin();
+    let watched = |response| bench.safety.set(server.weather(response)).unwrap();
+    watched(SafetyResponse::Stop);
+    let safe = async || {
+        while bench.safety.forbids().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    safe().await;
+
+    // the frame under way is given up
+    let lights = vec![step(None, 1.5, 4)];
+    bench.runs.start(request(lights.clone(), 1)).unwrap();
+    bench.until(|run| run.taken == [1]).await;
+    server.sky().safe = false;
+    let (run, reason) = bench.paused().await;
+    let reason = reason.unwrap();
+    assert!(
+        reason.contains("Weather: It says it is not safe"),
+        "{reason}"
+    );
+    assert_eq!(run.taken, [1]);
+    fake::at_rest(&bench.safety).await;
+    refused(bench.runs.resume(&id("camera")), "not safe");
+    bench.runs.end(&id("camera")).unwrap();
+    refused(bench.runs.start(request(lights.clone(), 1)), "not safe");
+
+    // which darks need not wait for, nor end for
+    let dark = ExposureStep {
+        image_type: ImageType::Dark,
+        ..step(None, 0.4, 6)
+    };
+    bench.runs.start(request(vec![dark], 1)).unwrap();
+    bench.until(|run| run.taken == [1]).await;
+    server.sky().safe = true;
+    safe().await;
+    server.sky().safe = false;
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![6]));
+
+    // one that only holds has the frame end
+    watched(SafetyResponse::Hold);
+    server.sky().safe = true;
+    safe().await;
+    bench.runs.start(request(lights, 1)).unwrap();
+    bench.until(|run| run.taken == [1]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    server.sky().safe = false;
+    assert_eq!(bench.paused().await.0.taken, [2]);
+    server.sky().safe = true;
+    safe().await;
+    bench.runs.resume(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.taken, [4]);
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

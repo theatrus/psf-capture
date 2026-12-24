@@ -4,7 +4,7 @@ mod bench;
 mod fake;
 
 use axum::http::StatusCode;
-use bench::{Bench, all_night, goals, guided, id, until_dawn};
+use bench::{ATTENDED, Bench, all_night, goals, guided, id, until_dawn};
 use capture_device::DeviceError;
 use capture_device::frame::now_ms;
 use capture_director::Timing;
@@ -42,7 +42,7 @@ async fn a_plan_is_carried_out_told_and_sent() {
     };
     bench.director.set(settings).unwrap();
     bench.director.refresh().await.unwrap();
-    let state = bench.director.start().unwrap();
+    let state = bench.director.start(ATTENDED).unwrap();
     assert!(!state.run.unwrap().stage.ended());
 
     let run = bench.until(waits_for_judgement).await;
@@ -99,7 +99,7 @@ async fn at_dawn_the_mount_parks_and_the_work_goes_back() {
     let mut wanted = goals();
     wanted[0].requested = 1000;
     let bench = Bench::new(until_dawn(8_000), wanted).await;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench.until(|run| run.stage.ended()).await;
     let reason = "The night is over".to_owned();
     assert_eq!(run.stage, PlanStage::Done { reason });
@@ -122,7 +122,7 @@ async fn a_frame_that_cannot_be_got_ready_before_dawn_is_not_begun() {
     let mut timing = until_dawn(4_000);
     timing.longest_step = Duration::from_secs(3);
     let bench = Bench::new(timing, goals()).await;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench
         .until(|run| !matches!(run.stage, PlanStage::Working { .. }))
         .await;
@@ -140,7 +140,7 @@ async fn the_plan_goes_on_without_psf_guard() {
     let mut wanted = goals();
     wanted[0].requested = 6;
     let bench = Bench::new(all_night(), wanted).await;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench.until(|run| run.taken == 1).await;
     bench.guard.said().down = true;
     let run = bench.until(|run| run.taken == 7).await;
@@ -162,7 +162,7 @@ async fn the_plan_goes_on_without_psf_guard() {
 async fn clouds_are_waited_out() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.clouds.store(true, Ordering::SeqCst);
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench
         .until(|run| matches!(run.stage, PlanStage::Retrying { .. }))
         .await;
@@ -183,7 +183,7 @@ async fn a_stop_ends_the_plan_even_while_it_waits() {
     timing.waits = vec![Duration::from_secs(600)];
     let bench = Bench::new(timing, goals()).await;
     bench.clouds.store(true, Ordering::SeqCst);
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench
         .until(|run| matches!(run.stage, PlanStage::Retrying { .. }))
         .await;
@@ -198,7 +198,7 @@ async fn a_stop_ends_the_plan_even_while_it_waits() {
 
     // another one goes on with the same work
     bench.clouds.store(false, Ordering::SeqCst);
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench.until(waits_for_judgement).await;
     assert_eq!(run.taken, 3);
     assert!(bench.guard.said().back.is_empty());
@@ -231,7 +231,7 @@ async fn the_mount_flips_when_the_target_has_crossed() {
     };
     bench.director.set(settings).unwrap();
     bench.director.refresh().await.unwrap();
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench.until(waits_for_judgement).await;
     assert_eq!(run.taken, 60);
     assert_eq!(bench.mount().pier_side, Some(PierSide::East));
@@ -257,7 +257,7 @@ async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
         ..bench.director.state().settings
     };
     bench.director.set(settings).unwrap();
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let exposing = |run: &PlanRun| {
         let step = PlanStep::Exposing;
         run.taken == 1 && run.stage == PlanStage::Working { step }
@@ -274,7 +274,7 @@ async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
     // the frame under way was saved, which the journal tells the ledger
     bench.heard(|said| said.saved("first") == 2).await;
     bench.heard(|said| said.images.len() == 2).await;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench.until(waits_for_judgement).await;
     bench.heard(|said| said.saved("second") == 1).await;
     let said = bench.guard.said();
@@ -289,7 +289,7 @@ async fn under_way(timing: Timing) -> Bench {
     let mut wanted = goals();
     (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
     let bench = Bench::new(timing, wanted).await;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let exposing = |run: &PlanRun| {
         let step = PlanStep::Exposing;
         run.taken == 1 && run.stage == PlanStage::Working { step }
@@ -325,14 +325,14 @@ async fn a_plan_goes_on_when_the_daemon_is_back() {
     bench.restart(slow.clone()).await;
     let waits = |run: &PlanRun| matches!(&run.stage, PlanStage::Waiting { reason, .. } if reason.contains("shortly"));
     bench.until(waits).await;
-    refused(bench.director.start(), "already");
+    refused(bench.director.start(ATTENDED), "already");
     bench.director.stop().unwrap();
     let run = bench.until(|run| run.stage.ended()).await;
     stopped_as(&run, "Someone");
     // nor does one that was stopped go on
     bench.restart(all_night()).await;
     assert_eq!(bench.run(), None);
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench.until(waits_for_judgement).await;
     bench.restart(slow).await;
     bench.until(waits).await;
@@ -370,7 +370,7 @@ async fn a_plan_does_not_go_on_for_ever() {
     assert!(!bench.mount().parked, "nothing moves");
 
     // the plan may be what ends the daemon
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench
         .until(|run| matches!(run.stage, PlanStage::Waiting { .. }) || run.taken > 0)
         .await;
@@ -379,7 +379,7 @@ async fn a_plan_does_not_go_on_for_ever() {
     stopped_as(&bench.run().unwrap(), "5 times");
 
     // an older version did not say which night it was for
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let older = |kept: &mut Value| {
         let running = kept["running"].as_object_mut().unwrap();
         running.remove("tonight");
@@ -394,7 +394,7 @@ async fn a_plan_does_not_go_on_for_ever() {
 async fn a_rig_without_leave_says_what_to_do() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.guard.said().allows = false;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     let run = bench
         .until(|run| matches!(run.stage, PlanStage::Waiting { .. }))
         .await;
@@ -404,7 +404,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     );
 
     // nothing changes under a plan
-    let again = bench.director.start();
+    let again = bench.director.start(ATTENDED);
     refused(again, "already");
     let settings = bench.director.state().settings;
     refused(bench.director.set(settings), "Stop it first");
@@ -433,7 +433,7 @@ async fn a_rig_without_leave_says_what_to_do() {
 async fn frames_wait_until_psf_guard_takes_them() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.guard.said().takes = false;
-    bench.director.start().unwrap();
+    bench.director.start(ATTENDED).unwrap();
     bench.until(waits_for_judgement).await;
     let state = bench.director.state();
     assert_eq!(state.uploads.waiting, 3);

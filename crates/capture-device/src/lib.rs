@@ -30,7 +30,7 @@ pub use focuser::{BacklashConfig, Compensated};
 pub use frame::{Frame, Sensor, Shot};
 pub use images::Images;
 pub use interrupt::Interrupt;
-pub use owner::{DeviceHandle, OwnerConfig, Rig};
+pub use owner::{DeviceHandle, Guard, OwnerConfig, Rig};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
 

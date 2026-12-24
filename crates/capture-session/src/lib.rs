@@ -18,6 +18,10 @@
 //! would last too long before the flip, and the mount is sent to the target
 //! anew once it is due. A mount that then stays on its side is stopped.
 //!
+//! No light is taken while something says that it is not safe. The run pauses
+//! then, whether or not the equipment was stopped too, and stays so until a
+//! person resumes it. Frames that need no sky go on.
+//!
 //! A run holds no device. Between two of its frames anyone may use the
 //! equipment, and the run waits until they are done. An abort pauses it,
 //! since whoever sent that wants the equipment still.
@@ -30,6 +34,7 @@ use capture_device::{DeviceError, Rig, frame::now_ms};
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_pointing::Pointing;
+use capture_safety::Safety;
 use capture_store::StoreError;
 use capture_types::{
     CenterOn, DeviceClass, DeviceId, EventKind, ExposureRequest, ExposureRun, ExposureStage,
@@ -85,6 +90,7 @@ pub struct ExposureRuns {
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
     guider: Arc<Guider>,
+    safety: Safety,
     runs: Arc<Mutex<Runs>>,
     turns: Turns,
     waits: Arc<[Duration]>,
@@ -108,8 +114,9 @@ impl ExposureRuns {
         focus: Arc<Autofocus>,
         pointing: Arc<Pointing>,
         guider: Arc<Guider>,
+        safety: Safety,
     ) -> Self {
-        Self::with_waits(rig, focus, pointing, guider, &WAITS, LOST)
+        Self::with_waits(rig, focus, pointing, guider, safety, &WAITS, LOST)
     }
 
     /// With other waits, after failures and for a lost guide star, for
@@ -119,6 +126,7 @@ impl ExposureRuns {
         focus: Arc<Autofocus>,
         pointing: Arc<Pointing>,
         guider: Arc<Guider>,
+        safety: Safety,
         waits: &[Duration],
         lost: Duration,
     ) -> Self {
@@ -131,6 +139,7 @@ impl ExposureRuns {
             focus,
             pointing,
             guider,
+            safety,
             runs: Arc::new(Mutex::new(runs)),
             turns: Turns::default(),
             waits: waits.into(),
@@ -216,14 +225,14 @@ impl ExposureRuns {
         let loan = loan.ok_or_else(|| rejected(format!("{camera} is busy already")))?;
         let turn = self.turns.next(camera);
         let (tools, camera) = (self.tools(), camera.clone());
-        Ok(Operations::new(
-            tools,
-            camera,
-            turn,
-            Some(loan),
-            wanted,
-            false,
-        ))
+        let mut ops = Operations::new(tools, camera, turn, Some(loan), wanted, false);
+        ops.enlisted = Some(self.safety.enlist());
+        Ok(ops)
+    }
+
+    /// What watches the weather and the roof.
+    pub fn safety(&self) -> &Safety {
+        &self.safety
     }
 
     fn tools(&self) -> Tools {
@@ -232,6 +241,7 @@ impl ExposureRuns {
             focus: self.focus.clone(),
             pointing: self.pointing.clone(),
             guider: self.guider.clone(),
+            safety: self.safety.clone(),
             lost: self.lost,
         }
     }
@@ -303,15 +313,17 @@ impl ExposureRuns {
         let camera = kept.run.request.camera.clone();
         let mount = self.rig.behind(&camera, DeviceClass::Mount);
         kept.tracked |= mount.is_some_and(|m| tracks(m) == Some(true));
+        let mut ops = Operations::new(
+            self.tools(),
+            camera.clone(),
+            self.turns.next(&camera),
+            None,
+            kept.wanted.subscribe(),
+            kept.tracked,
+        );
+        ops.enlisted = needs_the_sky(&kept.run.request).then(|| self.safety.enlist());
         let worker = Worker {
-            ops: Operations::new(
-                self.tools(),
-                camera.clone(),
-                self.turns.next(&camera),
-                None,
-                kept.wanted.subscribe(),
-                kept.tracked,
-            ),
+            ops,
             undithered: 0,
             rig: self.rig.clone(),
             runs: self.runs.clone(),
@@ -384,6 +396,11 @@ impl ExposureRuns {
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
         }
+        if needs_the_sky(request)
+            && let Some(why) = self.safety.forbids()
+        {
+            return Err(rejected(why));
+        }
         Ok(())
     }
 
@@ -433,6 +450,11 @@ impl ExposureRuns {
         }
         Ok(())
     }
+}
+
+fn needs_the_sky(request: &ExposureRequest) -> bool {
+    let light = |step: &ExposureStep| step.image_type == ImageType::Light;
+    request.steps.iter().any(light)
 }
 
 fn publish(rig: &Rig, run: &ExposureRun) {
@@ -505,6 +527,7 @@ impl Worker {
             _ = closing.wait_for(|closing| *closing) => {}
             () = async {
                 self.take_all().await;
+                self.ops.enlisted = None;
                 self.ops.stop_guiding().await;
                 let Plan { on, flip, .. } = self.plan();
                 if let Some((on, flip)) = on.zip(flip) {
@@ -517,7 +540,20 @@ impl Worker {
     async fn take_all(&mut self) {
         let mut failures = 0;
         while let Some((index, step)) = self.next() {
-            match self.take(&step).await {
+            let taken = self.take(&step).await;
+            if taken.is_err() && self.ops.overruled() {
+                if step.image_type == ImageType::Light {
+                    let now = self.ops.safety().forbids();
+                    let why = now.unwrap_or_else(|| "It was not safe for a while".into());
+                    return self.pause(why);
+                }
+                match self.ops.recover().await {
+                    Ok(()) => continue,
+                    Err(Miss::Pause(reason)) => return self.pause(reason),
+                    Err(Miss::Failed(e)) => return self.pause(e.to_string()),
+                }
+            }
+            match taken {
                 Ok(true) => {
                     failures = 0;
                     self.taken(index);
@@ -677,6 +713,14 @@ impl Worker {
         }
     }
 
+    /// Fails if no light is to be taken now.
+    fn safe(&self) -> Result<(), Miss> {
+        match self.ops.safety().forbids() {
+            Some(why) => Err(Miss::Pause(why)),
+            None => Ok(()),
+        }
+    }
+
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
@@ -685,9 +729,12 @@ impl Worker {
         }
         let light = step.image_type == ImageType::Light;
         if light {
+            self.safe()?;
             if !self.prepare(step).await? {
                 return Ok(false);
             }
+            // all of that takes its time
+            self.safe()?;
         } else if let Some(filter) = &step.filter {
             self.ops.select_filter(filter).await?;
         }

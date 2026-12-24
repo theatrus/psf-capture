@@ -21,7 +21,7 @@ use base64::Engine;
 use capture_types::{
     AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId,
     DirectorPairing, DirectorSettings, EventKind, ExposureRequest, ExposureStage, GuideRequest,
-    GuideStage, RigEvent, Setup,
+    GuideStage, PlanStart, RigEvent, SafetySettings, SafetySource, Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -73,6 +73,10 @@ do not use it to repair one. It is the user's to decide.
 - PSF Guard plans what the rig takes. get_plan shows its plan, once the rig is paired with it. \
 Change the plan in PSF Guard, not here. start_plan carries it out for one night, and the \
 camera takes no other exposure runs meanwhile.
+- get_safety shows what watches the weather and the roof. While that is not safe, plans wait, \
+exposure runs with lights pause, and the daemon stops or parks the mount by itself. Do not work \
+around it. A roof that is not known to be open keeps the mount from moving. Only a person can \
+override a source, in the console.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";
@@ -261,7 +265,7 @@ struct EventArgs {
     after: Option<String>,
     /// Only events of these types: `device`, `journal`, `autofocus`,
     /// `autofocus_triggers`, `centering`, `exposure_run`, `guiding`,
-    /// `guide_step` and `director`. A `snapshot` comes in any case.
+    /// `guide_step`, `director` and `safety`. A `snapshot` comes in any case.
     #[serde(default)]
     kinds: Vec<String>,
     /// How long to wait for the first event, up to 600. 50, if not given.
@@ -373,6 +377,7 @@ impl Mcp {
             ("autofocus", "/autofocus"),
             ("autofocus_triggers", "/autofocus/triggers"),
             ("psf_guard", "/director"),
+            ("safety", "/safety"),
         ] {
             let api = self.api.clone();
             match api::call(api, caller.clone(), Method::GET, path.into(), None).await {
@@ -860,12 +865,59 @@ impl Mcp {
     /// Carries PSF Guard's plan out for the night under way, or for the next
     /// one: centres, guides, dithers and exposes as the plan asks, tells PSF
     /// Guard of each frame and sends it. Returns at once. `run` in get_plan
-    /// says what it does. The mount moves and, at dawn, parks. The rig
-    /// watches neither the weather nor the roof, so ask the user first
-    /// whether both are fine.
+    /// says what it does. The mount moves and, at dawn, parks. It waits while
+    /// get_safety is not safe. If nothing watches the weather and the roof,
+    /// someone has to: ask the user whether they stay with the rig tonight,
+    /// and set `attended` only if they said so.
     #[tool(annotations(destructive_hint = true))]
-    async fn start_plan(&self, context: RequestContext<RoleServer>) -> Answer {
-        self.post(&context, "/director/start", None).await
+    async fn start_plan(
+        &self,
+        Parameters(how): Parameters<PlanStart>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let body = Some(json_of(&how));
+        self.post(&context, "/director/start", body).await
+    }
+
+    /// What watches the weather and the roof, what each source says, and
+    /// whether it is safe. `blocked` says why the mount may not move.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_safety(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/safety").await
+    }
+
+    /// The safety sources as they are set up. Needs the configure role.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_safety_settings(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/safety/settings").await
+    }
+
+    /// Changes what watches the rig. These are all the settings, not a
+    /// change to them: start from the ones in get_safety_settings, or a
+    /// source you leave out is gone. Ask the user first, since this is what
+    /// protects the equipment. Try a new source with test_safety_source
+    /// before. Needs the configure role.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn set_safety_settings(
+        &self,
+        Parameters(settings): Parameters<SafetySettings>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = "/safety/settings".into();
+        let body = Some(json_of(&settings));
+        either(self.call(&context, Method::PUT, path, body).await)
+    }
+
+    /// Asks a safety source once, whether or not it is set up. What it says
+    /// counts for nothing. Needs the configure role.
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
+    async fn test_safety_source(
+        &self,
+        Parameters(source): Parameters<SafetySource>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let body = Some(json_of(&source));
+        self.post(&context, "/safety/test", body).await
     }
 
     /// Stops carrying the plan out, once the frame under way is done. The

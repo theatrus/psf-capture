@@ -450,8 +450,10 @@ rig with it on the Plan page:
   flips, and what counts as dark are under **Settings**. The flip is off
   until you set it, and the mount then tracks past the meridian until its own
   limits stop it.
-- **It watches neither the weather nor the roof.** Start it only when both
-  are fine, and stay within reach.
+- **It waits while it is not safe**, and goes on once it has been safe for a
+  while. With nothing that [watches the weather and the
+  roof](#watch-the-weather-and-the-roof), it starts only if you say that
+  someone stays with the rig, each night anew.
 - The rig tells PSF Guard of each frame, and sends it there once uploads are
   turned on in the rig's setup, under **Plugins**.
 - A frame you reject in PSF Guard is not taken again. PSF Guard goes on
@@ -475,6 +477,42 @@ rig with it on the Plan page:
   readable to whoever can read that folder. What it did for the plan is
   beside it, in `plans`. Nothing encrypts what goes to an
   `http://` address on another computer.
+
+### Watch the weather and the roof
+
+The daemon can ask safety monitors and roofs whether the rig may work. The
+rules are those of our Field Kit plugin for N.I.N.A. Set them up on the
+**Safety** page:
+
+1. Add a safety monitor or a roof, with the address of its Alpaca server,
+   such as `http://192.168.1.30:11111`, and its device number.
+2. Press **Try it** to see what it says. That counts for nothing yet.
+3. Choose what happens when it is not safe: end the frame and wait, stop at
+   once, or stop and park. Then save.
+
+- An ASCOM driver that is not Alpaca works through
+  [ASCOM Remote](https://github.com/ASCOMInitiative/ASCOMRemote), on the
+  computer that has the driver.
+- **All of them have to be safe.** One that does not answer, or answers
+  nonsense, is not safe. One unsafe answer is enough. Safe is believed after
+  three such answers in a row and 10 more seconds, so for about a minute
+  after each start it is not safe. How often it asks can be set.
+- **When it is not safe**, plans wait, and runs with lights pause. Darks go
+  on. If the rig was in use, the mount is stopped or parked as well. A mount
+  that you left standing is not touched.
+- **When it is safe again**, a plan goes on by itself after 5 minutes. A run
+  stays paused until you resume it.
+- **Under a roof that is not open the mount does not move**, for anyone, not
+  even to park. If the roof opens and it is still not safe, it parks then.
+  Say so if the telescope fits under the roof wherever it points: then it
+  parks right away.
+- **Nothing here opens or closes a roof.** The roof has to look after itself.
+- **Override**, for when you can see that it is safe: the rig then goes on
+  whatever that one source says, for the minutes you give. Under a roof that
+  lets the mount move. Every page says so meanwhile. It ends by itself, and
+  when the daemon restarts. An agent cannot do it.
+- This is a program on a computer. It helps to keep the rig from rain. It is
+  not a safety device, so have a roof that closes by itself.
 
 **Agents.** The daemon is also an MCP server, so that Claude Code or
 another agent can do what the console can: read every device, the journal and
@@ -531,6 +569,7 @@ what it missed.
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-sim` | Simulated devices. |
+| `capture-safety` | What watches the weather and the roof: its Alpaca client, the rules by which it is safe, and what is done when it is not. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the MCP server; accounts and their API tokens; the built console. |
 | `psf-capture` | The executable: the daemon and its equipment, its accounts, the mount's watchdog, and the bridge to a daemon's MCP server. |
 

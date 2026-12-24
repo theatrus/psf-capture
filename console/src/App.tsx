@@ -1,7 +1,8 @@
-import { Camera, ClipboardList, Cpu, Crosshair, Focus, Layers, ScrollText, Target } from 'lucide-react';
+import { Camera, ClipboardList, Cpu, Crosshair, Focus, Layers, ScrollText, ShieldCheck, Target } from 'lucide-react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Crashed from './components/Crashed';
 import ErrorBoundary from './components/ErrorBoundary';
+import SafetyBanner from './components/SafetyBanner';
 import StopButton from './components/StopButton';
 import { useMayOperate, useRig } from './hooks/useRig';
 import DevicesPage from './pages/DevicesPage';
@@ -13,6 +14,7 @@ import MountPage from './pages/MountPage';
 import PairPage from './pages/PairPage';
 import PlanPage from './pages/PlanPage';
 import RunsPage from './pages/RunsPage';
+import SafetyPage from './pages/SafetyPage';
 import SetupPage from './pages/SetupPage';
 import SignInPage from './pages/SignInPage';
 
@@ -24,6 +26,7 @@ const PAGES = [
   { to: '/guiding', label: 'Guiding', icon: Target },
   { to: '/plan', label: 'Plan', icon: ClipboardList },
   { to: '/runs', label: 'Runs', icon: Layers },
+  { to: '/safety', label: 'Safety', icon: ShieldCheck },
   { to: '/journal', label: 'Journal', icon: ScrollText },
 ];
 
@@ -57,11 +60,14 @@ function Console() {
         </span>
         {mayOperate && <StopButton />}
       </header>
-      {link === 'reconnecting' && loaded && (
-        <p className="notice notice-warning" role="alert">
-          The daemon is not answering. What you see may be old.
-        </p>
-      )}
+      <div className="app-notices">
+        {link === 'reconnecting' && loaded && (
+          <p className="notice notice-warning" role="alert">
+            The daemon is not answering. What you see may be old.
+          </p>
+        )}
+        {page !== 'safety' && <SafetyBanner />}
+      </div>
       <nav className="app-nav" aria-label="Pages">
         {PAGES.map(({ to, label, icon: Icon }) => (
           <NavLink key={to} to={to}>
@@ -86,6 +92,7 @@ function Console() {
             <Route path="/guiding" element={<GuidingPage />} />
             <Route path="/plan" element={<PlanPage />} />
             <Route path="/runs/:camera?" element={<RunsPage />} />
+            <Route path="/safety" element={<SafetyPage />} />
             <Route path="/journal" element={<JournalPage />} />
             <Route path="/setup" element={<SetupPage />} />
             <Route path="*" element={<Navigate to="/devices" replace />} />

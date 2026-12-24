@@ -182,7 +182,7 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-guide` | Guiding: tomoshibi's session on the rig's guide camera and mount, its calibrations and logs. |
 | `focus-curve` | Curve fitting and the rules of the sweep, ported from Hocus Focus under MPL-2.0. No device code. |
 | `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
-| `capture-safety` | The safety supervisor, the emergency routine and the watchdog. |
+| `capture-safety` | The safety supervisor and its sources. The mount's watchdog is in the executable, and the emergency routine is still to come. |
 | `capture-session` | The session executor on the Director shared core and ledger, the Director client, and ad hoc runs. |
 | `capture-store` | The journal and configuration. |
 | `capture-server` | The Axum API, the event stream, MCP, the embedded console and the tunnel client. |
@@ -678,6 +678,57 @@ does not go through the session or the planner.
   hardware watchdog on a PulsarFab power controller can back this later.
   [Its first part](#the-mounts-watchdog-as-built) stops the mount.
 
+#### Safety as built
+
+`capture-safety` watches safety monitors and roofs, and stops or parks the
+mount. Its rules are nina-field-kit's, ported with its tests' cases.
+
+- **Sources** are Alpaca devices: `safetymonitor`, and `dome` for its
+  shutter. Only an open shutter is safe. Each source has a name, an address,
+  a response, and the timing above unless it is given its own. A roof is
+  asked every 5 s and its answer holds for 30 s. ASCOM COM drivers are
+  reached through ASCOM Remote, so the daemon loads none. An address is
+  asked directly, never through a proxy, and a redirect is a fault.
+- **Settings** are in `safety.json` in the data folder. A file that cannot be
+  read is unsafe and keeps the mount still until someone sets it anew. Who
+  may configure the rig sees and sets the addresses, and can try a source
+  out before it counts. Who may only look sees what each one says.
+- **The verdict** is one of four: nothing watches; safe; safe but still
+  settling, for the dwell time; or unsafe, with each reason. The dwell time
+  is 5 minutes, and is not needed at the start.
+- **What it stops.** The supervisor acts on a rig in use: a mount that tracks
+  or slews, a camera that takes a light, a plan or a run with lights under
+  way. A rig that rests is left as it is. Hold does nothing by itself; plans
+  and runs wait at the end of their frame. It acts once for each time that it
+  gets unsafe, or again if a source with a stronger response joins.
+- **A park that fails** is tried up to five times, with waits. Before each
+  the mount is stopped and its tracking ended.
+- **The roof before the mount.** Under a roof that is not confirmed open, the
+  mount's owner refuses each command that moves it, whoever sent it, unless
+  the rig says that the telescope fits under the roof. Stopping and ending
+  the tracking are always allowed. A park that has to wait for the roof comes
+  once the roof is open, if it is still unsafe. This is the "suspect mount"
+  proposal's cautious half: nothing moves, and the console says why.
+- **Plans** wait while it is unsafe and through the dwell time, then recover
+  what the supervisor stopped: unpark, centre, guide. A stop by a person
+  still ends the plan. A plan resumed after a restart waits for safe too. The
+  planner's *conditions are safe* is this verdict. With no source, a person
+  has to say each night that someone stays with the rig, and that is kept
+  over a restart.
+- **At dawn** under a shut roof a plan ends the tracking and does not park.
+- **Exposure runs** with lights are refused and paused while it is unsafe,
+  and stay paused. Darks, flats and bias frames go on.
+- **Overrides** are for one source, for up to 12 hours, by who may operate the
+  rig. They are in the journal and on every page, and end with the daemon.
+  Agents have no tool for them.
+- **A computer that slept** or whose clock jumped starts from unknown.
+- **Tried** in tests, and with the daemon on the simulated rig, against
+  stand-ins for an Alpaca server. No real monitor or roof has been asked.
+- **Still to do:** commanding the roof, so Close and Shut down; limits on
+  weather numbers, the Sun and the disk as sources; a hold for clouds, from
+  the frames themselves; the emergency routine in the watchdog, which still
+  only stops the mount; telling someone who is not at the console.
+
 ### Imaging pipeline
 
 ```text
@@ -1137,13 +1188,13 @@ above until dawn.
   the reason.
 - **Tried** on the simulated rig with a real PSF Guard, and in tests with a
   stand-in for it. No plan has run on real equipment or for a whole night.
-- **No safety monitor.** The rig has none yet, so the planner is told that
-  conditions are safe. The person who starts the plan answers for that.
+- **Safety.** The plan waits while [the supervisor](#safety-as-built) says
+  that it is not safe. If nothing watches the rig, the person who starts the
+  plan says that someone stays with it.
 - **PSF Guard's limits.** Its program has no altitude floor for a project of
   its own. The rig's holds for all of them. A rejected frame stays among
   those that wait to be judged, so no program asks for another in its place.
-- **Still to do:** starting by itself each night, a
-  weather and roof monitor, rotation, readout modes and binning, horizon
+- **Still to do:** starting by itself each night, rotation, readout modes and binning, horizon
   profiles in the flip, filter offsets, waiting for a cold sensor, and
   PSF Guard's own `PG` keywords.
 
@@ -1225,7 +1276,7 @@ command for it by itself yet.
   that it is on the other side. One that is not is stopped at once, since
   nobody knows how much further it can go. That is a failed try, with the
   waits of a failed frame, and after the sixth the run pauses. Parking it
-  instead, as the fault table has it, waits for the safety supervisor.
+  instead, as the fault table has it, is still to do.
 - **A mount that stopped at its own limit** past the meridian is flipped, not
   taken for one that broke.
 - **A run that rests**, paused or over, does not flip. It still watches the
@@ -2282,8 +2333,8 @@ on a rig that is somewhere else.
   to look at an older frame.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
-  debayering, since a colour frame now shows grey; and the safety banner
-  and automation hold, which need their daemon side first.
+  debayering, since a colour frame now shows grey; and the automation hold,
+  which needs its daemon side first.
 
 #### Frames on the disk
 
@@ -2473,7 +2524,7 @@ within stated limits.
   mount drivers, darks and the defect map, recovery after a flip, and
   the Guiding page. The PHD2 client, for comparison nights.
 - The safety supervisor, commissioning runs, and recovery after a daemon
-  restart.
+  restart. The supervisor [exists](#safety-as-built) for monitors and roofs.
 - The fault-injection suite covers every row of the fault table.
 - Seiza: the autofocus measurement work.
 - regain: the Sky-Watcher driver for equatorial mounts, the 10Micron
@@ -2498,7 +2549,7 @@ rig's own PHD2 logs.
 - The session executor and Director client: pairing, equipment reports,
   program, workloads, receipts, check-in, status and uploads; offline
   work; reconcile. [They exist](#carrying-out-a-plan-as-built), without
-  hooks, rotation and a safety monitor.
+  hooks and rotation.
 - Hooks and routines, ad hoc runs on the executor, flats and darks. A
   simple exposure run [exists already](#exposure-runs-as-built).
 - The guider: predictive PEC with its tests, and the guiding assistant.

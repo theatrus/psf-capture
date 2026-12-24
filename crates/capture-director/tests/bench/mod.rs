@@ -14,6 +14,7 @@ use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_imaging::ImageFolder;
 use capture_pointing::{Patience, Pointing};
+use capture_safety::Safety;
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
@@ -21,6 +22,9 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Someone stays with the rig.
+pub const ATTENDED: PlanStart = PlanStart { attended: true };
 
 pub fn id(id: &str) -> DeviceId {
     DeviceId::new(id)
@@ -147,6 +151,7 @@ pub struct Bench {
     pub guard: Guard,
     pub rig: Arc<Rig>,
     pub runs: Arc<ExposureRuns>,
+    pub safety: Safety,
     pub director: Director,
     /// The frames to centre with cannot be solved.
     pub clouds: Arc<AtomicBool>,
@@ -259,7 +264,9 @@ impl Bench {
             assert!(device.settled(Duration::from_secs(5)).await);
         }
         let rig = Arc::new(rig);
-        let runs = runs(&rig);
+        let safety = Safety::new(rig.clone());
+        safety.begin();
+        let runs = runs(&rig, &safety);
         let director = Director::with_timing(rig.clone(), runs.clone(), timing);
         director.keep_in(data.path().into());
         director.begin();
@@ -282,6 +289,7 @@ impl Bench {
             guard,
             rig,
             runs,
+            safety,
             director,
             clouds,
             data,
@@ -303,7 +311,7 @@ impl Bench {
         let mut kept = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         change(&mut kept);
         std::fs::write(&file, kept.to_string()).unwrap();
-        self.runs = runs(&self.rig);
+        self.runs = runs(&self.rig, &self.safety);
         self.director = Director::with_timing(self.rig.clone(), self.runs.clone(), timing);
         self.director.keep_in(self.data.path().into());
         self.director.begin();
@@ -366,7 +374,7 @@ impl Bench {
     }
 }
 
-fn runs(rig: &Arc<Rig>) -> Arc<ExposureRuns> {
+fn runs(rig: &Arc<Rig>, safety: &Safety) -> Arc<ExposureRuns> {
     let patience = Patience {
         settle: Duration::from_millis(10),
         ..Patience::default()
@@ -374,5 +382,12 @@ fn runs(rig: &Arc<Rig>) -> Arc<ExposureRuns> {
     let pointing = Arc::new(Pointing::with_patience(rig.clone(), patience));
     let focus = Arc::new(Autofocus::new(rig.clone()));
     let guider = Arc::new(Guider::new(rig.clone()));
-    Arc::new(ExposureRuns::new(rig.clone(), focus, pointing, guider))
+    let safety = safety.clone();
+    Arc::new(ExposureRuns::new(
+        rig.clone(),
+        focus,
+        pointing,
+        guider,
+        safety,
+    ))
 }

@@ -20,7 +20,7 @@ use capture_session::{ExposureRuns, Wanted};
 use capture_types::{
     DeviceClass, DeviceCommand, DeviceId, DeviceState, DirectorLink, DirectorPairing, DirectorPlan,
     DirectorSettings, DirectorState, EquipmentReport, EventKind, FrameUploads, JournalEntry,
-    JournalRecord, PlanRun, PlanStage, PlanStep,
+    JournalRecord, PlanRun, PlanStage, PlanStart, PlanStep, SafetyVerdict,
 };
 use changed::Change;
 use client::{Client, Issued, Pulled, Report, Trouble};
@@ -698,7 +698,7 @@ impl Shared {
             ));
         }
         running.restarts += 1;
-        let since_ms = running.since_ms;
+        let (since_ms, attended) = (running.since_ms, running.attended);
         let camera = report::camera(&self.rig, &settings).ok_or("The rig has no camera")?;
         let ops = self.runs.lend(&camera, self.wanted.subscribe());
         let ops = ops.map_err(|e| e.to_string())?;
@@ -711,6 +711,7 @@ impl Shared {
             settings,
             site,
             night,
+            attended,
             Some(since_ms),
         ));
         Ok(())
@@ -874,13 +875,21 @@ impl Director {
     }
 
     /// Carries the plan out for the night under way, or for the next one.
-    pub fn start(&self) -> Result<DirectorState, DeviceError> {
+    /// While it is not safe it waits. Something, or someone, has to know.
+    pub fn start(&self, how: PlanStart) -> Result<DirectorState, DeviceError> {
         let shared = &self.shared;
         shared.paired().map_err(|e| rejected(e.to_string()))?;
         shared.folder().map_err(rejected)?;
         let settings = shared.settings();
         if shared.lock().runs() {
             return Err(rejected("The plan is being carried out already"));
+        }
+        let watched = shared.runs.safety().verdict() != SafetyVerdict::Unwatched {};
+        if !how.attended && !watched {
+            return Err(rejected(
+                "Nothing watches the weather or the roof. Set up a safety source, or say \
+                 that someone stays with the rig tonight",
+            ));
         }
         let camera = report::camera(&shared.rig, &settings);
         let camera = camera.ok_or_else(|| rejected("The rig has no camera"))?;
@@ -907,6 +916,7 @@ impl Director {
                 taken: 0,
                 tonight: Some((night, site)),
                 restarts: 0,
+                attended: how.attended,
             };
             now.keep(|kept| kept.running = Some(running)).map_err(|e| {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
@@ -929,6 +939,7 @@ impl Director {
             settings,
             site,
             night,
+            how.attended,
             None,
         ));
         Ok(shared.state())
@@ -946,8 +957,10 @@ impl Director {
                 run.stage = PlanStage::Stopping {};
             }
         });
+        // before the run takes notice, which may be at once
+        let state = shared.state();
         shared.wanted.send_replace(Wanted::End);
-        Ok(shared.state())
+        Ok(state)
     }
 
     /// Fails while the plan is carried out, which needs things to stay as

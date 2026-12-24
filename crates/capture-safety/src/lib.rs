@@ -1,0 +1,805 @@
+//! What watches the weather and the roof, and what the rig does about it.
+//!
+//! Each source is an Alpaca device, asked by a task of its own. How far it
+//! is believed follows the rules of Field Kit, the N.I.N.A. plugin; see
+//! `evidence`. Every enabled source has to be safe. There is no vote.
+//!
+//! When one no longer is, the supervisor in `act` sees to the equipment,
+//! whoever uses it: it gives up exposures, stops the mount and parks it, as
+//! far as the source asks for. It never moves the roof. What takes frames by
+//! itself asks [`Safety::refuses`] first.
+//!
+//! A roof that is not known to be open keeps the mount from moving, unless
+//! the telescope fits under it. That holds for every command, a person's
+//! too.
+
+use alpaca::{Alpaca, Answer};
+use capture_device::frame::now_ms;
+use capture_device::{DeviceError, Guard, Rig};
+use capture_types::{
+    DeviceClass, DeviceCommand, EventKind, JournalRecord, SafetyKind, SafetyOverride,
+    SafetyResponse, SafetySettings, SafetySource, SafetySourceState, SafetyState, SafetyTest,
+    SafetyVerdict,
+};
+use evidence::Evidence;
+use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
+
+mod act;
+mod alpaca;
+mod evidence;
+
+/// The file in the daemon's data folder.
+pub const FILE: &str = "safety.json";
+/// How often what is known is looked at, whether or not anything answers.
+const LOOK: Duration = Duration::from_millis(250);
+/// A computer that did nothing for so long was asleep.
+const ASLEEP: Duration = Duration::from_secs(30);
+/// The longest anyone may answer for a source, in minutes.
+const LONGEST_OVERRIDE: f64 = 720.0;
+
+/// How long things take. The defaults are for real equipment.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// How long to wait before a failed request is sent again. It doubles
+    /// with each one in a row.
+    pub first_wait: Duration,
+    pub longest_wait: Duration,
+    /// How long the mount has to park, and to stop.
+    pub parks: Duration,
+    pub stops: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            first_wait: Duration::from_millis(500),
+            longest_wait: Duration::from_secs(30),
+            parks: Duration::from_secs(300),
+            stops: Duration::from_secs(10),
+        }
+    }
+}
+
+impl Pace {
+    /// How long to wait after so many failures in a row: between half of the
+    /// time and all of it, so that many rigs do not ask at once.
+    fn wait(&self, failures: u32) -> Duration {
+        let factor = 1u32.checked_shl(failures.saturating_sub(1));
+        let most = self.first_wait.saturating_mul(factor.unwrap_or(u32::MAX));
+        // each hasher has keys of its own
+        let random = std::hash::RandomState::new().build_hasher().finish();
+        let share = 0.5 + (random as f64 / u64::MAX as f64) / 2.0;
+        most.min(self.longest_wait).mul_f64(share)
+    }
+}
+
+/// Why no frame is to be taken now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    /// When that is over, if it is known.
+    pub until_ms: Option<u64>,
+}
+
+/// The rig's safety.
+#[derive(Clone)]
+pub struct Safety {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    rig: Arc<Rig>,
+    pace: Pace,
+    began: Instant,
+    now: Mutex<Now>,
+    verdict: watch::Sender<SafetyVerdict>,
+    /// What has yet to be done with the equipment.
+    owed: watch::Sender<Option<SafetyResponse>>,
+    /// How often the supervisor has begun to see to the equipment.
+    acts: AtomicU64,
+    /// How many use the rig by themselves.
+    enlisted: AtomicUsize,
+    closing: watch::Sender<bool>,
+}
+
+/// One source, and what is known of it.
+struct Watched {
+    /// Tells its task from one it had before.
+    id: u64,
+    source: SafetySource,
+    evidence: Evidence,
+    answered_at_ms: Option<u64>,
+    safe_at_ms: Option<u64>,
+    /// Until when someone answers for it, by either clock.
+    overridden: Option<(Duration, u64)>,
+    /// Whether it was last known to be safe, as the journal has it.
+    known: Option<bool>,
+    task: Option<AbortHandle>,
+}
+
+impl Watched {
+    fn new(id: u64, source: SafetySource) -> Self {
+        Self {
+            id,
+            evidence: Evidence::new(source.timing()),
+            source,
+            answered_at_ms: None,
+            safe_at_ms: None,
+            overridden: None,
+            known: None,
+            task: None,
+        }
+    }
+
+    /// Asks it nothing more.
+    fn leave(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+
+    fn passes(&self) -> bool {
+        self.evidence.permits || self.overridden.is_some()
+    }
+
+    /// Whether it asks for something to be done: from when it was known to
+    /// be unsafe until it is safe again.
+    fn asks(&self) -> bool {
+        !self.passes() && self.known == Some(false)
+    }
+
+    /// Whether what is known of it still holds for `source`.
+    fn same(&self, source: &SafetySource) -> bool {
+        let what = |s: &SafetySource| (s.kind, s.address.clone(), s.device, s.connect, s.enabled);
+        what(&self.source) == what(source) && self.source.timing() == source.timing()
+    }
+
+    fn state(&self) -> SafetySourceState {
+        let e = &self.evidence;
+        SafetySourceState {
+            name: self.source.name.clone(),
+            kind: self.source.kind,
+            response: self.source.response,
+            enabled: self.source.enabled,
+            phase: e.phase,
+            permits: e.permits,
+            reason: e.reason.clone(),
+            reading: e.reading,
+            answered_at_ms: self.answered_at_ms,
+            safe_at_ms: self.safe_at_ms,
+            failed_checks: e.failed_checks,
+            unsafe_readings: e.unsafe_readings,
+            safe_readings: e.safe_readings,
+            overridden_until_ms: self.overridden.map(|(_, at_ms)| at_ms),
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+struct Now {
+    folder: Option<PathBuf>,
+    /// Why nobody knows what should watch the rig.
+    unreadable: Option<String>,
+    settings: SafetySettings,
+    watched: Vec<Watched>,
+    last_id: u64,
+    /// Whether all of them passed at the last look.
+    safe: bool,
+    /// It was unsafe, so plans wait a while once it no longer is.
+    wary: bool,
+    safe_since: Option<(Duration, u64)>,
+    /// What was done with the equipment since a source asked for it.
+    done: Option<SafetyResponse>,
+    /// Whether that was more than to find it standing still. What could not
+    /// be done then is still to be done later.
+    acted: bool,
+    /// The supervisor is at it.
+    busy: bool,
+    published: Option<SafetyState>,
+    looked: (Instant, SystemTime),
+}
+
+/// What one look found out.
+struct Look {
+    records: Vec<JournalRecord>,
+    state: SafetyState,
+    owed: Option<SafetyResponse>,
+    news: bool,
+}
+
+impl Now {
+    fn enabled(&self) -> impl Iterator<Item = &Watched> {
+        self.watched.iter().filter(|w| w.source.enabled)
+    }
+
+    /// Why the mount may not move, for the roof's sake.
+    fn blocked(&self) -> Option<String> {
+        if self.unreadable.is_some() {
+            return Some("Nobody knows whether the rig has a roof".into());
+        }
+        let roofs = self
+            .enabled()
+            .filter(|w| w.source.kind == SafetyKind::Roof && !w.source.clears);
+        let shut = roofs.into_iter().find(|w| !w.passes())?;
+        let (name, why) = (&shut.source.name, &shut.evidence.reason);
+        Some(format!("{name} is not known to be open. {why}"))
+    }
+
+    fn owed(&self) -> Option<SafetyResponse> {
+        let asked = self.enabled().filter(|w| w.asks());
+        let asked = asked.map(|w| w.source.response).max()?;
+        let can = match asked {
+            // it parks later, if the roof opens before the weather is good
+            SafetyResponse::Park if self.blocked().is_some() => SafetyResponse::Stop,
+            other => other,
+        };
+        (can > self.done.unwrap_or(SafetyResponse::Hold)).then_some(can)
+    }
+
+    fn verdict(&mut self, at: Duration, at_ms: u64) -> SafetyVerdict {
+        if let Some(reason) = &self.unreadable {
+            let reason = reason.clone();
+            return SafetyVerdict::Unsafe { reason };
+        }
+        if self.enabled().next().is_none() {
+            (self.wary, self.safe) = (false, false);
+            return SafetyVerdict::Unwatched {};
+        }
+        // one that does not answer cannot make it safe, only leave it so
+        let passes = |w: &Watched| match self.safe {
+            true => w.passes(),
+            false => w.passes() && (w.overridden.is_some() || w.evidence.failed_checks == 0),
+        };
+        let bad: Vec<_> = self
+            .enabled()
+            .filter(|w| !passes(w))
+            .map(|w| format!("{}: {}", w.source.name, w.evidence.reason))
+            .collect();
+        let asked = self.enabled().any(Watched::asks);
+        self.wary |= asked;
+        if !bad.is_empty() {
+            (self.safe, self.safe_since) = (false, None);
+            let reason = bad.join(". ");
+            return SafetyVerdict::Unsafe { reason };
+        }
+        self.safe = true;
+        if self.wary {
+            let wait = Duration::from_secs_f64(self.settings.resume_minutes * 60.0);
+            let (since, since_ms) = *self.safe_since.get_or_insert((at, at_ms));
+            if at.saturating_sub(since) < wait {
+                let until_ms = since_ms + wait.as_millis() as u64;
+                return SafetyVerdict::Settling { until_ms };
+            }
+            self.wary = false;
+        }
+        SafetyVerdict::Safe {}
+    }
+
+    fn look(&mut self, at: Duration, at_ms: u64) -> Look {
+        let mut records = Vec::new();
+        for w in self.watched.iter_mut().filter(|w| w.source.enabled) {
+            w.evidence.expire(at);
+            let source = || w.source.name.clone();
+            if w.overridden.is_some_and(|(until, _)| at >= until) {
+                w.overridden = None;
+                records.push(JournalRecord::SafetyOverrideEnded { source: source() });
+            }
+            let known = match (w.evidence.permits, w.evidence.phase.confirmed()) {
+                (true, _) => true,
+                (_, true) => false,
+                _ => continue,
+            };
+            if w.known != Some(known) {
+                w.known = Some(known);
+                records.push(match known {
+                    true => JournalRecord::SourceSafe { source: source() },
+                    false => JournalRecord::SourceUnsafe {
+                        source: source(),
+                        reason: w.evidence.reason.clone(),
+                        response: w.source.response,
+                    },
+                });
+            }
+        }
+        if !self.enabled().any(Watched::asks) {
+            (self.done, self.acted) = (None, false);
+        }
+        let verdict = self.verdict(at, at_ms);
+        let owed = self.owed();
+        let state = SafetyState {
+            verdict,
+            sources: self.watched.iter().map(Watched::state).collect(),
+            blocked: self.blocked(),
+            acting: self.busy || owed.is_some(),
+        };
+        let news = self.published.as_ref() != Some(&state);
+        if news {
+            self.published = Some(state.clone());
+        }
+        Look {
+            records,
+            state,
+            owed,
+            news,
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn record(&self, record: JournalRecord) {
+        if let Err(e) = self.rig.record(record) {
+            tracing::error!(error = %e, "journal");
+        }
+    }
+
+    /// Looks at what is known now, and tells everyone what is new.
+    fn look(&self) -> SafetyState {
+        let look = {
+            let mut now = self.lock();
+            let look = now.look(self.began.elapsed(), now_ms());
+            // in one go with the state, so nobody sees it unsafe and
+            // nothing done about it
+            self.owed.send_if_modified(|owed| {
+                let new = *owed != look.owed;
+                *owed = look.owed;
+                new
+            });
+            self.verdict.send_if_modified(|verdict| {
+                let new = *verdict != look.state.verdict;
+                verdict.clone_from(&look.state.verdict);
+                new
+            });
+            look
+        };
+        for record in look.records {
+            match &record {
+                JournalRecord::SourceUnsafe { source, reason, .. } => {
+                    tracing::warn!(source, reason, "not safe");
+                }
+                JournalRecord::SourceSafe { source } => tracing::info!(source, "safe"),
+                _ => {}
+            }
+            self.record(record);
+        }
+        if look.news {
+            let safety = Box::new(look.state.clone());
+            self.rig.bus().publish(EventKind::Safety { safety });
+        }
+        look.state
+    }
+
+    /// Looks again and again, since what is known grows old by itself.
+    async fn keep_looking(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let slept = {
+                let mut now = self.lock();
+                let (then, wall) = now.looked;
+                now.looked = (Instant::now(), SystemTime::now());
+                // some clocks stand still while the computer sleeps
+                then.elapsed() > ASLEEP
+                    || wall.elapsed().unwrap_or_default() > then.elapsed() + ASLEEP
+            };
+            if slept {
+                tracing::warn!("the computer slept, so what is known of the weather is too old");
+                let mut now = self.lock();
+                let sources = std::mem::take(&mut now.watched);
+                for old in &sources {
+                    let id = now.next_id();
+                    let mut new = Watched::new(id, old.source.clone());
+                    new.overridden = old.overridden;
+                    self.watch(&mut new);
+                    now.watched.push(new);
+                }
+            }
+            self.look();
+        }
+    }
+
+    /// Starts to ask a source.
+    fn watch(self: &Arc<Self>, watched: &mut Watched) {
+        if watched.source.enabled {
+            let task = self.clone().ask(watched.id, watched.source.clone());
+            watched.task = Some(tokio::spawn(task).abort_handle());
+        }
+    }
+
+    /// Asks one source for as long as it is one.
+    async fn ask(self: Arc<Self>, id: u64, source: SafetySource) {
+        let timing = source.timing();
+        let mut alpaca = Alpaca::new(source);
+        let mut failures = 0u32;
+        loop {
+            let mut next = Duration::from_secs_f64(timing.poll_seconds);
+            for attempt in 1..=timing.attempts {
+                let answer = alpaca.ask().await;
+                let last = attempt == timing.attempts;
+                if !self.heard(id, &answer, alpaca.sent, last) {
+                    return;
+                }
+                match answer {
+                    Answer::Reading(_) => {
+                        failures = 0;
+                        break;
+                    }
+                    Answer::Fault(_) => {
+                        next = self.pace.longest_wait;
+                        break;
+                    }
+                    Answer::Failed { after, .. } => {
+                        failures = failures.saturating_add(1);
+                        let wait = self.pace.wait(failures).max(after.unwrap_or_default());
+                        match last {
+                            true => next = next.max(wait),
+                            false => tokio::time::sleep(wait).await,
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(next).await;
+        }
+    }
+
+    /// Takes in what a source answered. False if it is no longer one.
+    fn heard(&self, id: u64, answer: &Answer, sent: Instant, last: bool) -> bool {
+        {
+            let mut now = self.lock();
+            let Some(w) = now.watched.iter_mut().find(|w| w.id == id) else {
+                return false;
+            };
+            let at = self.began.elapsed();
+            let asked = sent.saturating_duration_since(self.began);
+            match answer {
+                Answer::Failed { why, .. } if !last => w.evidence.attempt_failed(at, why),
+                _ => w.evidence.checked(answer, asked, at),
+            }
+            if let Answer::Reading(reading) = answer {
+                w.answered_at_ms = Some(now_ms());
+                if reading.safe {
+                    let ago = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    w.safe_at_ms = Some(now_ms().saturating_sub(ago));
+                }
+            }
+        }
+        self.look();
+        true
+    }
+}
+
+/// Keeps the mount still under a roof.
+struct UnderRoof(Weak<Shared>);
+
+impl Guard for UnderRoof {
+    fn may(&self, class: DeviceClass, command: &DeviceCommand) -> Result<(), String> {
+        let moves = match command {
+            // it only says where the mount stands
+            DeviceCommand::SetHome {} => false,
+            DeviceCommand::PulseGuide { .. } => true,
+            other => other.moves(),
+        };
+        if class != DeviceClass::Mount || !moves {
+            return Ok(());
+        }
+        let blocked = self.0.upgrade().and_then(|shared| {
+            let mut now = shared.lock();
+            now.watched
+                .iter_mut()
+                .for_each(|w| w.evidence.expire(shared.began.elapsed()));
+            now.blocked()
+        });
+        match blocked {
+            Some(why) => Err(format!("The mount stays where it is. {why}")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Someone who uses the rig by themselves. Until this is dropped, the
+/// equipment is seen to even if it stands still for now.
+pub struct Enlisted(Arc<Shared>);
+
+impl Drop for Enlisted {
+    fn drop(&mut self) {
+        self.0.enlisted.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn load(folder: &Path) -> std::io::Result<SafetySettings> {
+    let text = match std::fs::read(folder.join(FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let settings: SafetySettings = serde_json::from_slice(&text)?;
+    settings.check().map_err(std::io::Error::other)?;
+    Ok(settings)
+}
+
+/// Replaces the file in one step.
+fn save(settings: &SafetySettings, folder: &Path) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(&serde_json::to_vec_pretty(settings)?)?;
+    file.as_file().sync_all()?;
+    file.persist(folder.join(FILE))?;
+    Ok(())
+}
+
+fn rejected(why: impl Into<String>) -> DeviceError {
+    DeviceError::Rejected(why.into())
+}
+
+/// Whether the sources can be asked, or what is wrong with them.
+fn check(settings: &SafetySettings) -> Result<(), String> {
+    settings.check()?;
+    for (i, source) in settings.sources.iter().enumerate() {
+        let of = |s: &SafetySource| Some((s.kind, s.device, alpaca::address(&s.address).ok()?));
+        alpaca::address(&source.address).map_err(|e| format!("{}: {e}", source.name))?;
+        // the same one twice is no second opinion
+        if let Some(other) = settings.sources[..i].iter().find(|s| of(s) == of(source)) {
+            return Err(format!(
+                "{} and {} are the same device",
+                other.name, source.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What a verdict means for whoever takes frames of the sky by themselves.
+/// `attended` says that someone watches a rig that nothing else does.
+pub fn refuses(verdict: &SafetyVerdict, attended: bool) -> Option<Refusal> {
+    let (reason, until_ms) = match verdict {
+        SafetyVerdict::Safe {} => return None,
+        SafetyVerdict::Unwatched {} if attended => return None,
+        SafetyVerdict::Unwatched {} => {
+            let reason = "Nothing watches the weather or the roof any more";
+            (reason.into(), None)
+        }
+        SafetyVerdict::Settling { until_ms } => {
+            let reason = "It is safe again, and has to stay so for a while";
+            (reason.into(), Some(*until_ms))
+        }
+        SafetyVerdict::Unsafe { reason } => (format!("It is not safe. {reason}"), None),
+    };
+    Some(Refusal { reason, until_ms })
+}
+
+impl Safety {
+    /// Has a word in every command to `rig` from now on.
+    pub fn new(rig: Arc<Rig>) -> Self {
+        Self::with_pace(rig, Pace::default())
+    }
+
+    pub fn with_pace(rig: Arc<Rig>, pace: Pace) -> Self {
+        let shared = Arc::new(Shared {
+            pace,
+            began: Instant::now(),
+            now: Mutex::new(Now {
+                folder: None,
+                unreadable: None,
+                settings: SafetySettings::default(),
+                watched: Vec::new(),
+                last_id: 0,
+                safe: false,
+                wary: false,
+                safe_since: None,
+                done: None,
+                acted: false,
+                busy: false,
+                published: None,
+                looked: (Instant::now(), SystemTime::now()),
+            }),
+            verdict: watch::Sender::new(SafetyVerdict::Unwatched {}),
+            owed: watch::Sender::new(None),
+            acts: AtomicU64::new(0),
+            enlisted: AtomicUsize::new(0),
+            closing: watch::Sender::new(false),
+            rig,
+        });
+        // what there is from the start is no news
+        shared.lock().look(Duration::ZERO, 0);
+        // not the other way round too, or neither would ever go
+        let guard = UnderRoof(Arc::downgrade(&shared));
+        shared.rig.set_guard(Arc::new(guard));
+        Self { shared }
+    }
+
+    /// Keeps the settings in `folder`, and reads what is there. If that
+    /// cannot be read, it is not safe.
+    pub fn keep_in(&self, folder: PathBuf) {
+        {
+            let mut now = self.shared.lock();
+            match load(&folder) {
+                Ok(settings) => {
+                    now.watched = Vec::new();
+                    for source in &settings.sources {
+                        let id = now.next_id();
+                        now.watched.push(Watched::new(id, source.clone()));
+                    }
+                    now.settings = settings;
+                }
+                Err(e) => {
+                    let file = folder.join(FILE);
+                    tracing::error!(file = %file.display(), error = %e, "what watches the rig cannot be read, so it counts as unsafe");
+                    now.unreadable = Some(format!(
+                        "What watches the weather and the roof cannot be read: {e}. Set it up again"
+                    ));
+                }
+            }
+            now.folder = Some(folder);
+        }
+        self.shared.look();
+    }
+
+    /// Asks every source from now on, until [`Safety::close`]. Must be
+    /// called inside a Tokio runtime.
+    pub fn begin(&self) {
+        let shared = self.shared.clone();
+        {
+            let mut now = shared.lock();
+            now.looked = (Instant::now(), SystemTime::now());
+            now.watched.iter_mut().for_each(|w| shared.watch(w));
+        }
+        tokio::spawn(async move {
+            let mut closing = shared.closing.subscribe();
+            tokio::select! {
+                _ = closing.wait_for(|closing| *closing) => {}
+                () = shared.clone().keep_looking() => {}
+                () = shared.clone().supervise() => {}
+            }
+            // what they said stays known for as long as it holds
+            shared.lock().watched.iter_mut().for_each(Watched::leave);
+        });
+    }
+
+    /// Asks nothing more, as the daemon stops.
+    pub fn close(&self) {
+        self.shared.closing.send_replace(true);
+    }
+
+    pub fn state(&self) -> SafetyState {
+        self.shared.look()
+    }
+
+    pub fn settings(&self) -> SafetySettings {
+        self.shared.lock().settings.clone()
+    }
+
+    /// Changes what watches the rig. What is known of a source that stays as
+    /// it is holds; every other one has to say anew that it is safe.
+    pub fn set(&self, settings: SafetySettings) -> Result<SafetyState, DeviceError> {
+        check(&settings).map_err(rejected)?;
+        let shared = &self.shared;
+        {
+            let mut now = shared.lock();
+            if let Some(folder) = &now.folder {
+                save(&settings, folder).map_err(|e| {
+                    DeviceError::Failed(format!("What watches the rig could not be kept: {e}"))
+                })?;
+            }
+            let mut old = std::mem::take(&mut now.watched);
+            for source in &settings.sources {
+                let same = |w: &Watched| w.source.name == source.name && w.same(source);
+                let watched = match old.iter().position(same) {
+                    Some(i) => {
+                        let mut same = old.swap_remove(i);
+                        same.source = source.clone();
+                        same
+                    }
+                    None => {
+                        let mut new = Watched::new(now.next_id(), source.clone());
+                        shared.watch(&mut new);
+                        new
+                    }
+                };
+                now.watched.push(watched);
+            }
+            (now.settings, now.unreadable) = (settings, None);
+        }
+        shared.record(JournalRecord::SafetyChanged {});
+        Ok(shared.look())
+    }
+
+    /// Has someone answer for a source for a while, or no longer. That ends
+    /// with the daemon.
+    pub fn answer_for(&self, wanted: &SafetyOverride) -> Result<SafetyState, DeviceError> {
+        if !(0.0..=LONGEST_OVERRIDE).contains(&wanted.minutes) {
+            return Err(rejected(format!(
+                "Someone can answer for a source for up to {LONGEST_OVERRIDE} minutes"
+            )));
+        }
+        let shared = &self.shared;
+        let source = wanted.source.clone();
+        let record = {
+            let mut now = shared.lock();
+            let found = now.watched.iter_mut().find(|w| w.source.name == source);
+            let found = found.filter(|w| w.source.enabled);
+            let w = found.ok_or_else(|| rejected(format!("Nothing asks a {source}")))?;
+            if wanted.minutes == 0.0 {
+                if w.overridden.take().is_none() {
+                    return Err(rejected(format!("Nobody answers for {source}")));
+                }
+                JournalRecord::SafetyOverrideEnded { source }
+            } else {
+                let long = Duration::from_secs_f64(wanted.minutes * 60.0);
+                let until_ms = now_ms() + long.as_millis() as u64;
+                w.overridden = Some((shared.began.elapsed() + long, until_ms));
+                // whoever does need not wait for the weather to settle
+                now.wary = false;
+                JournalRecord::SafetyOverridden { source, until_ms }
+            }
+        };
+        tracing::warn!(?record, "safety");
+        shared.record(record);
+        Ok(shared.look())
+    }
+
+    /// Asks a source once, which counts for nothing.
+    pub async fn test(source: SafetySource) -> Result<SafetyTest, DeviceError> {
+        let settings = SafetySettings {
+            sources: vec![source.clone()],
+            ..Default::default()
+        };
+        check(&settings).map_err(rejected)?;
+        Ok(Alpaca::test(source).await)
+    }
+
+    /// Why no frame of the sky is to be taken now. `attended` says that
+    /// someone watches a rig that nothing else does.
+    pub fn refuses(&self, attended: bool) -> Option<Refusal> {
+        refuses(&self.shared.look().verdict, attended)
+    }
+
+    /// Why no frame of the sky is to be taken at all, even if a person asks
+    /// for it, who need not wait for the weather to settle.
+    pub fn forbids(&self) -> Option<String> {
+        match self.shared.look().verdict {
+            SafetyVerdict::Unsafe { reason } => Some(format!("It is not safe. {reason}")),
+            _ => None,
+        }
+    }
+
+    pub fn verdict(&self) -> SafetyVerdict {
+        self.shared.look().verdict
+    }
+
+    /// Waits until all sources together say something else than `seen`.
+    pub async fn other_than(&self, seen: &SafetyVerdict) {
+        let mut verdicts = self.shared.verdict.subscribe();
+        // the sender is `self`, so the wait cannot fail
+        let _ = verdicts.wait_for(|now| now != seen).await;
+    }
+
+    /// Says that someone uses the rig by themselves from now on.
+    pub fn enlist(&self) -> Enlisted {
+        self.shared.enlisted.fetch_add(1, Ordering::SeqCst);
+        Enlisted(self.shared.clone())
+    }
+
+    /// How often the equipment was stopped or parked, for whoever wants to
+    /// know whether that is why something ended.
+    pub fn acts(&self) -> u64 {
+        self.shared.acts.load(Ordering::SeqCst)
+    }
+}

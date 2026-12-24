@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorSettings, DirectorState, ExposureRun, Guiding, GuideStep, PlanStage, Session, Setup, SetupState, Target } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorSettings, DirectorState, ExposureRun, Guiding, GuideStep, PlanStage, SafetySourceState, SafetyState, Session, Setup, SetupState, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -113,6 +113,30 @@ function scan(svg: Element) {
   return jsQR(pixels, side, side)?.data;
 }
 const SIGNED_OUT: Session = { accounts: true, name: null, role: null };
+
+const weather = (change: Partial<SafetySourceState> = {}): SafetySourceState => ({
+  name: 'Weather',
+  kind: 'monitor',
+  response: 'park',
+  enabled: true,
+  phase: 'safe',
+  permits: true,
+  reason: 'It says it is safe',
+  reading: { safe: true, roof: null },
+  answered_at_ms: 1_700_000_000_000,
+  safe_at_ms: 1_700_000_000_000,
+  failed_checks: 0,
+  unsafe_readings: 0,
+  safe_readings: 3,
+  overridden_until_ms: null,
+  ...change,
+});
+const safety = (verdict: SafetyState['verdict'], sources: SafetySourceState[] = []): SafetyState => ({
+  verdict,
+  sources,
+  blocked: null,
+  acting: false,
+});
 
 describe('the console', () => {
   beforeEach(() => {
@@ -998,9 +1022,19 @@ describe('the console', () => {
     const fetch = stubFetch(role('operate'));
     open('/plan', []);
     send({ type: 'director', director: director() });
-    expect(await screen.findByText(/neither the weather nor the roof/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Carry it out tonight' }));
-    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/start', { method: 'POST' });
+    send({ type: 'safety', safety: safety({ is: 'unwatched' }) });
+    const start = await screen.findByRole('button', { name: 'Carry it out tonight' });
+    const started = () => fetch.mock.calls.filter(([url]) => url === 'api/v1/director/start').map(([, sent]) => sent!.body);
+    // nothing watches, so someone has to
+    expect(start).toBeDisabled();
+    await user.click(screen.getByLabelText('Someone stays with the rig tonight'));
+    await user.click(start);
+    expect(started()).toEqual(['{"attended":true}']);
+    expect(start).toBeDisabled();
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [weather()]) });
+    expect(screen.getByText(/waits while it is not safe/)).toBeInTheDocument();
+    await user.click(start);
+    expect(started()[1]).toBe('{"attended":false}');
 
     const frame = { goal_id: 'a', target: 'M 31', filter: 'Ha', seconds: 300 };
     const run = (stage: PlanStage) => ({ started_at_ms: 1_700_000_000_000, stage, taken: 3, frame });
@@ -1043,6 +1077,78 @@ describe('the console', () => {
     expect(screen.queryByRole('button', { name: 'Ask for the plan now' })).toBeNull();
     send({ type: 'director', director: director({ link: null, plan: null }) });
     expect(screen.getByText('Someone who may change the rig has to pair it first.')).toBeInTheDocument();
+  });
+
+  it('says on every page that it is not safe', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    open('/focus', []);
+    expect(screen.queryByRole('status', { name: 'Safety' })).toBeNull();
+    const why = 'It says it is not safe';
+    const rain = weather({ phase: 'unsafe', permits: false, reason: why });
+    send({ type: 'safety', safety: safety({ is: 'unsafe', reason: `Weather: ${why}` }, [rain]) });
+    const banner = screen.getByRole('status', { name: 'Safety' });
+    expect(banner).toHaveTextContent(`Not safe. Weather: ${why}.`);
+    await user.click(within(banner).getByRole('link', { name: 'Look' }));
+    const now = screen.getByRole('region', { name: 'Safety now' });
+    expect(within(now).getByText(why)).toBeInTheDocument();
+    expect(screen.queryByText('Settings')).toBeNull();
+
+    await user.click(within(now).getByText('Override'));
+    const sure = within(now).getByRole('button', { name: 'I can see that it is safe' });
+    expect(sure).toBeDisabled();
+    await user.type(within(now).getByLabelText('For how many minutes'), '30');
+    await user.click(sure);
+    const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    expect([url, sent!.body]).toEqual(['api/v1/safety/override', '{"source":"Weather","minutes":30}']);
+    const until = Date.now() + 1_800_000;
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [{ ...rain, overridden_until_ms: until }]) });
+    await user.click(within(now).getByRole('button', { name: 'End the override' }));
+    expect(fetch.mock.lastCall![1]!.body).toBe('{"source":"Weather","minutes":0}');
+    await user.click(screen.getByRole('link', { name: 'Focus' }));
+    expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather is overridden until/);
+  });
+
+  it('sets up a roof, after trying it out', async () => {
+    const user = userEvent.setup();
+    const roof = { is: 'unwatched' } as const;
+    const answers: Record<string, unknown> = {
+      'api/v1/session': role('configure'),
+      'api/v1/safety/settings': { sources: [], resume_minutes: 5 },
+      'api/v1/safety/test': { reading: { safe: false, roof: 'closed' }, problem: null, milliseconds: 12 },
+    };
+    const fetch = vi.fn((url: string, init?: RequestInit) => {
+      void init;
+      const data = answers[url] ?? [];
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    open('/safety', []);
+    send({ type: 'safety', safety: safety(roof) });
+    await user.click(await screen.findByRole('button', { name: 'Add a roof' }));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.type(screen.getByLabelText('Alpaca server’s address'), 'dome.lan:11111');
+    await user.click(screen.getByRole('button', { name: 'Try it' }));
+    expect(await screen.findByText('The roof is closed, after 12 ms.')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Usual timing'));
+    const every = screen.getByLabelText('Asked every, s');
+    expect(every).toHaveValue(5);
+    await user.clear(every);
+    await user.type(every, '10');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const saved = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(saved[0]).toBe('api/v1/safety/settings');
+    const { sources, resume_minutes } = JSON.parse(saved[1]!.body as string);
+    expect(resume_minutes).toBe(5);
+    expect(sources).toHaveLength(1);
+    expect(sources[0]).toMatchObject({
+      name: 'Roof',
+      kind: 'roof',
+      address: 'dome.lan:11111',
+      device: 0,
+      response: 'stop',
+      timing: { poll_seconds: 10, max_age_seconds: 30 },
+    });
   });
 
   it('keeps Stop and the other pages when one page crashes', async () => {
