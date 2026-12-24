@@ -1228,7 +1228,7 @@ mount of any of the four makes. None has been tried on a real mount.
   is that mount.
 - **Still to do:** a real mount of each make, over its real port; a stop
   that works while the daemon is down; the mount's own meridian setting,
-  which has to be set at the mount for now; choosing all this in the console.
+  which has to be set at the mount for now.
 
 #### Real cameras, focusers and wheels as built
 
@@ -1265,8 +1265,41 @@ camera, a ZWO EAF and an EFW. Nobody has tried PSF Capture with one.
   simulator has no stars in them, so guiding on a regain camera is unproven.
 - **Still to do:** the equipment itself; waiting for the sensor to be cold; a
   gain for each step of a run; a slow warm-up; binning and regions; the
-  telescope's focal length for scales; white balance and USB speed; choosing
-  devices in the console; Alpaca and ASCOM.
+  telescope's focal length for scales; white balance and USB speed.
+
+#### Setting up the rig as built
+
+The **Equipment** page of the console, `PUT /api/v1/setup` and the agents'
+`change_setup` say which equipment the rig has.
+
+- **One place decides.** If the command line names any equipment, only that
+  does, and the page shows it without letting anyone change it. Otherwise it
+  is `setup.json` in the data folder, written whole or not at all.
+- **A change makes a new rig.** A rig never changes once it is made, so
+  everything that holds one stays as simple as it was. The daemon ends the
+  old rig, makes the new one and serves it on the same port. The listener
+  stays open, so nobody is turned away meanwhile. The event stream ends, and
+  the console gets a fresh snapshot when it connects again.
+- **It waits for nothing and interrupts nothing.** A change is refused while
+  a device is busy or in use, or a run has not ended. A paused run would be
+  lost with its rig.
+- **Cameras that stay are kept cold.** Their settings outlive the old rig,
+  and the new one cools them again. A camera of another model does not get
+  them.
+- **What is wrong is shown, not fatal.** If the file makes no sense, or
+  regain's workers are missing, the daemon serves a rig without devices, and
+  the page says why. Equipment that does not answer is not wrong: its device
+  is lost, and is tried again.
+- **A search needs the devices to itself**, since a camera that is open is
+  not listed. The rig's own let go first, and connect again after it.
+- **No path to a library.** ZWO's library is looked for beside the worker,
+  then in N.I.N.A.'s folder. Naming another takes the command line, or an
+  account that may change the equipment could have the daemon load any file.
+- **Tried** with regain's simulated devices behind the real workers: found,
+  set up, changed, and connected again after a restart.
+- **Still to do:** real equipment; Alpaca and ASCOM devices; limits, focal
+  lengths and the policies' settings in the same file; more than one setup,
+  by name.
 
 #### Finding home as built
 
@@ -2005,9 +2038,10 @@ The daemon serves the network once it has an account. Without one it
 refuses to listen anywhere but loopback.
 
 - **Roles.** View reads; operate also commands, Stop included; configure
-  is kept for device setup and does nothing more yet. One check in front
+  also sees and changes the equipment. One check in front
   of the API decides: a read needs view, anything else needs operate, so
-  a new route is covered without asking. The console offers a view
+  a new route is covered without asking. The setup's routes ask for
+  configure themselves, to read it too, since it says where the rig is. The console offers a view
   account no controls.
 - **Everyone signs in once there is an account**, on loopback too. A
   proxy or the tunnel arrives from loopback, so trusting it would let the
@@ -2083,8 +2117,7 @@ on a rig that is somewhere else.
   another call waited, and a daemon that restarted.
 - **Still to do:** a rig that really is elsewhere; an agent for a whole
   night; the account or token behind each command in the journal; saved files,
-  to look at an older frame; changing the daemon's setup, once it has a
-  settings file.
+  to look at an older frame.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the safety banner

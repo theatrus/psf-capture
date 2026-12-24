@@ -126,6 +126,12 @@ impl Retry {
         self.lost()
     }
 
+    /// The device was let go, and may be connected again at once.
+    pub fn let_go(&mut self, reason: &str) {
+        self.reason = reason.into();
+        self.next = Instant::now();
+    }
+
     /// Leaves it alone for a while first.
     pub fn after(&mut self, wait: Duration) {
         self.next = Instant::now() + wait;

@@ -12,6 +12,7 @@ import JournalPage from './pages/JournalPage';
 import MountPage from './pages/MountPage';
 import PairPage from './pages/PairPage';
 import RunsPage from './pages/RunsPage';
+import SetupPage from './pages/SetupPage';
 import SignInPage from './pages/SignInPage';
 
 const PAGES = [
@@ -83,6 +84,7 @@ function Console() {
             <Route path="/guiding" element={<GuidingPage />} />
             <Route path="/runs/:camera?" element={<RunsPage />} />
             <Route path="/journal" element={<JournalPage />} />
+            <Route path="/setup" element={<SetupPage />} />
             <Route path="*" element={<Navigate to="/devices" replace />} />
           </Routes>
         </ErrorBoundary>

@@ -1,0 +1,159 @@
+//! The daemon as it is run, with regain's simulated devices behind the
+//! real workers.
+//!
+//! It needs `regain-device` beside `psf-capture`, where testing or building
+//! the whole workspace puts it.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_psf-capture");
+
+struct Daemon {
+    child: Child,
+    address: SocketAddr,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Daemon {
+    fn start(data: &Path, more: &[&str]) -> Self {
+        let worker = format!("regain-device{}", std::env::consts::EXE_SUFFIX);
+        let worker = Path::new(PROGRAM).with_file_name(worker);
+        assert!(worker.is_file(), "first run: cargo build --workspace");
+        let mut child = Command::new(PROGRAM)
+            .args(["run", "--listen", "127.0.0.1:0", "--data-dir"])
+            .arg(data)
+            .args(more)
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let address = loop {
+            let line = lines.next().expect("it serves").unwrap();
+            if let Some((_, rest)) = line.split_once("address=") {
+                break rest.split(' ').next().unwrap().parse().unwrap();
+            }
+        };
+        // or it would wait for someone to read the rest
+        std::thread::spawn(move || lines.for_each(drop));
+        Self { child, address }
+    }
+
+    fn send(&self, method: &str, path: &str, body: Option<Value>) -> std::io::Result<Value> {
+        let body = body.map_or(String::new(), |body| body.to_string());
+        let mut stream = TcpStream::connect(self.address)?;
+        stream.set_read_timeout(Some(Duration::from_secs(90)))?;
+        write!(
+            stream,
+            "{method} /api/v1{path} HTTP/1.1\r\nhost: {}\r\nconnection: close\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            self.address,
+            body.len()
+        )?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        let body = answer.split_once("\r\n\r\n").map(|(_, body)| body);
+        serde_json::from_str(body.unwrap_or_default()).map_err(std::io::Error::other)
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let answer = self.send(method, path, body).unwrap();
+        assert_eq!(answer["success"], true, "{method} {path}: {answer}");
+        answer["data"].clone()
+    }
+
+    /// Waits until the devices are as `are` says.
+    fn until(&self, are: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            // it may be between two rigs
+            let answer = self.send("GET", "/devices", None).unwrap_or_default();
+            let devices = answer["data"].as_array().cloned().unwrap_or_default();
+            if answer["success"] == true && are(&devices) {
+                return devices;
+            }
+            assert!(Instant::now() < deadline, "{devices:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn connected(devices: &[Value]) -> bool {
+    let mut states = devices.iter().map(|d| &d["connection"]["state"]);
+    states.all(|state| state == "connected")
+}
+
+#[test]
+fn the_equipment_is_set_up_while_the_daemon_runs() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path(), &["--simulate-setup"]);
+    assert!(daemon.until(|_| true).is_empty(), "nothing is set up");
+    let found = daemon.call("POST", "/setup/search", None);
+    assert_eq!(found["problems"], json!([]));
+    let by_library = json!({"model": "ZWO Simulated", "direct_usb": false});
+    assert_eq!(found["cameras"][0], by_library);
+
+    let mut setup = json!({
+        "mount": {"make": "zwo", "connection": {"by": "simulated"},
+                  "latitude": 40.0, "longitude": -75.0},
+        "main_camera": found["cameras"][0],
+        "focuser": {"serial": found["focusers"][0], "approach": "inward", "overshoot": 50},
+        "filter_wheel": {"filters": ["L", "R", "G", "B"]},
+    });
+    daemon.call("PUT", "/setup", Some(setup.clone()));
+    let devices = daemon.until(|d| d.len() == 4 && connected(d));
+    let ids: Vec<_> = devices.iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["mount", "main-camera", "focuser", "filter-wheel"]);
+    assert_eq!(devices[2]["state"]["overshoot"], 50);
+    assert_eq!(devices[3]["state"]["slots"][1], "R");
+
+    // the rig lets go of its own for a search, and takes them again
+    let again = daemon.call("POST", "/setup/search", None);
+    assert_eq!(again, found);
+    daemon.until(|d| d.len() == 4 && connected(d));
+
+    setup["focuser"] = Value::Null;
+    daemon.call("PUT", "/setup", Some(setup.clone()));
+    daemon.until(|d| d.len() == 3 && connected(d));
+    let journal = daemon.call("GET", "/journal?limit=100", None);
+    let kinds = journal.as_array().unwrap().iter();
+    let changes = kinds.filter(|e| e["record"]["kind"] == "setup_changed");
+    assert_eq!(changes.count(), 2);
+
+    // and it is there after a restart
+    drop(daemon);
+    let daemon = Daemon::start(data.path(), &["--simulate-setup"]);
+    daemon.until(|d| d.len() == 3 && connected(d));
+    let kept = daemon.call("GET", "/setup", None);
+    assert_eq!(
+        kept["setup"]["filter_wheel"]["filters"],
+        json!(["L", "R", "G", "B"])
+    );
+    assert_eq!(
+        (&kept["fixed"], &kept["problem"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn equipment_on_the_command_line_is_not_set_up_elsewhere() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    daemon.until(|d| d.len() == 5);
+    assert!(daemon.call("GET", "/setup", None)["fixed"].is_string());
+    let refused = daemon.send("PUT", "/setup", Some(json!({}))).unwrap();
+    assert_eq!(refused["code"], "rejected", "{refused}");
+    assert_eq!(daemon.until(|_| true).len(), 5);
+}

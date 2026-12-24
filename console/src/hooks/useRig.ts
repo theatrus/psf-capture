@@ -12,6 +12,9 @@ export function useRigStore(): RigStore {
 /** Whether to offer commands. The daemon decides again on each one. */
 export const useMayOperate = () => useRig().session?.role !== 'view';
 
+/** Whether to offer a change of the equipment. */
+export const useMayConfigure = () => useRig().session?.role === 'configure';
+
 export function useRig(): RigState {
   const store = useRigStore();
   return useSyncExternalStore(store.subscribe, store.getState);

@@ -239,7 +239,11 @@ impl Access {
                 role: Some(role), ..
             } if role >= needs => Ok(()),
             Session { role: Some(_), .. } => Err(ApiError::Forbidden(
-                "Your account may watch the rig, but not operate it".into(),
+                match needs {
+                    Role::Configure => "Your account may not change the rig's equipment",
+                    _ => "Your account may watch the rig, but not operate it",
+                }
+                .into(),
             )),
             Session { accounts: true, .. } if bearer(headers).is_some() => Err(
                 ApiError::SignedOut("This API token is wrong, was revoked, or has ended".into()),

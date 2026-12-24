@@ -10,7 +10,7 @@
 //! a crash goes on with the same gain and a cold sensor.
 
 use crate::worker::Retry;
-use crate::{Workers, runtime};
+use crate::{Connected, SEARCHING, Workers, runtime};
 use anyhow::{Context, Result};
 use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
@@ -45,8 +45,6 @@ pub struct CameraSelection {
     pub serial: Option<String>,
     /// Use regain's Direct USB backend instead of the vendor SDK.
     pub direct: bool,
-    /// The vendor SDK library. Defaults to the one beside the worker.
-    pub sdk: Option<PathBuf>,
     /// The file that keeps what the camera is set to. Without one it starts
     /// with its own settings each time.
     pub settings: Option<PathBuf>,
@@ -59,35 +57,43 @@ impl CameraSelection {
             name: "ZWO Simulated".into(),
             serial: None,
             direct: false,
-            sdk: None,
             settings: None,
         }
     }
 }
 
 /// What someone has set the camera to. None leaves the camera's own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    /// Whose these are. Another camera in its place starts with its own.
+    model: String,
     gain: Option<i32>,
     offset: Option<i32>,
     cool_to_c: Option<i32>,
 }
 
 impl Settings {
-    fn read(file: Option<&Path>) -> Self {
+    fn read(file: Option<&Path>, model: &str) -> Self {
+        let none = || Self {
+            model: model.into(),
+            ..Self::default()
+        };
         let Some(file) = file.filter(|f| f.exists()) else {
-            return Self::default();
+            return none();
         };
         let read = std::fs::read(file).context("Could not read it");
-        let read = read.and_then(|text| Ok(serde_json::from_slice(&text)?));
-        read.unwrap_or_else(|e| {
-            tracing::warn!("the camera settings in {} are lost: {e:#}", file.display());
-            Self::default()
-        })
+        match read.and_then(|text| Ok(serde_json::from_slice::<Self>(&text)?)) {
+            Ok(kept) if kept.model == model => kept,
+            Ok(_) => none(),
+            Err(e) => {
+                tracing::warn!("the camera settings in {} are lost: {e:#}", file.display());
+                none()
+            }
+        }
     }
 
-    fn write(self, file: Option<&Path>) {
+    fn write(&self, file: Option<&Path>) {
         let Some(file) = file else { return };
         let new = file.with_extension("new");
         let written = serde_json::to_vec(&self)
@@ -122,6 +128,7 @@ struct Open {
     read_at: Instant,
     // dropped after the session, whose worker it drives
     runtime: tokio::runtime::Runtime,
+    _connected: Connected,
 }
 
 impl Open {
@@ -185,7 +192,7 @@ impl Open {
     }
 
     /// Sets a camera that was just opened as it was.
-    fn restore(&mut self, settings: Settings) -> Result<(), DeviceError> {
+    fn restore(&mut self, settings: &Settings) -> Result<(), DeviceError> {
         let mut each = |control, value: Option<i32>| {
             let Some(value) = value else { return Ok(()) };
             let set = match control {
@@ -215,7 +222,7 @@ impl RegainCamera {
     pub fn new(workers: &Workers, camera: CameraSelection) -> Self {
         Self {
             workers: workers.clone(),
-            settings: Settings::read(camera.settings.as_deref()),
+            settings: Settings::read(camera.settings.as_deref(), &camera.name),
             camera,
             open: None,
             retry: Retry::new("the camera"),
@@ -231,6 +238,7 @@ impl RegainCamera {
 
     fn connect(&self) -> Result<Open> {
         let camera = &self.camera;
+        let connected = self.workers.connected()?;
         let runtime = runtime()?;
         let selection = Selection {
             name: camera.name.clone(),
@@ -240,7 +248,7 @@ impl RegainCamera {
             recovery: RecoveryOptions::default(),
         };
         let needs_sdk = selection.vendor() == "zwo" && !camera.direct;
-        let regain = self.workers.regain(camera.sdk.clone(), needs_sdk)?;
+        let regain = self.workers.regain(needs_sdk)?;
         let mut session = regain_core::Session::new(selection, regain, diagnostics())?;
         let token = CancellationToken::new();
         runtime.block_on(session.connect(&token))?;
@@ -260,8 +268,9 @@ impl RegainCamera {
             failing: false,
             read_at: Instant::now(),
             runtime,
+            _connected: connected,
         };
-        if let Err(e) = open.restore(self.settings) {
+        if let Err(e) = open.restore(&self.settings) {
             open.runtime.block_on(open.session.close());
             return Err(anyhow::anyhow!("Its settings were not restored: {e}"));
         }
@@ -285,6 +294,14 @@ impl RegainCamera {
     /// The connected camera. If it is not there, and it is time to try,
     /// this connects it.
     fn look(&mut self) -> Result<&mut Open, DeviceError> {
+        if self.workers.searching() {
+            if let Some(mut open) = self.open.take() {
+                // it is cooled again when it is back
+                open.runtime.block_on(open.session.close());
+                self.retry.let_go(SEARCHING);
+            }
+            return Err(self.retry.lost());
+        }
         if let Some(open) = &mut self.open {
             if open.alive() {
                 open.failing = false;
@@ -328,10 +345,10 @@ impl RegainCamera {
         let Some(open) = self.open.as_mut().filter(|open| open.alive()) else {
             return Err(self.retry.lost());
         };
-        let mut settings = self.settings;
+        let mut settings = self.settings.clone();
         change(open, &mut settings)?;
-        self.settings = settings;
         settings.write(self.camera.settings.as_deref());
+        self.settings = settings;
         Ok(())
     }
 
@@ -596,6 +613,9 @@ impl Driver for RegainCamera {
             runtime.block_on(session.close());
         }
         // so it stays off at the next start, unlike after a crash
+        if self.workers.stays_cold(self.camera.settings.as_ref()) {
+            return;
+        }
         if self.settings.cool_to_c.take().is_some() {
             self.settings.write(self.camera.settings.as_deref());
         }

@@ -20,7 +20,7 @@ use axum::http::Method;
 use base64::Engine;
 use capture_types::{
     AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId, EventKind,
-    ExposureRequest, ExposureStage, GuideRequest, GuideStage, RigEvent,
+    ExposureRequest, ExposureStage, GuideRequest, GuideStage, RigEvent, Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -67,6 +67,8 @@ park the mount.
 - A mount whose position_state is unknown refuses to move until it has found its home.
 - The daemon connects a device whose connection is lost by itself, as soon as it answers.
 - A camera's gain, offset and cooler are set with command_device before a run, which does not wait for the sensor to be cold.
+- change_setup says which equipment the rig has. It ends every connection for some seconds, so \
+do not use it to repair one. It is the user's to decide.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";
@@ -825,6 +827,40 @@ impl Mcp {
     #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     async fn stop_all(&self, context: RequestContext<RoleServer>) -> Answer {
         self.post(&context, "/stop", None).await
+    }
+
+    /// Which equipment the rig is set up with, whether that can be changed
+    /// here, and what is wrong with it. Needs the configure role.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_setup(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/setup").await
+    }
+
+    /// Changes which equipment the rig has. This is the whole setup, not a
+    /// change to it: start from the one in get_setup, or what you leave out
+    /// is gone. Refused while a device is in use. The daemon answers, lets
+    /// go of every device and connects the new ones, so the next calls may
+    /// fail for some seconds. Cooled cameras warm a little.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn change_setup(
+        &self,
+        Parameters(setup): Parameters<Setup>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let body = Some(json_of(&setup));
+        either(
+            self.call(&context, Method::PUT, "/setup".into(), body)
+                .await,
+        )
+    }
+
+    /// Looks for cameras, focusers, filter wheels and serial ports on the
+    /// daemon's computer, to put in the setup. Takes up to a minute, for
+    /// which the rig's own cameras, focuser and wheel are let go. Refused
+    /// while one is in use.
+    #[tool(annotations(destructive_hint = false))]
+    async fn find_equipment(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/setup/search", None).await
     }
 }
 

@@ -1,0 +1,682 @@
+//! The rig's equipment: what is set up, and the rig made of it.
+//!
+//! It comes from the command line, or from [`FILE`] in the data folder,
+//! which the console and agents change. A rig does not change once it is
+//! made, so a new setup ends the one there is and makes another, while the
+//! daemon goes on.
+
+use anyhow::{Context, Result};
+use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
+use capture_device::{Driver, frame::now_ms};
+use capture_driver_regain::{
+    CameraSelection, MountAddress, MountSelection, RegainCamera, RegainFilterWheel, RegainFocuser,
+    RegainMount, Site, WorkerMount, Workers, state_file,
+};
+use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
+use capture_imaging::sky::Sky;
+use capture_store::Journal;
+use capture_types::{
+    DeviceId, DeviceState, FocusDirection, FoundEquipment, MountConnection, MountSetup, Setup,
+    SetupState,
+};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+
+/// The setup's file in the data folder.
+pub const FILE: &str = "setup.json";
+
+/// The simulated focuser: travel, slack and where focus lies.
+const SIM_FOCUSER_MAX: i32 = 50_000;
+const SIM_FOCUSER_START: i32 = 25_000;
+const SIM_FOCUSER_BACKLASH: i32 = 40;
+/// Slow enough to be stopped partway, at 5 s for the whole travel.
+const SIM_FOCUSER_STEP: Duration = Duration::from_micros(100);
+const SIM_BEST_FOCUS: i32 = 25_300;
+
+/// How long a regain device's commands may take, beyond an exposure's own
+/// length: a download with regain's retries, or an EAF's longest move.
+const REGAIN_CAMERA_DEADLINE: Duration = Duration::from_secs(120);
+const REGAIN_FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
+const REGAIN_WHEEL_DEADLINE: Duration = Duration::from_secs(90);
+/// A command may wait for an attempt to connect the mount.
+const REGAIN_MOUNT_DEADLINE: Duration = Duration::from_secs(40);
+
+/// The id for a regain device: the plain one, or regain- in front when the
+/// simulated rig already has it.
+fn regain_id(rig: &Rig, id: &str) -> DeviceId {
+    if rig.get(id).is_some() {
+        DeviceId::new(format!("regain-{id}"))
+    } else {
+        DeviceId::new(id)
+    }
+}
+
+/// The simulated cameras' image scales, in arcseconds for each pixel.
+const SIM_GUIDE_SCALE: f64 = 4.0;
+const SIM_MAIN_SCALE: f64 = 2.5;
+/// How far north of where the simulated mount says the cameras point, in
+/// arcseconds. A real mount is off too.
+const SIM_POINTING_ERROR: f64 = 180.0;
+/// How far a turn of its worm takes the mount to either side in right
+/// ascension, in arcseconds, and how long the turn takes, in seconds.
+const SIM_PERIODIC_ERROR: f64 = 6.0;
+const SIM_WORM_PERIOD: f64 = 300.0;
+/// How fast it drifts north, in arcseconds a second, as one does that is
+/// not quite aligned with the pole.
+const SIM_DRIFT: f64 = 0.01;
+
+/// How far the cameras point from where the simulated mount says, in
+/// arcseconds east and north, once it has run for so long. It gives guiding
+/// something to correct.
+fn wander(run: Duration) -> (f64, f64) {
+    let seconds = run.as_secs_f64();
+    let turn = std::f64::consts::TAU * seconds / SIM_WORM_PERIOD;
+    (
+        SIM_PERIODIC_ERROR * turn.sin(),
+        SIM_POINTING_ERROR + SIM_DRIFT * seconds,
+    )
+}
+
+/// The real sky where the simulated mount points, for a simulated camera.
+/// The mount wanders from `since` on.
+fn sky_behind(
+    rig: &Rig,
+    sky: &Arc<Sky>,
+    since: Instant,
+    scale: f64,
+    size: (u32, u32),
+) -> Option<View> {
+    let mount = rig.get("mount")?.view();
+    let sky = sky.clone();
+    Some(Box::new(move || {
+        let Some(DeviceState::Mount(mount)) = mount().state else {
+            return None;
+        };
+        let stars = sky.stars(&mount, now_ms(), wander(since.elapsed()), scale, size);
+        // a magnitude 8 star gives four million a second, enough to solve a
+        // short exposure
+        let flux = |magnitude: f64| 4e6 * 10_f64.powf(-0.4 * (magnitude - 8.0));
+        let stars = stars.iter().map(|s| (s.x, s.y, flux(s.magnitude)));
+        Some(stars.collect())
+    }))
+}
+
+/// regain's workers in `folder`, or beside this program.
+pub fn workers(folder: Option<&Path>, simulate: bool) -> Result<Workers> {
+    match folder {
+        Some(folder) => Workers::new(folder, simulate),
+        None => Workers::beside_executable(simulate),
+    }
+}
+
+/// What every rig of this daemon is made with, whatever its equipment.
+pub struct Parts {
+    pub journal: Arc<Journal>,
+    /// None saves no frames.
+    pub images: Option<Arc<dyn Images>>,
+    /// None measures frames in this process.
+    pub analysts: Option<Analysts>,
+    /// Whether the simulated cameras see the real stars, from `catalogs`.
+    pub sky: bool,
+    pub catalogs: Option<PathBuf>,
+    /// Where a camera's settings and a mount's position state are kept.
+    pub folder: Option<PathBuf>,
+    /// Another file for the position state.
+    pub mount_state: Option<PathBuf>,
+    /// Where regain-device is, if not beside this program.
+    pub workers: Option<PathBuf>,
+    /// The ZWO SDK's library, if not where it is looked for.
+    pub sdk: Option<PathBuf>,
+    /// Whether regain simulates its devices.
+    pub simulate_workers: bool,
+}
+
+/// A rig, with what it was made of.
+pub struct Built {
+    pub rig: Rig,
+    /// None if nothing in it needs any.
+    pub workers: Option<Workers>,
+    pub setup: Setup,
+}
+
+fn path(ids: &[&str]) -> Vec<DeviceId> {
+    ids.iter().copied().map(DeviceId::new).collect()
+}
+
+fn config(command_deadline: Duration) -> OwnerConfig {
+    OwnerConfig {
+        command_deadline,
+        ..OwnerConfig::default()
+    }
+}
+
+impl Parts {
+    fn workers(&self) -> Result<Workers> {
+        let workers = workers(self.workers.as_deref(), self.simulate_workers)?;
+        Ok(workers.with_sdk(self.sdk.clone()))
+    }
+
+    /// A rig without any device yet.
+    fn empty(&self) -> Rig {
+        let mut rig = match &self.images {
+            Some(images) => Rig::saving(self.journal.clone(), images.clone()),
+            None => Rig::new(self.journal.clone()),
+        };
+        if let Some(analysts) = &self.analysts {
+            rig.set_analysts(analysts.clone());
+        }
+        rig
+    }
+
+    pub fn build(&self, setup: &Setup) -> Result<Built> {
+        let mut rig = self.empty();
+        let real = Setup {
+            simulate: false,
+            ..setup.clone()
+        };
+        let workers = (!real.is_empty()).then(|| self.workers()).transpose()?;
+        // the mount first: the simulated cameras look where it points
+        if let (Some(mount), Some(workers)) = (&setup.mount, &workers) {
+            rig.add(
+                DeviceId::new("mount"),
+                Box::new(WorkerMount::new(workers, self.mount(mount)?)),
+                config(REGAIN_MOUNT_DEADLINE),
+            )?;
+        }
+        if setup.simulate {
+            self.add_simulated(&mut rig)?;
+        }
+        if let Some(workers) = &workers {
+            self.add_regain(&mut rig, setup, workers)?;
+        }
+        Ok(Built {
+            rig,
+            workers,
+            setup: setup.clone(),
+        })
+    }
+
+    pub fn mount(&self, mount: &MountSetup) -> Result<MountSelection> {
+        let (address, baud) = match mount.connection.clone() {
+            MountConnection::Serial { port, baud } => (MountAddress::Serial(port), baud),
+            MountConnection::Network { address } => (MountAddress::Tcp(address), None),
+            MountConnection::Simulated {} => (MountAddress::Simulation, None),
+        };
+        // a simulated mount starts anew each time, and must not spoil what
+        // is known of a real one
+        let kept = self.folder.as_ref();
+        let kept = kept.filter(|_| address != MountAddress::Simulation);
+        let kept = kept.map(|folder| folder.join(state_file(mount.make)));
+        Ok(MountSelection {
+            make: mount.make,
+            address,
+            baud,
+            site: Site::new(mount.latitude, mount.longitude)?,
+            state: self.mount_state.clone().or(kept),
+        })
+    }
+
+    /// The file that keeps what a real camera is set to.
+    fn settings(&self, id: &DeviceId) -> Option<PathBuf> {
+        let folder = self.folder.as_ref().filter(|_| !self.simulate_workers)?;
+        Some(folder.join(format!("{id}.json")))
+    }
+
+    fn add_regain(&self, rig: &mut Rig, setup: &Setup, workers: &Workers) -> Result<()> {
+        // the focuser and wheel take these ids below
+        let behind = [
+            "mount".into(),
+            regain_id(rig, "focuser").0,
+            regain_id(rig, "filter-wheel").0,
+        ];
+        for (camera, id, path) in [
+            (
+                &setup.main_camera,
+                "main-camera",
+                behind.map(DeviceId::new).to_vec(),
+            ),
+            (&setup.guide_camera, "guide-camera", path(&["mount"])),
+        ] {
+            let Some(camera) = camera else { continue };
+            let id = regain_id(rig, id);
+            let selection = CameraSelection {
+                name: camera.model.clone(),
+                serial: camera.serial.clone(),
+                direct: camera.direct_usb,
+                settings: self.settings(&id),
+            };
+            rig.set_light_path(id.clone(), path);
+            rig.add(
+                id,
+                Box::new(RegainCamera::new(workers, selection)),
+                config(REGAIN_CAMERA_DEADLINE),
+            )?;
+        }
+        if let Some(focuser) = &setup.focuser {
+            let driver: Box<dyn Driver> =
+                Box::new(RegainFocuser::new(workers, focuser.serial.clone()));
+            let backlash = BacklashConfig {
+                approach: focuser.approach,
+                overshoot: focuser.overshoot,
+            };
+            rig.add(
+                regain_id(rig, "focuser"),
+                Box::new(Compensated::new(driver, backlash)),
+                config(REGAIN_FOCUSER_DEADLINE),
+            )?;
+        }
+        if let Some(wheel) = &setup.filter_wheel {
+            let driver =
+                RegainFilterWheel::new(workers, wheel.serial.clone(), wheel.filters.clone());
+            rig.add(
+                regain_id(rig, "filter-wheel"),
+                Box::new(driver),
+                config(REGAIN_WHEEL_DEADLINE),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Adds the simulated devices, with a mount unless the rig has one.
+    fn add_simulated(&self, rig: &mut Rig) -> Result<()> {
+        if rig.get("mount").is_none() {
+            let mount = RegainMount::simulated_ioptron(self.mount_state.clone())?;
+            rig.add(
+                DeviceId::new("mount"),
+                Box::new(mount),
+                OwnerConfig::default(),
+            )?;
+        }
+        rig.set_light_path(DeviceId::new("guide-camera"), path(&["mount"]));
+        rig.set_light_path(
+            DeviceId::new("main-camera"),
+            path(&["mount", "focuser", "filter-wheel"]),
+        );
+        let sky = self.sky.then(|| Sky::open(self.catalogs.as_deref()));
+        let sky = sky.and_then(|sky| {
+            sky.inspect_err(|e| tracing::info!("the simulated cameras see a made-up sky: {e}"))
+                .ok()
+        });
+        let (sky, since) = (sky.map(Arc::new), Instant::now());
+        let look = |camera: SimCamera, scale: f64, size: (u32, u32)| {
+            let sky = sky.as_ref();
+            match sky.and_then(|sky| sky_behind(rig, sky, since, scale, size)) {
+                Some(view) => camera.looking_at(view),
+                None => camera,
+            }
+        };
+        let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480));
+        let main = look(SimCamera::new(800, 600), SIM_MAIN_SCALE, (800, 600));
+        let link = FocusLink::default();
+        let defocus = Defocus {
+            link: link.clone(),
+            best: SIM_BEST_FOCUS,
+            sigma_per_step: 0.01,
+        };
+        let main = main.with_defocus("Simulated main camera", defocus);
+        let focuser = SimFocuser::new(
+            SIM_FOCUSER_START,
+            SIM_FOCUSER_MAX,
+            SIM_FOCUSER_BACKLASH,
+            link,
+        );
+        let backlash = BacklashConfig {
+            approach: FocusDirection::Outward,
+            overshoot: 100,
+        };
+        let focuser =
+            Compensated::new(Box::new(focuser.with_step_time(SIM_FOCUSER_STEP)), backlash);
+        let mut add = |id: &str, driver: Box<dyn Driver>| {
+            rig.add(DeviceId::new(id), driver, OwnerConfig::default())
+        };
+        add("guide-camera", Box::new(guide.in_real_time()))?;
+        add("main-camera", Box::new(main.in_real_time()))?;
+        add("focuser", Box::new(focuser))?;
+        add("filter-wheel", Box::<SimFilterWheel>::default())?;
+        Ok(())
+    }
+}
+
+/// Which equipment the rig has, and where that is kept.
+pub struct RigSetup {
+    parts: Parts,
+    /// None if the command line decides.
+    file: Option<PathBuf>,
+    inner: Mutex<Inner>,
+    /// Counts the changes.
+    changes: watch::Sender<u64>,
+}
+
+struct Inner {
+    setup: Setup,
+    problem: Option<String>,
+    /// The present rig's, which let go for a search.
+    workers: Option<Workers>,
+}
+
+impl RigSetup {
+    fn new(parts: Parts, file: Option<PathBuf>, setup: Setup, problem: Option<String>) -> Self {
+        Self {
+            parts,
+            file,
+            inner: Mutex::new(Inner {
+                setup,
+                problem,
+                workers: None,
+            }),
+            changes: watch::Sender::new(0),
+        }
+    }
+
+    /// The equipment on the command line, which only that changes.
+    pub fn fixed(parts: Parts, setup: Setup) -> Self {
+        Self::new(parts, None, setup, None)
+    }
+
+    /// The equipment kept in `file`, or none yet. A file that makes no sense
+    /// is a problem to show in the console, and not one to end the daemon.
+    pub fn kept_in(parts: Parts, file: PathBuf) -> Self {
+        let read = match std::fs::read(&file) {
+            Ok(text) => serde_json::from_slice::<Setup>(&text)
+                .map_err(|e| e.to_string())
+                .and_then(|setup| setup.check().map(|()| setup)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Setup::default()),
+            Err(e) => Err(e.to_string()),
+        };
+        let (setup, problem) = match read {
+            Ok(setup) => (setup, None),
+            Err(e) => {
+                let problem = format!("{} cannot be used: {e}", file.display());
+                tracing::error!("{problem}");
+                (Setup::default(), Some(problem))
+            }
+        };
+        Self::new(parts, Some(file), setup, problem)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Makes the rig as it is set up now. If it cannot be made, that is a
+    /// problem to show, with a rig of nothing; or an error, if only the
+    /// command line could put it right.
+    pub fn build(&self) -> Result<Built> {
+        let mut inner = self.lock();
+        let built = match self.parts.build(&inner.setup) {
+            Ok(built) => built,
+            Err(e) if self.file.is_none() => return Err(e),
+            Err(e) => {
+                let problem = format!("The equipment cannot be connected: {e:#}");
+                tracing::error!("{problem}");
+                inner.problem = Some(problem);
+                Built {
+                    rig: self.parts.empty(),
+                    workers: None,
+                    setup: Setup::default(),
+                }
+            }
+        };
+        inner.workers = built.workers.clone();
+        Ok(built)
+    }
+
+    /// Resolves once the setup has changed from now.
+    pub fn changed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut changes = self.changes.subscribe();
+        async move {
+            // the sender lives as long as the daemon
+            let _ = changes.changed().await;
+        }
+    }
+
+    /// Has the cameras of a rig that is about to end cooled again by the
+    /// next one, if they are in it.
+    pub fn keep_cold(&self, before: &Setup, workers: Option<&Workers>) {
+        let Some(workers) = workers else { return };
+        for id in staying(before, &self.lock().setup) {
+            if let Some(settings) = self.parts.settings(&DeviceId::new(id)) {
+                workers.keep_cold(settings);
+            }
+        }
+    }
+}
+
+/// The cameras that a changed setup leaves as they are.
+fn staying(before: &Setup, now: &Setup) -> Vec<&'static str> {
+    [
+        (&before.main_camera, &now.main_camera, "main-camera"),
+        (&before.guide_camera, &now.guide_camera, "guide-camera"),
+    ]
+    .into_iter()
+    .filter(|(before, now, _)| before.is_some() && before == now)
+    .map(|(_, _, id)| id)
+    .collect()
+}
+
+/// Writes the whole file or none of it.
+fn write(file: &Path, setup: &Setup) -> Result<()> {
+    let new = file.with_extension("new");
+    std::fs::write(&new, serde_json::to_vec_pretty(setup)?)?;
+    std::fs::rename(&new, file).with_context(|| format!("Could not write {}", file.display()))
+}
+
+impl capture_server::Equipment for RigSetup {
+    fn state(&self) -> SetupState {
+        let inner = self.lock();
+        let fixed = "This daemon was started with its equipment on the command line. Start it \
+                     without that, to set it up here";
+        SetupState {
+            setup: inner.setup.clone(),
+            fixed: self.file.is_none().then(|| fixed.into()),
+            problem: inner.problem.clone(),
+        }
+    }
+
+    fn change(&self, setup: Setup) -> Result<SetupState, String> {
+        if let (Some(file), mut inner) = (&self.file, self.lock())
+            && (setup != inner.setup || inner.problem.is_some())
+        {
+            write(file, &setup).map_err(|e| format!("The setup was not kept: {e:#}"))?;
+            inner.setup = setup;
+            inner.problem = None;
+            drop(inner);
+            self.changes.send_modify(|changes| *changes += 1);
+        }
+        let state = self.state();
+        match &state.fixed {
+            Some(why) => Err(why.clone()),
+            None => Ok(state),
+        }
+    }
+
+    fn search(&self) -> Result<FoundEquipment, String> {
+        let workers = self.lock().workers.clone();
+        let workers = workers.map_or_else(|| self.parts.workers(), Ok);
+        let found = workers.and_then(|workers| capture_driver_regain::search(&workers));
+        found.map_err(|e| format!("{e:#}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ImageArgs;
+    use capture_server::Equipment;
+    use capture_types::{CameraSetup, DeviceCommand, FocuserSetup, ImageType, JournalRecord};
+
+    fn parts(folder: Option<&Path>) -> Parts {
+        Parts {
+            journal: Arc::new(Journal::in_memory().unwrap()),
+            images: None,
+            analysts: None,
+            sky: false,
+            catalogs: None,
+            folder: folder.map(Into::into),
+            mount_state: None,
+            workers: None,
+            sdk: None,
+            simulate_workers: false,
+        }
+    }
+
+    fn simulated() -> Setup {
+        Setup {
+            simulate: true,
+            ..Setup::default()
+        }
+    }
+
+    fn focuser() -> Setup {
+        Setup {
+            focuser: Some(FocuserSetup {
+                serial: None,
+                approach: FocusDirection::Outward,
+                overshoot: 0,
+            }),
+            ..Setup::default()
+        }
+    }
+
+    #[test]
+    fn the_simulated_rig_has_each_class_phase_0_needs() {
+        let rig = parts(None).build(&simulated()).unwrap().rig;
+        let ids: Vec<_> = rig.devices().iter().map(|d| d.id().0.clone()).collect();
+        assert_eq!(
+            ids,
+            [
+                "mount",
+                "guide-camera",
+                "main-camera",
+                "focuser",
+                "filter-wheel"
+            ]
+        );
+        assert!(rig.shutdown(Duration::from_secs(2)).is_empty());
+        let added = rig.journal().recent(None, 100).unwrap().into_iter();
+        let added = added.filter(|e| matches!(e.record, JournalRecord::DeviceAdded { .. }));
+        assert_eq!(added.count(), 5);
+        let nothing = parts(None).build(&Setup::default()).unwrap().rig;
+        assert!(nothing.devices().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_saved_frame_names_the_filter_only_for_the_camera_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ImageArgs {
+            images: None,
+            keep_free: 0,
+        };
+        let parts = Parts {
+            images: Some(Arc::new(args.open(dir.path()).unwrap())),
+            ..parts(None)
+        };
+        let rig = parts.build(&simulated()).unwrap().rig;
+        for id in ["mount", "focuser", "filter-wheel"] {
+            assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
+        }
+        let expose = DeviceCommand::Expose {
+            seconds: 0.01,
+            image_type: ImageType::Light,
+            save: true,
+        };
+        let mut files = Vec::new();
+        for id in ["main-camera", "guide-camera"] {
+            let camera = rig.get(id).unwrap();
+            camera.command(expose.clone()).await.unwrap();
+            files.push(camera.frame().unwrap().summary.file.expect("a file"));
+        }
+        assert!(files[0].contains("_main-camera_LIGHT_L_"), "{files:?}");
+        assert!(files[1].contains("_guide-camera_LIGHT_0.01s"), "{files:?}");
+        for file in files {
+            assert!(dir.path().join("images").join(file).exists());
+        }
+        rig.shutdown(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_setup_is_kept_and_what_is_wrong_is_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
+        let open = |workers: Option<PathBuf>| {
+            let parts = Parts {
+                workers,
+                ..parts(Some(folder.path()))
+            };
+            RigSetup::kept_in(parts, file.clone())
+        };
+        let kept = open(None);
+        assert!(kept.state().setup.is_empty() && kept.state().problem.is_none());
+        assert_eq!(kept.change(simulated()).unwrap().setup, simulated());
+        assert_eq!(*kept.changes.borrow(), 1);
+        kept.change(simulated()).unwrap();
+        assert_eq!(*kept.changes.borrow(), 1, "nothing changed");
+        assert_eq!(kept.build().unwrap().rig.devices().len(), 5);
+        assert_eq!(open(None).state().setup, simulated());
+
+        // without the workers there is a rig of nothing, which says why
+        let nowhere = open(Some(folder.path().join("nowhere")));
+        nowhere.change(focuser()).unwrap();
+        assert!(nowhere.build().unwrap().rig.devices().is_empty());
+        let problem = nowhere.state().problem.unwrap();
+        assert!(problem.contains("missing"), "{problem}");
+        // and saving the same again tries again
+        assert_eq!(nowhere.change(focuser()).unwrap().problem, None);
+        assert_eq!(*nowhere.changes.borrow(), 2);
+
+        std::fs::write(&file, "{\"mount\": 7}").unwrap();
+        let broken = open(None);
+        assert!(broken.state().problem.unwrap().contains(FILE));
+        assert!(broken.build().unwrap().rig.devices().is_empty());
+        assert_eq!(broken.change(Setup::default()).unwrap().problem, None);
+        assert!(open(None).state().problem.is_none());
+    }
+
+    #[test]
+    fn only_the_cameras_that_stay_are_kept_cold() {
+        let camera = |model: &str| {
+            Some(CameraSetup {
+                model: model.into(),
+                serial: None,
+                direct_usb: false,
+            })
+        };
+        let before = Setup {
+            main_camera: camera("A"),
+            guide_camera: camera("B"),
+            ..focuser()
+        };
+        let fewer = Setup {
+            focuser: None,
+            ..before.clone()
+        };
+        assert_eq!(staying(&before, &fewer), ["main-camera", "guide-camera"]);
+        let other = Setup {
+            main_camera: camera("C"),
+            ..before.clone()
+        };
+        assert_eq!(staying(&before, &other), ["guide-camera"]);
+        assert!(staying(&before, &simulated()).is_empty());
+    }
+
+    #[test]
+    fn the_command_line_has_the_last_word() {
+        let workers = Some(std::env::temp_dir().join("psf-capture-no-workers-here"));
+        let parts = Parts {
+            workers,
+            ..parts(None)
+        };
+        let fixed = RigSetup::fixed(parts, focuser());
+        assert!(fixed.state().fixed.is_some());
+        let refused = fixed.change(simulated()).unwrap_err();
+        assert!(refused.contains("command line"), "{refused}");
+        assert_eq!(fixed.state().setup, focuser());
+        let Err(error) = fixed.build() else {
+            panic!("a rig without its worker")
+        };
+        assert!(format!("{error:#}").contains("missing"), "{error:#}");
+    }
+}

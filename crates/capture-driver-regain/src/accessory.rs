@@ -12,8 +12,8 @@
 //! for anything else the device is lost. A new worker is started for it by
 //! itself, which only reads. No move is ever sent twice.
 
-use crate::Workers;
 use crate::worker::{Retry, start};
+use crate::{Connected, SEARCHING, Workers};
 use anyhow::{Result, bail};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
@@ -73,6 +73,7 @@ struct Link {
 struct Open {
     worker: AccessoryWorker,
     runtime: tokio::runtime::Runtime,
+    _connected: Connected,
 }
 
 impl Link {
@@ -98,6 +99,7 @@ impl Link {
     /// Starts the worker and opens the device with the serial, or the only
     /// one present.
     fn start(&self) -> Result<Open> {
+        let connected = self.workers.connected()?;
         let mut arguments = vec!["zwo".into(), self.kind.arg().into(), "serve".into()];
         if let Some(serial) = &self.serial {
             arguments.extend(["--serial".into(), serial.clone()]);
@@ -120,13 +122,20 @@ impl Link {
             bail!("Asked for serial {wanted}, and {serial} answered");
         }
         tracing::info!(serial, "{} is connected", self.kind.what());
-        Ok(Open { worker, runtime })
+        Ok(Open {
+            worker,
+            runtime,
+            _connected: connected,
+        })
     }
 
     /// One request. `moves` says whether it could have started motion,
     /// which decides what an unanswered request means.
     fn request(&mut self, request: Value, moves: bool) -> Result<Value, DeviceError> {
-        let Some(Open { worker, runtime }) = &mut self.open else {
+        let Some(Open {
+            worker, runtime, ..
+        }) = &mut self.open
+        else {
             return Err(self.retry.lost());
         };
         let result = runtime.block_on(worker.request_with_timeout(request, REQUEST_TIMEOUT));
@@ -152,6 +161,13 @@ impl Link {
 
     /// Connects the device if it is not, and it is time to try.
     fn status(&mut self) -> Result<Value, DeviceError> {
+        if self.workers.searching() {
+            if self.open.is_some() {
+                self.close();
+                self.retry.let_go(SEARCHING);
+            }
+            return Err(self.retry.lost());
+        }
         if self.open.is_none() && self.retry.due() {
             match self.start() {
                 Ok(open) => {
@@ -178,9 +194,9 @@ impl Link {
     }
 
     fn close(&mut self) {
-        if let Some(Open { worker, runtime }) = self.open.take() {
+        if let Some(open) = self.open.take() {
             // closing its input stops the worker, which halts an EAF
-            runtime.block_on(worker.close());
+            open.runtime.block_on(open.worker.close());
         }
     }
 }

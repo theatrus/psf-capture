@@ -2110,6 +2110,8 @@ dependencies = [
  "capture-types",
  "clap",
  "dirs",
+ "regain-ioptron",
+ "regain-mount",
  "rmcp",
  "rpassword",
  "seiza",

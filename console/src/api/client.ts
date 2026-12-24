@@ -1,4 +1,4 @@
-import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, SignIn, Target } from './types';
+import type { AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceCommand, DeviceId, DeviceSummary, ExposureRequest, ExposureRun, FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, PairingCode, Session, Setup, SetupState, SignIn, Target } from './types';
 
 const SESSION = '/session';
 
@@ -146,6 +146,21 @@ export const resumeExposures = (camera: DeviceId) => exposures(camera, 'resume')
 
 /** Ends a camera's run once the frame under way is done. */
 export const endExposures = (camera: DeviceId) => exposures(camera, 'end');
+
+/** Which equipment the rig has. */
+export const getSetup = () => request<SetupState>('/setup');
+
+/** Changes it. The daemon then connects the new rig, which the stream tells
+ *  after it was cut. */
+export const changeSetup = (wanted: Setup) =>
+  request<SetupState>('/setup', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+/** Looks for equipment that is connected to the daemon's computer. */
+export const findEquipment = () => request<FoundEquipment>('/setup/search', { method: 'POST' });
 
 /** Stops every mount and focuser and ends every exposure. Fails unless all
  *  of those devices confirmed it. */

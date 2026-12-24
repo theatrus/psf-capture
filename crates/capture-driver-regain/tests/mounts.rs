@@ -4,10 +4,10 @@
 mod fake;
 
 use capture_device::{DeviceError, OwnerConfig, Rig};
-use capture_driver_regain::{MountAddress, MountMake, MountSelection, Site, WorkerMount, Workers};
+use capture_driver_regain::{MountAddress, MountSelection, Site, WorkerMount, Workers, state_file};
 use capture_types::{
-    Connection, DeviceCommand, DeviceId, DeviceState, GuideDirection, Homing, MountState,
-    PositionState,
+    Connection, DeviceCommand, DeviceId, DeviceState, GuideDirection, Homing, MountMake,
+    MountState, PositionState,
 };
 use fake::FakeMount;
 use std::path::Path;
@@ -90,9 +90,9 @@ fn away(mount: &MountState) -> DeviceCommand {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_make_slews_guides_and_parks_through_its_worker() {
     let makes = [
-        (MountMake::ZwoAm, "ZWO"),
+        (MountMake::Zwo, "ZWO"),
         (MountMake::Ioptron, "iOptron CEM40"),
-        (MountMake::SkyWatcher, "Sky-Watcher"),
+        (MountMake::Skywatcher, "Sky-Watcher"),
         (MountMake::TenMicron, "10micron"),
     ];
     let runs = makes.map(|(make, model)| async move {
@@ -102,7 +102,7 @@ async fn every_make_slews_guides_and_parks_through_its_worker() {
             address: MountAddress::Simulation,
             baud: None,
             site: HERE,
-            state: Some(folder.path().join(make.state_file())),
+            state: Some(folder.path().join(state_file(make))),
         });
         let start = until(&rig, "connected", |_| true).await;
         assert!(start.model.as_ref().unwrap().contains(model), "{start:?}");
@@ -138,7 +138,7 @@ async fn every_make_slews_guides_and_parks_through_its_worker() {
             "{refused:?}"
         );
         assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
-        assert!(folder.path().join(make.state_file()).exists());
+        assert!(folder.path().join(state_file(make)).exists());
     });
     let tasks: Vec<_> = runs.into_iter().map(tokio::spawn).collect();
     for task in tasks {
@@ -249,7 +249,7 @@ async fn a_stop_gets_through_a_link_that_has_just_failed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_that_is_not_there_is_named() {
     let rig = rig_with(MountSelection {
-        make: MountMake::SkyWatcher,
+        make: MountMake::Skywatcher,
         address: MountAddress::Serial("NOPORT77".into()),
         baud: None,
         site: HERE,

@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Guiding, GuideStep, Session, Target } from './api/types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, ExposureRun, Guiding, GuideStep, Session, Setup, SetupState, Target } from './api/types';
 import { RigContext } from './hooks/useRig';
 import { analysis, camera, FakeEventSource, frame, stubEventSource, stubFetch, solve } from './test/fakes';
 
@@ -805,6 +805,88 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Expose' }));
     expect(screen.getByText('The exposure was aborted')).toHaveAttribute('role', 'status');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  const NO_SETUP: Setup = {
+    simulate: false,
+    mount: null,
+    main_camera: null,
+    guide_camera: null,
+    focuser: null,
+    filter_wheel: null,
+  };
+
+  /** A daemon whose equipment may be changed, as `state` says. */
+  function stubSetup(state: Partial<SetupState> = {}, role: Session['role'] = 'configure') {
+    const found = {
+      cameras: [{ model: 'ZWO ASI2600MM Pro', direct_usb: true }],
+      focusers: ['0A0B'],
+      filter_wheels: [],
+      serial_ports: [{ port: 'COM4', what: 'iOptron' }],
+      problems: ['The ZWO SDK is not at C:\\asi.dll'],
+    };
+    const answers: Record<string, unknown> = {
+      'api/v1/session': { accounts: false, name: null, role },
+      'api/v1/setup': { setup: NO_SETUP, fixed: null, problem: null, ...state },
+      'api/v1/setup/search': found,
+    };
+    const fetch = vi.fn((url: string, init?: RequestInit) => {
+      void init;
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: answers[url] ?? [], error: null }) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it('sets up a rig from what the search finds', async () => {
+    const user = userEvent.setup();
+    const fetch = stubSetup();
+    open('/devices', []);
+    await user.click(await screen.findByRole('link', { name: 'Set up your equipment' }));
+    await user.click(await screen.findByRole('button', { name: 'Look for equipment' }));
+    expect(await screen.findByText('Serial ports: COM4 (iOptron)')).toBeInTheDocument();
+    expect(screen.getByText(/The ZWO SDK is not at/)).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText('Main camera'));
+    await user.type(screen.getByLabelText('Main camera model'), 'ZWO ASI2600MM Pro');
+    expect(screen.getByLabelText(/Speak to it over USB/)).toBeChecked();
+    await user.click(screen.getByLabelText('Mount'));
+    await user.selectOptions(screen.getByLabelText('Make'), 'ioptron');
+    await user.type(screen.getByLabelText('Port'), 'COM4');
+    await user.type(screen.getByLabelText('Latitude, °'), '40.1');
+    await user.click(screen.getByRole('button', { name: 'Save and connect' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('The longitude is a number from -180 to 180.');
+
+    await user.type(screen.getByLabelText('Longitude, °'), '-75.2');
+    await user.click(screen.getByRole('button', { name: 'Save and connect' }));
+    expect(await screen.findByText('The rig has no devices.')).toBeInTheDocument();
+    const sent = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(sent[0]).toBe('api/v1/setup');
+    expect(JSON.parse(sent[1]!.body as string)).toEqual({
+      ...NO_SETUP,
+      mount: {
+        make: 'ioptron',
+        connection: { by: 'serial', port: 'COM4', baud: null },
+        latitude: 40.1,
+        longitude: -75.2,
+      },
+      main_camera: { model: 'ZWO ASI2600MM Pro', serial: null, direct_usb: true },
+    });
+  });
+
+  it('says why the equipment cannot be changed, and what is wrong with it', async () => {
+    stubSetup({ fixed: 'It is on the command line', problem: 'regain-device is missing' });
+    open('/setup', []);
+    expect(await screen.findByText('It is on the command line.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('regain-device is missing');
+    expect(screen.getByRole('button', { name: 'Save and connect' })).toBeDisabled();
+  });
+
+  it('offers no change of the equipment to who may not make one', async () => {
+    stubSetup({}, 'operate');
+    open('/devices', []);
+    expect(await screen.findByText('The rig has no devices.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Set up your equipment' })).toBeNull();
   });
 
   it('keeps Stop and the other pages when one page crashes', async () => {

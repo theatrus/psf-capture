@@ -96,6 +96,17 @@ fn the_consoles_declarations_match_the_types() {
             Session,
             SignIn,
             PairingCode,
+            Setup,
+            MountSetup,
+            MountMake,
+            MountConnection,
+            CameraSetup,
+            FocuserSetup,
+            FilterWheelSetup,
+            SetupState,
+            FoundEquipment,
+            FoundCamera,
+            FoundPort,
         ]
     );
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../console/src/api/types.ts");

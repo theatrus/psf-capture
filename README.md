@@ -55,8 +55,29 @@ With `--simulate` as well, regain's devices are listed as
 `regain-main-camera`, `regain-guide-camera`, `regain-focuser` and
 `regain-filter-wheel`.
 
-To **connect real cameras, a focuser and a filter wheel**, see what there
-is, then name it:
+To **set up your own equipment**, build the workspace as above, start the
+daemon without naming any, and choose **Set up your equipment** on Devices:
+
+```sh
+psf-capture run
+```
+
+- **Look for equipment** lists the cameras, focusers, wheels and serial
+  ports of the daemon's computer. Close other camera programs first.
+- **Save and connect** connects the new rig at once, without a restart. It
+  is refused while a run, guiding or anything else uses a device.
+- The daemon keeps the setup in `setup.json` in its data folder and connects
+  the same equipment the next time.
+- A camera that stays in the rig is cooled again as it was. Its cooler goes
+  off for some seconds, here and during a search.
+- With accounts, this takes one with the **configure** role.
+
+What follows about each kind of equipment is true for that page too. The
+same can be given on the command line, and then only the command line
+changes it.
+
+To **connect real cameras, a focuser and a filter wheel** from the command
+line, see what there is, then name it:
 
 ```sh
 psf-capture devices        # with no other camera program running
@@ -68,8 +89,9 @@ psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
 - **Capture has not been tried with any of them yet**, only with regain's
   simulated ones. regain's camera drivers themselves are in use in N.I.N.A.
 - ZWO cameras need ZWO's own library, `ASICamera2.dll`, which is not part of
-  PSF Capture. Put it beside `regain-device`, or name it with
-  `--regain-sdk PATH`; N.I.N.A. has one in `External\x64\ASI`.
+  PSF Capture. If N.I.N.A. is installed, the daemon uses its copy.
+  Otherwise put it beside `regain-device`, or name it with
+  `--regain-sdk PATH`, which goes with the setup page as well.
   `--regain-direct` and `--regain-guide-direct` do without it, for the models
   that `devices` lists under Direct USB.
 - Two cameras of the same model need their serials, with
@@ -87,7 +109,7 @@ psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
 - QHY cameras go through the same options, but have been tried even less.
 - Frames are always the full sensor, not binned.
 
-To **connect a mount**, give its make, where it is connected, and where it
+To **connect a mount** from the command line, give its make, where it is connected, and where it
 stands:
 
 ```sh
@@ -138,7 +160,7 @@ connection is not encrypted, so use a network you trust, or put an HTTPS
 proxy or a VPN in front.
 
 - A **view** account watches the rig. An **operate** account also commands
-  it. **configure** does the same for now; device setup will need it.
+  it. A **configure** account also changes the equipment.
 - With no accounts, the daemon serves its own computer only and asks for
   no sign-in. With accounts, everyone signs in, on that computer too.
 - `psf-capture users` also lists and removes accounts and changes a role

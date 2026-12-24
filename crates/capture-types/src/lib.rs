@@ -7,6 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod setup;
+
+pub use setup::*;
+
 /// A device's name within the rig, unique and stable across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -116,6 +120,7 @@ pub enum DeviceState {
 
 /// The way a focuser moves: outward is toward higher positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FocusDirection {
@@ -608,6 +613,9 @@ pub enum JournalRecord {
     Started { version: String },
     /// The daemon is stopping, cleanly.
     Stopping {},
+    /// Someone changed which equipment the rig has. The devices are added
+    /// again after this.
+    SetupChanged {},
     /// A device joined the rig.
     DeviceAdded {
         class: DeviceClass,
@@ -1445,7 +1453,7 @@ pub enum Role {
     View,
     /// Command its equipment.
     Operate,
-    /// Change its devices, limits and safety. Nothing needs it yet.
+    /// Change its equipment.
     Configure,
 }
 

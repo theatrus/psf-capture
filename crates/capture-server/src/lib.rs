@@ -34,6 +34,9 @@
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
 //! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
+//! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
+//! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
+//! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
@@ -53,9 +56,10 @@
 //! A command that a browser sends for another site's page is refused, so a
 //! page open elsewhere cannot move the rig.
 //!
-//! Reading needs the view role, and everything else the operate role; see
-//! [`access`]. A request without a session gets 401 `signed_out`, and one
-//! whose role falls short gets 403 `forbidden`.
+//! Reading needs the view role, the setup the configure role, and
+//! everything else the operate role; see [`access`]. A request without a
+//! session gets 401 `signed_out`, and one whose role falls short gets 403
+//! `forbidden`.
 
 use access::Access;
 use axum::extract::rejection::JsonRejection;
@@ -74,8 +78,9 @@ use capture_pointing::Pointing;
 use capture_session::ExposureRuns;
 use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
-    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, GuideRequest,
-    Guiding, Health, JournalEntry, RigEvent, Role, SignIn, Target,
+    DeviceCommand, DeviceId, DeviceSummary, EventKind, ExposureRequest, ExposureRun, ExposureStage,
+    FoundEquipment, GuideRequest, Guiding, Health, JournalEntry, RigEvent, Role, Setup, SetupState,
+    SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -108,6 +113,19 @@ const GUIDING_END: std::time::Duration = std::time::Duration::from_secs(5);
 const SESSION_LOOK: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 50 } else { 5000 });
 
+/// Which equipment the rig has, as the daemon keeps it.
+pub trait Equipment: Send + Sync {
+    fn state(&self) -> SetupState;
+
+    /// Keeps `setup`, and has the daemon end this rig and connect that one
+    /// once the request is answered. Fails if it cannot be changed or kept.
+    fn change(&self, setup: Setup) -> Result<SetupState, String>;
+
+    /// Looks for equipment, for as long as that takes. The rig's cameras,
+    /// focuser and wheel are let go meanwhile.
+    fn search(&self) -> Result<FoundEquipment, String>;
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub rig: Arc<Rig>,
@@ -118,6 +136,7 @@ pub struct AppState {
     exposures: Arc<ExposureRuns>,
     names: Arc<Names>,
     access: Arc<Access>,
+    equipment: Option<Arc<dyn Equipment>>,
     log: Log,
     /// Turns true when the daemon stops, which ends every event stream so
     /// the server can finish.
@@ -125,7 +144,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(rig: Arc<Rig>, version: &'static str, access: Access) -> Self {
+    pub fn new(rig: Arc<Rig>, version: &'static str, access: impl Into<Arc<Access>>) -> Self {
         let focus = Arc::new(Autofocus::new(rig.clone()));
         let pointing = Arc::new(Pointing::new(rig.clone()));
         let guider = Arc::new(Guider::new(rig.clone()));
@@ -139,7 +158,8 @@ impl AppState {
             names: Arc::new(Names::new(None)),
             rig,
             version,
-            access: Arc::new(access),
+            access: access.into(),
+            equipment: None,
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
@@ -149,6 +169,12 @@ impl AppState {
     /// one installed.
     pub fn with_catalogs(mut self, folder: Option<PathBuf>) -> Self {
         self.names = Arc::new(Names::new(folder));
+        self
+    }
+
+    /// Lets those who may configure the rig see and change its equipment.
+    pub fn with_equipment(mut self, equipment: Arc<dyn Equipment>) -> Self {
+        self.equipment = Some(equipment);
         self
     }
 
@@ -257,6 +283,8 @@ pub fn router(state: AppState) -> Router {
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
         .route("/exposures/{camera}/end", post(end_exposures))
+        .route("/setup", get(setup).put(change_setup))
+        .route("/setup/search", post(search_equipment))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/log", get(log_lines))
@@ -367,6 +395,72 @@ struct LogQuery {
     after: u64,
     level: Option<String>,
     limit: Option<usize>,
+}
+
+/// The setup, for someone who may change it. It says where the rig stands,
+/// so watching is not enough.
+fn equipment(s: &AppState, headers: &HeaderMap) -> Result<Arc<dyn Equipment>, ApiError> {
+    s.access.check(headers, Role::Configure)?;
+    let none = || ApiError::NotFound("This daemon's equipment cannot be set up".into());
+    s.equipment.clone().ok_or_else(none)
+}
+
+/// Refuses to touch the equipment while something is done with it.
+fn at_rest(s: &AppState, paused_is_enough: bool) -> Result<(), ApiError> {
+    let busy = |what: String| Err(ApiError::Device(DeviceError::Rejected(what)));
+    for run in s.exposures.latest() {
+        let paused = paused_is_enough && matches!(run.stage, ExposureStage::Paused { .. });
+        if !run.stage.ended() && !paused {
+            let camera = run.request.camera;
+            let how = if paused_is_enough {
+                "Pause or end"
+            } else {
+                "End"
+            };
+            return busy(format!("{camera} has an exposure run. {how} it first"));
+        }
+    }
+    for device in s.rig.summaries() {
+        if let Some(by) = device.held_by {
+            return busy(format!("{} is in use by {by}", device.id));
+        }
+        if device.running.is_some() {
+            return busy(format!("{} is busy", device.id));
+        }
+    }
+    Ok(())
+}
+
+async fn setup(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<SetupState> {
+    Ok(ok(equipment(&s, &headers)?.state()))
+}
+
+async fn change_setup(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<Setup>, JsonRejection>,
+) -> ApiResult<SetupState> {
+    let equipment = equipment(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    wanted.check().map_err(ApiError::BadRequest)?;
+    at_rest(&s, false)?;
+    let changed = tokio::task::spawn_blocking(move || equipment.change(wanted)).await;
+    let changed = changed.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let rejected = |why| ApiError::Device(DeviceError::Rejected(why));
+    Ok(ok(changed.map_err(rejected)?))
+}
+
+async fn search_equipment(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<FoundEquipment> {
+    let equipment = equipment(&s, &headers)?;
+    at_rest(&s, true)?;
+    let found = tokio::task::spawn_blocking(move || equipment.search()).await;
+    let found = found.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(
+        found.map_err(|e| ApiError::Device(DeviceError::Failed(e)))?
+    ))
 }
 
 /// A line may show what someone typed, such as a name at a failed sign-in,
@@ -700,16 +794,42 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     Ok(ok(results.iter().map(|(d, _)| d.id().clone()).collect()))
 }
 
+/// A listener that outlives the server, so that the next one goes on with
+/// it and no caller is turned away between the two.
+struct Lasting(Arc<tokio::net::TcpListener>);
+
+impl axum::serve::Listener for Lasting {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.0.accept().await {
+                Ok(caller) => return caller,
+                Err(e) => {
+                    // one caller that left, or too many open files
+                    tracing::debug!(error = %e, "accept");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.0.local_addr()
+    }
+}
+
 /// Serves the API until `shutdown` completes.
 pub async fn serve(
-    listener: tokio::net::TcpListener,
+    listener: Arc<tokio::net::TcpListener>,
     state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let (stopping, focus) = (state.stopping.clone(), state.focus.clone());
     let (exposures, guider) = (state.exposures.clone(), state.guider.clone());
     let guiding = guider.clone();
-    axum::serve(listener, router(state))
+    axum::serve(Lasting(listener), router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;
             // end the event streams, or the server would wait on them
@@ -995,7 +1115,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(listener, state, async {
+        let server = tokio::spawn(serve(Arc::new(listener), state, async {
             let _ = stopped.await;
         }));
         // hold a stream open, as a console would
@@ -1436,6 +1556,85 @@ mod tests {
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 
+    #[derive(Default)]
+    struct FakeEquipment(std::sync::Mutex<Setup>);
+
+    impl Equipment for FakeEquipment {
+        fn state(&self) -> SetupState {
+            SetupState {
+                setup: self.0.lock().unwrap().clone(),
+                fixed: None,
+                problem: None,
+            }
+        }
+
+        fn change(&self, setup: Setup) -> Result<SetupState, String> {
+            *self.0.lock().unwrap() = setup;
+            Ok(self.state())
+        }
+
+        fn search(&self) -> Result<FoundEquipment, String> {
+            Err("No workers".into())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_setup_changes_only_while_nothing_is_in_use() {
+        let camera = capture_driver_sim::SimCamera::new(320, 240).in_real_time();
+        let mut rig = Rig::in_memory().unwrap();
+        let guide = DeviceId::new("guide");
+        rig.add(guide, Box::new(camera), OwnerConfig::default())
+            .unwrap();
+        let rig = Arc::new(rig);
+        let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
+        let uri = "/api/v1/setup";
+        let (status, _) = call(&app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "a daemon without any");
+        let state = AppState::new(rig.clone(), "test", Access::loopback())
+            .with_equipment(Arc::new(FakeEquipment::default()));
+        let app = router(state);
+        let (_, v) = call(&app, "GET", uri, None).await;
+        assert_eq!(v["data"]["setup"]["simulate"], false);
+
+        let wheel = |filters: Value| Some(json!({"filter_wheel": {"filters": filters}}));
+        let (status, v) = call(&app, "PUT", uri, wheel(json!(["L", "R"]))).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let kept = &v["data"]["setup"]["filter_wheel"]["filters"];
+        assert_eq!(kept, &json!(["L", "R"]));
+        for (wrong, why) in [
+            (wheel(json!(["L", "L"])), "Two filters"),
+            (Some(json!({"telescope": 1})), "unknown field"),
+        ] {
+            let (status, v) = call(&app, "PUT", uri, wrong).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+        }
+        let (status, v) = call(&app, "POST", "/api/v1/setup/search", None).await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::BAD_GATEWAY, &json!("failed"))
+        );
+
+        let busy = rig.clone();
+        let long = tokio::spawn(async move {
+            let camera = busy.get("guide").unwrap();
+            camera.command(DeviceCommand::look(30.0)).await
+        });
+        while rig.get("guide").unwrap().summary().running.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        for (method, path, body) in [
+            ("PUT", "/setup", wheel(json!([]))),
+            ("POST", "/setup/search", None),
+        ] {
+            let (status, v) = call(&app, method, &format!("/api/v1{path}"), body).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{v}");
+            assert_eq!(v["error"], "guide is busy");
+        }
+        rig.shutdown(std::time::Duration::from_secs(1));
+        assert!(long.await.unwrap().is_err());
+    }
+
     #[tokio::test]
     async fn accounts_decide_who_sees_and_who_commands() {
         use accounts::{Account, Accounts};
@@ -1500,6 +1699,9 @@ mod tests {
             ("POST", "/exposures/guide/end"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
+            ("GET", "/setup"),
+            ("PUT", "/setup"),
+            ("POST", "/setup/search"),
         ] {
             let (status, v) = call(&app, method, &format!("/api/v1{path}"), None).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");

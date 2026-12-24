@@ -262,6 +262,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Daemon started, version ${record.version}`);
     case 'stopping':
       return line('Daemon stopping');
+    case 'setup_changed':
+      return line('The equipment was changed');
     case 'device_added':
       return line(`Added ${record.name}`);
     case 'command_issued':

@@ -1,0 +1,341 @@
+//! Which equipment the rig has: what the setup page of the console edits,
+//! and what the daemon keeps in its `setup.json`.
+
+use crate::FocusDirection;
+use serde::{Deserialize, Serialize};
+
+/// The rig's equipment. A part that is not given is not in the rig.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(default, deny_unknown_fields)]
+pub struct Setup {
+    /// Simulated equipment of every kind, to try things out. Nothing else
+    /// may be given with it.
+    pub simulate: bool,
+    pub mount: Option<MountSetup>,
+    pub main_camera: Option<CameraSetup>,
+    pub guide_camera: Option<CameraSetup>,
+    /// A ZWO EAF.
+    pub focuser: Option<FocuserSetup>,
+    /// A ZWO EFW.
+    pub filter_wheel: Option<FilterWheelSetup>,
+}
+
+/// Whose mount it is, which decides the language it speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MountMake {
+    /// ZWO's AM mounts.
+    Zwo,
+    /// The CEM, GEM and HEM mounts.
+    Ioptron,
+    /// The motor controllers of a Sky-Watcher, without SynScan.
+    Skywatcher,
+    TenMicron,
+}
+
+/// Where a mount is connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MountConnection {
+    Serial {
+        /// Such as COM4 or /dev/ttyUSB0.
+        port: String,
+        /// Its rate, if it is not the make's usual one.
+        #[serde(default)]
+        baud: Option<u32>,
+    },
+    Network {
+        /// Such as 192.168.1.40:8899.
+        address: String,
+    },
+    /// A simulated mount of the make.
+    Simulated {},
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct MountSetup {
+    pub make: MountMake,
+    pub connection: MountConnection,
+    /// Where it stands, in degrees, north positive.
+    pub latitude: f64,
+    /// In degrees, east positive.
+    pub longitude: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CameraSetup {
+    /// Its name as the search lists it, such as "ZWO ASI2600MM Pro".
+    pub model: String,
+    /// Needed only to tell two cameras of one model apart.
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// Speaks to it over USB directly, without the maker's library.
+    #[serde(default)]
+    pub direct_usb: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct FocuserSetup {
+    /// Needed only when more than one is connected.
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// The way its moves end, to take up backlash.
+    pub approach: FocusDirection,
+    /// How far past the target, in steps, a move against the approach goes
+    /// before it comes back. 0 leaves backlash to the focuser itself.
+    #[serde(default)]
+    pub overshoot: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct FilterWheelSetup {
+    /// Needed only when more than one is connected.
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// The filters' names, by slot.
+    #[serde(default)]
+    pub filters: Vec<String>,
+}
+
+/// The longest name or address in a setup, in bytes.
+const LONGEST: usize = 200;
+
+fn text(what: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("Give {what}"));
+    }
+    if value.len() > LONGEST || value.chars().any(char::is_control) {
+        return Err(format!("That cannot be {what}"));
+    }
+    // it becomes an argument of a program
+    if value.starts_with('-') {
+        return Err(format!("{what} cannot start with a dash"));
+    }
+    Ok(())
+}
+
+impl Setup {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether this can be a rig, or what is wrong with it.
+    pub fn check(&self) -> Result<(), String> {
+        let alone = Self {
+            simulate: true,
+            ..Self::default()
+        };
+        if self.simulate && *self != alone {
+            return Err("Simulated equipment takes the place of all the rest".into());
+        }
+        if let Some(mount) = &self.mount {
+            mount.check()?;
+        }
+        for (camera, what) in [
+            (&self.main_camera, "the main camera's"),
+            (&self.guide_camera, "the guide camera's"),
+        ] {
+            let Some(camera) = camera else { continue };
+            text(&format!("{what} model"), &camera.model)?;
+            if let Some(serial) = &camera.serial {
+                text(&format!("{what} serial"), serial)?;
+            }
+        }
+        if let (Some(main), Some(guide)) = (&self.main_camera, &self.guide_camera)
+            && main.model == guide.model
+        {
+            if main.serial.is_none() || guide.serial.is_none() {
+                return Err("Both cameras are the same model, so give the serial of each".into());
+            }
+            if main.serial == guide.serial {
+                return Err("The main camera and the guide camera have the same serial".into());
+            }
+        }
+        if let Some(serial) = self.focuser.as_ref().and_then(|f| f.serial.as_ref()) {
+            text("the focuser's serial", serial)?;
+        }
+        if let Some(wheel) = &self.filter_wheel {
+            if let Some(serial) = &wheel.serial {
+                text("the filter wheel's serial", serial)?;
+            }
+            for (slot, name) in wheel.filters.iter().enumerate() {
+                text("each filter's name", name)?;
+                if wheel.filters[..slot].contains(name) {
+                    return Err(format!("Two filters are called {name}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MountSetup {
+    fn check(&self) -> Result<(), String> {
+        match &self.connection {
+            MountConnection::Serial { port, baud } => {
+                text("the mount's port", port)?;
+                if *baud == Some(0) {
+                    return Err("The port's rate cannot be 0".into());
+                }
+            }
+            MountConnection::Network { address } => {
+                text("the mount's address", address)?;
+                let port = address
+                    .rsplit_once(':')
+                    .map(|(_, port)| port.parse::<u16>());
+                if !matches!(port, Some(Ok(1..))) {
+                    return Err("The mount's address is HOST:PORT".into());
+                }
+            }
+            MountConnection::Simulated {} => {}
+        }
+        // also false for a number that is none
+        if !(-90.0..=90.0).contains(&self.latitude) {
+            return Err("A latitude is -90 to 90 degrees".into());
+        }
+        if !(-180.0..=180.0).contains(&self.longitude) {
+            return Err("A longitude is -180 to 180 degrees".into());
+        }
+        Ok(())
+    }
+}
+
+/// The setup as it stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SetupState {
+    pub setup: Setup,
+    /// Why it cannot be changed here. None if it can.
+    pub fixed: Option<String>,
+    /// What is wrong with it, so that the rig has none of it.
+    pub problem: Option<String>,
+}
+
+/// A camera the search found.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoundCamera {
+    pub model: String,
+    /// Found over USB directly, not by the maker's library.
+    pub direct_usb: bool,
+}
+
+/// A serial port of the computer, with what is known of what is on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoundPort {
+    pub port: String,
+    pub what: String,
+}
+
+/// What a search found on the computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoundEquipment {
+    pub cameras: Vec<FoundCamera>,
+    /// The serials of the ZWO EAFs.
+    pub focusers: Vec<String>,
+    /// The serials of the ZWO EFWs.
+    pub filter_wheels: Vec<String>,
+    pub serial_ports: Vec<FoundPort>,
+    /// What could not be looked for, and why.
+    pub problems: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn check(setup: Value) -> Result<(), String> {
+        let setup: Setup = serde_json::from_value(setup).map_err(|e| e.to_string())?;
+        setup.check()
+    }
+
+    fn mount(connection: Value) -> Value {
+        json!({"mount": {"make": "ioptron", "connection": connection,
+                         "latitude": 40.0, "longitude": -75.0}})
+    }
+
+    #[test]
+    fn a_setup_is_checked() {
+        for good in [
+            json!({}),
+            json!({"simulate": true}),
+            mount(json!({"by": "serial", "port": "COM4"})),
+            mount(json!({"by": "network", "address": "192.168.1.40:8899"})),
+            mount(json!({"by": "simulated"})),
+            json!({"main_camera": {"model": "A"}, "guide_camera": {"model": "B"}}),
+            json!({"main_camera": {"model": "A", "serial": "1"},
+                   "guide_camera": {"model": "A", "serial": "2"}}),
+            json!({"focuser": {"approach": "outward"},
+                   "filter_wheel": {"filters": ["L", "R"]}}),
+        ] {
+            assert_eq!(check(good.clone()), Ok(()), "{good}");
+        }
+        for (bad, why) in [
+            (
+                json!({"simulate": true, "main_camera": {"model": "A"}}),
+                "place of",
+            ),
+            (
+                mount(json!({"by": "serial", "port": " "})),
+                "Give the mount's port",
+            ),
+            (mount(json!({"by": "serial", "port": "--tcp"})), "dash"),
+            (
+                mount(json!({"by": "network", "address": "a host"})),
+                "HOST:PORT",
+            ),
+            (
+                mount(json!({"by": "network", "address": "host:0"})),
+                "HOST:PORT",
+            ),
+            (
+                json!({"main_camera": {"model": "A"}, "guide_camera": {"model": "A"}}),
+                "serial of",
+            ),
+            (
+                json!({"main_camera": {"model": "A", "serial": "1"},
+                    "guide_camera": {"model": "A", "serial": "1"}}),
+                "same serial",
+            ),
+            (
+                json!({"filter_wheel": {"filters": ["L", "L"]}}),
+                "Two filters",
+            ),
+            (
+                json!({"filter_wheel": {"filters": ["L", ""]}}),
+                "each filter",
+            ),
+            (json!({"focusser": {}}), "unknown field"),
+        ] {
+            let error = check(bad.clone()).expect_err(&bad.to_string());
+            assert!(error.contains(why), "{error}");
+        }
+        let mut far = mount(json!({"by": "simulated"}));
+        far["mount"]["latitude"] = json!(95);
+        assert!(check(far).is_err());
+        let mut kept: Setup = serde_json::from_value(mount(json!({"by": "simulated"}))).unwrap();
+        kept.mount.as_mut().unwrap().longitude = f64::NAN;
+        assert!(kept.check().is_err());
+    }
+}

@@ -16,7 +16,7 @@ use crate::mount::RegainMount;
 use crate::worker::{Retry, start};
 use anyhow::{Context, Result};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt};
-use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
+use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState, MountMake};
 use regain_core::accessory::AccessoryWorker;
 use regain_mount::worker::Address;
 use regain_mount::{
@@ -40,38 +40,28 @@ const REFUSALS: u32 = 2;
 /// clock says. The Sky-Watcher's goes by the clock.
 const SIMULATED_SIDEREAL_TIME: f64 = 6.0;
 
-/// Whose mount it is, which decides the language it speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MountMake {
-    ZwoAm,
-    Ioptron,
-    SkyWatcher,
-    TenMicron,
+/// regain's word for a make.
+fn vendor(make: MountMake) -> &'static str {
+    match make {
+        MountMake::Zwo => "zwo",
+        MountMake::Ioptron => "ioptron",
+        MountMake::Skywatcher => "skywatcher",
+        MountMake::TenMicron => "10micron",
+    }
 }
 
-impl MountMake {
-    fn vendor(self) -> &'static str {
-        match self {
-            Self::ZwoAm => "zwo",
-            Self::Ioptron => "ioptron",
-            Self::SkyWatcher => "skywatcher",
-            Self::TenMicron => "10micron",
-        }
+fn name(make: MountMake) -> &'static str {
+    match make {
+        MountMake::Zwo => "ZWO AM mount",
+        MountMake::Ioptron => "iOptron mount",
+        MountMake::Skywatcher => "Sky-Watcher mount",
+        MountMake::TenMicron => "10Micron mount",
     }
+}
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::ZwoAm => "ZWO AM mount",
-            Self::Ioptron => "iOptron mount",
-            Self::SkyWatcher => "Sky-Watcher mount",
-            Self::TenMicron => "10Micron mount",
-        }
-    }
-
-    /// The name of the file its position state is kept in.
-    pub fn state_file(self) -> String {
-        format!("mount-{}.json", self.vendor())
-    }
+/// The name of the file a mount's position state is kept in.
+pub fn state_file(make: MountMake) -> String {
+    format!("mount-{}.json", vendor(make))
 }
 
 /// Which mount to connect, and how.
@@ -90,7 +80,7 @@ pub struct MountSelection {
 
 impl MountSelection {
     fn arguments(&self) -> Vec<String> {
-        let mut arguments = vec![self.make.vendor().into(), "mount".into(), "serve".into()];
+        let mut arguments = vec![vendor(self.make).into(), "mount".into(), "serve".into()];
         match &self.address {
             Address::Serial(port) => arguments.extend(["--port".into(), port.clone()]),
             Address::Tcp(address) => arguments.extend(["--tcp".into(), address.clone()]),
@@ -111,7 +101,7 @@ impl MountSelection {
     }
 
     fn sidereal_time(&self) -> f64 {
-        if self.address == Address::Simulation && self.make != MountMake::SkyWatcher {
+        if self.address == Address::Simulation && self.make != MountMake::Skywatcher {
             return SIMULATED_SIDEREAL_TIME;
         }
         local_sidereal_time(since_1970().as_secs_f64(), self.site.longitude)
@@ -360,7 +350,7 @@ impl WorkerMount {
         } else {
             tracing::warn!("the mount refuses its site and time, so it is used without them");
         }
-        let name = self.selection.make.name();
+        let name = name(self.selection.make);
         let hours = self.selection.sidereal_time();
         Ok(RegainMount::over(name, Box::new(remote)).with_sidereal_time(hours))
     }
@@ -406,7 +396,7 @@ impl Driver for WorkerMount {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Mount,
-            name: self.selection.make.name().into(),
+            name: name(self.selection.make).into(),
             backend: Backend::Regain,
         }
     }

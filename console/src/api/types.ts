@@ -331,7 +331,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
 /**
  * The file, inside the image folder.
  */
@@ -920,3 +920,136 @@ seconds: number,
  * `http://192.168.1.20:7340/`. None if it serves this computer only.
  */
 address: string | null, };
+
+/**
+ * The rig's equipment. A part that is not given is not in the rig.
+ */
+export type Setup = { 
+/**
+ * Simulated equipment of every kind, to try things out. Nothing else
+ * may be given with it.
+ */
+simulate: boolean, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null, 
+/**
+ * A ZWO EAF.
+ */
+focuser: FocuserSetup | null, 
+/**
+ * A ZWO EFW.
+ */
+filter_wheel: FilterWheelSetup | null, };
+
+export type MountSetup = { make: MountMake, connection: MountConnection, 
+/**
+ * Where it stands, in degrees, north positive.
+ */
+latitude: number, 
+/**
+ * In degrees, east positive.
+ */
+longitude: number, };
+
+/**
+ * Whose mount it is, which decides the language it speaks.
+ */
+export type MountMake = "zwo" | "ioptron" | "skywatcher" | "ten_micron";
+
+/**
+ * Where a mount is connected.
+ */
+export type MountConnection = { "by": "serial", 
+/**
+ * Such as COM4 or /dev/ttyUSB0.
+ */
+port: string, 
+/**
+ * Its rate, if it is not the make's usual one.
+ */
+baud: number | null, } | { "by": "network", 
+/**
+ * Such as 192.168.1.40:8899.
+ */
+address: string, } | { "by": "simulated", };
+
+export type CameraSetup = { 
+/**
+ * Its name as the search lists it, such as "ZWO ASI2600MM Pro".
+ */
+model: string, 
+/**
+ * Needed only to tell two cameras of one model apart.
+ */
+serial: string | null, 
+/**
+ * Speaks to it over USB directly, without the maker's library.
+ */
+direct_usb: boolean, };
+
+export type FocuserSetup = { 
+/**
+ * Needed only when more than one is connected.
+ */
+serial: string | null, 
+/**
+ * The way its moves end, to take up backlash.
+ */
+approach: FocusDirection, 
+/**
+ * How far past the target, in steps, a move against the approach goes
+ * before it comes back. 0 leaves backlash to the focuser itself.
+ */
+overshoot: number, };
+
+export type FilterWheelSetup = { 
+/**
+ * Needed only when more than one is connected.
+ */
+serial: string | null, 
+/**
+ * The filters' names, by slot.
+ */
+filters: Array<string>, };
+
+/**
+ * The setup as it stands.
+ */
+export type SetupState = { setup: Setup, 
+/**
+ * Why it cannot be changed here. None if it can.
+ */
+fixed: string | null, 
+/**
+ * What is wrong with it, so that the rig has none of it.
+ */
+problem: string | null, };
+
+/**
+ * What a search found on the computer.
+ */
+export type FoundEquipment = { cameras: Array<FoundCamera>, 
+/**
+ * The serials of the ZWO EAFs.
+ */
+focusers: Array<string>, 
+/**
+ * The serials of the ZWO EFWs.
+ */
+filter_wheels: Array<string>, serial_ports: Array<FoundPort>, 
+/**
+ * What could not be looked for, and why.
+ */
+problems: Array<string>, };
+
+/**
+ * A camera the search found.
+ */
+export type FoundCamera = { model: string, 
+/**
+ * Found over USB directly, not by the maker's library.
+ */
+direct_usb: boolean, };
+
+/**
+ * A serial port of the computer, with what is known of what is on it.
+ */
+export type FoundPort = { port: string, what: string, };
