@@ -1,15 +1,25 @@
 import { useEffect, useState } from 'react';
-import { getSafetySettings, overrideSafety, setSafety, testSafety } from '../api/client';
+import {
+  closeRoof,
+  drillSafety,
+  getSafetySettings,
+  overrideSafety,
+  setSafety,
+  shutDown,
+  testSafety,
+} from '../api/client';
 import type { SafetyKind, SafetySettings, SafetySourceState, SafetyState } from '../api/types';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import {
+  doingText,
   KINDS,
   knownUnsafe,
   newSource,
   ownTiming,
   readingText,
   RESPONSES,
+  responsesOf,
   settingsOf,
   sourceDraft,
   sourceOf,
@@ -88,7 +98,68 @@ function Override({ source }: { source: SafetySourceState }) {
   );
 }
 
-function Source({ source }: { source: SafetySourceState }) {
+/** Shows that the rig does what a source asks for, by doing it. */
+function Drill({ source, wait }: { source: SafetySourceState; wait: boolean }) {
+  const { sending, error, send } = useSend();
+  const does = {
+    hold: '',
+    stop: ' and stops the mount',
+    park: ' and parks the mount',
+    close: ', parks the mount and closes the roof',
+  }[source.response];
+  return (
+    <details>
+      <summary>Drill</summary>
+      <p className="muted">
+        This source then counts as not safe until the rig has done all of it: it gives up the frame under way
+        {does}. That is real.
+        {source.response === 'close' && ' You have to open the roof again yourself.'}
+      </p>
+      <button
+        type="button"
+        disabled={sending || wait}
+        onClick={() => void send(() => drillSafety({ source: source.name }))}
+      >
+        Do it now
+      </button>
+      <Trouble error={error} />
+    </details>
+  );
+}
+
+/** Ends the night, or only shuts the roof. */
+function Closing({ closes, wait }: { closes: boolean; wait: boolean }) {
+  const { sending, error, send } = useSend();
+  return (
+    <section className="plan" aria-label="Close and shut down">
+      {closes && (
+        <details>
+          <summary>Close the roof</summary>
+          <p className="muted">
+            Everything stops, the mount parks, and the roof closes once the mount says that it is parked. A plan waits
+            until you open the roof again. Stop ends all of it, and stops the roof too.
+          </p>
+          <button type="button" disabled={sending || wait} onClick={() => void send(closeRoof)}>
+            Park and close
+          </button>
+        </details>
+      )}
+      <details>
+        <summary>Shut down</summary>
+        <p className="muted">
+          The plan and every run end, the mount parks{closes && ', the roof closes'} and the cameras stop cooling. The
+          daemon goes on.
+        </p>
+        <button type="button" disabled={sending || wait} onClick={() => void send(shutDown)}>
+          End the night
+        </button>
+      </details>
+      <Trouble error={error} />
+    </section>
+  );
+}
+
+function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) {
   const mayOperate = useMayOperate();
   const { text, attention } = sourceText(source);
   const words = (list: [string, string][], key: string) => list.find(([k]) => k === key)![1];
@@ -116,10 +187,17 @@ function Source({ source }: { source: SafetySourceState }) {
               <dt>If it is not safe</dt>
               <dd>{words(RESPONSES, source.response)}</dd>
             </div>
+            {source.kind === 'roof' && (
+              <div>
+                <dt>May be closed from here</dt>
+                <dd>{source.closes ? 'Yes' : 'No'}</dd>
+              </div>
+            )}
           </>
         )}
       </dl>
       {mayOperate && source.enabled && <Override source={source} />}
+      {mayOperate && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
     </article>
   );
 }
@@ -150,7 +228,11 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
           Kind
           <select
             value={draft.kind}
-            onChange={(e) => change({ kind: e.target.value as SafetyKind, timing: null })}
+            onChange={(e) => {
+              const kind = e.target.value as SafetyKind;
+              const can = responsesOf(kind).some(([response]) => response === draft.response);
+              change({ kind, timing: null, response: can ? draft.response : 'park' });
+            }}
           >
             {KINDS.map(([kind, name]) => (
               <option key={kind} value={kind}>
@@ -190,7 +272,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
             value={draft.response}
             onChange={(e) => change({ response: e.target.value as SourceDraft['response'] })}
           >
-            {RESPONSES.map(([response, name]) => (
+            {responsesOf(draft.kind).map(([response, name]) => (
               <option key={response} value={response}>
                 {name}
               </option>
@@ -207,10 +289,30 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
         Connect the device if its server has not
       </label>
       {draft.kind === 'roof' && (
-        <label className="check">
-          <input type="checkbox" checked={draft.clears} onChange={(e) => change({ clears: e.target.checked })} />
-          The telescope fits under it wherever it points
-        </label>
+        <>
+          <label className="check">
+            <input type="checkbox" checked={draft.clears} onChange={(e) => change({ clears: e.target.checked })} />
+            The telescope fits under it wherever it points
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={draft.closes} onChange={(e) => change({ closes: e.target.checked })} />
+            PSF Capture may close it
+          </label>
+          {draft.closes && (
+            <p className="muted">
+              It then closes when a source asks for that, after a plan’s night, when you say so, and when the daemon
+              dies. {draft.clears ? 'It does not wait for the mount.' : 'The mount has to say first that it is parked.'}
+            </p>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.simulated}
+              onChange={(e) => change({ simulated: e.target.checked })}
+            />
+            It is a simulator, so it may close over a simulated mount
+          </label>
+        </>
       )}
       <label className="check">
         <input
@@ -292,7 +394,7 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
       </div>
       <p className="muted">
         A source is a device of an Alpaca server. ASCOM Remote serves a computer’s own ASCOM drivers as such. All of
-        them have to be safe. The daemon never moves a roof, and keeps the mount still under one that is not open.
+        them have to be safe. The daemon keeps the mount still under a roof that is not open. It never opens one.
       </p>
       <label>
         Plans go on after it has been safe for, min
@@ -335,8 +437,10 @@ function Settings() {
 export default function SafetyPage() {
   const { safety, loaded } = useRig();
   const mayConfigure = useMayConfigure();
+  const mayOperate = useMayOperate();
   if (!safety || !loaded) return <p className="empty">Waiting for the daemon.</p>;
-  const { verdict, sources, blocked } = safety;
+  const { verdict, sources, blocked, acting, trouble } = safety;
+  const doing = doingText(safety);
   const good = verdict.is === 'safe';
   return (
     <div className="focus-page">
@@ -345,11 +449,17 @@ export default function SafetyPage() {
           {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Not safe. ' : 'Not known to be safe yet. ')}
           {VERDICTS[verdict.is]}
         </p>
-        {blocked && <p className="attention">The mount may not move. {blocked}.</p>}
+        {doing && (
+          <p role={trouble ? 'alert' : 'status'} className={trouble ? 'command-error' : 'attention'}>
+            {doing}.
+          </p>
+        )}
+        {blocked && !doing?.includes(blocked) && <p className="attention">The mount may not move. {blocked}.</p>}
         {sources.map((source) => (
-          <Source key={source.name} source={source} />
+          <Source key={source.name} source={source} wait={acting} />
         ))}
       </section>
+      {mayOperate && <Closing closes={sources.some((s) => s.enabled && s.closes)} wait={acting} />}
       {mayConfigure && (
         <details className="plan-settings" open={sources.length === 0}>
           <summary>Settings</summary>

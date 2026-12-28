@@ -5,10 +5,11 @@ mod fake;
 
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, OwnerConfig, Rig, not_for};
 use capture_driver_sim::SimCamera;
-use capture_safety::{Pace, Safety};
+use capture_safety::{Pace, RoofPace, Safety};
 use capture_store::Journal;
 use capture_types::*;
 use fake::{Mood, Server, quick, settings};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
@@ -20,6 +21,8 @@ struct Mount {
     told: Arc<Mutex<Vec<DeviceCommand>>>,
     /// It takes a park, and never arrives.
     stuck: bool,
+    /// Someone moves it with its hand controller.
+    pushed: Arc<AtomicBool>,
 }
 
 const PARKS: Duration = Duration::from_millis(400);
@@ -56,6 +59,9 @@ impl Driver for Mount {
         if !self.stuck && self.until.take_if(|at| at.elapsed() >= PARKS).is_some() {
             (self.now.parked, self.now.slewing) = (true, false);
         }
+        if self.pushed.swap(false, Ordering::SeqCst) {
+            (self.now.parked, self.now.slewing) = (false, true);
+        }
         Ok(DeviceState::Mount(self.now.clone()))
     }
     fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
@@ -80,6 +86,7 @@ struct Bench {
     rig: Arc<Rig>,
     safety: Safety,
     told: Arc<Mutex<Vec<DeviceCommand>>>,
+    pushed: Arc<AtomicBool>,
 }
 
 impl Bench {
@@ -94,7 +101,9 @@ impl Bench {
     ) -> Self {
         let server = Server::start().await;
         let told = Arc::new(Mutex::new(Vec::new()));
+        let pushed = Arc::new(AtomicBool::new(false));
         let mount = Mount {
+            pushed: pushed.clone(),
             now,
             until: None,
             told: told.clone(),
@@ -120,8 +129,14 @@ impl Bench {
             longest_wait: Duration::from_millis(100),
             parks: Duration::from_secs(3),
             stops: Duration::from_secs(5),
+            roof: RoofPace {
+                closes: Duration::from_secs(20),
+                begins: Duration::from_secs(1),
+                answers: Duration::from_secs(5),
+            },
         };
         let safety = Safety::with_pace(rig.clone(), pace);
+        safety.set_real_mount(true);
         safety.begin();
         safety.set(watched(&server)).unwrap();
         Self {
@@ -129,6 +144,7 @@ impl Bench {
             rig,
             safety,
             told,
+            pushed,
         }
     }
 
@@ -162,7 +178,9 @@ impl Bench {
 
     fn acted(&self) -> Vec<(SafetyAction, Option<String>)> {
         let acts = self.story().into_iter().filter_map(|r| match r {
-            JournalRecord::SafetyActed { action, problem } => Some((action, problem)),
+            JournalRecord::SafetyActed {
+                action, problem, ..
+            } => Some((action, problem)),
             _ => None,
         });
         acts.collect()
@@ -572,4 +590,272 @@ async fn a_test_counts_for_nothing() {
         ..source
     };
     assert!(Safety::test(nowhere).await.is_err());
+}
+
+/// Settings by which the roof closes when the weather turns.
+fn closing(server: &Server) -> SafetySettings {
+    settings([
+        server.source(SafetyKind::Monitor, SafetyResponse::Close),
+        server.roof(),
+    ])
+}
+
+const CLOSE: &str = "PUT closeshutter";
+
+impl Bench {
+    async fn until_shut(&self) {
+        let shut = |s: &SafetyState| {
+            let roof = s.sources.iter().find(|s| s.name == "Roof").unwrap();
+            roof.reading
+                .is_some_and(|r| r.roof == Some(RoofState::Closed))
+                && !s.acting
+        };
+        self.until("shut", shut).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_roof_closes_over_a_parked_mount() {
+    let bench = Bench::new(closing).await;
+    bench.until_safe().await;
+    let watch = bench.server.times("GET cansetshutter");
+    assert_eq!(watch, 0, "nobody thinks of closing it");
+    bench.server.sky().closes = Some(Duration::from_millis(1500));
+    bench.server.sky().safe = false;
+    bench
+        .until("parking", |s| s.step == Some(SafetyStep::Parking))
+        .await;
+    assert_eq!(bench.server.times(CLOSE), 0);
+    let state = bench
+        .until("closing", |s| s.step == Some(SafetyStep::Closing))
+        .await;
+    assert!(state.blocked.is_some(), "{state:?}");
+    let mount = bench.mount(|_| true).await;
+    assert!(mount.parked && !mount.tracking);
+    // and it stays there
+    let unpark = bench.tell(DeviceCommand::Unpark {}).await;
+    assert!(
+        matches!(unpark, Err(DeviceError::Rejected(_))),
+        "{unpark:?}"
+    );
+    bench.until_shut().await;
+    assert_eq!(bench.acted(), [(SafetyAction::Closed, None)]);
+    assert_eq!(bench.server.times(CLOSE), 1);
+    let state = bench.safety.state();
+    assert_eq!((state.step, state.trouble), (None, None));
+    assert!(state.blocked.unwrap().contains("closed"));
+
+    // it was told before, not after
+    let story = bench.story();
+    let at = |is: fn(&JournalRecord) -> bool| story.iter().position(is).unwrap();
+    let told = at(|r| matches!(r, JournalRecord::RoofClosing { .. }));
+    assert!(told < at(|r| matches!(r, JournalRecord::SafetyActed { .. })));
+
+    // nothing opens it, and nothing is done again while it rains
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bench.server.sky().safe = true;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(bench.safety.refuses(true).is_some());
+    let puts = |s: &Server| {
+        s.sky()
+            .asked
+            .iter()
+            .filter(|a| a.starts_with("PUT"))
+            .count()
+    };
+    assert_eq!(puts(&bench.server), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roof_waits_for_a_mount_that_does_not_park() {
+    let bench = Bench::with(standing(), true, closing).await;
+    bench.until_safe().await;
+    bench.server.sky().safe = false;
+    let state = bench.until("in trouble", |s| s.trouble.is_some()).await;
+    let trouble = state.trouble.unwrap();
+    assert!(
+        trouble.contains("did not park") && trouble.contains("Roof was not closed"),
+        "{trouble}"
+    );
+    assert_eq!(bench.server.times(CLOSE), 0);
+    // it is safe again before it could be
+    bench.server.sky().safe = true;
+    bench
+        .until("left alone", |s| !s.acting && s.trouble.is_none())
+        .await;
+    assert_eq!(bench.server.times(CLOSE), 0);
+    bench.mount(|m| !m.slewing && !m.tracking).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_that_lost_its_place_keeps_the_roof_open() {
+    let lost = MountState {
+        position_state: PositionState::Unknown,
+        parked: true,
+        tracking: false,
+        ..standing()
+    };
+    let bench = Bench::with(lost, false, closing).await;
+    bench.until_safe().await;
+    bench.safety.close_roof().unwrap();
+    let state = bench.until("done", |s| !s.acting).await;
+    assert!(state.trouble.unwrap().contains("where it points"));
+    assert_eq!(bench.server.times(CLOSE), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_simulated_roof_believes_a_simulated_mount() {
+    let bench = Bench::new(closing).await;
+    bench.safety.set_real_mount(false);
+    bench.until_safe().await;
+    bench.safety.close_roof().unwrap();
+    let state = bench.until("done", |s| !s.acting).await;
+    assert!(state.trouble.unwrap().contains("simulated"));
+    assert_eq!(bench.server.times(CLOSE), 0);
+
+    let mut now = bench.safety.settings();
+    now.sources[1].simulated = true;
+    bench.safety.set(now).unwrap();
+    bench.safety.close_roof().unwrap();
+    bench.until_shut().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dome_does_not_wait_for_the_mount() {
+    let bench = Bench::with(standing(), true, |s| {
+        let mut both = closing(s);
+        both.sources[1].clears = true;
+        both
+    })
+    .await;
+    bench.until_safe().await;
+    bench.server.sky().safe = false;
+    bench
+        .until("closing", |s| s.step == Some(SafetyStep::Closing))
+        .await;
+    assert_eq!(bench.acted(), []);
+    let shut = |s: &SafetyState| s.sources[1].reason == "It is closed";
+    bench.until("shut", shut).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_roof_closes_over_a_rig_that_stands_still() {
+    let still = MountState {
+        tracking: false,
+        ..standing()
+    };
+    let bench = Bench::with(still, false, closing).await;
+    bench.until_safe().await;
+    bench.server.sky().safe = false;
+    bench.until_shut().await;
+    assert_eq!(bench.acted(), [(SafetyAction::Closed, None)]);
+
+    // but a shut one is no reason to do anything
+    bench.server.sky().safe = true;
+    let dry = |s: &SafetyState| s.sources[0].permits;
+    bench.until("dry", dry).await;
+    bench.server.sky().safe = false;
+    bench.until("wet", |s| !dry(s) && !s.acting).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bench.acted().len(), 1);
+    assert_eq!(bench.server.times(CLOSE), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roof_that_does_not_close_is_told_again() {
+    let bench = Bench::new(closing).await;
+    bench.until_safe().await;
+    bench.server.sky().closes = None;
+    bench.server.sky().safe = false;
+    let state = bench.until("in trouble", |s| s.trouble.is_some()).await;
+    assert!(state.trouble.unwrap().contains("does not"));
+    assert!(matches!(state.verdict, SafetyVerdict::Unsafe { .. }));
+    bench.server.sky().closes = Some(Duration::from_millis(100));
+    bench.until_shut().await;
+    assert!(bench.server.times(CLOSE) > 1);
+    assert_eq!(bench.told(&DeviceCommand::Park {}), 1, "it was parked");
+    assert_eq!(bench.acted().last(), Some(&(SafetyAction::Closed, None)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_stops_the_roof_too() {
+    let bench = Bench::new(closing).await;
+    bench.until_safe().await;
+    bench.server.sky().closes = Some(Duration::from_secs(600));
+    bench.server.sky().safe = false;
+    bench
+        .until("closing", |s| s.step == Some(SafetyStep::Closing))
+        .await;
+    while bench.server.times(CLOSE) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bench.safety.stop();
+    let state = bench.until("stopped", |s| !s.acting).await;
+    assert!(state.trouble.unwrap().contains("Someone stopped it"));
+    assert_eq!(bench.server.times("PUT abortslew"), 1);
+    // it is left to that person, though it still rains
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(bench.server.times(CLOSE), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drill_does_all_of_it() {
+    let bench = Bench::new(closing).await;
+    let wanted = |source: &str| SafetyDrill {
+        source: source.into(),
+    };
+    bench.until_safe().await;
+    assert!(bench.safety.drill(&wanted("Rain")).is_err());
+    let state = bench.safety.drill(&wanted("Weather")).unwrap();
+    assert!(state.sources[0].drill && state.acting);
+    assert!(
+        bench.safety.drill(&wanted("Weather")).is_err(),
+        "one at a time"
+    );
+    assert!(bench.safety.emergency().at_once || !bench.safety.emergency().roofs.is_empty());
+    bench.until_shut().await;
+    let last = bench.story().into_iter().rev().find_map(|r| match r {
+        JournalRecord::SafetyActed {
+            action,
+            problem,
+            cause,
+            seconds,
+        } => Some((action, problem, cause, seconds.is_some())),
+        _ => None,
+    });
+    let good = (SafetyAction::Closed, None, SafetyCause::Drill, true);
+    assert_eq!(last, Some(good));
+    let state = bench.until("over", |s| !s.sources[0].drill).await;
+    assert!(state.sources[0].reading.is_none_or(|r| r.safe));
+    assert!(!bench.safety.emergency().at_once);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rig_is_shut_down() {
+    // without a roof too
+    let bench = Bench::new(|s| s.weather(SafetyResponse::Park)).await;
+    bench.until_safe().await;
+    assert!(bench.safety.close_roof().is_err());
+    assert_eq!(bench.safety.emergency(), Default::default());
+    bench.safety.shut_down().unwrap();
+    assert!(bench.safety.shut_down().is_err(), "it is at it");
+    bench.mount(|m| m.parked).await;
+    bench.until("done", |s| !s.acting).await;
+    assert_eq!(bench.acted(), [(SafetyAction::Parked, None)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_that_moves_all_the_same_stops_the_roof() {
+    let bench = Bench::new(closing).await;
+    bench.until_safe().await;
+    bench.server.sky().closes = Some(Duration::from_secs(600));
+    bench.safety.close_roof().unwrap();
+    while bench.server.times(CLOSE) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bench.pushed.store(true, Ordering::SeqCst);
+    let state = bench.until("stopped", |s| !s.acting).await;
+    assert!(state.trouble.unwrap().contains("left its park position"));
+    assert_eq!(bench.server.times("PUT abortslew"), 1);
+    bench.mount(|m| !m.slewing).await;
 }

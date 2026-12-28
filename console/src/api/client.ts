@@ -19,6 +19,7 @@ import type {
   JournalEntry,
   PairingCode,
   PlanStart,
+  SafetyDrill,
   SafetyOverride,
   SafetySettings,
   SafetySource,
@@ -236,6 +237,20 @@ export const testSafety = (source: SafetySource) =>
 /** Answers for a source for some minutes, or no longer for 0. */
 export const overrideSafety = (wanted: SafetyOverride) =>
   request<SafetyState>('/safety/override', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+/** Parks the mount and closes the roof. It goes on after the answer. */
+export const closeRoof = () => request<SafetyState>('/safety/close', { method: 'POST' });
+
+/** Ends all work, does the same, and ends the cooling. */
+export const shutDown = () => request<SafetyState>('/safety/shutdown', { method: 'POST' });
+
+/** Has a source count as unsafe until all that it asks for is done. */
+export const drillSafety = (wanted: SafetyDrill) =>
+  request<SafetyState>('/safety/drill', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(wanted),

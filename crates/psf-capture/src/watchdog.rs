@@ -1,5 +1,5 @@
-//! The mount's watchdog: a small process that stops the mount when the
-//! daemon is gone.
+//! The rig's watchdog: a small process that stops the mount when the daemon
+//! is gone, and closes the roof if it may.
 //!
 //! Without the daemon nothing ends a slew that goes wrong, and a mount that
 //! tracks goes on into its pier. So the daemon starts `psf-capture
@@ -10,22 +10,27 @@
 //! mount's port. Then the watchdog stops a slew at once, and the tracking
 //! if no daemon has come back within the mount's own time.
 //!
+//! If the rig has a roof that may be closed, the mount is parked then
+//! instead, and the roof closed over it. That does not wait if the daemon
+//! died while it was closing the roof itself.
+//!
 //! The daemon holds `daemon.lock` in the data folder for as long as it
 //! lives, so that anyone can tell. The watchdog holds `watchdog.lock` while
 //! it has the mount, and a daemon that starts waits for that.
 
 use crate::equipment::{self, RigSetup};
 use anyhow::{Context, Result, bail};
-use capture_driver_regain::{Workers, stop_mount};
+use capture_driver_regain::{Workers, park_mount, stop_mount};
+use capture_safety::{Emergency, Roof, RoofPace, Safety};
 use capture_store::Journal;
-use capture_types::{DeviceId, JournalRecord, MountMotion, MountSetup};
+use capture_types::{DeviceId, JournalRecord, MountMotion, MountSetup, RoofState, SafetySource};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
@@ -69,11 +74,25 @@ pub struct WatchdogArgs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Word {
-    /// It lives, and this is its rig's real mount.
-    Alive(Option<MountSetup>),
+    /// It lives, and this is what someone has to see to if it dies.
+    Alive(Option<Box<Charge>>),
     /// It stops in good order, and nobody has to do anything.
     Bye,
 }
+
+/// A real mount, and what is above it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Charge {
+    mount: MountSetup,
+    /// Every roof, if one of them may be closed.
+    roofs: Vec<SafetySource>,
+    /// The daemon is closing it right now.
+    at_once: bool,
+}
+
+/// The safety of the rig that the daemon has now, which is another one after
+/// each change of its equipment.
+pub type SafetyNow = Arc<Mutex<Option<Safety>>>;
 
 fn lock_file(folder: &Path, name: &str) -> Result<File> {
     let path = folder.join(name);
@@ -111,7 +130,7 @@ pub fn claim(folder: &Path) -> Result<Claim> {
     }
     let watchdog = lock_file(folder, "watchdog.lock")?;
     if !lock_within(&watchdog, Duration::ZERO)? {
-        tracing::info!("the last daemon's watchdog is stopping the mount");
+        tracing::info!("the last daemon's watchdog still sees to the mount, or closes the roof");
         if !lock_within(&watchdog, LET_GO)? {
             tracing::warn!("the watchdog does not let go of the mount");
         }
@@ -141,21 +160,38 @@ impl Keeper {
 
     /// Keeps watch until `stop`. It is a task beside the rest of the
     /// daemon's, so that its word shows that those run too.
-    pub async fn keep(mut self, equipment: Arc<RigSetup>, stop: Arc<Notify>) {
+    pub async fn keep(mut self, equipment: Arc<RigSetup>, safety: SafetyNow, stop: Arc<Notify>) {
         let mut beat = tokio::time::interval(BEAT);
         beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let charge = || {
+            let mount = equipment.real_mount()?;
+            let safety = safety.lock().unwrap_or_else(|p| p.into_inner());
+            let Emergency { roofs, at_once } = safety.as_ref().map(Safety::emergency)?;
+            Some(Box::new(Charge {
+                mount,
+                roofs,
+                at_once,
+            }))
+        };
         loop {
             tokio::select! {
                 _ = beat.tick() => {}
                 () = stop.notified() => break,
             }
-            let mount = equipment.real_mount();
-            if self.watchdog.is_none() && mount.is_none() {
+            let charge = charge();
+            if self.watchdog.is_none() && charge.is_none() {
                 continue;
             }
-            self.say(&Word::Alive(mount)).await;
+            self.say(&Word::Alive(charge)).await;
         }
-        if self.watchdog.is_some() {
+        if let Some(charge) = charge().filter(|c| c.at_once) {
+            // the roof is half closed, and the watchdog goes on with that
+            tracing::warn!("the roof is still being closed, which is left to the watchdog");
+            self.say(&Word::Alive(Some(charge))).await;
+            // the pipe ends with this process, once it has let go of the
+            // folder, or the watchdog would take it for a new daemon
+            std::mem::forget(self.watchdog.take());
+        } else if self.watchdog.is_some() {
             self.say(&Word::Bye).await;
         }
     }
@@ -222,26 +258,26 @@ impl Keeper {
     }
 }
 
-/// How the watch over a daemon ended, with the mount it had.
+/// How the watch over a daemon ended, with what it had.
 #[derive(Debug, PartialEq)]
 enum Ending {
     Stopped,
-    Died(Option<MountSetup>),
-    Hung(Option<MountSetup>),
+    Died(Option<Box<Charge>>),
+    Hung(Option<Box<Charge>>),
 }
 
 /// Listens until the daemon is gone.
 fn listen(words: &Receiver<Word>, tick: Duration, patience: u32) -> Ending {
-    let (mut mount, mut silent) = (None, 0);
+    let (mut charge, mut silent) = (None, 0);
     loop {
         match words.recv_timeout(tick) {
-            Ok(Word::Alive(now)) => (mount, silent) = (now, 0),
+            Ok(Word::Alive(now)) => (charge, silent) = (now, 0),
             Ok(Word::Bye) => return Ending::Stopped,
-            Err(RecvTimeoutError::Disconnected) => return Ending::Died(mount),
+            Err(RecvTimeoutError::Disconnected) => return Ending::Died(charge),
             Err(RecvTimeoutError::Timeout) => silent += 1,
         }
         if silent >= patience {
-            return Ending::Hung(mount);
+            return Ending::Hung(charge);
         }
     }
 }
@@ -288,27 +324,39 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
         }
     });
     let ticks = u32::try_from(PATIENCE.as_secs() / TICK.as_secs()).unwrap_or(u32::MAX);
-    let mount = match listen(&words, TICK, ticks) {
+    let charge = match listen(&words, TICK, ticks) {
         Ending::Stopped => return Ok(()),
-        Ending::Died(mount) => {
+        Ending::Died(charge) => {
             tracing::warn!("the daemon is gone");
-            mount
+            charge
         }
-        Ending::Hung(mount) => {
+        Ending::Hung(charge) => {
             tracing::warn!("the daemon hangs, and is ended");
             if let Err(e) = end(args.daemon) {
                 tracing::error!("the daemon could not be ended: {e:#}");
             }
-            mount
+            charge
         }
     };
-    let Some(mount) = mount else { return Ok(()) };
+    let Some(charge) = charge else { return Ok(()) };
+    let Charge {
+        mount,
+        roofs,
+        at_once,
+    } = *charge;
     let workers = equipment::workers(args.regain_workers.as_deref(), false)?;
-    let after = Duration::from_secs(u64::from(mount.stop_after_minutes) * 60);
+    let after = match at_once {
+        true => Duration::ZERO,
+        false => Duration::from_secs(u64::from(mount.stop_after_minutes) * 60),
+    };
     let watch = Watch {
         args,
         workers,
         mount,
+        roofs,
+        runtime: tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?,
     };
     let done = watch.see_to_it(after);
     if let Err(e) = &done {
@@ -322,6 +370,16 @@ struct Watch<'a> {
     args: &'a WatchdogArgs,
     workers: Workers,
     mount: MountSetup,
+    roofs: Vec<SafetySource>,
+    /// For asking the roofs.
+    runtime: tokio::runtime::Runtime,
+}
+
+/// What it told the journal last, so that it does not say the same twice.
+#[derive(Default)]
+struct Told {
+    stop: Option<(MountMotion, bool)>,
+    close: Option<Option<String>>,
 }
 
 /// What came of one try at the mount.
@@ -339,18 +397,23 @@ impl Watch<'_> {
         // until it may track no longer, only a slew has to end
         let mut motion = MountMotion::Slew;
         let mut wait = FIRST_WAIT;
-        let mut told = None;
+        let mut told = Told::default();
         loop {
             if motion == MountMotion::Slew && gone.elapsed() >= after {
                 motion = MountMotion::Tracking;
             }
-            match self.stop(motion, &mut told)? {
+            let tried = match motion {
+                MountMotion::Tracking if !self.roofs.is_empty() => self.close_up(&mut told)?,
+                _ => self.stop(motion, &mut told)?,
+            };
+            match tried {
                 Try::Back => {
                     tracing::info!("a daemon is back");
                     return Ok(());
                 }
                 Try::Fine if motion == MountMotion::Tracking => {
-                    tracing::info!("the mount stands still");
+                    let roof = !self.roofs.is_empty();
+                    tracing::info!(roof, "the mount stands still");
                     return Ok(());
                 }
                 // even if it does not track: one whose slew was cut short
@@ -365,7 +428,7 @@ impl Watch<'_> {
                 }
                 Try::Failed(problem) => {
                     if gone.elapsed() >= after + TRIES {
-                        bail!("The mount was not stopped, and is not tried again: {problem}");
+                        bail!("It did not work, and is not tried again: {problem}");
                     }
                     std::thread::sleep(wait);
                     wait = (wait * 2).min(LAST_WAIT);
@@ -391,21 +454,117 @@ impl Watch<'_> {
         Ok(!lock_within(&daemon, Duration::ZERO)?)
     }
 
-    /// Ends a slew, or all motion, unless a daemon is back. What it did, or
-    /// why it could not, goes into the journal, but not the same twice.
-    fn stop(&self, motion: MountMotion, told: &mut Option<(MountMotion, bool)>) -> Result<Try> {
+    /// Takes the mount. None but the holder of what this returns may use it.
+    fn hold(&self) -> Result<File> {
         let held = lock_file(&self.args.data_dir, "watchdog.lock")?;
         if !lock_within(&held, LET_GO)? {
             bail!("Another watchdog has the mount");
         }
-        if self.daemon_is_back()? {
-            return Ok(Try::Back);
+        Ok(held)
+    }
+
+    /// Parks the mount and closes the roofs that may be closed, or at least
+    /// ends all motion.
+    fn close_up(&self, told: &mut Told) -> Result<Try> {
+        let closed = {
+            let _held = self.hold()?;
+            if self.daemon_is_back()? {
+                return Ok(Try::Back);
+            }
+            self.park_and_close()
+        };
+        let problem = match closed {
+            Ok(true) => None,
+            Ok(false) => return Ok(Try::Back),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        match &problem {
+            Some(problem) => tracing::warn!("{problem}"),
+            None => tracing::info!("the roof is closed"),
         }
-        let selection = equipment::mount_selection(
+        if told.close.as_ref() != Some(&problem) {
+            told.close = Some(problem.clone());
+            let problem = problem.clone();
+            self.write(JournalRecord::WatchdogClosed { problem });
+        }
+        let Some(problem) = problem else {
+            return Ok(Try::Fine);
+        };
+        // so that it does not track into its pier meanwhile
+        match self.stop(MountMotion::Tracking, told)? {
+            Try::Back => Ok(Try::Back),
+            _ => Ok(Try::Failed(problem)),
+        }
+    }
+
+    /// False if a daemon came back before the roof was told to close.
+    fn park_and_close(&self) -> Result<bool> {
+        let state = |source: &SafetySource| {
+            let mut roof = Roof::new(source.clone(), RoofPace::default());
+            let state = self.runtime.block_on(roof.state());
+            state.map_err(|e| anyhow::anyhow!("{}: {e}", source.name))
+        };
+        let close = |source: &SafetySource| {
+            let name = &source.name;
+            if state(source)? == RoofState::Closed {
+                return Ok(());
+            }
+            tracing::info!("{name} is told to close");
+            let roof = name.clone();
+            self.write(JournalRecord::RoofClosing { roof });
+            let mut roof = Roof::new(source.clone(), RoofPace::default());
+            // a daemon that comes back meanwhile sees that it is closing
+            let closed = self.runtime.block_on(roof.close(std::future::pending()));
+            closed.map_err(|e| anyhow::anyhow!("{name} is not closed. {e}"))
+        };
+        // these need not wait for the mount
+        let free: Vec<_> = {
+            let free = self.roofs.iter().filter(|r| r.closes && r.clears);
+            free.map(close).collect()
+        };
+        let mut under = Vec::new();
+        for roof in self.roofs.iter().filter(|r| !r.clears) {
+            under.push((roof, state(roof)?));
+        }
+        let selection = self.selection()?;
+        let mut closable = under.iter().filter(|(r, _)| r.closes).peekable();
+        let shut = closable.peek().is_some() && closable.all(|(_, now)| *now == RoofState::Closed);
+        if shut {
+            // over a mount that has to stand where it is
+            stop_mount(&self.workers, &selection, true)?;
+        } else {
+            // one that is parked already is no trouble under a roof that is
+            // half closed, but it must not move there
+            let moves = under.iter().all(|(_, now)| *now == RoofState::Open);
+            if !park_mount(&self.workers, &selection, moves, || self.daemon_is_back())? {
+                return Ok(false);
+            }
+            tracing::info!("the mount is parked");
+            // each of them is told, whatever the others do
+            let closable = under.iter().filter(|(r, _)| r.closes);
+            let closed: Vec<_> = closable.map(|(roof, _)| close(roof)).collect();
+            closed.into_iter().collect::<Result<()>>()?;
+        }
+        free.into_iter().collect::<Result<()>>()?;
+        Ok(true)
+    }
+
+    fn selection(&self) -> Result<capture_driver_regain::MountSelection> {
+        equipment::mount_selection(
             &self.mount,
             Some(&self.args.data_dir),
             self.args.mount_state.clone(),
-        )?;
+        )
+    }
+
+    /// Ends a slew, or all motion, unless a daemon is back. What it did, or
+    /// why it could not, goes into the journal, but not the same twice.
+    fn stop(&self, motion: MountMotion, told: &mut Told) -> Result<Try> {
+        let _held = self.hold()?;
+        if self.daemon_is_back()? {
+            return Ok(Try::Back);
+        }
+        let selection = self.selection()?;
         let result = stop_mount(&self.workers, &selection, motion == MountMotion::Tracking);
         let (tried, problem) = match result {
             Ok(was) => {
@@ -431,8 +590,8 @@ impl Watch<'_> {
             }
         };
         let news = Some((motion, problem.is_some()));
-        if *told != news {
-            *told = news;
+        if told.stop != news {
+            told.stop = news;
             self.write(JournalRecord::WatchdogStopped { motion, problem });
         }
         Ok(tried)
@@ -452,8 +611,8 @@ mod tests {
     use super::*;
     use capture_types::{MountConnection, MountMake};
 
-    fn mount() -> Option<MountSetup> {
-        Some(MountSetup {
+    fn mount() -> Option<Box<Charge>> {
+        let mount = MountSetup {
             make: MountMake::Ioptron,
             connection: MountConnection::Network {
                 address: "127.0.0.1:9".into(),
@@ -461,7 +620,12 @@ mod tests {
             latitude: 40.0,
             longitude: -75.0,
             stop_after_minutes: 5,
-        })
+        };
+        Some(Box::new(Charge {
+            mount,
+            roofs: Vec::new(),
+            at_once: false,
+        }))
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Asks an Alpaca server whether it is safe, or how a roof stands.
+//! Asks an Alpaca server whether it is safe, or how a roof stands, and tells
+//! a roof to close.
 //!
 //! An answer has to be right in every part to count. Nothing here tries
 //! again or waits: that is the watch's business, so no hidden retry outlasts
@@ -187,7 +188,13 @@ impl Alpaca {
     pub(crate) async fn test(source: SafetySource) -> SafetyTest {
         let mut alpaca = Self::new(source);
         let began = Instant::now();
-        let answer = alpaca.ask().await;
+        let mut answer = alpaca.ask().await;
+        if matches!(answer, Answer::Reading(_))
+            && alpaca.source.closes
+            && let Err(miss) = alpaca.can_close().await
+        {
+            answer = miss;
+        }
         let took = began.elapsed().as_millis();
         let (reading, problem) = match answer {
             Answer::Reading(reading) => (Some(reading), None),
@@ -225,6 +232,41 @@ impl Alpaca {
                 })
             }
         }
+    }
+
+    async fn can_close(&mut self) -> Result<(), Answer> {
+        match boolean(&self.get("cansetshutter").await?)? {
+            true => Ok(()),
+            false => Err(fault("Its server cannot close it")),
+        }
+    }
+
+    /// Tells a roof to close. That it was told is all this says, and not
+    /// even that is sure if no answer comes: it has to be looked at.
+    pub(crate) async fn close_shutter(&mut self, limit: Duration) -> Result<(), String> {
+        if !self.source.closes {
+            return Err("Nobody said that it may be closed".into());
+        }
+        if let Err(Answer::Fault(why) | Answer::Failed { why, .. }) = self.can_close().await {
+            return Err(why);
+        }
+        match self.put("closeshutter", limit).await {
+            Err(Answer::Fault(why)) => Err(why),
+            _ => Ok(()),
+        }
+    }
+
+    /// Tells it to stop where it is.
+    pub(crate) async fn halt_shutter(&mut self, limit: Duration) -> Result<(), String> {
+        match self.put("abortslew", limit).await {
+            Ok(()) | Err(Answer::Reading(_)) => Ok(()),
+            Err(Answer::Fault(why) | Answer::Failed { why, .. }) => Err(why),
+        }
+    }
+
+    async fn put(&mut self, member: &str, limit: Duration) -> Result<(), Answer> {
+        let sent = self.request_within(Method::PUT, member, &[], limit);
+        sent.await.map(|_| ())
     }
 
     /// Sees that it is a device it knows, and that it is connected.
@@ -270,13 +312,24 @@ impl Alpaca {
         Ok(client)
     }
 
-    /// Sends one request, and gives it up after its time, which ends its
-    /// connection too: no answer comes later on, and no two overlap.
     async fn request(
         &mut self,
         method: Method,
         member: &str,
         form: &[(&str, &str)],
+    ) -> Result<Value, Answer> {
+        let limit = Duration::from_secs_f64(self.source.timing().timeout_seconds);
+        self.request_within(method, member, form, limit).await
+    }
+
+    /// Sends one request, and gives it up after its time, which ends its
+    /// connection too: no answer comes later on, and no two overlap.
+    async fn request_within(
+        &mut self,
+        method: Method,
+        member: &str,
+        form: &[(&str, &str)],
+        limit: Duration,
     ) -> Result<Value, Answer> {
         let client = self.client()?;
         let mut url = self
@@ -316,7 +369,6 @@ impl Alpaca {
             .header("accept", "application/json")
             .header("cache-control", "no-cache, no-store");
         self.sent = Instant::now();
-        let limit = Duration::from_secs_f64(self.source.timing().timeout_seconds);
         match tokio::time::timeout(limit, answer(request)).await {
             Ok(body) => value(&body?, asked),
             Err(_) => Err(failed("It did not answer in time")),

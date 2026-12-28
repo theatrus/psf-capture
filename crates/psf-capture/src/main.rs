@@ -752,7 +752,8 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         );
     }
     let done = Arc::new(Notify::new());
-    let watched = tokio::spawn(keeper.keep(equipment.clone(), done.clone()));
+    let safety = watchdog::SafetyNow::default();
+    let watched = tokio::spawn(keeper.keep(equipment.clone(), safety.clone(), done.clone()));
     let stop = Arc::new(Notify::new());
     let stopped = stop.clone();
     let quits = quit_file.clone();
@@ -786,6 +787,9 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_safety_in(folder.clone())
             .with_director_in(folder.clone())
             .with_equipment(equipment.clone());
+        let real = equipment.real_mount().is_some();
+        state.safety().set_real_mount(real);
+        *safety.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.safety().clone());
         if let Some(mount) = &setup.mount {
             state = state.with_site(mount.latitude, mount.longitude);
         }

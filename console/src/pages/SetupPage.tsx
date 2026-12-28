@@ -244,7 +244,7 @@ function Form({ state }: { state: SetupState }) {
               <p className="muted">
                 Where the mount stands. South and west are negative. A wrong sign points the telescope at the wrong part
                 of the sky. If the daemon dies, a slew is stopped at once, and the tracking once these minutes have
-                passed without it.
+                passed without it. If the roof may be closed, the mount parks then, and the roof closes.
               </p>
             </Part>
             <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />

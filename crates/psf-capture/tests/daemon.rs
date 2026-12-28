@@ -6,7 +6,10 @@
 
 #[path = "../../capture-driver-regain/tests/fake/mod.rs"]
 mod fake;
+#[path = "../../capture-safety/tests/fake/mod.rs"]
+mod sky;
 
+use capture_types::{SafetyKind, SafetyResponse};
 use fake::FakeMount;
 use regain_mount::Site;
 use serde_json::{Value, json};
@@ -303,4 +306,152 @@ fn equipment_on_the_command_line_is_not_set_up_elsewhere() {
     let refused = daemon.send("PUT", "/setup", Some(json!({}))).unwrap();
     assert_eq!(refused["code"], "rejected", "{refused}");
     assert_eq!(daemon.until(|_| true).len(), 5);
+}
+
+/// A stand-in for a roof's and a safety monitor's Alpaca server, which
+/// answers for as long as the test runs.
+struct Observatory {
+    server: sky::Server,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Observatory {
+    fn new() -> Self {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(sky::Server::start());
+        Self {
+            server,
+            _runtime: runtime,
+        }
+    }
+
+    /// Has the daemon close the roof when it is not safe, and waits until it
+    /// is.
+    fn watches(&self, daemon: &Daemon) {
+        let monitor = self
+            .server
+            .source(SafetyKind::Monitor, SafetyResponse::Close);
+        let settings = sky::settings([monitor, self.server.roof()]);
+        let settings = serde_json::to_value(settings).unwrap();
+        daemon.call("PUT", "/safety/settings", Some(settings));
+        wait("safe", Duration::from_secs(20), || {
+            daemon.call("GET", "/safety", None)["verdict"]["is"] == "safe"
+        });
+        // until the watchdog has been told of it
+        std::thread::sleep(Duration::from_millis(2500));
+    }
+
+    fn shutter(&self) -> i32 {
+        self.server.sky().shutter
+    }
+}
+
+const SHUT: i32 = 1;
+
+fn closed_by_the_watchdog(data: &Path) -> Vec<Value> {
+    let daemon = Daemon::start(data, &["--simulate"]);
+    let journal = daemon.call("GET", "/journal?limit=200", None);
+    let records = journal.as_array().unwrap().iter().map(|e| &e["record"]);
+    let closed = records.filter(|r| r["kind"] == "watchdog_closed");
+    closed.cloned().collect()
+}
+
+#[test]
+fn the_roof_closes_when_no_daemon_comes_back() {
+    let data = tempfile::tempdir().unwrap();
+    let (fake, sky) = (fake_mount(), Observatory::new());
+    let daemon = watched(data.path(), &fake, "0");
+    sky.watches(&daemon);
+    let track = json!({"command": "tracking", "enabled": true});
+    daemon.call("POST", "/devices/mount/commands", Some(track));
+    assert!(fake.mount(|m| m.tracking));
+    daemon.crash();
+    let soon = Duration::from_secs(60);
+    wait("the roof is told", soon, || sky.shutter() != 0);
+    assert!(fake.mount(|m| m.parked && !m.slewing() && !m.tracking));
+    wait("the roof is open", soon, || sky.shutter() == SHUT);
+    wait_for_log(data.path(), soon, |log| log.contains("stands still"));
+    let good = json!({"kind": "watchdog_closed", "problem": null});
+    assert_eq!(closed_by_the_watchdog(data.path()), [good]);
+}
+
+#[test]
+fn a_daemon_that_dies_as_it_closes_the_roof_leaves_that_to_its_watchdog() {
+    let data = tempfile::tempdir().unwrap();
+    let (fake, sky) = (fake_mount(), Observatory::new());
+    // the mount has 5 minutes, but the rain has none
+    let daemon = watched(data.path(), &fake, "5");
+    sky.watches(&daemon);
+    fake.mount(|m| m.slew_rate = 5.0);
+    let track = json!({"command": "tracking", "enabled": true});
+    daemon.call("POST", "/devices/mount/commands", Some(track));
+    let ra = daemon.until(connected)[0]["state"]["ra_hours"].clone();
+    let ra = (ra.as_f64().unwrap() + 5.0) % 24.0;
+    let away = json!({"command": "slew", "ra_hours": ra, "dec_degrees": 20.0});
+    daemon.call("POST", "/devices/mount/commands", Some(away));
+    let soon = Duration::from_secs(60);
+    wait("it is there", soon, || !fake.mount(|m| m.slewing()));
+    sky.server.sky().safe = false;
+    wait("it parks", soon, || {
+        daemon.call("GET", "/safety", None)["step"] == "parking"
+    });
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(fake.mount(|m| m.slewing()), "still on its way");
+    assert_eq!(sky.shutter(), 0);
+    daemon.crash();
+    wait("the roof is open", soon, || sky.shutter() == SHUT);
+    assert!(fake.mount(|m| m.parked));
+    wait_for_log(data.path(), soon, |log| log.contains("stands still"));
+    let good = json!({"kind": "watchdog_closed", "problem": null});
+    assert_eq!(closed_by_the_watchdog(data.path()), [good]);
+}
+
+#[test]
+fn a_daemon_told_to_stop_hands_a_moving_roof_over() {
+    let data = tempfile::tempdir().unwrap();
+    let (fake, sky) = (fake_mount(), Observatory::new());
+    let quit = data.path().join("quit");
+    let address = fake.address.to_string();
+    let mut daemon = Daemon::start(
+        data.path(),
+        &[
+            "--regain-mount",
+            "ioptron",
+            "--mount-tcp",
+            &address,
+            "--site",
+            "40,-75",
+            "--quit-file",
+            quit.to_str().unwrap(),
+        ],
+    );
+    daemon.until(|d| d.len() == 1 && connected(d));
+    sky.watches(&daemon);
+    sky.server.sky().closes = Some(Duration::from_secs(12));
+    daemon.call("POST", "/safety/close", None);
+    let soon = Duration::from_secs(60);
+    wait("the roof is told", soon, || sky.shutter() == 3);
+    std::fs::write(&quit, "").unwrap();
+    assert!(daemon.child.wait().unwrap().success());
+    assert_eq!(sky.shutter(), 3, "it is still closing");
+    wait_for_log(data.path(), soon, |log| log.contains("the roof is closed"));
+    assert_eq!(sky.server.times("PUT closeshutter"), 1, "told once");
+    assert!(fake.mount(|m| m.parked));
+}
+
+#[test]
+fn nothing_moves_under_a_roof_that_is_shut() {
+    let data = tempfile::tempdir().unwrap();
+    let (fake, sky) = (fake_mount(), Observatory::new());
+    let daemon = watched(data.path(), &fake, "0");
+    sky.watches(&daemon);
+    let track = json!({"command": "tracking", "enabled": true});
+    daemon.call("POST", "/devices/mount/commands", Some(track));
+    // someone shuts it in the same moment
+    sky.server.sky().shutter = SHUT;
+    daemon.crash();
+    let soon = Duration::from_secs(60);
+    wait_for_log(data.path(), soon, |log| log.contains("stands still"));
+    assert!(fake.mount(|m| !m.parked && !m.slewing() && !m.tracking));
+    assert_eq!(sky.server.times("PUT closeshutter"), 0);
 }

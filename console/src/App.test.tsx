@@ -119,6 +119,8 @@ const weather = (change: Partial<SafetySourceState> = {}): SafetySourceState => 
   kind: 'monitor',
   response: 'park',
   enabled: true,
+  closes: false,
+  drill: false,
   phase: 'safe',
   permits: true,
   reason: 'It says it is safe',
@@ -136,6 +138,8 @@ const safety = (verdict: SafetyState['verdict'], sources: SafetySourceState[] = 
   sources,
   blocked: null,
   acting: false,
+  step: null,
+  trouble: null,
 });
 
 describe('the console', () => {
@@ -1109,6 +1113,44 @@ describe('the console', () => {
     expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather is overridden until/);
   });
 
+  it('parks, closes the roof, and says how far it is', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    open('/safety', []);
+    const open_ = { safe: true, roof: 'open' } as const;
+    const roof = weather({ name: 'Roof', kind: 'roof', response: 'stop', reading: open_ });
+    const rain = weather({ response: 'close' });
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [rain, roof]) });
+    const part = within(await screen.findByRole('region', { name: 'Close and shut down' }));
+    expect(part.queryByText('Close the roof')).toBeNull();
+    const sources = [rain, { ...roof, closes: true }];
+    const now = safety({ is: 'safe' }, sources);
+    send({ type: 'safety', safety: now });
+    await user.click(part.getByText('Close the roof'));
+    await user.click(part.getByRole('button', { name: 'Park and close' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/safety/close', { method: 'POST' });
+
+    const reason = 'The roof is being closed';
+    const closing = { ...now, verdict: { is: 'unsafe', reason } as const, acting: true, step: 'closing' as const };
+    send({ type: 'safety', safety: closing });
+    expect(screen.getByText('The roof is being closed.')).toBeInTheDocument();
+    expect(part.getByRole('button', { name: 'Park and close' })).toBeDisabled();
+    const trouble = 'Roof is not closed. It was told to close, and does not';
+    send({ type: 'safety', safety: { ...closing, step: 'waiting', trouble } });
+    expect(screen.getByRole('alert')).toHaveTextContent(`${trouble}. It is tried again soon.`);
+    await user.click(screen.getByRole('link', { name: 'Focus' }));
+    expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(trouble);
+
+    await user.click(screen.getByRole('link', { name: 'Safety' }));
+    send({ type: 'safety', safety: now });
+    const card = within(screen.getByRole('heading', { name: 'Weather' }).closest('article')!);
+    await user.click(card.getByText('Drill'));
+    expect(card.getByText(/parks the mount and closes the roof/)).toBeInTheDocument();
+    await user.click(card.getByRole('button', { name: 'Do it now' }));
+    const [url, sent] = fetch.mock.lastCall!;
+    expect([url, sent!.body]).toEqual(['api/v1/safety/drill', '{"source":"Weather"}']);
+  });
+
   it('sets up a roof, after trying it out', async () => {
     const user = userEvent.setup();
     const roof = { is: 'unwatched' } as const;
@@ -1130,6 +1172,9 @@ describe('the console', () => {
     await user.type(screen.getByLabelText('Alpaca server’s address'), 'dome.lan:11111');
     await user.click(screen.getByRole('button', { name: 'Try it' }));
     expect(await screen.findByText('The roof is closed, after 12 ms.')).toBeInTheDocument();
+    // it has nothing left to close itself
+    expect(screen.queryByRole('option', { name: 'Stop, park and close the roof' })).toBeNull();
+    await user.click(screen.getByLabelText('PSF Capture may close it'));
     await user.click(screen.getByLabelText('Usual timing'));
     const every = screen.getByLabelText('Asked every, s');
     expect(every).toHaveValue(5);
@@ -1147,6 +1192,8 @@ describe('the console', () => {
       address: 'dome.lan:11111',
       device: 0,
       response: 'stop',
+      closes: true,
+      simulated: false,
       timing: { poll_seconds: 10, max_age_seconds: 30 },
     });
   });

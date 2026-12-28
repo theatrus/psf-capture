@@ -182,7 +182,7 @@ the server into a crate after the fact; PSF Capture starts with the layers.
 | `capture-guide` | Guiding: tomoshibi's session on the rig's guide camera and mount, its calibrations and logs. |
 | `focus-curve` | Curve fitting and the rules of the sweep, ported from Hocus Focus under MPL-2.0. No device code. |
 | `capture-imaging` | File writing, headers, the analysis worker, previews and the upload queue. |
-| `capture-safety` | The safety supervisor and its sources. The mount's watchdog is in the executable, and the emergency routine is still to come. |
+| `capture-safety` | The safety supervisor, its sources, and closing the roof. The watchdog that does the same without the daemon is in the executable. |
 | `capture-session` | The session executor on the Director shared core and ledger, the Director client, and ad hoc runs. |
 | `capture-store` | The journal and configuration. |
 | `capture-server` | The Axum API, the event stream, MCP, the embedded console and the tunnel client. |
@@ -676,7 +676,7 @@ does not go through the session or the planner.
   lapses and the daemon does not come back within the configured time, the
   watchdog runs the routine through the simplest path to each device. A
   hardware watchdog on a PulsarFab power controller can back this later.
-  [Its first part](#the-mounts-watchdog-as-built) stops the mount.
+  [It exists](#the-mounts-watchdog-as-built), but not on another computer.
 
 #### Safety as built
 
@@ -723,11 +723,46 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
   Agents have no tool for them.
 - **A computer that slept** or whose clock jumped starts from unknown.
 - **Tried** in tests, and with the daemon on the simulated rig, against
-  stand-ins for an Alpaca server. No real monitor or roof has been asked.
-- **Still to do:** commanding the roof, so Close and Shut down; limits on
-  weather numbers, the Sun and the disk as sources; a hold for clouds, from
-  the frames themselves; the emergency routine in the watchdog, which still
-  only stops the mount; telling someone who is not at the console.
+  stand-ins for an Alpaca server and against ASCOM's own simulated monitor
+  and dome (Platform 7.1). No real monitor or roof has been asked.
+- **Still to do:** opening the roof; limits on weather numbers, the Sun and
+  the disk as sources; a hold for clouds, from the frames themselves; telling
+  someone who is not at the console.
+
+#### Closing the roof as built
+
+- **It is allowed for each roof**, and off to begin with. Nothing opens one.
+  A roof cannot ask to be closed, since one that is not open has nothing left
+  to close.
+- **Park, confirm, close.** A roof that the telescope does not fit under is
+  told only when every mount has said for a second, in answers read since,
+  that it is parked, stands still and knows where it points, and no command
+  is under way. Before that check the mounts' owners begin to refuse every
+  move. If a mount moves all the same, it is halted and the roof is told to
+  stop. A roof that clears the telescope closes at once, while the mount
+  parks.
+- **Closed means the shutter says so.** An accepted command proves nothing. A
+  roof has 30 s to begin and 5 minutes to be closed.
+- **What starts it:** a source with the response Close; a person, or an agent
+  with the operate role; the end of a plan's night, if the plan parks; the
+  watchdog. A source has it closed over a rig that rests too, if the roof is
+  not known to be closed.
+- **What fails is tried again** with growing waits, up to 30 s, for as long as
+  the source asks. After five parks it only watches whether the mount is
+  parked by now. The console says what does not work. It is not tried again
+  if a person asked, since they see it.
+- **A simulated mount does not count** for a real roof. The roof has to be
+  marked as a simulator.
+- **Stop** ends the routine, and stops a roof that is closing.
+- **Shut down** ends the plan and the runs, parks, closes, and ends the
+  cooling. There is no slow warm-up yet.
+- **A drill** has one source count as unsafe until its response is done. All
+  of it is real. It is refused while something is unsafe or under way, and
+  the source's evidence begins anew afterwards. If the daemon is killed in
+  the middle, the watchdog has to finish it, which drills that too.
+- **Still to do:** a real roof; finding home first when the mount does not
+  know where it points; a roof's own limit switches or a camera as a second
+  opinion.
 
 ### Imaging pipeline
 
@@ -1409,15 +1444,28 @@ on towards its pier.
   for as long as it lives, which also keeps a second daemon out of the
   folder. The watchdog holds the other only while it has the mount, and a
   daemon that starts waits for it.
+- **With a roof that may be closed** it parks and closes instead of only
+  ending the tracking, by the same rules as [the daemon](#closing-the-roof-as-built)
+  and through a worker of its own. The lease carries the roofs, and whether
+  the daemon is closing one right now: then it does not wait for its minutes.
+  A daemon that stops in good order in the middle leaves the rest to it too.
+  If a daemon comes back while the mount parks, the watchdog lets go. Once
+  the roof has been told, it sees that through. Under a roof that is not known
+  to be open it does not move the mount. If something fails, it at least ends
+  the tracking, and tries again for an hour.
+- **It does not ask the weather.** Without a daemon, a roof that may be closed
+  is closed after the minutes, rain or not.
 - **What it did** is in the journal, where the console shows it, and in
   `watchdog.log`.
 - **Tried** with a simulated CEM120-EC2 on a TCP port, whose daemon was
   killed in the middle of a slew, was suspended, was started again, and was
   stopped in good order. The mount was out of reach at first in one of them,
   and the watchdog itself was killed in another.
-- **Still to do:** a real mount; the rest of the emergency routine, which
-  parks and closes; coming back by itself after a crash; the computer's own
-  end, which takes a watchdog in the power controller.
+  With a stand-in roof, the daemon was killed while the mount was tracking and
+  while it was parking for the rain, and was stopped while the roof was
+  closing. With ASCOM's simulated dome it was killed as the dome closed.
+- **Still to do:** a real mount and a real roof; the computer's own end, which
+  takes a watchdog in the power controller.
 
 #### Real cameras, focusers and wheels as built
 

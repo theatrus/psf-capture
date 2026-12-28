@@ -146,9 +146,11 @@ psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
   page and `--mount-stop-after MINUTES` change that time. A daemon that hangs
   for 30 seconds is ended first. The journal and `watchdog.log` in the data
   folder say what was done.
-- The watchdog only stops the mount: it does not park it or close a roof. It
+- The watchdog only stops the mount, unless the rig has a [roof that may be
+  closed](#close-the-roof): then it parks the mount and closes the roof. It
   cannot help when the computer itself stops, or when something ends it along
-  with the daemon. A systemd unit of your own needs `KillMode=process` for that reason.
+  with the daemon. A systemd unit of your own needs `KillMode=process` for
+  that reason.
 - To go on with another program after a crash, start the daemon again and
   stop it with Ctrl+C. Otherwise the watchdog stops that program's tracking.
 - A Sky-Watcher has no limits of its own, so do not leave one alone.
@@ -488,7 +490,8 @@ rules are those of our Field Kit plugin for N.I.N.A. Set them up on the
    such as `http://192.168.1.30:11111`, and its device number.
 2. Press **Try it** to see what it says. That counts for nothing yet.
 3. Choose what happens when it is not safe: end the frame and wait, stop at
-   once, or stop and park. Then save.
+   once, stop and park, or [park and close the roof](#close-the-roof). Then
+   save.
 
 - An ASCOM driver that is not Alpaca works through
   [ASCOM Remote](https://github.com/ASCOMInitiative/ASCOMRemote), on the
@@ -506,13 +509,45 @@ rules are those of our Field Kit plugin for N.I.N.A. Set them up on the
   even to park. If the roof opens and it is still not safe, it parks then.
   Say so if the telescope fits under the roof wherever it points: then it
   parks right away.
-- **Nothing here opens or closes a roof.** The roof has to look after itself.
+- **Nothing here opens a roof.** A person has to do that.
 - **Override**, for when you can see that it is safe: the rig then goes on
   whatever that one source says, for the minutes you give. Under a roof that
   lets the mount move. Every page says so meanwhile. It ends by itself, and
   when the daemon restarts. An agent cannot do it.
 - This is a program on a computer. It helps to keep the rig from rain. It is
   not a safety device, so have a roof that closes by itself.
+
+### Close the roof
+
+The daemon can park the mount and close the roof over it. Nobody has tried it
+with a real roof yet: so far there are its tests and ASCOM's simulated dome.
+Stay beside the roof the first time.
+
+1. In the roof's settings on the **Safety** page, tick **PSF Capture may close
+   it**. It is off to begin with.
+2. For the safety monitor choose **Stop, park and close the roof**. Then save.
+3. Press **Drill** under the monitor, then **Do it now**. The rig does all of
+   it for real, and the journal says how long it took. Open the roof again
+   yourself.
+
+- **The mount comes first.** The roof is told to close only once the mount
+  has said for a second that it is parked. From then on no command moves the
+  mount, and if it moves all the same, the roof is stopped. If the telescope
+  fits under the roof wherever it points, the roof does not wait.
+- **It closes** when a source asks for that, at the end of a plan's night if
+  the plan parks the mount, when you press **Park and close** or **End the
+  night**, and when the daemon dies.
+- **End the night** ends the plan and every run too, and the cameras' cooling.
+- **If something does not work**, every page says what. While the source still
+  asks for it, it is tried again and again. A roof stays open over a mount
+  that does not park, or that does not know where it points. Go and look then.
+- **Stop** stops the roof as well, and it is left to you from then on.
+- **If the daemon dies**, its watchdog parks the mount and closes the roof
+  after the mount's own minutes, 5 unless you change them. If the daemon was
+  closing the roof as it died, it goes on at once. Power for the computer is
+  what both of them need.
+- A simulated mount never closes a real roof. Tick **It is a simulator** to
+  try it with ASCOM's simulated dome.
 
 **Agents.** The daemon is also an MCP server, so that Claude Code or
 another agent can do what the console can: read every device, the journal and

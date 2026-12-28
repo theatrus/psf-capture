@@ -87,11 +87,11 @@ async fn it_waits_for_the_weather_and_goes_on() {
     let run = bench.until(is_through).await;
     assert_eq!(run.taken, 2);
     let story = bench.story();
-    let parked = JournalRecord::SafetyActed {
-        action: SafetyAction::Parked,
-        problem: None,
+    let parked = |r: &&JournalRecord| {
+        let good = (SafetyAction::Parked, &None);
+        matches!(r, JournalRecord::SafetyActed { action, problem, .. } if (*action, problem) == good)
     };
-    assert_eq!(story.iter().filter(|r| **r == parked).count(), 1);
+    assert_eq!(story.iter().filter(parked).count(), 1);
     let ends = |r: &JournalRecord| matches!(r, JournalRecord::PlanEnded { .. });
     assert!(!story.iter().any(ends), "{story:#?}");
 }
@@ -143,6 +143,37 @@ async fn dawn_comes_under_a_shut_roof() {
     // it would have hit the roof on its way
     let mount = bench.mount();
     assert!(!mount.parked && !mount.tracking);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_roof_closes_at_dawn() {
+    let bench = Bench::new(until_dawn(8_000), long()).await;
+    let server = Server::start().await;
+    let roof = SafetySource {
+        simulated: true,
+        ..server.roof()
+    };
+    bench.safety.set(settings([roof])).unwrap();
+    bench.director.start(ALONE).unwrap();
+    bench.until(|run| run.taken > 0).await;
+    assert_eq!(server.times("PUT closeshutter"), 0);
+    bench.until(|run| run.stage.ended()).await;
+    assert!(bench.mount().parked);
+    let shut = async {
+        while server.sky().shutter != 1 || bench.safety.state().acting {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let shut = tokio::time::timeout(Duration::from_secs(20), shut).await;
+    shut.expect("it closes");
+    let dawn = |r: &JournalRecord| {
+        let good = (SafetyAction::Closed, SafetyCause::Dawn, &None);
+        matches!(r, JournalRecord::SafetyActed { action, cause, problem, .. }
+            if (*action, *cause, problem) == good)
+    };
+    // the last record may only just be on its way
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(bench.story().iter().any(dawn), "{:#?}", bench.story());
 }
 
 #[tokio::test(flavor = "multi_thread")]

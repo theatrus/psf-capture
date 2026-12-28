@@ -4,20 +4,35 @@
 //! acts once for each time that a source becomes unsafe, and only on a rig
 //! in use: a person who goes on after that, or who is at a rig that stands
 //! still, is left to it.
+//!
+//! Closing the roof is different in two ways. An open roof is reason enough,
+//! even over a rig that stands still. And what does not work is tried again
+//! for as long as a source asks for it.
+//!
+//! A roof that the telescope does not fit under closes only once every mount
+//! has said, for a while, that it is parked. From then on nothing may move a
+//! mount, and if one moves all the same, the roof is stopped.
 
 use crate::Shared;
+use crate::roof::Roof;
 use capture_device::{DeviceError, DeviceHandle};
 use capture_types::{
     Connection, DeviceClass, DeviceCommand, DeviceState, ImageType, JournalRecord, MountState,
-    SafetyAction, SafetyResponse,
+    PositionState, RoofState, SafetyAction, SafetyCause, SafetyResponse, SafetySource, SafetyStep,
 };
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// How often a mount that goes on is told to stop.
+/// How often a mount that goes on is told to stop, and one that does not
+/// park is told to.
 const TRIES: u32 = 5;
+/// How often a roof that does not close at the end of a night is told to.
+const DAWN_TRIES: u32 = 20;
+/// For how long a mount has to go on saying that it is parked. Its owner may
+/// still have a command from before.
+const CONFIRMS: Duration = Duration::from_secs(1);
 const GLANCE: Duration = Duration::from_millis(50);
 
 fn mount(device: &DeviceHandle) -> Option<MountState> {
@@ -55,36 +70,343 @@ impl Shared {
                 .any(|d| mount(d).is_some_and(moves) || exposes(d))
     }
 
-    /// Does what is owed, for as long as the daemon runs.
+    /// Does what is owed or asked for, for as long as the daemon runs.
     pub(crate) async fn supervise(self: Arc<Self>) {
-        let mut changes = self.owed.subscribe();
+        let (mut changes, mut requests) = (self.owed.subscribe(), self.asked.subscribe());
         loop {
-            let owed = match changes.wait_for(Option::is_some).await {
-                Ok(owed) => *owed,
-                Err(_) => return,
+            // what is not safe comes first
+            let owed = tokio::select! {
+                biased;
+                owed = changes.wait_for(Option::is_some) => match owed {
+                    Ok(owed) => *owed,
+                    Err(_) => return,
+                },
+                asked = requests.wait_for(Option::is_some) => match asked {
+                    Ok(_) => None,
+                    Err(_) => return,
+                },
             };
-            let Some(wanted) = owed else { continue };
-            let uses = self.lock().acted || self.in_use();
-            self.lock().busy = uses;
-            if uses {
-                let (action, problem) = self.act(wanted).await;
-                match &problem {
-                    Some(problem) => tracing::error!(?action, problem, "not safe"),
-                    None => tracing::warn!(?action, "not safe"),
+            match owed {
+                Some(wanted) => self.see_to_what_is_owed(wanted).await,
+                None => {
+                    let Some(asked) = self.asked.send_replace(None) else {
+                        continue;
+                    };
+                    self.job(asked.wanted, asked.cause, asked.warm).await;
                 }
-                self.record(JournalRecord::SafetyActed { action, problem });
             }
-            {
-                let mut now = self.lock();
-                (now.busy, now.done) = (false, now.done.max(Some(wanted)));
-                now.acted |= uses;
-            }
+            let mut now = self.lock();
+            now.busy = self.asked.borrow().is_some();
+            (now.closing, now.step) = (false, None);
+            drop(now);
             // takes back what is owed, unless there is more by now
             self.look();
         }
     }
 
+    async fn see_to_what_is_owed(self: &Arc<Self>, wanted: SafetyResponse) {
+        let (acted, drill) = {
+            let now = self.lock();
+            let real = now.enabled().any(|w| w.asks() && !w.drill);
+            let drill = now.enabled().any(|w| w.drill) && !real;
+            (now.acted, drill)
+        };
+        let mut uses = acted || drill || self.in_use();
+        if !uses && wanted == SafetyResponse::Close {
+            uses = self.a_roof_may_be_open().await;
+        }
+        if uses {
+            let cause = match drill {
+                true => SafetyCause::Drill,
+                false => SafetyCause::Unsafe,
+            };
+            self.job(wanted, cause, false).await;
+        }
+        let mut now = self.lock();
+        now.done = now.done.max(Some(wanted));
+        now.acted |= uses;
+        // what is known of a source begins anew after a drill
+        for i in 0..now.watched.len() {
+            if now.watched[i].drill {
+                let mut new = crate::Watched::new(now.next_id(), now.watched[i].source.clone());
+                self.watch(&mut new);
+                now.watched[i] = new;
+            }
+        }
+    }
+
+    /// Does one thing, and again if it has to be.
+    async fn job(&self, wanted: SafetyResponse, cause: SafetyCause, warm: bool) {
+        let began = Instant::now();
+        let closes = wanted == SafetyResponse::Close;
+        {
+            let mut now = self.lock();
+            (now.busy, now.closing, now.trouble) = (true, closes, None);
+        }
+        self.look();
+        let people = self.people();
+        let (mut parks, mut tries, mut last) = (0, 0u32, None);
+        loop {
+            tries += 1;
+            let (action, mut problem) = match closes {
+                true => self.close(&mut parks, tries, people).await,
+                false => self.act(wanted).await,
+            };
+            if warm && let Some(e) = self.coolers_off().await {
+                problem = Some(problem.map_or(e.clone(), |p| format!("{p}. {e}")));
+            }
+            if tries == 1 || problem != last {
+                match &problem {
+                    Some(problem) => tracing::error!(?action, ?cause, problem, "for safety"),
+                    None => tracing::warn!(?action, ?cause, "for safety"),
+                }
+                self.record(JournalRecord::SafetyActed {
+                    action,
+                    problem: problem.clone(),
+                    cause,
+                    seconds: Some(began.elapsed().as_secs_f64()),
+                });
+            }
+            {
+                let mut now = self.lock();
+                now.trouble = problem.clone().map(|p| (p, cause));
+                now.step = Some(SafetyStep::Waiting);
+            }
+            let again = closes
+                && problem.is_some()
+                && match cause {
+                    SafetyCause::Unsafe => true,
+                    SafetyCause::Dawn => tries < DAWN_TRIES,
+                    // a person sees that it did not work
+                    SafetyCause::Asked | SafetyCause::Drill => false,
+                };
+            last = problem;
+            if !again || self.people() != people {
+                return;
+            }
+            self.look();
+            let end = Instant::now() + self.pace.wait(tries);
+            while Instant::now() < end {
+                tokio::time::sleep(GLANCE).await;
+                let asks = cause == SafetyCause::Dawn
+                    || self.lock().asked_for() == Some(SafetyResponse::Close);
+                if !asks || self.people() != people {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn step(&self, step: SafetyStep) {
+        self.lock().step = Some(step);
+        self.look();
+    }
+
+    /// How often people have stopped the rig or a mount.
+    fn people(&self) -> u64 {
+        let mounts = self.mounts().map(DeviceHandle::stops_by_people);
+        self.stops.load(Ordering::SeqCst) + mounts.sum::<u64>()
+    }
+
+    fn mounts(&self) -> impl Iterator<Item = &DeviceHandle> {
+        let devices = self.rig.devices().iter();
+        devices.filter(|d| d.info().class == DeviceClass::Mount)
+    }
+
+    fn roof(&self, source: SafetySource) -> Roof {
+        Roof::new(source, self.pace.roof)
+    }
+
+    fn closable(&self) -> Vec<SafetySource> {
+        self.lock().settings.closable().cloned().collect()
+    }
+
+    /// Whether one of the roofs that may be closed is not known to be.
+    async fn a_roof_may_be_open(&self) -> bool {
+        let states = self
+            .closable()
+            .into_iter()
+            .map(async |source| self.roof(source).state().await);
+        let states = join_all(states).await;
+        states.iter().any(|s| *s != Ok(RoofState::Closed))
+    }
+
+    /// Parks, and closes every roof that may be closed. `parks` counts how
+    /// often it was tried to park.
+    async fn close(
+        &self,
+        parks: &mut u32,
+        tries: u32,
+        people: u64,
+    ) -> (SafetyAction, Option<String>) {
+        let (free, under): (Vec<_>, Vec<_>) = self.closable().into_iter().partition(|s| s.clears);
+        let parked = async {
+            // it may not yet be known that the roof is open
+            let blocked = self.lock().blocked().is_some();
+            if *parks >= TRIES || (blocked && tries > 1) {
+                return (SafetyAction::Stopped, None);
+            }
+            if blocked {
+                return self.act(SafetyResponse::Stop).await;
+            }
+            *parks += 1;
+            self.act(SafetyResponse::Park).await
+        };
+        let stopped = || self.stopped_since(people);
+        let closed = join_all(free.into_iter().map(|roof| self.close_one(roof, stopped())));
+        // these need not wait for the mount
+        let ((action, problem), closed) = join(parked, closed).await;
+        let mut problems: Vec<_> = problem.into_iter().collect();
+        problems.extend(closed.into_iter().flatten());
+        problems.extend(self.close_over_mounts(under, people).await);
+        match problems.is_empty() {
+            true => (SafetyAction::Closed, None),
+            false => (action, Some(problems.join(". "))),
+        }
+    }
+
+    /// Closes the roofs that the telescope may be in the way of.
+    async fn close_over_mounts(&self, roofs: Vec<SafetySource>, people: u64) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut open = Vec::new();
+        for source in roofs {
+            match self.roof(source.clone()).state().await {
+                Ok(RoofState::Closed) => self.saw_closed(&source.name),
+                Ok(_) => open.push(source),
+                Err(why) => problems.push(format!("{} was not closed. {why}", source.name)),
+            }
+        }
+        if open.is_empty() {
+            return problems;
+        }
+        let names: Vec<_> = open.iter().map(|s| s.name.as_str()).collect();
+        let names = names.join(" and ");
+        if self.people() != people {
+            problems.push(format!("{names} was not closed. Someone stopped it"));
+            return problems;
+        }
+        // before the mount is looked at, so that nothing moves it afterwards
+        self.lock().still = true;
+        match self.out_of_the_way(&open).await {
+            Ok(()) => {
+                let stop = || self.stopped_or_moved(people);
+                let closed = open.into_iter().map(|roof| self.close_one(roof, stop()));
+                problems.extend(join_all(closed).await.into_iter().flatten());
+            }
+            Err(why) => problems.push(format!("{names} was not closed. {why}")),
+        }
+        self.lock().still = false;
+        problems
+    }
+
+    /// Whether every mount says, and goes on saying, that it is parked.
+    async fn out_of_the_way(&self, roofs: &[SafetySource]) -> Result<(), String> {
+        if !self.lock().real_mount && !roofs.iter().all(|r| r.simulated) {
+            let why = "The mount is a simulated one, which does not say where the telescope is";
+            return Err(why.into());
+        }
+        if self.mounts().next().is_none() {
+            return Err("No mount says that it is parked".into());
+        }
+        let from = Instant::now();
+        loop {
+            let mut confirmed = true;
+            for device in self.mounts() {
+                let name = &device.info().name;
+                let now = device.snapshot();
+                let parked = mount(device).is_some_and(|m| m.parked && !m.slewing && !m.tracking);
+                if !parked || now.motion_blocked {
+                    return Err(format!("{name} does not say that it is parked"));
+                }
+                if mount(device).is_none_or(|m| m.position_state == PositionState::Unknown) {
+                    return Err(format!("{name} does not know where it points"));
+                }
+                let read = now.read_at.is_some_and(|at| at >= from + CONFIRMS);
+                confirmed &= read && now.running.is_none();
+            }
+            if confirmed {
+                return Ok(());
+            }
+            if from.elapsed() > CONFIRMS + self.pace.stops {
+                return Err("The mount has not said for a while that it is parked".into());
+            }
+            tokio::time::sleep(GLANCE).await;
+        }
+    }
+
+    /// Closes one roof. What went wrong, if anything did.
+    async fn close_one(
+        &self,
+        source: SafetySource,
+        stop: impl Future<Output = String>,
+    ) -> Option<String> {
+        let name = source.name.clone();
+        let mut roof = self.roof(source);
+        if roof.state().await != Ok(RoofState::Closed) {
+            self.step(SafetyStep::Closing);
+            let roof = name.clone();
+            self.record(JournalRecord::RoofClosing { roof });
+        }
+        match roof.close(stop).await {
+            Ok(()) => {
+                self.saw_closed(&name);
+                None
+            }
+            Err(why) => Some(format!("{name} is not closed. {why}")),
+        }
+    }
+
+    /// Ends once a person has stopped the rig or a mount.
+    async fn stopped_since(&self, people: u64) -> String {
+        while self.people() == people {
+            tokio::time::sleep(GLANCE).await;
+        }
+        "Someone stopped it".into()
+    }
+
+    /// Ends once a person has, or once a mount moves although it may not.
+    async fn stopped_or_moved(&self, people: u64) -> String {
+        let moved = async {
+            loop {
+                for device in self.mounts() {
+                    // one that cannot be reached is where it was
+                    if mount(device).is_some_and(|m| !m.parked || m.slewing || m.tracking) {
+                        let _ = device.halt().await;
+                        let name = &device.info().name;
+                        return format!("{name} left its park position, so the roof was stopped");
+                    }
+                }
+                tokio::time::sleep(GLANCE).await;
+            }
+        };
+        tokio::select! {
+            why = self.stopped_since(people) => why,
+            why = moved => why,
+        }
+    }
+
+    /// Ends the cooling of every camera that cools.
+    async fn coolers_off(&self) -> Option<String> {
+        let cools = |d: &&DeviceHandle| {
+            matches!(d.snapshot().state, Some(DeviceState::Camera(c))
+                if c.cooler.is_some_and(|c| c.target_c.is_some()))
+        };
+        let cameras = self.rig.devices().iter().filter(cools);
+        let off = cameras.map(async |d| {
+            // a dark is no reason to go on
+            let _ = d.halt().await;
+            (d, d.command(DeviceCommand::CoolerOff {}).await)
+        });
+        let failed: Vec<_> = join_all(off)
+            .await
+            .into_iter()
+            .filter_map(|(d, off)| Some(format!("{} still cools: {}", d.info().name, off.err()?)))
+            .collect();
+        (!failed.is_empty()).then(|| failed.join(". "))
+    }
+
     async fn act(&self, wanted: SafetyResponse) -> (SafetyAction, Option<String>) {
+        self.step(SafetyStep::Stopping);
         // before anything ends because of it
         self.acts.fetch_add(1, Ordering::SeqCst);
         let devices = self.rig.devices();
@@ -102,11 +424,8 @@ impl Shared {
                 problems.push(format!("{} may go on: {e}", device.info().name));
             }
         }
-        let mounts = devices
-            .iter()
-            .filter(|d| d.info().class == DeviceClass::Mount);
         let mut action = SafetyAction::Stopped;
-        for device in mounts {
+        for device in self.mounts() {
             let (did, problem) = self.see_to(device, wanted).await;
             action = did;
             problems.extend(problem);
@@ -161,6 +480,7 @@ impl Shared {
         if there() {
             return Ok(());
         }
+        self.step(SafetyStep::Parking);
         device.command(DeviceCommand::Park {}).await?;
         let stops = device.stops();
         let arrives = async {

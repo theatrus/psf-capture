@@ -184,6 +184,11 @@ impl Session {
                         self.stage(PlanStage::Finishing {});
                         self.finish().await;
                         self.ops.give_back();
+                        // whoever wants the mount left alone wants the roof
+                        // left open
+                        if self.settings.park {
+                            self.ops.safety().close_for_the_night();
+                        }
                         self.shared.ended(PlanStage::Done { reason });
                         return;
                     }

@@ -8,6 +8,7 @@ import type {
   SafetySource,
   SafetySourceState,
   SafetyState,
+  SafetyStep,
   SafetyTiming,
 } from './api/types';
 
@@ -20,7 +21,20 @@ export const RESPONSES: [SafetyResponse, string][] = [
   ['hold', 'End the frame, then wait'],
   ['stop', 'Stop at once'],
   ['park', 'Stop and park'],
+  ['close', 'Stop, park and close the roof'],
 ];
+
+/** What a source of this kind may ask for. A roof that is not open has
+ * nothing left to close. */
+export const responsesOf = (kind: SafetyKind) =>
+  RESPONSES.filter(([response]) => kind === 'monitor' || response !== 'close');
+
+const STEPS: Record<SafetyStep, string> = {
+  stopping: 'The equipment is being stopped',
+  parking: 'The mount is being parked',
+  closing: 'The roof is being closed',
+  waiting: 'It is tried again soon',
+};
 
 const PHASES: Record<SafetyPhase, string> = {
   unknown: 'Not known yet',
@@ -46,6 +60,7 @@ const time = (ms: number) => new Date(ms).toLocaleTimeString();
 /** How one source stands, and whether it needs a look. */
 export function sourceText(source: SafetySourceState): { text: string; attention: boolean } {
   if (!source.enabled) return { text: 'Off', attention: false };
+  if (source.drill) return { text: 'Not safe, for a drill', attention: true };
   return { text: PHASES[source.phase], attention: source.phase !== 'safe' };
 }
 
@@ -56,17 +71,26 @@ export const readingText = ({ safe, roof }: SafetyReading) =>
 /** Whether it is known not to be safe, rather than not known yet. */
 export const knownUnsafe = ({ verdict, sources }: SafetyState) =>
   verdict.is === 'unsafe' &&
-  (!sources.length || sources.some((s) => s.enabled && ['unsafe', 'stale', 'faulted'].includes(s.phase)));
+  (!sources.length ||
+    sources.some((s) => s.enabled && (s.drill || ['unsafe', 'stale', 'faulted'].includes(s.phase))));
+
+/** What is being done with the equipment, and what did not work. */
+export function doingText({ acting, step, trouble }: SafetyState): string | null {
+  const doing = acting ? STEPS[step ?? 'stopping'] : null;
+  return [trouble, doing].filter((part) => part !== null).join('. ') || null;
+}
 
 /** What every page shows of it. Null if there is nothing to say. */
 export function bannerText(state: SafetyState): string | null {
-  const { verdict, sources, acting } = state;
+  const { verdict, sources } = state;
   const parts: string[] = [];
-  if (verdict.is === 'unsafe') {
+  // a roof that is being closed says so itself, below
+  if (verdict.is === 'unsafe' && !(state.step && !knownUnsafe(state))) {
     parts.push(`${knownUnsafe(state) ? 'Not safe' : 'Not known to be safe yet'}. ${verdict.reason}`);
   }
   if (verdict.is === 'settling') parts.push(`Safe again. Plans go on at ${time(verdict.until_ms)}`);
-  if (acting) parts.push('The equipment is being stopped');
+  const doing = doingText(state);
+  if (doing) parts.push(doing);
   for (const { name, overridden_until_ms: until } of sources) {
     if (until !== null) parts.push(`${name} is overridden until ${time(until)}`);
   }
@@ -108,6 +132,8 @@ export interface SourceDraft {
   connect: boolean;
   response: SafetyResponse;
   clears: boolean;
+  closes: boolean;
+  simulated: boolean;
   /** Null for the usual. */
   timing: Record<keyof SafetyTiming, string> | null;
 }
@@ -132,6 +158,8 @@ export const newSource = (kind: SafetyKind, key: number): SourceDraft => ({
   connect: false,
   response: kind === 'roof' ? 'stop' : 'park',
   clears: false,
+  closes: false,
+  simulated: false,
   timing: null,
 });
 
@@ -157,6 +185,8 @@ export function sourceOf(draft: SourceDraft): SafetySource | null {
     connect,
     response,
     clears: kind === 'roof' && draft.clears,
+    closes: kind === 'roof' && draft.closes,
+    simulated: kind === 'roof' && draft.simulated,
     timing,
   };
 }
