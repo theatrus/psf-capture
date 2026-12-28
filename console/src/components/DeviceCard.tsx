@@ -1,8 +1,16 @@
+import { Camera, Cpu, Crosshair, Disc3, Focus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
 import { commandText, dms, hms, meridianAt, words } from '../format';
 import DeviceControls from './DeviceControls';
+
+const ICONS = new Map([
+  ['mount', Crosshair],
+  ['camera', Camera],
+  ['focuser', Focus],
+  ['filter_wheel', Disc3],
+]);
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const yes = (value: boolean) => (value ? 'Yes' : 'No');
@@ -34,6 +42,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
           : []),
         ['Slewing', yes(state.slewing)],
         ['Parked', yes(state.parked)],
+        ['At home', yes(state.at_home)],
         ...(state.fault ? [['Fault', attention(state.fault)] as [string, ReactNode]] : []),
       ];
     case 'camera': {
@@ -65,6 +74,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
         ['Position', `${state.position} of ${state.max_position}`],
         ['Temperature', state.temperature_c === null ? 'Unavailable' : `${state.temperature_c.toFixed(1)} °C`],
         ['Direction', state.last_direction ? words(state.last_direction) : 'Unknown'],
+        ['Approach', state.approach ? words(state.approach) : 'None'],
         ...(state.uncompensated
           ? [['Backlash', attention('Uncompensated')] as [string, ReactNode]]
           : []),
@@ -72,32 +82,40 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
     case 'filter_wheel':
       return [
         ['Filter', state.current === null ? (state.moving ? 'Moving' : 'Unknown') : state.slots[state.current]],
+        ['Slots', state.slots.length],
       ];
   }
 }
 
 export default function DeviceCard({ device }: { device: DeviceSummary }) {
   const { connection, running, held_by, state } = device;
+  const Icon = ICONS.get(device.class) ?? Cpu;
+  // The simulator includes the entire model and firmware in the name and again in the readings.
+  const model = state && 'model' in state ? state.model : null;
+  const suffix = model && ` (${model})`;
+  const name = suffix && device.name.endsWith(suffix) ? device.name.slice(0, -suffix.length) : device.name;
+  const simulated = name.startsWith('Simulated ');
   return (
-    <article className="card" aria-label={device.name}>
+    <article className={`card device-${device.class}`} aria-label={device.name}>
       <header>
-        <h2>{device.name}</h2>
+        <Icon size={19} aria-hidden="true" />
+        <h3>{simulated ? words(name.slice('Simulated '.length)) : name}</h3>
         <span className={`badge connection-${connection.state}`}>{words(connection.state)}</span>
       </header>
       <p className="muted">
-        {device.id} · {words(device.class)} · {words(device.backend)}
+        {device.id} · {simulated && device.backend !== 'simulator' && 'Simulated '}{words(device.backend)}
       </p>
-      {held_by && <p className="running">In use by {held_by}</p>}
+      {held_by && <p className="running">Busy · {held_by}</p>}
       {running && (
         <p className="running" role="status">
-          Running: {commandText(running)}
+          Running · {commandText(running)}
         </p>
       )}
       {'reason' in connection && <p className="attention">{connection.reason}</p>}
       {state && (
         <dl>
           {fields(device.id, state).map(([name, value]) => (
-            <div key={name}>
+            <div key={name} className={name === 'Model' || name === 'Fault' ? 'wide' : undefined}>
               <dt>{name}</dt>
               <dd>{value}</dd>
             </div>

@@ -766,7 +766,7 @@ describe('the console', () => {
   it('holds back a device that autofocus is using, but for Abort', () => {
     stubFetch([]);
     open('/devices', [{ ...focuser, held_by: 'Autofocus' }]);
-    expect(screen.getByText('In use by Autofocus')).toBeInTheDocument();
+    expect(screen.getByText('Busy · Autofocus')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Abort' })).toBeEnabled();
   });
@@ -789,7 +789,7 @@ describe('the console', () => {
       type: 'device',
       device: { ...focuser, running: { command: 'move_focuser', position: 9000 } },
     });
-    expect(screen.getByText('Running: move focuser, position 9000')).toBeInTheDocument();
+    expect(screen.getByText('Running · Move to 9000')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Abort' }));
     expect(fetch).toHaveBeenLastCalledWith(
@@ -1269,6 +1269,23 @@ describe('the console', () => {
     for (const name of ['Expose', 'Move', '+100']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
+  });
+
+  it('keeps a single page switcher and closes More after navigating', async () => {
+    stubFetch([]);
+    open('/devices', [camera(null)]);
+    const more = () => screen.getByRole('button', { name: 'More' });
+    const user = userEvent.setup();
+    await user.click(more());
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard('{Escape}');
+    expect(more()).toHaveFocus();
+    await user.click(more());
+    await user.click(screen.getByRole('link', { name: 'Focus' }));
+    expect(more()).toHaveAttribute('aria-expanded', 'false');
+    await user.click(screen.getByRole('link', { name: 'Devices' }));
+    expect(screen.getAllByRole('navigation')).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Devices' })).toHaveAttribute('aria-current', 'page');
   });
 
   it.each(['/devices', '/image', '/journal'])('has Stop on %s', async (path) => {

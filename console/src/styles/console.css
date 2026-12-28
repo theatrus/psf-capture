@@ -1,9 +1,9 @@
-/* A phone first: a header with Stop, the page, and the pages' tabs under
-   the thumb. */
+/* Keep Stop and the page switcher outside the scrolling work area. */
 .app {
   display: grid;
   grid-template: 'header' auto 'notice' auto 'main' minmax(0, 1fr) 'nav' auto / minmax(0, 1fr);
   height: 100dvh;
+  overflow-wrap: anywhere;
 }
 
 .app-header {
@@ -11,82 +11,213 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.5rem 0.75rem;
-  padding-top: max(0.5rem, env(safe-area-inset-top));
+  gap: 0.65rem;
+  padding: max(0.5rem, env(safe-area-inset-top)) var(--gutter) 0.5rem;
   border-bottom: 1px solid var(--color-border-primary);
   background: var(--color-bg-secondary);
 }
 
-.app-header h1 {
-  font-size: 1.05rem;
-  font-weight: 600;
+.brand,
+.safety-link,
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.brand {
+  margin-right: auto;
+  font-size: 1rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.brand img {
+  width: 1.6rem;
+}
+
+.safety-link,
+.view-only {
+  color: var(--color-text-secondary);
+  font-size: 0.825rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.safety-link {
+  display: none;
+}
+
+.safety-safe { color: var(--color-status-good); }
+.safety-unsafe { color: var(--color-status-bad); }
+.safety-override, .safety-settling { color: var(--color-status-caution); }
+.safety-link:hover { text-decoration: underline; }
+
+.app-notices {
+  grid-area: notice;
+  max-height: 24dvh;
+  overflow: auto;
+}
+
+.app-main {
+  grid-area: main;
+  overflow: auto;
+  min-width: 0;
+  padding: var(--gutter);
+  padding-bottom: max(var(--gutter), env(safe-area-inset-bottom));
+}
+
+.page-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 0.875rem;
+  row-gap: 0.4rem;
+  margin-bottom: 1rem;
+  font-size: 1.4rem;
+  letter-spacing: -0.025em;
+}
+
+.page-title h2 {
+  font-size: inherit;
+}
+
+.device-count {
+  color: var(--color-text-muted);
+  font-size: 0.825rem;
+  letter-spacing: normal;
+}
+
+.setup-link {
+  margin-left: auto;
+  letter-spacing: normal;
 }
 
 .app-nav {
   grid-area: nav;
+  flex-wrap: wrap;
   display: flex;
   border-top: 1px solid var(--color-border-primary);
   background: var(--color-bg-secondary);
   padding-bottom: env(safe-area-inset-bottom);
 }
 
-.app-nav a {
-  flex: 1;
+.app-nav a,
+.nav-toggle {
   display: flex;
+  flex: 1;
   flex-direction: column;
   align-items: center;
-  gap: 0.1rem;
-  padding: 0.45rem 0;
+  justify-content: center;
+  gap: 0.2rem;
+  min-height: 3.65rem;
+  padding: 0.3rem 0;
+  border: 0;
   border-top: 2px solid transparent;
-  color: var(--color-text-muted);
-  /* nine of them side by side on a phone */
-  font-size: 0.68rem;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.76rem;
+  font-weight: 500;
   text-decoration: none;
 }
 
-.app-nav a[aria-current='page'] {
+.app-nav :focus-visible {
+  outline-offset: -3px;
+}
+
+.app-nav :is([aria-current='page'], .selected, [aria-expanded='true']) {
   border-color: var(--state-on-border);
   color: var(--state-on-fg);
+  background: var(--color-primary-alpha-10);
 }
 
-.app-main {
-  grid-area: main;
-  overflow: auto;
-  padding: 0.75rem;
+#more-pages {
+  display: none;
+  flex-basis: 100%;
+  order: -1;
+  border-bottom: 1px solid var(--color-border-primary);
 }
 
-.app-notices {
-  grid-area: notice;
+.nav-toggle[aria-expanded='true'] ~ #more-pages {
+  display: flex;
+}
+
+@media (max-width: 399px) {
+  .app-header { gap: 0.4rem; }
+  .brand { font-size: 0.92rem; }
+  .brand img { width: 1.3rem; }
+  .page-title { column-gap: 0.6rem; font-size: 1.2rem; }
+  .setup-link { padding-inline: 0.6rem; }
+  .device-count { font-size: 0.75rem; }
+  .app-header .stop-button { padding-inline: 0.55rem; }
+}
+
+@media (max-width: 359px) {
+  .device-count { order: 1; flex-basis: 100%; }
+}
+
+@media (min-width: 540px) {
+  .safety-link { display: inline-flex; }
 }
 
 @media (min-width: 800px) {
-  .app {
+  .console {
     grid-template:
       'header header' auto
       'notice notice' auto
-      'nav main' minmax(0, 1fr) / 11rem minmax(0, 1fr);
+      'nav main' minmax(0, 1fr) / clamp(10rem, 15vw, 13rem) minmax(0, 1fr);
   }
 
+  .app-header {
+    gap: 1.2rem;
+  }
+
+  .brand { font-size: 1.12rem; }
+  .brand img { width: 1.9rem; }
+
   .app-nav {
+    flex-wrap: nowrap;
     flex-direction: column;
-    padding-top: 0.5rem;
+    gap: 0.25rem;
+    padding: 1.25rem 0.65rem;
+    overflow: auto;
     border-top: 0;
     border-right: 1px solid var(--color-border-primary);
+  }
+
+  .nav-toggle { display: none; }
+  .app-nav #more-pages,
+  .nav-toggle[aria-expanded='true'] ~ #more-pages {
+    display: contents;
   }
 
   .app-nav a {
     flex: none;
     flex-direction: row;
-    gap: 0.6rem;
-    padding: 0.6rem 1rem;
-    border-top: 0;
-    border-left: 3px solid transparent;
-    font-size: 0.95rem;
+    justify-content: start;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+    padding: 0.55rem 0.9rem;
+    border: 0;
+    border-radius: 7px;
+    font-size: 0.91rem;
   }
 
-  .app-main {
-    padding: 1rem;
+  .app-nav > a:last-of-type,
+  #more-pages > a:nth-last-child(2) {
+    margin-bottom: 0.75rem;
+  }
+
+  .app-nav a:hover {
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-strong);
+  }
+
+  .app-nav a[aria-current='page'] {
+    color: var(--color-primary);
+    background: var(--color-primary-alpha-10);
+    box-shadow: inset 3px 0 var(--color-primary);
   }
 }
 
@@ -113,6 +244,15 @@
   color: var(--color-text-secondary);
   font-size: 0.75rem;
   white-space: nowrap;
+  font-weight: 550;
+}
+
+.badge::before {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .badge:is(.link-live, .connection-connected) {
@@ -151,9 +291,9 @@
 }
 
 .stop-button {
-  margin-left: auto;
-  border-color: var(--color-error);
-  background: var(--color-error-dark);
+  min-height: 44px;
+  border-color: #ee6168;
+  background: #b52936;
   color: var(--color-text-on-fill);
   font-weight: 700;
 }
@@ -176,12 +316,15 @@
 
 .controls {
   display: grid;
-  gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
 }
 
 .controls label {
   display: grid;
-  gap: 0.15rem;
+  gap: 0.25rem;
+  max-width: 100%;
+  min-width: 0;
   color: var(--color-text-secondary);
   font-size: 0.8rem;
 }
@@ -194,14 +337,15 @@
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  min-height: 2.75rem;
+  min-height: var(--control-height);
+  cursor: pointer;
   color: var(--color-text-primary);
   font-size: 0.9rem;
 }
 
 .controls label.check input {
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 1.1rem;
+  height: 1.1rem;
 }
 
 .abort-button {
@@ -223,42 +367,142 @@
 /* Devices */
 .device-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
-  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(19.75rem, (100% - 2rem) / 3)), 1fr));
+  gap: 1rem;
   align-items: start;
 }
 
 .card {
   display: grid;
-  gap: 0.6rem;
-  padding: 0.85rem;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0.8rem;
+  padding: 1rem;
   border: 1px solid var(--color-card-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--color-card-bg);
 }
 
 .card header {
   display: flex;
-  align-items: start;
-  justify-content: space-between;
+  align-items: center;
   gap: 0.5rem;
 }
 
-.card h2 {
-  font-size: 1rem;
-  line-height: 1.35;
+.card header > svg {
+  color: var(--color-primary);
 }
 
-.card .muted {
-  margin-top: -0.5rem;
+.card .badge {
+  margin-left: auto;
 }
 
-.card dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.2rem 0;
-  border-bottom: 1px solid var(--color-row-divider);
+.card > .muted {
+  margin-top: -0.55rem;
+  padding-left: 1.7rem;
+  font-size: 0.765rem;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  padding-block: 0.8rem;
+  border-block: 1px solid var(--color-row-divider);
+}
+
+.card dl:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.card dl .wide {
+  grid-column: 1 / -1;
+}
+
+.card dt {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.card dd {
+  text-align: left;
+  font-size: 0.95rem;
+  font-weight: 550;
+}
+
+.card .wide dd {
+  font-size: 0.825rem;
+  font-weight: 400;
+}
+
+.card .row > label:not(.check) {
+  flex: 1 1 5rem;
+}
+
+.card .row > label:not(.check) :is(input, select) {
+  width: 100%;
+}
+
+.card .row button {
+  flex-grow: 1;
+  padding-inline: 0.65rem;
+}
+
+.card .filters button {
+  min-width: 2.5rem;
+  padding-inline: 0.4rem;
+}
+
+.card .exposure .row {
+  gap: 0.45rem;
+}
+
+.card .exposure .row label:not(.check) {
+  flex-basis: 4.5rem;
+}
+
+.card .exposure button {
+  flex-basis: 100%;
+}
+
+.card .exposure .row:has(.abort-button) button {
+  flex-basis: 45%;
+}
+
+@media (min-width: 800px) and (pointer: fine) {
+  .card .filters { gap: 0.3rem; }
+  .card .filters button { min-width: 2.1rem; padding-inline: 0.3rem; }
+
+  .card .exposure .row button:not(.abort-button) {
+    flex-basis: auto;
+  }
+}
+
+/* Keep the mount beside the other devices, even when the sidebar changes width. */
+.app-main:has(.device-grid) {
+  container-type: inline-size;
+}
+
+@container (min-width: 40.5rem) {
+  .device-grid:has(> :nth-child(3)) .device-mount {
+    grid-row: span 2;
+  }
+}
+
+/* In three columns, let smaller devices share the space below each camera. */
+@container (min-width: 61.25rem) {
+  .device-grid:has(> :nth-child(5)) .device-mount {
+    grid-row: span 3;
+  }
+
+  .device-grid:has(> :nth-child(5)) .device-mount dl {
+    row-gap: 1.25rem;
+  }
+
+  .device-grid:has(> :nth-child(5)) :is(.device-focuser, .device-camera:has(.camera-settings)) {
+    grid-row: span 2;
+  }
 }
 
 dt {
@@ -296,11 +540,16 @@ dd {
 }
 
 /* Image: the frame takes the room the controls leave. */
+.app-main:has(.image-page) {
+  display: flex;
+  flex-direction: column;
+}
+
 .image-page {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
-  height: 100%;
+  flex: 1;
 }
 
 .image-tools {
@@ -757,8 +1006,8 @@ dd {
   max-width: 44rem;
 }
 
-.setup-page h2 {
-  font-size: 1.1rem;
+.setup-page .page-title {
+  margin-bottom: 0;
 }
 
 .setup-fields {
@@ -787,14 +1036,6 @@ dd {
   gap: 0.2rem;
   font-size: 0.85rem;
   overflow-wrap: anywhere;
-}
-
-.setup-link {
-  margin-top: 0.75rem;
-}
-
-.setup-link-empty {
-  text-align: center;
 }
 
 /* Runs: the steps to take, and how far they have come. */

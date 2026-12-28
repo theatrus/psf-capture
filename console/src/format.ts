@@ -71,20 +71,29 @@ export function words(name: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A command and its values, such as `expose, seconds 2`. */
+/** Compact command details for both the journal and live device cards. */
 export function commandText(sent: DeviceCommand): string {
-  if (sent.command === 'expose') {
-    const kept = sent.save ? '' : ', not saved';
-    return `expose, seconds ${sent.seconds}, ${sent.image_type}${kept}`;
+  switch (sent.command) {
+    case 'expose':
+      return `${words(sent.image_type)} · ${sent.seconds} s${sent.save ? '' : ' · Unsaved'}`;
+    case 'slew':
+      return `Slew · RA ${sent.ra_hours} h · Dec ${sent.dec_degrees}°`;
+    case 'cool':
+      return `Cool to ${sent.target_c} °C`;
+    case 'set_camera':
+      return [sent.gain !== null && `Gain ${sent.gain}`, sent.offset !== null && `Offset ${sent.offset}`]
+        .filter(Boolean).join(' · ') || 'Set camera';
+    case 'tracking':
+      return sent.enabled ? 'Start tracking' : 'Stop tracking';
+    case 'move_focuser':
+      return `Move to ${sent.position}`;
+    case 'select_filter':
+      return `Filter slot ${sent.slot}`;
+    case 'pulse_guide':
+      return `Pulse ${sent.direction} · ${sent.milliseconds} ms`;
+    default:
+      return words(sent.command);
   }
-  if (sent.command === 'cool') return `cool to ${sent.target_c} °C`;
-  if (sent.command === 'set_camera') {
-    const set = Object.entries({ gain: sent.gain, offset: sent.offset }).filter(([, value]) => value !== null);
-    return `set ${set.map(([key, value]) => `${key} ${value}`).join(', ')}`;
-  }
-  const { command, ...values } = sent;
-  const list = Object.entries(values).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value}`);
-  return [words(command).toLowerCase(), ...list].join(', ');
 }
 
 export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'failed', 'cancelled', 'stopped'].includes(stage);
@@ -304,7 +313,7 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'device_added':
       return line(`Added ${record.name}`);
     case 'command_issued':
-      return line(`Sent: ${commandText(record.command)}`);
+      return line(`Sent · ${commandText(record.command)}`);
     case 'command_finished': {
       const { outcome, issued } = record;
       return outcome.result === 'done'

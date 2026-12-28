@@ -15,7 +15,7 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
   const value = Number(seconds);
   return (
     <form
-      className="controls"
+      className="controls exposure"
       onSubmit={(event) => {
         event.preventDefault();
         void send({ command: 'expose', seconds: value, image_type: type, save });

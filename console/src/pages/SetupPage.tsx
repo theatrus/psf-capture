@@ -324,7 +324,7 @@ export default function SetupPage() {
   }, []);
   return (
     <div className="setup-page">
-      <h2>Equipment</h2>
+      <h2 className="page-title">Equipment</h2>
       {state?.fixed && <p className="notice">{state.fixed}.</p>}
       {state?.problem && (
         <p className="notice notice-error" role="alert">

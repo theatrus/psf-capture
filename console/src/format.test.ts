@@ -52,13 +52,13 @@ group('format', () => {
   it('writes journal records as lines', () => {
     expect(
       describe({ kind: 'command_issued', command: { command: 'slew', ra_hours: 5, dec_degrees: -5 } }).text,
-    ).toBe('Sent: slew, ra hours 5, dec degrees -5');
+    ).toBe('Sent · Slew · RA 5 h · Dec -5°');
     const dark = { command: 'expose', seconds: 300, image_type: 'dark', save: true } as const;
-    expect(describe({ kind: 'command_issued', command: dark }).text).toBe('Sent: expose, seconds 300, dark');
+    expect(describe({ kind: 'command_issued', command: dark }).text).toBe('Sent · Dark · 300 s');
     expect(describe({ kind: 'command_issued', command: { ...dark, save: false } }).text).toBe(
-      'Sent: expose, seconds 300, dark, not saved',
+      'Sent · Dark · 300 s · Unsaved',
     );
-    expect(describe({ kind: 'command_issued', command: { command: 'park' } }).text).toBe('Sent: park');
+    expect(describe({ kind: 'command_issued', command: { command: 'park' } }).text).toBe('Sent · Park');
     expect(describe({ kind: 'position_state_changed', position_state: 'unknown' })).toEqual({
       text: 'Mount position lost',
       attention: true,

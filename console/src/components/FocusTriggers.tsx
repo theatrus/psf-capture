@@ -115,12 +115,10 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
           Save
         </button>
       </div>
-      {wasOn && !same(request, saved.request) ? (
+      {wasOn && !same(request, saved.request) && (
         <p className="muted">
           Saved · {runText(saved.request)}. Save to update.
         </p>
-      ) : (
-        null
       )}
       {error && (
         <p className="command-error" role="alert">

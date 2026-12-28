@@ -81,7 +81,7 @@ function CameraSettings({ device, state }: { device: DeviceSummary; state: Camer
   const degrees = parse(target);
   if (!settings.length && !cooler) return null;
   return (
-    <div className="controls">
+    <div className="controls camera-settings">
       {settings.length > 0 && (
         <form
           className="row"
@@ -193,7 +193,7 @@ function FilterControls({ device, state }: { device: DeviceSummary; state: Filte
   const { busy, failure, send } = useCommand(device);
   return (
     <div className="controls">
-      <div className="row" role="group" aria-label="Filter">
+      <div className="row filters" role="group" aria-label="Filter">
         {state.slots.map((name, slot) => (
           <button
             key={slot}
