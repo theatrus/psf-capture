@@ -12,7 +12,7 @@ export default function CaptureSettings({ camera, state, locked }: {
 }) {
   const { devices } = useRig();
   const mayOperate = useMayOperate();
-  const [expanded, setExpanded] = useState(!state.last_frame);
+  const [expanded, setExpanded] = useState(!locked);
   const attached = devices.filter(
     (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel'),
   );
@@ -27,7 +27,6 @@ export default function CaptureSettings({ camera, state, locked }: {
     <details className="capture-settings" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary>Equipment</summary>
       {current.length > 0 && <p className="muted">{current.join(' · ')}</p>}
-      {locked && mayOperate && <p className="muted">Run active</p>}
       {mayOperate && !locked && settings && <CameraSettings device={camera} state={state} />}
       {attached.map((device) => (
         <section key={device.id} aria-label={device.name}>

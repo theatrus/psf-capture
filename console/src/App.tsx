@@ -1,37 +1,31 @@
-import { Camera, ClipboardList, Cpu, Crosshair, Focus, Layers, Menu, ScrollText, Shield, Target, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { ClipboardList, Cpu, Crosshair, Focus, PlayCircle, ScrollText, Settings2, Shield, Target } from 'lucide-react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Crashed from './components/Crashed';
 import ErrorBoundary from './components/ErrorBoundary';
 import SafetyBanner from './components/SafetyBanner';
 import StopButton from './components/StopButton';
 import { useMayOperate, useRig } from './hooks/useRig';
+import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
 import DevicesPage from './pages/DevicesPage';
 import FocusPage from './pages/FocusPage';
 import GuidingPage from './pages/GuidingPage';
-import ImagePage from './pages/ImagePage';
+import RunPage from './pages/RunPage';
 import JournalPage from './pages/JournalPage';
 import MountPage from './pages/MountPage';
 import PairPage from './pages/PairPage';
 import PlanPage from './pages/PlanPage';
-import RunsPage from './pages/RunsPage';
 import SafetyPage from './pages/SafetyPage';
 import SetupPage from './pages/SetupPage';
 import SignInPage from './pages/SignInPage';
 
-const PAGES = [
+const SETUP = [
   { to: '/devices', label: 'Devices', icon: Cpu },
-  { to: '/image', label: 'Capture', icon: Camera },
-  { to: '/runs', label: 'Runs', icon: Layers },
-  { to: '/safety', label: 'Safety', icon: Shield },
-];
-
-const MORE = [
   { to: '/mount', label: 'Mount', icon: Crosshair },
   { to: '/focus', label: 'Focus', icon: Focus },
   { to: '/guiding', label: 'Guiding', icon: Target },
   { to: '/plan', label: 'Plan', icon: ClipboardList },
-  { to: '/journal', label: 'Journal', icon: ScrollText },
+  { to: '/safety', label: 'Safety', icon: Shield },
 ];
 
 function Brand() {
@@ -44,48 +38,26 @@ function Brand() {
 }
 
 function Navigation({ page }: { page: string }) {
-  const [expanded, setExpanded] = useState(false);
-  const toggle = useRef<HTMLButtonElement>(null);
-  const cameraPath = useLocation().pathname.match(/^\/(?:image|runs)\/(.+)$/)?.[1];
-  const current = MORE.find(({ to }) => to === '/' + page);
-  const MoreIcon = expanded ? X : Menu;
-  const item = ({ to, label, icon: Icon }: (typeof PAGES)[number]) => (
-    <NavLink
-      key={to}
-      to={cameraPath && (to === '/image' || to === '/runs') ? `${to}/${cameraPath}` : to}
-      onClick={() => setExpanded(false)}
-    >
-      <Icon size={19} aria-hidden="true" />
-      {label}
-    </NavLink>
-  );
+  const onRun = ['run', 'image', 'runs'].includes(page);
   return (
-    <nav
-      className="app-nav"
-      aria-label="Pages"
-      onKeyDown={(event) => {
-        if (expanded && event.key === 'Escape') {
-          setExpanded(false);
-          toggle.current?.focus();
-        }
-      }}
-      onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setExpanded(false);
-      }}
-    >
-      {PAGES.map(item)}
-      <button
-        className={current ? 'nav-toggle selected' : 'nav-toggle'}
-        type="button"
-        ref={toggle}
-        aria-expanded={expanded}
-        aria-controls="more-pages"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <MoreIcon size={19} aria-hidden="true" />
-        {expanded ? 'Close' : 'More'}
-      </button>
-      <div id="more-pages">{MORE.map(item)}</div>
+    <nav className="app-nav" aria-label="Pages">
+      <Link to="/run" aria-current={onRun ? 'page' : undefined}><PlayCircle size={19} />Run</Link>
+      <NavLink to="/journal"><ScrollText size={19} />Journal</NavLink>
+      <Link to="/devices" aria-current={!onRun && page !== 'journal' ? 'page' : undefined}>
+        <Settings2 size={19} />Setup
+      </Link>
+    </nav>
+  );
+}
+
+function SetupNavigation() {
+  return (
+    <nav className="setup-nav" aria-label="Setup">
+      {SETUP.map(({ to, label, icon: Icon }) => (
+        <NavLink key={to} to={to}>
+          <Icon size={17} aria-hidden="true" />{label}
+        </NavLink>
+      ))}
     </nav>
   );
 }
@@ -108,10 +80,17 @@ function SafetyLink() {
 
 const LINK = { connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting' };
 
+function RunDraftProvider({ children }: { children: ReactNode }) {
+  const state = useState<RunDrafts>(() => new Map());
+  return <DraftContext.Provider value={state}>{children}</DraftContext.Provider>;
+}
+
 function Console() {
-  const { link, loaded, session } = useRig();
+  const { link, loaded, session, run } = useRig();
   const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
+  const setup = SETUP.find(({ to }) => to === '/' + page);
+  const title = page === 'journal' ? 'Journal' : setup?.label;
   if (page === 'pair' || session?.role === null) {
     return (
       <div className="app">
@@ -131,6 +110,7 @@ function Console() {
     <div className="app console">
       <header className="app-header">
         <Brand />
+        <Navigation page={page} />
         {session?.role === 'view' && <span className="view-only">View only</span>}
         <SafetyLink />
         <span className={`badge link-${link}`} role="status">
@@ -146,33 +126,35 @@ function Console() {
         )}
         {page !== 'safety' && <SafetyBanner />}
       </div>
-      <Navigation key={`nav-${page}`} page={page} />
+
       {/* A page of its own each time, so one opens at its top wherever the
           last was scrolled to. */}
-      <main key={page} className="app-main">
-        {page !== 'devices' && page !== 'setup' && (
-          <h2 className="page-title">{[...PAGES, ...MORE].find(({ to }) => to === '/' + page)?.label}</h2>
-        )}
-        <ErrorBoundary
-          fallback={(error, retry) => (
-            <Crashed what="This page" error={error} action="Retry" onAction={retry} />
-          )}
-        >
-          <Routes>
-            <Route path="/devices" element={<DevicesPage />} />
-            <Route path="/image/:camera?" element={<ImagePage />} />
-            <Route path="/mount" element={<MountPage />} />
-            <Route path="/focus" element={<FocusPage />} />
-            <Route path="/guiding" element={<GuidingPage />} />
-            <Route path="/plan" element={<PlanPage />} />
-            <Route path="/runs/:camera?" element={<RunsPage />} />
-            <Route path="/safety" element={<SafetyPage />} />
-            <Route path="/journal" element={<JournalPage />} />
-            <Route path="/setup" element={<SetupPage />} />
-            <Route path="*" element={<Navigate to="/devices" replace />} />
-          </Routes>
-        </ErrorBoundary>
-      </main>
+      <RunDraftProvider key={run}>
+        <main key={page} className="app-main">
+          {(setup || page === 'setup') && <SetupNavigation />}
+          {title && page !== 'devices' && <h2 className="page-title">{title}</h2>}
+          <ErrorBoundary
+            fallback={(error, retry) => (
+              <Crashed what="This page" error={error} action="Retry" onAction={retry} />
+            )}
+          >
+            <Routes>
+              <Route path="/devices" element={<DevicesPage />} />
+              <Route path="/run/:camera?" element={<RunPage />} />
+              <Route path="/image/:camera?" element={<RunPage initial="manual" />} />
+              <Route path="/mount" element={<MountPage />} />
+              <Route path="/focus" element={<FocusPage />} />
+              <Route path="/guiding" element={<GuidingPage />} />
+              <Route path="/plan" element={<PlanPage />} />
+              <Route path="/runs/:camera?" element={<RunPage />} />
+              <Route path="/safety" element={<SafetyPage />} />
+              <Route path="/journal" element={<JournalPage />} />
+              <Route path="/setup" element={<SetupPage />} />
+              <Route path="*" element={<Navigate to="/run" replace />} />
+            </Routes>
+          </ErrorBoundary>
+        </main>
+      </RunDraftProvider>
     </div>
   );
 }

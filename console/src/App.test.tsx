@@ -347,6 +347,8 @@ describe('the console', () => {
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/resume', { method: 'POST' });
     now({ stage: 'paused', reason: 'The mount no longer tracks' });
     expect(shown.getByRole('status')).toHaveTextContent('Paused. The mount no longer tracks');
+    expect(shown.getByRole('button', { name: 'Resume' })).toBeDisabled();
+    send({ type: 'device', device: main });
     expect(shown.getByRole('button', { name: 'Resume' })).toBeEnabled();
     await userEvent.click(shown.getByRole('button', { name: 'End run' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/end', { method: 'POST' });
@@ -709,7 +711,10 @@ describe('the console', () => {
     expect(shown.getByText('guide')).toBeInTheDocument();
     expect(shown.getByText('Every 3 lights')).toBeInTheDocument();
     send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
-    expect(shown.getByRole('status')).toHaveTextContent('Capturing');
+    expect(shown.getByRole('status')).toHaveTextContent('Preparing');
+    send({ type: 'device', device: { ...main, running: { command: 'expose', seconds: 60, image_type: 'light', save: true } } });
+    expect(shown.getByRole('status')).toHaveTextContent('Exposing · Light, 60 s');
+    expect(shown.getByText('#2 · Light, 60 s')).toBeInTheDocument();
   });
 
   it('asks before a mount that is lost searches, and before it is believed', async () => {
@@ -852,7 +857,19 @@ describe('the console', () => {
     expect(screen.queryByRole('button', { name: 'Expose' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/pause', { method: 'POST' });
+    send({ type: 'exposure_run', run: captureRun({ stage: 'pausing' }) });
+    expect(screen.getByText('Pausing after this frame')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Test frame' })).toBeNull();
     send({ type: 'exposure_run', run: captureRun({ stage: 'paused', reason: null }) });
+    expect(screen.getByRole('button', { name: 'Manual' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Save')).not.toBeChecked();
+    await userEvent.click(screen.getByRole('button', { name: 'Test frame' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/guide/commands',
+      expect.objectContaining({ body: '{"command":"expose","seconds":2,"image_type":"light","save":false}' }));
+    send({ type: 'device', device: { ...camera(frame(4)), running: { command: 'expose', seconds: 2, image_type: 'light', save: false } } });
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
+    expect(screen.getByText('3 of 8 · 10 s exposure left')).toBeInTheDocument();
+    send({ type: 'device', device: camera(frame(5)) });
     await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/resume', { method: 'POST' });
     await userEvent.click(screen.getByRole('button', { name: 'End run' }));
@@ -860,14 +877,40 @@ describe('the console', () => {
     send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
     expect(selected()).toHaveValue('guide');
     expect(screen.getByRole('button', { name: 'Expose' })).toBeEnabled();
-    expect(screen.getByRole('link', { name: 'New run' })).toHaveAttribute('href', '/runs/guide');
-    await userEvent.click(screen.getByRole('link', { name: 'Runs' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sequence' }));
+    expect(screen.getByRole('form', { name: 'New run' })).toBeInTheDocument();
     expect(selected()).toHaveValue('guide');
     await userEvent.selectOptions(selected(), 'main');
-    await userEvent.click(screen.getByRole('link', { name: 'Capture' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Manual' }));
     expect(selected()).toHaveValue('main');
     send({ type: 'exposure_run', run: captureRun({ stage: 'running' }) });
     expect(selected()).toHaveValue('main');
+  });
+
+  it('keeps draft steps across Manual, Setup and camera switches until a new run starts', async () => {
+    stubFetch([]);
+    open('/run/guide', [camera(null), camera(null, 'main')]);
+    const user = userEvent.setup();
+    const frames = () => screen.getByLabelText('Frames');
+    await user.clear(frames());
+    await user.type(frames(), '12');
+    await user.click(screen.getByRole('button', { name: 'Manual' }));
+    await user.click(screen.getByRole('button', { name: 'Sequence' }));
+    expect(frames()).toHaveValue(12);
+    await user.selectOptions(screen.getByLabelText('Camera'), 'main');
+    expect(frames()).toHaveValue(10);
+    await user.selectOptions(screen.getByLabelText('Camera'), 'guide');
+    expect(frames()).toHaveValue(12);
+    await user.click(screen.getByRole('link', { name: 'Setup' }));
+    await user.click(screen.getByRole('link', { name: 'Run' }));
+    await user.selectOptions(screen.getByLabelText('Camera'), 'guide');
+    expect(frames()).toHaveValue(12);
+    send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
+    expect(frames()).toHaveValue(8);
+    await user.clear(frames());
+    await user.type(frames(), '10001');
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    expect(screen.getByText('10,000 frames max')).toBeInTheDocument();
   });
 
   it('shows equipment in the selected optical path and respects focuser limits', async () => {
@@ -1495,21 +1538,21 @@ describe('the console', () => {
     expect(screen.getByText('4 of 4')).toBeInTheDocument();
   });
 
-  it('keeps a single page switcher and closes More after navigating', async () => {
+  it('opens on the run and groups equipment pages under Setup', async () => {
     stubFetch([]);
-    open('/devices', [camera(null)]);
-    const more = () => screen.getByRole('button', { name: 'More' });
-    const user = userEvent.setup();
-    await user.click(more());
-    expect(screen.getByRole('button', { name: 'Close' })).toHaveAttribute('aria-expanded', 'true');
-    await user.keyboard('{Escape}');
-    expect(more()).toHaveFocus();
-    await user.click(more());
-    await user.click(screen.getByRole('link', { name: 'Focus' }));
-    expect(more()).toHaveAttribute('aria-expanded', 'false');
-    await user.click(screen.getByRole('link', { name: 'Devices' }));
-    expect(screen.getAllByRole('navigation')).toHaveLength(1);
-    expect(screen.getByRole('link', { name: 'Devices' })).toHaveAttribute('aria-current', 'page');
+    open('/', [camera(null)]);
+    await screen.findByRole('form', { name: 'New run' });
+    const nav = within(screen.getByRole('navigation', { name: 'Pages' }));
+    expect(nav.getAllByRole('link').map((link) => link.textContent)).toEqual(['Run', 'Journal', 'Setup']);
+    expect(nav.getByRole('link', { name: 'Run' })).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(nav.getByRole('link', { name: 'Setup' }));
+    const setup = within(screen.getByRole('navigation', { name: 'Setup' }));
+    expect(setup.getByRole('link', { name: 'Devices' })).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(setup.getByRole('link', { name: 'Focus' }));
+    expect(screen.getByRole('link', { name: 'Focus' })).toHaveAttribute('aria-current', 'page');
+    expect(nav.getByRole('link', { name: 'Setup' })).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(nav.getByRole('link', { name: 'Run' }));
+    expect(screen.queryByRole('navigation', { name: 'Setup' })).toBeNull();
   });
 
   it.each(['/devices', '/image', '/journal'])('has Stop on %s', async (path) => {

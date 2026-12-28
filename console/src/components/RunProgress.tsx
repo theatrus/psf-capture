@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
+import { Pause, Play } from 'lucide-react';
 import { endExposures, pauseExposures, resumeExposures } from '../api/client';
-import type { DeviceSummary, ExposureRun } from '../api/types';
-import { centeringEnded, centeringStage, duration, guideEnded, guideStage, runEnded, runLeft, runStage, runTaken } from '../format';
-import { useRig } from '../hooks/useRig';
+import type { ExposureRun } from '../api/types';
+import { duration, runEnded, runLeft, runStage, runTaken } from '../format';
 import { useSend } from '../hooks/useSend';
 
-export function RunControls({ run, children }: { run: ExposureRun; children?: ReactNode }) {
+export function RunControls({ run, busy, children }: { run: ExposureRun; busy: boolean; children?: ReactNode }) {
   const { sending, error, send } = useSend();
   const { camera } = run.request;
   const { stage } = run.stage;
@@ -24,15 +24,15 @@ export function RunControls({ run, children }: { run: ExposureRun; children?: Re
           <button
             type="button"
             className={stage === 'paused' ? 'primary' : undefined}
-            disabled={sending}
+            disabled={sending || (stage === 'paused' && busy)}
             onClick={() => void send(() => resumeExposures(camera))}
           >
-            {resume}
+            {stage === 'paused' && <Play size={16} aria-hidden="true" />}{resume}
           </button>
         )}
         {works && (
-          <button type="button" title="Pause after this frame" disabled={sending} onClick={() => void send(() => pauseExposures(camera))}>
-            Pause
+          <button type="button" className="primary" title="Pause after this frame" disabled={sending} onClick={() => void send(() => pauseExposures(camera))}>
+            <Pause size={16} aria-hidden="true" /> Pause
           </button>
         )}
         {stage !== 'ending' && (
@@ -51,34 +51,15 @@ export function RunControls({ run, children }: { run: ExposureRun; children?: Re
   );
 }
 
-export function RunProgress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) {
-  const { centering, guiding } = useRig();
+export function RunProgress({ run }: { run: ExposureRun }) {
   const { request } = run;
-  const { center_on: on, guide } = request;
   const ended = runEnded(run.stage);
   const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
   const { text, tone } = runStage(run.stage);
   const left = runLeft(run);
-  // autofocus before a light, or whoever else has the camera
-  const waits = run.stage.stage === 'running' && camera.held_by;
-  const centres = waits && on && centering?.request.camera === camera.id && !centeringEnded(centering.stage);
-  // between two lights, until the guiding is steady
-  const steadies =
-    run.stage.stage === 'running' &&
-    !camera.running &&
-    guide?.settings.camera === guiding?.request.settings.camera &&
-    guiding &&
-    guiding.stage.stage !== 'guiding' &&
-    !guideEnded(guiding.stage);
-  const status = centres ? centeringStage(centering.stage).text
-    : waits ? `Waiting for ${camera.held_by}`
-    : steadies ? guideStage(guiding.stage).text
-    : text;
   return (
     <>
-      <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {status}
-      </p>
+      {ended && <p className={tone === 'good' ? 'complete' : 'muted'} role="status">{text}</p>}
       <div className="run-progress">
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
         <span>

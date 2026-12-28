@@ -7,11 +7,11 @@ import CommandError from './CommandError';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 
-export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
+export default function ExposeControl({ camera, test = false }: { camera: DeviceSummary; test?: boolean }) {
   const { busy, failure, send } = useCommand(camera);
   const [seconds, setSeconds] = useState('2');
   const [type, setType] = useState<ImageType>('light');
-  const [save, setSave] = useState(true);
+  const [save, setSave] = useState(!test);
   const value = Number(seconds);
   const exposing = camera.running?.command === 'expose';
   return (
@@ -49,9 +49,9 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
           Save
         </label>
         <button type="submit" className="primary" disabled={busy || !(value > 0)}>
-          {camera.held_by ? `Busy · ${camera.held_by}` : busy ? (exposing || !camera.running ? 'Exposing' : 'Busy') : 'Expose'}
+          {camera.held_by ? `Busy · ${camera.held_by}` : busy ? (exposing || !camera.running ? 'Exposing' : 'Busy') : test && !save ? 'Test frame' : 'Expose'}
         </button>
-        <AbortControl device={camera} />
+        {!test && <AbortControl device={camera} />}
       </div>
       <CommandError failure={failure} />
     </form>

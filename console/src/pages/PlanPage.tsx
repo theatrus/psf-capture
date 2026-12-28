@@ -148,7 +148,7 @@ function LinkPart({ link }: { link: DirectorLink }) {
 const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
 
 /** The plan being carried out, or how that ended. */
-function RunPart({ director }: { director: DirectorState }) {
+export function RunPart({ director }: { director: DirectorState }) {
   const { devices, safety } = useRig();
   const timed = devices.some(isTimed);
   const mayOperate = useMayOperate();

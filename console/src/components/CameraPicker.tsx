@@ -1,15 +1,15 @@
 import { useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { DeviceSummary } from '../api/types';
 
 /** Keep the active camera visible, including on a rig with a single camera. */
-export default function CameraPicker({ cameras, selected, page }: {
+export default function CameraPicker({ cameras, selected }: {
   cameras: DeviceSummary[];
   selected?: DeviceSummary;
-  page: 'image' | 'runs';
 }) {
   const navigate = useNavigate();
   const { camera } = useParams();
+  const page = useLocation().pathname.split('/')[1];
   const id = selected?.id;
   // Pin the first choice. Another operator’s run must not retarget a form.
   useEffect(() => {

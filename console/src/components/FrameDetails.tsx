@@ -1,0 +1,102 @@
+import type { ReactNode } from 'react';
+import type { FrameAnalysis, FrameSolve, FrameSummary } from '../api/types';
+import { angle, dms, hms, words } from '../format';
+
+function Fact({ name, attention, children }: { name: string; attention?: boolean; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd className={attention ? 'attention' : undefined}>{children}</dd>
+    </div>
+  );
+}
+
+/** Where a light points, once it has been solved. */
+function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | null }) {
+  if (frame.image_type !== 'light') return null;
+  if (solve?.sequence !== frame.sequence) return <Fact name="Solved">Solving</Fact>;
+  if (solve.result === 'failed') {
+    return (
+      <Fact name="Solved" attention>
+        Failed. {solve.reason}
+      </Fact>
+    );
+  }
+  const { solution } = solve;
+  const size = (pixels: number) => angle(pixels * solution.scale_arcsec);
+  return (
+    <>
+      <Fact name="Centre">
+        {hms(solution.ra_hours)}, {dms(solution.dec_degrees)} (J2000)
+      </Fact>
+      <Fact name="Field">
+        {size(frame.width)} × {size(frame.height)}, {solution.scale_arcsec.toFixed(2)}″/px
+      </Fact>
+      <Fact name="Rotation">
+        {solution.rotation_degrees.toFixed(1)}°{solution.mirrored && ', mirrored'}
+      </Fact>
+      {solution.mount_offset_arcsec !== null && <Fact name="Mount offset">{angle(solution.mount_offset_arcsec)}</Fact>}
+    </>
+  );
+}
+
+export default function FrameDetails({ frame, analysis, solve }: {
+  frame: FrameSummary;
+  analysis: FrameAnalysis | null;
+  solve: FrameSolve | null;
+}) {
+  const stats = analysis?.result === 'done' ? analysis.stats : null;
+  const fresh = analysis?.sequence === frame.sequence;
+  return (
+    <details className="frame-info">
+      <summary>
+        <b>Frame #{frame.sequence}</b>
+        <span>{words(frame.image_type)} · {frame.exposure_seconds} s</span>
+        {fresh && stats && <span>{stats.star_count} stars</span>}
+        {fresh && stats?.hfr && <span>HFR {stats.hfr.median.toFixed(2)} px</span>}
+        {!fresh && <span>Measuring</span>}
+        {fresh && !stats && <span className="attention">Analysis failed</span>}
+      </summary>
+      {/* Older stats remain available while the new frame is measured. */}
+      <dl className="frame-facts" aria-label="Frame details">
+        <Fact name="Frame">
+          #{frame.sequence}, {frame.exposure_seconds} s
+        </Fact>
+        <Fact name="Frame type">{words(frame.image_type)}</Fact>
+        {analysis?.sequence !== frame.sequence ? (
+          <Fact name="Measured">{stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</Fact>
+        ) : (
+          analysis.result === 'failed' && (
+            <Fact name="Measured" attention>
+              Failed. {analysis.reason}
+            </Fact>
+          )
+        )}
+        {stats && (
+          <Fact name="Stars">
+            {stats.star_count}
+            {stats.saturated_count > 0 && `, ${stats.saturated_count} saturated`}
+            {stats.star_count > stats.stars.length && `, brightest ${stats.stars.length} marked`}
+          </Fact>
+        )}
+        {stats?.hfr && (
+          <Fact name="HFR">
+            {stats.hfr.median.toFixed(2)} ± {stats.hfr.spread.toFixed(2)} px
+          </Fact>
+        )}
+        {stats && (
+          <>
+            <Fact name="Mean">{stats.mean_adu.toFixed(0)} ADU</Fact>
+            <Fact name="Max">{stats.max_adu} ADU</Fact>
+            <Fact name="Background">
+              {stats.background_adu.toFixed(0)} ADU, noise {stats.noise_adu.toFixed(1)}
+            </Fact>
+          </>
+        )}
+        <Fact name="Started">{new Date(frame.started_at_ms).toLocaleTimeString()}</Fact>
+        <Fact name="File">{frame.file ? frame.file.split('/').pop() : 'Not saved'}</Fact>
+        <Pointing frame={frame} solve={solve} />
+      </dl>
+    </details>
+  );
+}
