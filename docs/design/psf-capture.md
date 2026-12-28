@@ -1449,7 +1449,10 @@ on towards its pier.
 - **Two locks** in the data folder tell who is there. The daemon holds one
   for as long as it lives, which also keeps a second daemon out of the
   folder. The watchdog holds the other only while it has the mount, and a
-  daemon that starts waits for it.
+  daemon that starts waits for it. The pipe can close while the old daemon
+  still holds its lock. During the first second the watchdog
+  [checks a busy lock again](https://github.com/theatrus/psf-capture/issues/35)
+  before assuming a replacement daemon has started.
 - **With a roof that may be closed** it parks and closes instead of only
   ending the tracking, by the same rules as [the daemon](#closing-the-roof-as-built)
   and through a worker of its own. The lease carries the roofs, and whether

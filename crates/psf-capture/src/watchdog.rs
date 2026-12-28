@@ -114,6 +114,15 @@ fn lock_within(file: &File, limit: Duration) -> Result<bool> {
     }
 }
 
+/// The heartbeat pipe can close before the dying process releases its lock.
+/// Give it one tick from the loss of contact. A free lock answers at once,
+/// and later checks during parking and roof closure never wait again.
+fn daemon_is_back(folder: &Path, gone: Instant) -> Result<bool> {
+    let daemon = lock_file(folder, "daemon.lock")?;
+    let grace = TICK.saturating_sub(gone.elapsed());
+    Ok(!lock_within(&daemon, grace)?)
+}
+
 /// The daemon's claim on its data folder, which ends with its process.
 pub struct Claim(#[expect(dead_code, reason = "it is held, not read")] File);
 
@@ -351,6 +360,7 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
     };
     let watch = Watch {
         args,
+        gone: Instant::now(),
         workers,
         mount,
         roofs,
@@ -368,6 +378,7 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
 /// A mount whose daemon is gone.
 struct Watch<'a> {
     args: &'a WatchdogArgs,
+    gone: Instant,
     workers: Workers,
     mount: MountSetup,
     roofs: Vec<SafetySource>,
@@ -393,7 +404,7 @@ enum Try {
 
 impl Watch<'_> {
     fn see_to_it(&self, after: Duration) -> Result<()> {
-        let gone = Instant::now();
+        let gone = self.gone;
         // until it may track no longer, only a slew has to end
         let mut motion = MountMotion::Slew;
         let mut wait = FIRST_WAIT;
@@ -449,9 +460,7 @@ impl Watch<'_> {
     }
 
     fn daemon_is_back(&self) -> Result<bool> {
-        let daemon = lock_file(&self.args.data_dir, "daemon.lock")?;
-        // held for a moment, if nobody else has it
-        Ok(!lock_within(&daemon, Duration::ZERO)?)
+        daemon_is_back(&self.args.data_dir, self.gone)
     }
 
     /// Takes the mount. None but the holder of what this returns may use it.
@@ -667,6 +676,21 @@ mod tests {
             assert!(!line.contains('\n'));
             assert_eq!(serde_json::from_str::<Word>(&line).unwrap(), word);
         }
+    }
+
+    #[test]
+    fn a_dying_daemon_can_hold_the_lock_after_its_pipe_closes() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = claim(folder.path()).unwrap();
+        let exiting = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(old);
+        });
+        assert!(!daemon_is_back(folder.path(), Instant::now()).unwrap());
+        exiting.join().unwrap();
+
+        let _replacement = claim(folder.path()).unwrap();
+        assert!(daemon_is_back(folder.path(), Instant::now()).unwrap());
     }
 
     #[test]
