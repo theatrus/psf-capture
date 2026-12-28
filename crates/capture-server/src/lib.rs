@@ -46,10 +46,13 @@
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
 //! | `POST /api/v1/safety/override` | Answer for a source for some minutes, whatever it says |
+//! | `POST /api/v1/safety/close` | Stop everything, park the mount and close the roof. Returns at once |
+//! | `POST /api/v1/safety/shutdown` | End the plan and every run, do the same, and end the cooling |
+//! | `POST /api/v1/safety/drill` | Have a source count as unsafe until the rig has done what it asks for, which is real |
 //! | `GET /api/v1/safety/settings` | The sources, with their addresses; needs the configure role |
 //! | `PUT /api/v1/safety/settings` | Change them; needs the configure role |
 //! | `POST /api/v1/safety/test` | Ask a source once, which counts for nothing; needs the configure role |
-//! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing |
+//! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing, and stop a roof that is being closed |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
@@ -94,8 +97,8 @@ use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
     DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState,
     EventKind, ExposureRequest, ExposureRun, ExposureStage, FoundEquipment, GuideRequest, Guiding,
-    Health, JournalEntry, PlanStart, RigEvent, Role, SafetyOverride, SafetySettings, SafetySource,
-    SafetyState, SafetyTest, Setup, SetupState, SignIn, Target,
+    Health, JournalEntry, PlanStart, RigEvent, Role, SafetyDrill, SafetyOverride, SafetySettings,
+    SafetySource, SafetyState, SafetyTest, Setup, SetupState, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -228,6 +231,11 @@ impl AppState {
         self
     }
 
+    /// What watches the rig, for whoever has to act if the daemon dies.
+    pub fn safety(&self) -> &Safety {
+        &self.safety
+    }
+
     /// Keeps guiding's calibrations and logs in `folder`.
     pub fn with_guiding_in(self, folder: PathBuf) -> Self {
         self.guider.keep_in(folder);
@@ -336,6 +344,9 @@ pub fn router(state: AppState) -> Router {
         .route("/director/stop", post(stop_plan))
         .route("/safety", get(safety))
         .route("/safety/override", post(answer_for_source))
+        .route("/safety/close", post(close_roof))
+        .route("/safety/shutdown", post(shut_down))
+        .route("/safety/drill", post(drill))
         .route(
             "/safety/settings",
             get(safety_settings).put(set_safety_settings),
@@ -831,6 +842,30 @@ async fn answer_for_source(
         .map_err(ApiError::Device)?))
 }
 
+async fn close_roof(State(s): State<AppState>) -> ApiResult<SafetyState> {
+    tracing::info!("close the roof");
+    Ok(ok(s.safety.close_roof().map_err(ApiError::Device)?))
+}
+
+async fn shut_down(State(s): State<AppState>) -> ApiResult<SafetyState> {
+    tracing::info!("shut down");
+    let state = s.safety.shut_down().map_err(ApiError::Device)?;
+    // whatever is not under way need not end
+    let _ = s.director.stop();
+    for run in s.exposures.latest() {
+        let _ = s.exposures.end(&run.request.camera);
+    }
+    Ok(ok(state))
+}
+
+async fn drill(
+    State(s): State<AppState>,
+    body: Result<Json<SafetyDrill>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s.safety.drill(&wanted).map_err(ApiError::Device)?))
+}
+
 async fn safety_settings(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -930,6 +965,7 @@ async fn frame(
 /// since it cannot stop between two.
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
+    s.safety.stop();
     let stoppable = s.rig.devices().iter().filter(|d| {
         matches!(
             d.info().class,
@@ -1104,6 +1140,19 @@ mod tests {
         let other = json!({"source": "Rain", "minutes": 5});
         let (status, _) = call(&app, "POST", "/api/v1/safety/override", Some(other)).await;
         assert_eq!(status, StatusCode::CONFLICT);
+
+        // there is no roof, and nothing to see of one that only waits
+        let (status, _) = call(&app, "POST", "/api/v1/safety/close", None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let drill = Some(json!({"source": "Weather"}));
+        let (status, v) = call(&app, "POST", "/api/v1/safety/drill", drill).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(v["error"].as_str().unwrap().contains("only waits"), "{v}");
+        let (status, v) = call(&app, "POST", "/api/v1/safety/shutdown", None).await;
+        assert_eq!(
+            (status, &v["data"]["acting"]),
+            (StatusCode::OK, &json!(true))
+        );
         rig.shutdown(std::time::Duration::from_secs(1));
     }
 
@@ -1945,6 +1994,9 @@ mod tests {
             ("POST", "/director/stop"),
             ("GET", "/safety"),
             ("POST", "/safety/override"),
+            ("POST", "/safety/close"),
+            ("POST", "/safety/shutdown"),
+            ("POST", "/safety/drill"),
             ("GET", "/safety/settings"),
             ("PUT", "/safety/settings"),
             ("POST", "/safety/test"),

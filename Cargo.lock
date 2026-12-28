@@ -2205,11 +2205,13 @@ name = "psf-capture"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "capture-astro",
  "capture-device",
  "capture-driver-regain",
  "capture-driver-sim",
  "capture-imaging",
+ "capture-safety",
  "capture-server",
  "capture-store",
  "capture-types",

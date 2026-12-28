@@ -647,12 +647,22 @@ pub enum JournalRecord {
         reason: String,
         response: SafetyResponse,
     },
-    /// The daemon stopped or parked the equipment, as it was not safe.
+    /// The daemon saw to the equipment for its safety: stopped it, parked
+    /// the mount, closed the roof.
     SafetyActed {
         action: SafetyAction,
         /// What did not work of it.
         problem: Option<String>,
+        #[serde(default)]
+        cause: SafetyCause,
+        /// How long it took.
+        #[serde(default)]
+        seconds: Option<f64>,
     },
+    /// Someone has a source count as unsafe, to see what the rig does.
+    SafetyDrilled { source: String },
+    /// A roof is about to be told to close. Written before it is.
+    RoofClosing { roof: String },
     /// Someone answers for a source until then, in milliseconds since the
     /// Unix epoch, whatever it says.
     SafetyOverridden { source: String, until_ms: u64 },
@@ -681,6 +691,12 @@ pub enum JournalRecord {
     WatchdogStopped {
         /// What it was to end.
         motion: MountMotion,
+        /// Why it could not. It goes on trying for an hour.
+        problem: Option<String>,
+    },
+    /// The daemon was gone, so its watchdog parked the mount and closed the
+    /// roof.
+    WatchdogClosed {
         /// Why it could not. It goes on trying for an hour.
         problem: Option<String>,
     },

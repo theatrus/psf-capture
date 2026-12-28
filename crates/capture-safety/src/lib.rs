@@ -6,8 +6,9 @@
 //!
 //! When one no longer is, the supervisor in `act` sees to the equipment,
 //! whoever uses it: it gives up exposures, stops the mount and parks it, as
-//! far as the source asks for. It never moves the roof. What takes frames by
-//! itself asks [`Safety::refuses`] first.
+//! far as the source asks for. It closes a roof that it was told it may, and
+//! never opens one. What takes frames by itself asks [`Safety::refuses`]
+//! first.
 //!
 //! A roof that is not known to be open keeps the mount from moving, unless
 //! the telescope fits under it. That holds for every command, a person's
@@ -17,9 +18,9 @@ use alpaca::{Alpaca, Answer};
 use capture_device::frame::now_ms;
 use capture_device::{DeviceError, Guard, Rig};
 use capture_types::{
-    DeviceClass, DeviceCommand, EventKind, JournalRecord, SafetyKind, SafetyOverride,
-    SafetyResponse, SafetySettings, SafetySource, SafetySourceState, SafetyState, SafetyTest,
-    SafetyVerdict,
+    DeviceClass, DeviceCommand, EventKind, JournalRecord, RoofState, SafetyCause, SafetyDrill,
+    SafetyKind, SafetyOverride, SafetyReading, SafetyResponse, SafetySettings, SafetySource,
+    SafetySourceState, SafetyState, SafetyStep, SafetyTest, SafetyVerdict,
 };
 use evidence::Evidence;
 use std::hash::{BuildHasher, Hasher};
@@ -34,6 +35,9 @@ use tokio::task::AbortHandle;
 mod act;
 mod alpaca;
 mod evidence;
+mod roof;
+
+pub use roof::{Roof, RoofPace};
 
 /// The file in the daemon's data folder.
 pub const FILE: &str = "safety.json";
@@ -54,6 +58,7 @@ pub struct Pace {
     /// How long the mount has to park, and to stop.
     pub parks: Duration,
     pub stops: Duration,
+    pub roof: RoofPace,
 }
 
 impl Default for Pace {
@@ -63,6 +68,7 @@ impl Default for Pace {
             longest_wait: Duration::from_secs(30),
             parks: Duration::from_secs(300),
             stops: Duration::from_secs(10),
+            roof: RoofPace::default(),
         }
     }
 }
@@ -88,6 +94,24 @@ pub struct Refusal {
     pub until_ms: Option<u64>,
 }
 
+/// What has to be done if the daemon dies.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Emergency {
+    /// Every roof that is asked how it stands, if one of them may be closed.
+    pub roofs: Vec<SafetySource>,
+    /// It is being done, so nobody should wait for the daemon to come back.
+    pub at_once: bool,
+}
+
+/// What someone asked for.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    wanted: SafetyResponse,
+    cause: SafetyCause,
+    /// Whether the cameras' coolers end, too.
+    warm: bool,
+}
+
 /// The rig's safety.
 #[derive(Clone)]
 pub struct Safety {
@@ -102,6 +126,10 @@ struct Shared {
     verdict: watch::Sender<SafetyVerdict>,
     /// What has yet to be done with the equipment.
     owed: watch::Sender<Option<SafetyResponse>>,
+    /// What someone wants done, whether or not it is safe.
+    asked: watch::Sender<Option<Asked>>,
+    /// How often a person has stopped all of the rig.
+    stops: AtomicU64,
     /// How often the supervisor has begun to see to the equipment.
     acts: AtomicU64,
     /// How many use the rig by themselves.
@@ -121,6 +149,8 @@ struct Watched {
     overridden: Option<(Duration, u64)>,
     /// Whether it was last known to be safe, as the journal has it.
     known: Option<bool>,
+    /// It counts as unsafe, whatever it says, until that is seen to.
+    drill: bool,
     task: Option<AbortHandle>,
 }
 
@@ -134,6 +164,7 @@ impl Watched {
             safe_at_ms: None,
             overridden: None,
             known: None,
+            drill: false,
             task: None,
         }
     }
@@ -146,13 +177,20 @@ impl Watched {
     }
 
     fn passes(&self) -> bool {
-        self.evidence.permits || self.overridden.is_some()
+        !self.drill && (self.evidence.permits || self.overridden.is_some())
+    }
+
+    fn reason(&self) -> &str {
+        match self.drill {
+            true => "It counts as not safe, for a drill",
+            false => &self.evidence.reason,
+        }
     }
 
     /// Whether it asks for something to be done: from when it was known to
     /// be unsafe until it is safe again.
     fn asks(&self) -> bool {
-        !self.passes() && self.known == Some(false)
+        self.drill || (!self.passes() && self.known == Some(false))
     }
 
     /// Whether what is known of it still holds for `source`.
@@ -168,6 +206,8 @@ impl Watched {
             kind: self.source.kind,
             response: self.source.response,
             enabled: self.source.enabled,
+            closes: self.source.closes,
+            drill: self.drill,
             phase: e.phase,
             permits: e.permits,
             reason: e.reason.clone(),
@@ -207,6 +247,16 @@ struct Now {
     acted: bool,
     /// The supervisor is at it.
     busy: bool,
+    step: Option<SafetyStep>,
+    /// A roof is being closed, or will be once the mount is parked. That is
+    /// not safe, whatever it says of itself.
+    closing: bool,
+    /// So no mount may move any more.
+    still: bool,
+    /// What did not work the last time, and why it was tried.
+    trouble: Option<(String, SafetyCause)>,
+    /// What its mount says holds for a real telescope.
+    real_mount: bool,
     published: Option<SafetyState>,
     looked: (Instant, SystemTime),
 }
@@ -226,6 +276,9 @@ impl Now {
 
     /// Why the mount may not move, for the roof's sake.
     fn blocked(&self) -> Option<String> {
+        if self.still {
+            return Some("The roof is being closed".into());
+        }
         if self.unreadable.is_some() {
             return Some("Nobody knows whether the rig has a roof".into());
         }
@@ -233,14 +286,18 @@ impl Now {
             .enabled()
             .filter(|w| w.source.kind == SafetyKind::Roof && !w.source.clears);
         let shut = roofs.into_iter().find(|w| !w.passes())?;
-        let (name, why) = (&shut.source.name, &shut.evidence.reason);
+        let (name, why) = (&shut.source.name, shut.reason());
         Some(format!("{name} is not known to be open. {why}"))
     }
 
-    fn owed(&self) -> Option<SafetyResponse> {
+    /// The most that a source asks for now.
+    fn asked_for(&self) -> Option<SafetyResponse> {
         let asked = self.enabled().filter(|w| w.asks());
-        let asked = asked.map(|w| w.source.response).max()?;
-        let can = match asked {
+        asked.map(|w| w.source.response).max()
+    }
+
+    fn owed(&self) -> Option<SafetyResponse> {
+        let can = match self.asked_for()? {
             // it parks later, if the roof opens before the weather is good
             SafetyResponse::Park if self.blocked().is_some() => SafetyResponse::Stop,
             other => other,
@@ -262,12 +319,15 @@ impl Now {
             true => w.passes(),
             false => w.passes() && (w.overridden.is_some() || w.evidence.failed_checks == 0),
         };
-        let bad: Vec<_> = self
+        let mut bad: Vec<_> = self
             .enabled()
             .filter(|w| !passes(w))
-            .map(|w| format!("{}: {}", w.source.name, w.evidence.reason))
+            .map(|w| format!("{}: {}", w.source.name, w.reason()))
             .collect();
-        let asked = self.enabled().any(Watched::asks);
+        if self.closing && bad.is_empty() {
+            bad.push("The roof is being closed".into());
+        }
+        let asked = self.closing || self.enabled().any(Watched::asks);
         self.wary |= asked;
         if !bad.is_empty() {
             (self.safe, self.safe_since) = (false, None);
@@ -315,6 +375,7 @@ impl Now {
         }
         if !self.enabled().any(Watched::asks) {
             (self.done, self.acted) = (None, false);
+            self.trouble.take_if(|(_, why)| *why == SafetyCause::Unsafe);
         }
         let verdict = self.verdict(at, at_ms);
         let owed = self.owed();
@@ -323,6 +384,8 @@ impl Now {
             sources: self.watched.iter().map(Watched::state).collect(),
             blocked: self.blocked(),
             acting: self.busy || owed.is_some(),
+            step: self.step,
+            trouble: self.trouble.as_ref().map(|(what, _)| what.clone()),
         };
         let news = self.published.as_ref() != Some(&state);
         if news {
@@ -387,6 +450,21 @@ impl Shared {
             self.rig.bus().publish(EventKind::Safety { safety });
         }
         look.state
+    }
+
+    /// Takes in that a roof says it is closed, without waiting until it is
+    /// asked the next time.
+    fn saw_closed(&self, name: &str) {
+        let mut now = self.lock();
+        let at = self.began.elapsed();
+        if let Some(w) = now.watched.iter_mut().find(|w| w.source.name == name) {
+            let closed = SafetyReading {
+                safe: false,
+                roof: Some(RoofState::Closed),
+            };
+            w.evidence.checked(&Answer::Reading(closed), at, at);
+            w.answered_at_ms = Some(now_ms());
+        }
     }
 
     /// Looks again and again, since what is known grows old by itself.
@@ -607,11 +685,18 @@ impl Safety {
                 done: None,
                 acted: false,
                 busy: false,
+                step: None,
+                closing: false,
+                still: false,
+                trouble: None,
+                real_mount: false,
                 published: None,
                 looked: (Instant::now(), SystemTime::now()),
             }),
             verdict: watch::Sender::new(SafetyVerdict::Unwatched {}),
             owed: watch::Sender::new(None),
+            asked: watch::Sender::new(None),
+            stops: AtomicU64::new(0),
             acts: AtomicU64::new(0),
             enlisted: AtomicUsize::new(0),
             closing: watch::Sender::new(false),
@@ -753,6 +838,117 @@ impl Safety {
         tracing::warn!(?record, "safety");
         shared.record(record);
         Ok(shared.look())
+    }
+
+    /// Says whether what the mount says holds for a real telescope. Until it
+    /// does, only a simulated roof closes over one.
+    pub fn set_real_mount(&self, real: bool) {
+        self.shared.lock().real_mount = real;
+    }
+
+    fn ask_for(&self, asked: Asked) -> Result<SafetyState, DeviceError> {
+        {
+            let mut now = self.shared.lock();
+            if now.busy || now.owed().is_some() {
+                return Err(rejected(
+                    "The rig is being stopped, parked or closed already",
+                ));
+            }
+            now.busy = true;
+            self.shared.asked.send_replace(Some(asked));
+        }
+        Ok(self.shared.look())
+    }
+
+    fn may_close(&self) -> bool {
+        self.shared.lock().settings.closable().next().is_some()
+    }
+
+    /// Stops everything, parks the mount and closes the roof. It returns at
+    /// once, and that goes on.
+    pub fn close_roof(&self) -> Result<SafetyState, DeviceError> {
+        if !self.may_close() {
+            return Err(rejected("There is no roof that may be closed from here"));
+        }
+        self.ask_for(Asked {
+            wanted: SafetyResponse::Close,
+            cause: SafetyCause::Asked,
+            warm: false,
+        })
+    }
+
+    /// The same, and ends the cameras' cooling. Without a roof that may be
+    /// closed, it does the rest.
+    pub fn shut_down(&self) -> Result<SafetyState, DeviceError> {
+        let wanted = match self.may_close() {
+            true => SafetyResponse::Close,
+            false => SafetyResponse::Park,
+        };
+        self.ask_for(Asked {
+            wanted,
+            cause: SafetyCause::Asked,
+            warm: true,
+        })
+    }
+
+    /// Closes the roof as a plan's night is over, if there is one that may
+    /// be closed.
+    pub fn close_for_the_night(&self) {
+        let asked = Asked {
+            wanted: SafetyResponse::Close,
+            cause: SafetyCause::Dawn,
+            warm: false,
+        };
+        if self.may_close()
+            && let Err(e) = self.ask_for(asked)
+        {
+            tracing::warn!(error = %e, "the roof is not closed for the night");
+        }
+    }
+
+    /// Has a source count as unsafe until the rig has done all that it asks
+    /// for, which is real.
+    pub fn drill(&self, wanted: &SafetyDrill) -> Result<SafetyState, DeviceError> {
+        let source = wanted.source.clone();
+        {
+            let mut now = self.shared.lock();
+            if now.busy || now.unreadable.is_some() || now.enabled().any(Watched::asks) {
+                return Err(rejected(
+                    "Something is not safe now, so a drill has to wait",
+                ));
+            }
+            let found = now.watched.iter_mut().find(|w| w.source.name == source);
+            let found = found.filter(|w| w.source.enabled);
+            let w = found.ok_or_else(|| rejected(format!("Nothing asks a {source}")))?;
+            if w.source.response == SafetyResponse::Hold {
+                return Err(rejected(format!(
+                    "If {source} is not safe, the rig only waits, so there is nothing to see"
+                )));
+            }
+            w.drill = true;
+        }
+        self.shared.record(JournalRecord::SafetyDrilled { source });
+        Ok(self.shared.look())
+    }
+
+    /// Stops a roof that is being closed, and gives up what else is being
+    /// done, as a person stops the whole rig.
+    pub fn stop(&self) {
+        self.shared.stops.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// What has to be done if the daemon dies now.
+    pub fn emergency(&self) -> Emergency {
+        let now = self.shared.lock();
+        if now.settings.closable().next().is_none() {
+            return Emergency::default();
+        }
+        let roofs = now.settings.sources.iter();
+        let roofs = roofs.filter(|s| s.enabled && s.kind == SafetyKind::Roof);
+        Emergency {
+            roofs: roofs.cloned().collect(),
+            at_once: now.closing,
+        }
     }
 
     /// Asks a source once, which counts for nothing.

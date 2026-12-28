@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use capture_types::{SafetyKind, SafetyResponse, SafetySettings, SafetySource, SafetyTiming};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How the server does what it is asked.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,6 +30,10 @@ pub struct Sky {
     pub safe: bool,
     /// As Alpaca counts: 0 is open, and then closed, opening, closing, error.
     pub shutter: i32,
+    /// How long it takes to close. None if it does not listen.
+    pub closes: Option<Duration>,
+    /// Since when it is closing.
+    pub closing: Option<Instant>,
     pub connected: bool,
     /// Whether it lets itself be connected.
     pub connects: bool,
@@ -48,6 +52,8 @@ impl Server {
         let sky = Arc::new(Mutex::new(Sky {
             safe: true,
             shutter: 0,
+            closes: Some(Duration::from_millis(300)),
+            closing: None,
             connected: true,
             connects: true,
             mood: Mood::Well,
@@ -78,8 +84,23 @@ impl Server {
             connect: false,
             response,
             clears: false,
+            closes: false,
+            simulated: false,
             timing: Some(quick()),
         }
+    }
+
+    /// A roof that may be closed.
+    pub fn roof(&self) -> SafetySource {
+        SafetySource {
+            closes: true,
+            ..self.source(SafetyKind::Roof, SafetyResponse::Stop)
+        }
+    }
+
+    /// How often it was asked for this.
+    pub fn times(&self, what: &str) -> usize {
+        self.sky().asked.iter().filter(|a| *a == what).count()
     }
 
     /// Settings with the one source that watches the weather.
@@ -143,7 +164,27 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             }
             ("connected", false) => sky.connected.to_string(),
             ("issafe", _) => sky.safe.to_string(),
-            ("shutterstatus", _) => sky.shutter.to_string(),
+            ("shutterstatus", _) => {
+                let long = sky.closes.unwrap_or(Duration::MAX);
+                if sky.closing.take_if(|at| at.elapsed() >= long).is_some() {
+                    sky.shutter = 1;
+                }
+                sky.shutter.to_string()
+            }
+            ("cansetshutter", _) => "true".to_owned(),
+            ("closeshutter", true) => {
+                if sky.closes.is_some() {
+                    (sky.shutter, sky.closing) = (3, Some(Instant::now()));
+                }
+                "null".to_owned()
+            }
+            ("abortslew", true) => {
+                // half open, as far as it knows
+                if sky.closing.take().is_some() {
+                    sky.shutter = 4;
+                }
+                "null".to_owned()
+            }
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         (sky.mood, value)

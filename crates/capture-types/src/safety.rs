@@ -28,6 +28,9 @@ pub enum SafetyResponse {
     Stop,
     /// The mount parks, unless the roof is in its way.
     Park,
+    /// Then every roof that the daemon may close closes, too. Nothing opens
+    /// it again.
+    Close,
 }
 
 /// How a source is asked, and what it takes to believe it.
@@ -110,6 +113,15 @@ pub struct SafetySource {
     /// may move whatever the roof does. Only for a roof.
     #[serde(default)]
     pub clears: bool,
+    /// The daemon may close it: when a source asks for that or a person
+    /// does, at the end of a plan's night, and when the daemon dies. It never
+    /// opens it. Only for a roof.
+    #[serde(default)]
+    pub closes: bool,
+    /// It is a simulator, so a simulated mount may say that nothing is in
+    /// its way. Only for a roof.
+    #[serde(default)]
+    pub simulated: bool,
     /// The usual for its kind, if not given.
     #[serde(default)]
     pub timing: Option<SafetyTiming>,
@@ -152,6 +164,11 @@ const LONGEST_NAME: usize = 100;
 const LONGEST_ADDRESS: usize = 500;
 
 impl SafetySettings {
+    /// The roofs that the daemon may close.
+    pub fn closable(&self) -> impl Iterator<Item = &SafetySource> {
+        self.sources.iter().filter(|s| s.enabled && s.closes)
+    }
+
     /// Whether these can be kept, or what is wrong with them. The addresses
     /// are looked at elsewhere.
     pub fn check(&self) -> Result<(), String> {
@@ -176,8 +193,26 @@ impl SafetySettings {
             if source.address.len() > LONGEST_ADDRESS {
                 return Err(format!("{name}: that cannot be an address"));
             }
-            if source.clears && source.kind != SafetyKind::Roof {
+            let roof = source.kind == SafetyKind::Roof;
+            if source.clears && !roof {
                 return Err(format!("{name} is no roof that could clear the telescope"));
+            }
+            if (source.closes || source.simulated) && !roof {
+                return Err(format!("{name} is no roof that could close"));
+            }
+            if source.response == SafetyResponse::Close {
+                // one that is not open is on its way or out of reach, and the
+                // mount cannot park under it any more
+                if roof {
+                    return Err(format!(
+                        "{name} is a roof, and cannot close because it is not open"
+                    ));
+                }
+                if source.enabled && self.closable().next().is_none() {
+                    return Err(format!(
+                        "{name} is to close the roof, but there is none that may be closed"
+                    ));
+                }
             }
             source
                 .timing()
@@ -292,6 +327,10 @@ pub struct SafetySourceState {
     pub kind: SafetyKind,
     pub response: SafetyResponse,
     pub enabled: bool,
+    /// The daemon may close this roof.
+    pub closes: bool,
+    /// It counts as unsafe for a drill, whatever it says.
+    pub drill: bool,
     pub phase: SafetyPhase,
     /// Whether it lets the rig take frames, by what it says alone.
     pub permits: bool,
@@ -334,17 +373,61 @@ pub struct SafetyState {
     pub sources: Vec<SafetySourceState>,
     /// Why the mount may not move, for the roof's sake.
     pub blocked: Option<String>,
-    /// The rig is being stopped or parked.
+    /// The rig is being stopped or parked, or a roof closed.
     pub acting: bool,
+    /// How far that is.
+    pub step: Option<SafetyStep>,
+    /// What did not work of it the last time, until it does.
+    pub trouble: Option<String>,
 }
 
-/// What the daemon did with the equipment as it was not safe.
+/// What is being done with the equipment for its safety.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyStep {
+    Stopping,
+    Parking,
+    Closing,
+    /// Something did not work, and is tried again soon.
+    Waiting,
+}
+
+/// Why the daemon saw to the equipment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyCause {
+    /// It was not safe.
+    #[default]
+    Unsafe,
+    /// Someone asked for it.
+    Asked,
+    /// A plan's night was over.
+    Dawn,
+    /// Someone wanted to see that it works.
+    Drill,
+}
+
+/// What the daemon did with the equipment for its safety.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SafetyAction {
     Stopped,
     Parked,
+    /// Every roof that it may close is closed.
+    Closed,
+}
+
+/// Has a source count as unsafe until the rig has done what it asks for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct SafetyDrill {
+    /// The source's name.
+    pub source: String,
 }
 
 /// Answers for a source for a while, or no longer.
@@ -404,6 +487,8 @@ mod tests {
     fn a_source_says_what_it_leaves_out() {
         let rain = source("Rain");
         assert!(rain.enabled && !rain.connect && !rain.clears);
+        // nothing that moves a roof is a default
+        assert!(!rain.closes && !rain.simulated);
         assert_eq!((rain.device, rain.timing()), (0, SafetyTiming::default()));
         let roof = SafetySource {
             kind: SafetyKind::Roof,
@@ -436,5 +521,23 @@ mod tests {
         assert!(check(|s| s.sources[0].name = " ".into()).is_err());
         assert!(check(|s| s.sources[0].clears = true).is_err());
         assert!(check(|s| s.resume_minutes = -1.0).is_err());
+
+        let roof = |s: &mut SafetySettings, closes| {
+            (s.sources[1].kind, s.sources[1].closes) = (SafetyKind::Roof, closes);
+            s.sources[0].response = SafetyResponse::Close;
+        };
+        assert_eq!(check(|s| roof(s, true)), Ok(()));
+        assert!(check(|s| roof(s, false)).unwrap_err().contains("none"));
+        let off = check(|s| {
+            roof(s, true);
+            s.sources[1].enabled = false;
+        });
+        assert!(off.unwrap_err().contains("none"));
+        let itself = check(|s| {
+            roof(s, true);
+            s.sources[1].response = SafetyResponse::Close;
+        });
+        assert!(itself.unwrap_err().contains("is a roof"));
+        assert!(check(|s| s.sources[0].closes = true).is_err());
     }
 }

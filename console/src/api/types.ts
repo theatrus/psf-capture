@@ -339,11 +339,19 @@ export type JournalRecord = { "kind": "started", version: string, } | { "kind": 
 /**
  * What did not work of it.
  */
-problem: string | null, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
+problem: string | null, cause: SafetyCause, 
+/**
+ * How long it took.
+ */
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
 /**
  * What it was to end.
  */
 motion: MountMotion, 
+/**
+ * Why it could not. It goes on trying for an hour.
+ */
+problem: string | null, } | { "kind": "watchdog_closed", 
 /**
  * Why it could not. It goes on trying for an hour.
  */
@@ -1281,7 +1289,7 @@ export type SafetyKind = "monitor" | "roof";
  * What the rig does once a source no longer says it is safe. Each does
  * what the ones before it do, too.
  */
-export type SafetyResponse = "hold" | "stop" | "park";
+export type SafetyResponse = "hold" | "stop" | "park" | "close";
 
 /**
  * How a source is asked, and what it takes to believe it.
@@ -1351,6 +1359,17 @@ connect: boolean, response: SafetyResponse,
  */
 clears: boolean, 
 /**
+ * The daemon may close it: when a source asks for that or a person
+ * does, at the end of a plan's night, and when the daemon dies. It never
+ * opens it. Only for a roof.
+ */
+closes: boolean, 
+/**
+ * It is a simulator, so a simulated mount may say that nothing is in
+ * its way. Only for a roof.
+ */
+simulated: boolean, 
+/**
  * The usual for its kind, if not given.
  */
 timing: SafetyTiming | null, };
@@ -1390,7 +1409,15 @@ export type SafetyPhase = "unknown" | "confirming" | "safe" | "grace" | "doubtfu
 /**
  * How one source stands.
  */
-export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean, phase: SafetyPhase, 
+export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean, 
+/**
+ * The daemon may close this roof.
+ */
+closes: boolean, 
+/**
+ * It counts as unsafe for a drill, whatever it says.
+ */
+drill: boolean, phase: SafetyPhase, 
 /**
  * Whether it lets the rig take frames, by what it says alone.
  */
@@ -1423,14 +1450,41 @@ export type SafetyState = { verdict: SafetyVerdict, sources: Array<SafetySourceS
  */
 blocked: string | null, 
 /**
- * The rig is being stopped or parked.
+ * The rig is being stopped or parked, or a roof closed.
  */
-acting: boolean, };
+acting: boolean, 
+/**
+ * How far that is.
+ */
+step: SafetyStep | null, 
+/**
+ * What did not work of it the last time, until it does.
+ */
+trouble: string | null, };
 
 /**
- * What the daemon did with the equipment as it was not safe.
+ * What the daemon did with the equipment for its safety.
  */
-export type SafetyAction = "stopped" | "parked";
+export type SafetyAction = "stopped" | "parked" | "closed";
+
+/**
+ * Why the daemon saw to the equipment.
+ */
+export type SafetyCause = "unsafe" | "asked" | "dawn" | "drill";
+
+/**
+ * What is being done with the equipment for its safety.
+ */
+export type SafetyStep = "stopping" | "parking" | "closing" | "waiting";
+
+/**
+ * Has a source count as unsafe until the rig has done what it asks for.
+ */
+export type SafetyDrill = { 
+/**
+ * The source's name.
+ */
+source: string, };
 
 /**
  * Answers for a source for a while, or no longer.

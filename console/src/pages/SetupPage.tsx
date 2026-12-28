@@ -175,7 +175,8 @@ function Form({ state }: { state: SetupState }) {
         )}
         {!draft.simulate && (
           <>
-            {found ? (
+            <p className="muted">Scanning briefly disconnects devices and turns off cooling.</p>
+            {found && (
               <div role="status" className="setup-found">
                 {foundLines(found).map((line) => (
                   <p key={line}>{line}</p>
@@ -186,10 +187,6 @@ function Form({ state }: { state: SetupState }) {
                   </p>
                 ))}
               </div>
-            ) : (
-              <p className="muted">
-                Scanning briefly disconnects devices and turns off cooling.
-              </p>
             )}
             <Part name="Mount" on={mount.on} onSwitch={(on) => setMount({ on })}>
               <div className="row">
@@ -241,8 +238,8 @@ function Form({ state }: { state: SetupState }) {
                 />
               </div>
               <p className="muted">
-                Use negative values for south and west. If the daemon stops, slewing stops immediately.
-                Tracking stops after the timeout.
+                Use negative values for south and west. If the daemon fails, slewing stops immediately.
+                After timeout, tracking stops. With roof control enabled, the mount parks and the roof closes.
               </p>
             </Part>
             <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />
@@ -296,7 +293,7 @@ function Form({ state }: { state: SetupState }) {
         )}
         <div className="row">
           <button type="submit" className="primary">Save & connect</button>
-          <Link to="/devices">Cancel</Link>
+          {!busy && <Link to="/devices">{state.fixed ? 'Back' : 'Cancel'}</Link>}
         </div>
       </fieldset>
       {save.error && (
@@ -326,7 +323,7 @@ export default function SetupPage() {
   return (
     <div className="setup-page">
       <h2 className="page-title">Equipment</h2>
-      {state?.fixed && <p className="notice">{state.fixed}.</p>}
+      {state?.fixed && <p className="notice notice-warning">{state.fixed}.</p>}
       {state?.problem && (
         <p className="notice notice-error" role="alert">
           {state.problem}

@@ -21,7 +21,7 @@ use base64::Engine;
 use capture_types::{
     AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId,
     DirectorPairing, DirectorSettings, EventKind, ExposureRequest, ExposureStage, GuideRequest,
-    GuideStage, PlanStart, RigEvent, SafetySettings, SafetySource, Setup,
+    GuideStage, PlanStart, RigEvent, SafetyDrill, SafetySettings, SafetySource, Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -77,6 +77,9 @@ camera takes no other exposure runs meanwhile.
 exposure runs with lights pause, and the daemon stops or parks the mount by itself. Do not work \
 around it. A roof that is not known to be open keeps the mount from moving. Only a person can \
 override a source, in the console.
+- close_roof parks the mount and closes the roof, if the rig has one that may be closed. shut_down \
+ends the night. Both go on by themselves; follow `step` and `trouble` in get_safety. Nothing here \
+opens a roof.
 - An error starts with its kind. After uncertain or lost the command may have run: look at the \
 device before you send it again.
 - To find out what went wrong, read get_journal, then get_log.";
@@ -884,6 +887,36 @@ impl Mcp {
     #[tool(annotations(read_only_hint = true))]
     async fn get_safety(&self, context: RequestContext<RoleServer>) -> Answer {
         self.get(&context, "/safety").await
+    }
+
+    /// Stops everything, parks the mount, and closes every roof that may be
+    /// closed. Returns at once; get_safety says how far it is, and what does
+    /// not work. A plan waits then until someone opens the roof, which no
+    /// tool can. stop_all stops it.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn close_roof(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/safety/close", None).await
+    }
+
+    /// Ends the night: ends the plan and every exposure run, parks the
+    /// mount, closes the roof if it may be closed, and ends the cameras'
+    /// cooling. Returns at once, as close_roof does.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn shut_down(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/safety/shutdown", None).await
+    }
+
+    /// Has a safety source count as unsafe until the rig has done all that
+    /// it asks for, to see that it works. That is real: the work under way
+    /// is lost, the mount parks and the roof closes. Ask the user first.
+    #[tool(annotations(destructive_hint = true))]
+    async fn drill_safety(
+        &self,
+        Parameters(wanted): Parameters<SafetyDrill>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let body = Some(json_of(&wanted));
+        self.post(&context, "/safety/drill", body).await
     }
 
     /// The safety sources as they are set up. Needs the configure role.

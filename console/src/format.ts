@@ -280,9 +280,25 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'source_unsafe':
       return line(`${record.source} · Unsafe. ${record.reason}`, true);
     case 'safety_acted': {
-      const what = record.action === 'parked' ? 'Unsafe · Mount parked' : 'Unsafe · Equipment stopped';
+      const did = {
+        stopped: 'Equipment stopped',
+        parked: 'Mount parked',
+        closed: 'Roof closed',
+      }[record.action];
+      const why = {
+        unsafe: 'Unsafe',
+        asked: 'Manual',
+        dawn: 'Dawn',
+        drill: 'Drill',
+      }[record.cause];
+      const took = record.seconds === null ? '' : ` · ${Math.round(record.seconds)} s`;
+      const what = `${why} · ${did}${took}`;
       return line(record.problem === null ? what : `${what}. ${record.problem}`, record.problem !== null);
     }
+    case 'safety_drilled':
+      return line(`Drill · ${record.source} marked unsafe`);
+    case 'roof_closing':
+      return line(`Close requested · ${record.roof}`);
     case 'safety_overridden':
       return line(`${record.source} override until ${new Date(record.until_ms).toLocaleTimeString()}`, true);
     case 'safety_override_ended':
@@ -310,6 +326,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         true,
       );
     }
+    case 'watchdog_closed':
+      return line(
+        record.problem === null
+          ? 'Daemon offline. Watchdog parked mount and closed roof'
+          : `Daemon offline. Watchdog failed to close roof. ${record.problem}`,
+        true,
+      );
     case 'device_added':
       return line(`Added ${record.name}`);
     case 'command_issued':
