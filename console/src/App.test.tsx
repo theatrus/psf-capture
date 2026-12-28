@@ -360,6 +360,8 @@ describe('the console', () => {
     expect(again.getAllByRole('listitem')).toHaveLength(2);
     await userEvent.click(within(again.getByRole('listitem', { name: 'Step 1' })).getByRole('button', { name: 'Remove' }));
     expect(again.getByLabelText('Filter')).toHaveValue('L');
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Last run' })).getByText('Run complete')).toBeInTheDocument();
   });
 
   const mount: DeviceSummary = {
@@ -866,7 +868,8 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Test frame' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/guide/commands',
       expect.objectContaining({ body: '{"command":"expose","seconds":2,"image_type":"light","save":false}' }));
-    send({ type: 'device', device: { ...camera(frame(4)), running: { command: 'expose', seconds: 2, image_type: 'light', save: false } } });
+    send({ type: 'device', device: { ...camera(frame(4)), running_since_ms: Date.now() - 1_000,
+      running: { command: 'expose', seconds: 2, image_type: 'light', save: false } } });
     expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
     expect(screen.getByText('3 of 8 · 10 s exposure left')).toBeInTheDocument();
     send({ type: 'device', device: camera(frame(5)) });
@@ -875,6 +878,8 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'End run' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/end', { method: 'POST' });
     send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.queryByText('Ended early')).toBeNull();
     expect(selected()).toHaveValue('guide');
     expect(screen.getByRole('button', { name: 'Expose' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Sequence' }));
@@ -972,18 +977,32 @@ describe('the console', () => {
         running: { command: 'expose', image_type: 'light', seconds: 120, save: true },
         running_since_ms: start,
       } satisfies DeviceSummary;
-      open('/run', [exposing], null, [], [captureRun({ stage: 'running' })]);
+      const run = captureRun({ stage: 'running' });
+      run.request.steps[0] = { ...run.request.steps[0], seconds: 120, count: 4 };
+      open('/run', [exposing], null, [], [run]);
       const clock = () => screen.getByRole('timer', { name: 'Exposure left' });
       expect(clock()).toHaveTextContent('1:15 left');
+      expect(screen.getByText('3 of 4 · 75 s exposure left')).toBeInTheDocument();
       vi.setSystemTime(start + 90_000);
       act(() => vi.advanceTimersByTime(250));
       send({ type: 'device', device: { ...exposing, age_ms: 45000 } });
       expect(clock()).toHaveTextContent('30 s left');
+      expect(screen.getByText('3 of 4 · 30 s exposure left')).toBeInTheDocument();
+      send({ type: 'exposure_run', run: { ...run, stage: { stage: 'pausing' } } });
+      expect(screen.getByText('3 of 4 · 30 s exposure left')).toBeInTheDocument();
       vi.setSystemTime(start + 120_000);
       act(() => vi.advanceTimersByTime(250));
       expect(clock()).toHaveTextContent('Finishing');
+      expect(screen.getByRole('progressbar', { name: 'Frames taken' })).toHaveAttribute('value', '3');
+      expect(screen.queryByText(/exposure left/)).toBeNull();
       send({ type: 'device', device: camera(frame(1)) });
       expect(screen.queryByRole('timer')).toBeNull();
+      // A manual light while paused has its own clock and never advances this run.
+      send({ type: 'exposure_run', run: { ...run, stage: { stage: 'paused', reason: null } } });
+      send({ type: 'device', device: { ...exposing, running_since_ms: Date.now() } });
+      act(() => vi.advanceTimersByTime(1_250));
+      expect(clock()).toHaveTextContent('1:59 left');
+      expect(screen.getByText('3 of 4 · 2 min exposure left')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

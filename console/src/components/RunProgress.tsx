@@ -51,12 +51,12 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
   );
 }
 
-export function RunProgress({ run }: { run: ExposureRun }) {
+export function RunProgress({ run, elapsed = 0 }: { run: ExposureRun; elapsed?: number }) {
   const { request } = run;
   const ended = runEnded(run.stage);
   const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
   const { text, tone } = runStage(run.stage);
-  const left = runLeft(run);
+  const remaining = runLeft(run).seconds - elapsed;
   return (
     <>
       {ended && <p className={tone === 'good' ? 'complete' : 'muted'} role="status">{text}</p>}
@@ -64,7 +64,7 @@ export function RunProgress({ run }: { run: ExposureRun }) {
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
         <span>
           {runTaken(run)} of {total}
-          {!ended && ` · ${duration(left.seconds)} exposure left`}
+          {!ended && remaining > 0 && ` · ${duration(remaining)} exposure left`}
         </span>
       </div>
     </>

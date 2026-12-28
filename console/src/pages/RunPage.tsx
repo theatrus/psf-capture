@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Aperture, ArrowRight, Focus, Crosshair, Target } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import type { DeviceSummary, ExposureRun } from '../api/types';
@@ -6,7 +6,6 @@ import AbortControl from '../components/AbortControl';
 import CameraPicker from '../components/CameraPicker';
 import CaptureSettings from '../components/CaptureSettings';
 import ExposeControl from '../components/ExposeControl';
-import ExposureClock from '../components/ExposureClock';
 import FrameDetails from '../components/FrameDetails';
 import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
@@ -14,6 +13,7 @@ import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
 import { focusEnded, runEnded, stepName } from '../format';
+import { useExposureClock } from '../hooks/useExposureClock';
 import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
@@ -23,12 +23,60 @@ import { RunPart } from './PlanPage';
 
 type Panel = 'sequence' | 'manual' | 'plan';
 
-function FirstStep({ camera, run }: { camera: string; run?: ExposureRun }) {
-  const draft = useSavedDraft(camera, run);
+function firstStep(draft: ReturnType<typeof useSavedDraft>, run?: ExposureRun) {
   const step = stepOf(draft?.steps[0] ?? stepDraft(0, run?.request.steps[0]));
   if (!(step.seconds > 0 && step.seconds <= 3600 && step.count > 0)) return 'Edit step';
   const center = draft?.center ?? !!run?.request.center_on;
   return `${center && step.image_type === 'light' ? 'Centre · ' : ''}#1 · ${stepName(step)}`;
+}
+
+function RunToolbar({ camera, run, selected, mode, busy, picker }: {
+  camera: DeviceSummary;
+  run?: ExposureRun;
+  selected: Panel;
+  mode: 'active' | 'paused' | 'idle';
+  busy: boolean;
+  picker: ReactNode;
+}) {
+  const rig = useRig();
+  const mayOperate = useMayOperate();
+  const draft = useSavedDraft(camera.id, run);
+  const active = run && !runEnded(run.stage);
+  const paused = mode === 'paused';
+  const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
+  const clock = useExposureClock(camera, rig.link === 'live');
+  // Keep a completed run's result until the operator starts setting up the next one.
+  const showRun = active || (selected === 'sequence' && !draft);
+  const { now, next, tone } = runState(rig, camera, showRun ? run : undefined);
+  const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
+    : firstStep(draft, run);
+  const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save
+    ? clock?.elapsed : undefined;
+  return (
+    <div className="run-toolbar">
+      {picker}
+      <div className="run-now">
+        <span>
+          {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
+          {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
+        </span>
+        <strong className={tone ?? mode} role="status">{now}</strong>
+      </div>
+      <div className="run-next">
+        <span>Next</span>
+        <strong>{next ?? ready}</strong>
+      </div>
+      {mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
+        <TestFrame key={camera.id} camera={camera} blocked={busy} />
+      )}
+      {active && mayOperate && (
+        <RunControls key={camera.id} run={run} busy={busy}>
+          {!focusing && <AbortControl device={camera} />}
+        </RunControls>
+      )}
+      {active && <RunProgress run={run} elapsed={elapsed} />}
+    </div>
+  );
 }
 
 function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boolean; busy: boolean }) {
@@ -109,7 +157,6 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
 export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const rig = useRig();
   const { devices, run: session, loaded, exposureRuns, director } = rig;
-  const mayOperate = useMayOperate();
   const mayConfigure = useMayConfigure();
   const { camera: chosen } = useParams();
   const [showStars, setShowStars] = useState(true);
@@ -141,39 +188,18 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       (d.state?.class === 'filter_wheel' && d.state.moving) ||
       (d.state?.class === 'mount' && d.state.slewing)
     ));
-  const { now, next, tone } = runState(rig, camera, run);
   const selected = panel === 'plan' && (director?.camera !== camera.id || !director.link) ? 'sequence' : panel;
-  const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
-    : <FirstStep camera={camera.id} run={run} />;
   const mode = paused ? 'paused' : active || camera.id === planned ? 'active' : 'idle';
   return (
     <div className="run-workspace" role="region" aria-label={active ? 'Active run' : 'Run'}>
-      <div className="run-toolbar">
-        {picker}
-        <div className="run-now">
-          <span>
-            {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
-            {rig.link === 'live' && camera.running?.command === 'expose' && camera.running.seconds >= 1 &&
-              camera.running_since_ms !== undefined && !camera.held_by && (
-                <ExposureClock key={camera.running_since_ms} start={camera.running_since_ms} seconds={camera.running.seconds} />
-              )}
-          </span>
-          <strong className={tone ?? mode} role="status">{now}</strong>
-        </div>
-        <div className="run-next">
-          <span>Next</span>
-          <strong>{next ?? ready}</strong>
-        </div>
-        {mode === 'idle' && selected === 'sequence' && mayOperate && state && !focusing && (
-          <TestFrame key={camera.id} camera={camera} blocked={busy} />
-        )}
-        {active && mayOperate && (
-          <RunControls key={camera.id} run={run} busy={busy}>
-            {!focusing && <AbortControl device={camera} />}
-          </RunControls>
-        )}
-        {active && <RunProgress run={run} />}
-      </div>
+      <RunToolbar
+        camera={camera}
+        run={camera.id === planned ? undefined : run}
+        picker={picker}
+        selected={selected}
+        mode={mode}
+        busy={busy}
+      />
       <div className="run-preview">
         {frame && state ? (
           <>

@@ -98,6 +98,6 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   if (camera.connection.state !== 'connected' || !camera.state) {
     return { now: 'reason' in camera.connection ? camera.connection.reason : 'Waiting for camera', next: 'Connect', tone: 'warning' };
   }
-  const last = run && runStage(run.stage);
+  const last = run?.stage.stage === 'done' ? runStage(run.stage) : undefined;
   return { now: last?.text ?? 'Ready', next: null, tone: last?.tone };
 }
