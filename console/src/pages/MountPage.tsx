@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { cancelCentering, startCentering } from '../api/client';
 import type { Centering, CenteringLook, DeviceSummary } from '../api/types';
 import AbortControl from '../components/AbortControl';
+import DeviceCard from '../components/DeviceCard';
 import HomeControls from '../components/HomeControls';
 import TargetFields from '../components/TargetFields';
 import { angle, centeringEnded, centeringStage, dms, hms } from '../format';
@@ -24,13 +25,16 @@ function StartForm({
   const [draft, setDraft] = useState(() => targetDraft(last?.request.on));
   const { sending, error, send } = useSend();
   const on = targetOf(draft);
+  const selected = cameras.find((c) => c.id === camera);
+  const mount = devices.find((d) => d.class === 'mount' && selected?.looks_through.includes(d.id));
+  const ready = mount?.state?.class === 'mount' && mount.state.position_state !== 'unknown';
   return (
     <form
       className="panel controls mount-form"
       aria-label="Centre target"
       onSubmit={(event) => {
         event.preventDefault();
-        if (on) void send(() => startCentering({ camera, on }));
+        if (on && ready && !sending) void send(() => startCentering({ camera, on }));
       }}
     >
       <h3>Centre target</h3>
@@ -50,7 +54,7 @@ function StartForm({
       )}
       <TargetFields draft={draft} filters={filtersOf(devices, camera)} onChange={setDraft} />
       <div className="row">
-        <button type="submit" className="primary" disabled={sending || !on}>
+        <button type="submit" className="primary" disabled={sending || !on || !ready}>
           Slew & centre
         </button>
       </div>
@@ -138,37 +142,48 @@ export default function MountPage() {
   const { devices, centering, loaded } = useRig();
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
-  const mounts = devices.filter((d) => d.class === 'mount').map((d) => d.id);
-  const cameras = devices.filter((d) => d.looks_through.some((id) => mounts.includes(id)));
-  if (!cameras.length && !centering) {
-    return <p className="empty">{loaded ? 'No mounted camera' : 'Connecting…'}</p>;
+  const mounts = devices.filter((d) => d.class === 'mount');
+  const available = mounts.filter((d) => !lost.includes(d));
+  const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
+  if (!mounts.length && !centering) {
+    return <p className="empty">{loaded ? 'No mount' : 'Connecting…'}</p>;
   }
   const running = centering && !centeringEnded(centering.stage);
   return (
     <div className="workspace mount">
-      {lost.map((mount) => (
-        <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
-          {mount.state?.class === 'mount' && mount.state.slewing ? (
-            <p className="notice focus-stage" role="status">
-              {mount.name} · Homing
-            </p>
-          ) : (
-            <p className="notice notice-error" role="status">
-              {mount.name} · Position unknown. Movement blocked.
-            </p>
-          )}
-          {'reason' in mount.connection && <p className="attention">{mount.connection.reason}</p>}
-          {mayOperate && mount.state?.class === 'mount' && <HomeControls device={mount} state={mount.state} />}
-          {mayOperate && <AbortControl device={mount} />}
-        </section>
-      ))}
-      {mayOperate &&
-        (running ? (
-          <Cancel />
-        ) : (
-          cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
+      <div className="mount-target">
+        {lost.map((mount) => (
+          <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
+            {mount.state?.class === 'mount' && mount.state.slewing ? (
+              <p className="notice focus-stage" role="status">
+                {mount.name} · Homing
+              </p>
+            ) : (
+              <p className="notice notice-error" role="status">
+                {mount.name} · Position unknown. Movement blocked.
+              </p>
+            )}
+            {'reason' in mount.connection && <p className="attention">{mount.connection.reason}</p>}
+            {mayOperate && mount.state?.class === 'mount' && <HomeControls device={mount} state={mount.state} />}
+            {mayOperate && <AbortControl device={mount} />}
+          </section>
         ))}
-      {centering ? <Report centering={centering} /> : !mayOperate && <p className="empty">No target</p>}
+        {mayOperate &&
+          (running ? (
+            <Cancel />
+          ) : (
+            cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
+          ))}
+        {centering ? <Report centering={centering} /> : !mayOperate && cameras.length > 0 && <p className="empty">No target</p>}
+        {!cameras.length && !centering && <p className="empty">No mounted camera</p>}
+      </div>
+      {available.length > 0 && (
+        <div className="mount-devices">
+          {available.map((mount) => (
+            <DeviceCard key={mount.id} device={mount} showSlew={!cameras.length} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

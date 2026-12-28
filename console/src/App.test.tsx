@@ -746,6 +746,26 @@ describe('the console', () => {
     expect(card.getByRole('button', { name: 'Confirm position' })).toBeEnabled();
   });
 
+  it('keeps mount readings and tracking controls beside the target form', async () => {
+    const fetch = stubFetch([]);
+    open('/mount', [{ ...camera(null, 'main'), looks_through: ['mount'] }, mount]);
+    const status = within(screen.getByRole('article', { name: mount.name }));
+    expect(status.getByText('Tracking')).toBeInTheDocument();
+    expect(status.queryByRole('button', { name: 'Slew' })).toBeNull();
+    await userEvent.click(status.getByRole('button', { name: 'Stop tracking' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"tracking","enabled":false}' }));
+    expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeDisabled();
+  });
+
+  it('retains manual mount controls on a rig without cameras', () => {
+    stubFetch([]);
+    open('/mount', [mount]);
+    expect(screen.getByText('No mounted camera')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Park' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Slew' })).toBeDisabled();
+  });
+
   it('says on the Mount page that the mount is lost, and finds it from there', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };
@@ -753,6 +773,9 @@ describe('the console', () => {
     open('/mount', [main, lost]);
     const shown = within(screen.getByRole('region', { name: 'The mount' }));
     expect(shown.getByRole('status')).toHaveTextContent('Position unknown');
+    await userEvent.type(screen.getByLabelText('RA (J2000)'), '6');
+    await userEvent.type(screen.getByLabelText('Dec (J2000)'), '-10');
+    expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeDisabled();
     await userEvent.click(shown.getByRole('button', { name: 'Find home' }));
     await userEvent.click(shown.getByRole('button', { name: 'Start homing' }));
     expect(fetch).toHaveBeenLastCalledWith(
@@ -761,6 +784,7 @@ describe('the console', () => {
     );
     send({ type: 'device', device: mount });
     expect(screen.queryByRole('region', { name: 'The mount' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeEnabled();
   });
 
   it('offers no target to a camera without a mount', () => {

@@ -26,7 +26,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
         aria-label="Autofocus"
         onSubmit={(event) => {
           event.preventDefault();
-          void send(() => startAutofocus(request));
+          if (complete && !sending) void send(() => startAutofocus(request));
         }}
       >
         <h3>{cameras.length === 1 ? cameras[0].name : 'Autofocus'}</h3>
@@ -126,6 +126,7 @@ function Report({ run }: { run: AutofocusRun }) {
   const { text, tone } = focusStage(stage);
   return (
     <section className="panel report" aria-label={focusEnded(stage) ? 'Last run' : 'Active run'}>
+      {focusEnded(stage) && <h3>Last run</h3>}
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>

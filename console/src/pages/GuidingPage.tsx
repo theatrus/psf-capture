@@ -19,7 +19,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding 
       aria-label="Guide"
       onSubmit={(event) => {
         event.preventDefault();
-        if (settings) void send(() => startGuiding({ settings, recalibrate }));
+        if (settings && !sending) void send(() => startGuiding({ settings, recalibrate }));
       }}
     >
       <h3>Guide settings</h3>
@@ -87,6 +87,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
   const last = steps[steps.length - 1];
   return (
     <section className="panel report" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
+      {guideEnded(stage) && <h3>Last session</h3>}
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>

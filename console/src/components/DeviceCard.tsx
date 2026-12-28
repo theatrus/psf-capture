@@ -87,7 +87,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
   }
 }
 
-export default function DeviceCard({ device }: { device: DeviceSummary }) {
+export default function DeviceCard({ device, showSlew = true }: { device: DeviceSummary; showSlew?: boolean }) {
   const { connection, running, held_by, state } = device;
   const Icon = ICONS.get(device.class) ?? Cpu;
   // The simulator includes the entire model and firmware in the name and again in the readings.
@@ -122,7 +122,7 @@ export default function DeviceCard({ device }: { device: DeviceSummary }) {
           ))}
         </dl>
       )}
-      <DeviceControls device={device} />
+      <DeviceControls device={device} showSlew={showSlew} />
     </article>
   );
 }

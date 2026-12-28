@@ -61,7 +61,7 @@
 
 .app-main {
   grid-area: main;
-  container-type: inline-size;
+  container: page / inline-size;
   overflow: auto;
   min-width: 0;
   padding: var(--gutter);
@@ -377,6 +377,8 @@
 
 .workspace,
 .report,
+.mount-target,
+.mount-devices,
 .focus-settings {
   display: grid;
   gap: 1rem;
@@ -426,6 +428,8 @@
 }
 
 .focus-settings,
+.mount-form,
+.guide-form,
 .run-form,
 .plan-settings {
   container-type: inline-size;
@@ -435,6 +439,38 @@
   .focus-settings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* Keep the last result in view when the start forms return. */
+@container page (min-width: 52rem) {
+  .mount:has(.mount-devices),
+  .focus:has(.focus-settings):has(.report),
+  .guiding:has(.guide-form):has(.report) {
+    grid-template-columns: minmax(0, 1fr) 22rem;
+    max-width: 72rem;
+  }
+
+  .mount:has(.mount-devices) .mount-form {
+    max-width: none;
+  }
+
+  .focus:has(.report) .focus-settings,
+  .guiding:has(.report) .guide-form {
+    grid-column: 2;
+    grid-row: 1;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .focus:has(.focus-settings) .report,
+  .guiding:has(.guide-form) .report {
+    grid-column: 1;
+    grid-row: 1;
+  }
+}
+
+@container page (max-width: 51.99rem) {
+  .focus:has(.report) .focus-settings { display: contents; }
+  .focus:has(.report) .focus-settings .triggers { grid-row: 3; }
 }
 
 @container (max-width: 36rem) {
@@ -452,8 +488,13 @@
   }
 }
 
-.guide-form, .mount-form {
+.guide-form,
+.mount-form {
   max-width: 41rem;
+}
+
+.guiding > .controls .row input {
+  width: 4.75rem;
 }
 
 .guide-form .check,

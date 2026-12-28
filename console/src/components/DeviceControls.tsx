@@ -10,7 +10,7 @@ import HomeControls from './HomeControls';
 /** A field's number, or null while it holds none. */
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
 
-function MountControls({ device, state }: { device: DeviceSummary; state: MountState }) {
+function MountControls({ device, state, showSlew }: { device: DeviceSummary; state: MountState; showSlew: boolean }) {
   const { busy, failure, send } = useCommand(device);
   const [ra, setRa] = useState('');
   const [dec, setDec] = useState('');
@@ -33,28 +33,30 @@ function MountControls({ device, state }: { device: DeviceSummary; state: MountS
           {state.tracking ? 'Stop tracking' : 'Track'}
         </button>
       </div>
-      <form
-        className="row"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (raHours !== null && decDegrees !== null) {
-            void send({ command: 'slew', ra_hours: raHours, dec_degrees: decDegrees });
-          }
-        }}
-      >
-        <label>
-          RA (h)
-          <input type="number" inputMode="decimal" step="any" value={ra} onChange={(e) => setRa(e.target.value)} />
-        </label>
-        {/* No inputMode: a phone's decimal pad has no minus sign. */}
-        <label>
-          Dec (°)
-          <input type="number" step="any" value={dec} onChange={(e) => setDec(e.target.value)} />
-        </label>
-        <button type="submit" disabled={busy || raHours === null || decDegrees === null}>
-          Slew
-        </button>
-      </form>
+      {showSlew && (
+        <form
+          className="row"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (raHours !== null && decDegrees !== null) {
+              void send({ command: 'slew', ra_hours: raHours, dec_degrees: decDegrees });
+            }
+          }}
+        >
+          <label>
+            RA (h)
+            <input type="number" inputMode="decimal" step="any" value={ra} onChange={(e) => setRa(e.target.value)} />
+          </label>
+          {/* No inputMode: a phone's decimal pad has no minus sign. */}
+          <label>
+            Dec (°)
+            <input type="number" step="any" value={dec} onChange={(e) => setDec(e.target.value)} />
+          </label>
+          <button type="submit" disabled={busy || raHours === null || decDegrees === null}>
+            Slew
+          </button>
+        </form>
+      )}
       <HomeControls device={device} state={state} />
       <AbortControl device={device} />
       <CommandError failure={failure} />
@@ -222,12 +224,12 @@ function FilterControls({ device, state }: { device: DeviceSummary; state: Filte
   );
 }
 
-export default function DeviceControls({ device }: { device: DeviceSummary }) {
+export default function DeviceControls({ device, showSlew = true }: { device: DeviceSummary; showSlew?: boolean }) {
   const { state } = device;
   if (!useMayOperate()) return null;
   switch (state?.class) {
     case 'mount':
-      return <MountControls device={device} state={state} />;
+      return <MountControls device={device} state={state} showSlew={showSlew} />;
     case 'camera':
       return (
         <>
