@@ -450,10 +450,10 @@ async fn frames_wait_until_psf_guard_takes_them() {
     let settings = bench.director.state().settings;
     bench.director.set(settings).unwrap();
     assert_eq!(bench.emptied().await.refused, 3);
-    let refusals = bench.story();
-    let refusals = refusals
-        .iter()
-        .filter(|r| matches!(r, JournalRecord::UploadRefused { .. }));
-    assert_eq!(refusals.count(), 3);
+    // the journal is told just after the list is empty
+    let refused = |r: &&JournalRecord| matches!(r, JournalRecord::UploadRefused { .. });
+    bench
+        .journaled(|story| story.iter().filter(refused).count() == 3)
+        .await;
     bench.rig.shutdown(Duration::from_secs(5));
 }

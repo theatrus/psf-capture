@@ -358,6 +358,18 @@ impl Bench {
         panic!("they still wait: {:?}", self.director.state());
     }
 
+    /// Waits until the journal is as `is` says.
+    pub async fn journaled(&self, is: impl Fn(&[JournalRecord]) -> bool) {
+        let begun = Instant::now();
+        while begun.elapsed() < PATIENCE {
+            if is(&self.story()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("never in the journal: {:#?}", self.story());
+    }
+
     /// The plan's records in the journal, the oldest first.
     pub fn story(&self) -> Vec<JournalRecord> {
         let entries = self.rig.journal().recent(None, 1000).unwrap();

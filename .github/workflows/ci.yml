@@ -20,13 +20,19 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# Jobs run on our own machines: Ubuntu 22.04, Windows 11 and Apple silicon
+# VMs. Pull requests from forks, and Linux on ARM, stay on GitHub's runners.
+# Our VMs outlive a job and keep target/, so there the checkout does not clean
+# it away and GitHub's cache is not used.
 jobs:
   fmt:
     name: Format
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       # The toolchain comes from rust-toolchain.toml, as PSF Guard's does.
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -39,16 +45,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: Linux
+            hosted: ubuntu-24.04
+            ours: '["self-hosted","linux","x64","ghr-linux-local"]'
+          - os: Linux ARM
+            hosted: ubuntu-24.04-arm
+          - os: Windows
+            hosted: windows-latest
+            ours: '["self-hosted","windows","x64","ghr-windows-local"]'
+          - os: macOS
+            hosted: macos-15
+            ours: '["self-hosted","macos","arm64","ghr-macos-arm64"]'
+    runs-on: ${{ matrix.ours && !github.event.pull_request.head.repo.fork && fromJSON(matrix.ours) || matrix.hosted }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
@@ -64,13 +84,30 @@ jobs:
         run: cargo test -p psf-capture --test service --locked -- --ignored --nocapture
       - name: Build the daemon
         run: cargo build -p psf-capture --release --locked
+      # A cancelled or failed test can leave the daemon installed, and its
+      # watchdog alive for an hour. On a VM that is used again they would hold
+      # the port, and on Windows the program's file, against the next job.
+      - name: Remove what the tests left running
+        if: always() && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          target/debug/psf-capture service remove || true
+          for program in psf-capture regain-device; do
+            if [ "$RUNNER_OS" = Windows ]; then
+              taskkill //F //IM "$program.exe" || true
+            else
+              pkill -x "$program" || true
+            fi
+          done
 
   console:
     name: Console
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -89,20 +126,24 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p capture-server --locked
 
   docs:
     name: Docs
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo doc --workspace --no-deps --locked
