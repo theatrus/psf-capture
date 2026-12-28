@@ -856,7 +856,7 @@ async fn queuing_mid_frame_then_cancelling_the_sweep_pauses_before_the_next_ligh
         .await;
     assert!(bench.focus.cancel());
     let (run, reason) = bench.paused().await;
-    assert!(reason.unwrap().contains("cancelled"));
+    assert_eq!(reason.as_deref(), Some("Autofocus cancelled"));
     assert_eq!(run.taken, [1]);
     assert!(run.focus_next.is_none());
     bench.runs.resume(&camera).unwrap();
@@ -864,6 +864,109 @@ async fn queuing_mid_frame_then_cancelling_the_sweep_pauses_before_the_next_ligh
     refused(bench.runs.queue_focus(sweep()), "No lights");
     let done = bench.until(|run| run.stage.ended()).await;
     assert_eq!(done.taken, [2]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_queued_sweep_survives_restart_and_a_pause_during_it_holds_the_light() {
+    let mut bench = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    let focus = sweep();
+    bench
+        .runs
+        .start(request(vec![step(Some("Ha"), 0.1, 1)], 1))
+        .unwrap();
+    bench.runs.pause(&camera).unwrap();
+    bench.paused().await;
+    bench.runs.queue_focus(focus.clone()).unwrap();
+    bench.runs.close();
+    bench.runs = ExposureRuns::new(
+        bench.rig.clone(),
+        bench.focus.clone(),
+        bench.pointing.clone(),
+        bench.guider.clone(),
+        bench.safety.clone(),
+    );
+    let (restored, _) = bench.paused().await;
+    assert_eq!(restored.focus_next, Some(focus));
+    assert!(bench.focus.latest().is_none());
+    let mut events = bench.rig.bus().subscribe(None).receiver;
+    bench.runs.resume(&camera).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if matches!(&event.kind, EventKind::Autofocus { run } if !run.stage.ended()) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    bench.runs.pause(&camera).unwrap();
+    let (held, reason) = bench.paused().await;
+    assert_eq!(reason, None);
+    assert!(held.focus_next.is_none());
+    assert_eq!(held.taken, [0]);
+    assert!(bench.files().is_empty());
+    let focused = bench.focus.latest().unwrap();
+    assert_eq!(focused.filter.as_deref(), Some("Ha"));
+    assert!(
+        matches!(focused.stage, AutofocusStage::Focused { .. }),
+        "{:?}",
+        focused.stage
+    );
+    bench.runs.resume(&camera).unwrap();
+    let done = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(done.taken, [1]);
+    assert_eq!(bench.focus.latest(), Some(focused));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn too_few_stars_in_a_queued_sweep_pauses_before_the_light() {
+    let bench = bench(false, 0, &SOON).await;
+    bench
+        .runs
+        .start(request(vec![step(Some("Ha"), 0.1, 1)], 1))
+        .unwrap();
+    bench
+        .runs
+        .queue_focus(AutofocusRequest {
+            seconds: 0.001,
+            ..sweep()
+        })
+        .unwrap();
+    let (run, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("Autofocus failed. Too few stars"));
+    assert!(matches!(
+        bench.focus.latest().unwrap().stage,
+        AutofocusStage::Failed { .. }
+    ));
+    assert!(run.focus_next.is_none());
+    assert_eq!(run.taken, [0]);
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stopping_equipment_during_queued_focus_prevents_the_light() {
+    let bench = bench(true, 0, &SOON).await;
+    bench
+        .runs
+        .start(request(vec![step(None, 0.1, 1)], 1))
+        .unwrap();
+    bench.runs.queue_focus(sweep()).unwrap();
+    let camera = bench.rig.get("camera").unwrap();
+    bench.until(|_| camera.snapshot().running.is_some()).await;
+    bench.command("camera", DeviceCommand::Abort {}).await;
+    let (paused, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("stopped the equipment"));
+    assert_eq!(paused.taken, [0]);
+    assert!(bench.files().is_empty());
+    assert!(matches!(
+        bench.focus.latest().unwrap().stage,
+        AutofocusStage::Stopped { .. }
+    ));
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

@@ -255,7 +255,8 @@ impl ExposureRuns {
     /// calibration must never consume the request.
     pub fn queue_focus(&self, request: AutofocusRequest) -> Result<ExposureRun, DeviceError> {
         self.focus.validate(&request)?;
-        self.change(&request.camera.clone(), |kept| {
+        let camera = request.camera.clone();
+        self.change(&camera, |kept| {
             let run = &mut kept.run;
             if matches!(run.stage, ExposureStage::Ending {}) {
                 return Err(rejected("The run is ending"));

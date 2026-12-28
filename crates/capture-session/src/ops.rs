@@ -714,7 +714,7 @@ impl Operations {
             .await
             .map_err(|e| match e {
                 DeviceError::Aborted(_) => stopped(),
-                e => Miss::Pause(format!("Autofocus: {e}")),
+                e => Miss::Pause(e.to_string()),
             })
     }
 
