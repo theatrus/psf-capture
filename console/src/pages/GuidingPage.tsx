@@ -15,13 +15,14 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding 
   const settings = settingsOf(draft);
   return (
     <form
-      className="controls"
+      className="panel controls guide-form"
       aria-label="Guide"
       onSubmit={(event) => {
         event.preventDefault();
         if (settings) void send(() => startGuiding({ settings, recalibrate }));
       }}
     >
+      <h3>Guide settings</h3>
       <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
       <label className="check">
         <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
@@ -32,9 +33,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding 
           Start guiding
         </button>
       </div>
-      <p className="muted">
-        Calibration moves the mount.
-      </p>
+      <p className="muted">Calibration moves the mount.</p>
       {error && (
         <p className="command-error" role="alert">
           {error}
@@ -87,7 +86,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
   const { text, tone } = guideStage(stage);
   const last = steps[steps.length - 1];
   return (
-    <section className="focus-run" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
+    <section className="panel report" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
@@ -153,14 +152,14 @@ export default function GuidingPage() {
   }
   const running = guiding && !guideEnded(guiding.stage);
   return (
-    <div className="focus-page">
+    <div className="workspace guiding">
       {mayOperate &&
         (running ? (
           <Controls guiding={guiding} />
         ) : (
           cameras.length > 0 && <StartForm key={guiding?.started_at_ms} cameras={cameras} last={guiding} />
         ))}
-      {guiding ? <Report guiding={guiding} devices={devices} /> : <p className="empty">No guide data</p>}
+      {guiding ? <Report guiding={guiding} devices={devices} /> : !mayOperate && <p className="empty">No guide data</p>}
     </div>
   );
 }

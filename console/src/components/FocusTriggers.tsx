@@ -87,15 +87,15 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
   const changed = moved || (any && !!saved && !same(request, saved.request));
   return (
     <form
-      className="controls triggers"
+      className="panel controls triggers"
       aria-label="Refocus triggers"
       onSubmit={(event) => {
         event.preventDefault();
         void send(() => setTriggers(wanted));
       }}
     >
-      <h2>Refocus triggers</h2>
-      <p className="muted">Refocus before saving lights when any limit is reached.</p>
+      <h3>Refocus triggers</h3>
+      <p className="muted">Check before each saved light.</p>
       {wheel && (
         <div className="trigger">
           <label className="check">
@@ -111,7 +111,7 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
       <LimitRow name="Percent" before="HFR increase" after="%" value={growth} onChange={setGrowth} />
       <LimitRow name="Minutes" before="Interval" after="min" value={minutes} onChange={setMinutes} />
       <div className="row">
-        <button type="submit" disabled={sending || !valid || !changed}>
+        <button type="submit" className="primary" disabled={sending || !valid || !changed}>
           Save
         </button>
       </div>

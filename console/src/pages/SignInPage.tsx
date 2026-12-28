@@ -31,7 +31,7 @@ export default function SignInPage() {
 
   return (
     <form
-      className="sign-in"
+      className="sign-in panel"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();

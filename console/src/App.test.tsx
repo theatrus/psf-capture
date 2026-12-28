@@ -404,14 +404,14 @@ describe('the console', () => {
     expect(form.getByLabelText('Camera')).toHaveValue('main');
     const go = form.getByRole('button', { name: 'Slew & centre' });
     expect(go).toBeDisabled();
-    await userEvent.type(form.getByLabelText('Name'), 'M 42');
-    await userEvent.type(form.getByLabelText('RA, J2000'), '5 30');
-    await userEvent.type(form.getByLabelText('Dec, J2000'), '-95');
+    await userEvent.type(form.getByLabelText('Target'), 'M 42');
+    await userEvent.type(form.getByLabelText('RA (J2000)'), '5 30');
+    await userEvent.type(form.getByLabelText('Dec (J2000)'), '-95');
     await userEvent.tab();
     expect(form.getByRole('status')).toHaveTextContent('Invalid declination');
     expect(go).toBeDisabled();
-    await userEvent.clear(form.getByLabelText('Dec, J2000'));
-    await userEvent.type(form.getByLabelText('Dec, J2000'), '-5 30');
+    await userEvent.clear(form.getByLabelText('Dec (J2000)'));
+    await userEvent.type(form.getByLabelText('Dec (J2000)'), '-5 30');
     expect(form.getByRole('status')).toHaveTextContent('5h 30m 00.0s, −5° 30′ 00″');
     await userEvent.click(go);
     expect(fetch).toHaveBeenLastCalledWith(
@@ -437,7 +437,7 @@ describe('the console', () => {
     send({ type: 'centering', centering: centred({ stage: 'centered', off_arcsec: 12.2 }, looks) });
     const last = within(screen.getByRole('region', { name: 'Last target' }));
     expect(last.getByRole('status')).toHaveTextContent('Centred · 12″ offset');
-    expect(screen.getByLabelText('RA, J2000')).toHaveValue('5h 30m 00.0s');
+    expect(screen.getByLabelText('RA (J2000)')).toHaveValue('5h 30m 00.0s');
   });
 
   it('finds a target by its name, and never keeps another one’s coordinates', async () => {
@@ -453,7 +453,7 @@ describe('the console', () => {
     const fetch = stubFetch([orion, { ...orion, name: 'M 43', also: null, ra_hours: 5.6 }]);
     open('/mount', [{ ...camera(null, 'main'), looks_through: ['mount'] }, mount]);
     const form = within(screen.getByRole('form', { name: 'Centre target' }));
-    const [name, ra, dec] = ['Name', 'RA, J2000', 'Dec, J2000'].map((label) => form.getByLabelText(label));
+    const [name, ra, dec] = ['Target', 'RA (J2000)', 'Dec (J2000)'].map((label) => form.getByLabelText(label));
     const go = form.getByRole('button', { name: 'Slew & centre' });
     await userEvent.type(name, 'm 4');
     const found = within(await form.findByRole('list', { name: 'Matches' }));
@@ -563,7 +563,7 @@ describe('the console', () => {
     expect(shown.getByRole('status')).toHaveTextContent(
       `Meridian flip at ${new Date(at_ms).toLocaleTimeString()}`,
     );
-    expect(shown.getByText(/flipped 5 min past the meridian$/)).toBeInTheDocument();
+    expect(shown.getByText('5 min past meridian')).toBeInTheDocument();
     expect(shown.getByRole('button', { name: 'Pause' })).toBeEnabled();
   });
 
@@ -572,12 +572,12 @@ describe('the console', () => {
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };
     open('/runs', [main, mount], null, [], [], centred({ stage: 'centered', off_arcsec: 12 }));
     const form = within(screen.getByRole('form', { name: 'New run' }));
-    expect(form.queryByLabelText('RA, J2000')).toBeNull();
+    expect(form.queryByLabelText('RA (J2000)')).toBeNull();
     // it begins with the target that was centred last
     await userEvent.click(form.getByLabelText('Centre target'));
-    await userEvent.clear(form.getByLabelText('RA, J2000'));
+    await userEvent.clear(form.getByLabelText('RA (J2000)'));
     expect(form.getByRole('button', { name: 'Start run' })).toBeDisabled();
-    await userEvent.type(form.getByLabelText('RA, J2000'), '5.5');
+    await userEvent.type(form.getByLabelText('RA (J2000)'), '5.5');
     await userEvent.click(form.getByRole('button', { name: 'Start run' }));
     const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
@@ -589,7 +589,7 @@ describe('the console', () => {
     send({ type: 'centering', centering: centred({ stage: 'slewing' }) });
     const shown = within(screen.getByRole('region', { name: 'Active run' }));
     expect(shown.getByRole('status')).toHaveTextContent('Slewing');
-    expect(shown.getByText(/on M 42$/)).toBeInTheDocument();
+    expect(shown.getByText('M 42')).toBeInTheDocument();
   });
 
   const guideCamera = { ...camera(null, 'guide'), name: 'Guide camera', looks_through: ['mount'] };
@@ -702,7 +702,8 @@ describe('the console', () => {
     send({ type: 'guiding', guiding: guiding({ stage: 'settling' }) });
     const shown = within(screen.getByRole('region', { name: 'Active run' }));
     expect(shown.getByRole('status')).toHaveTextContent('Settling');
-    expect(shown.getByText(/guided by guide, dithered after every 3 lights/)).toBeInTheDocument();
+    expect(shown.getByText('guide')).toBeInTheDocument();
+    expect(shown.getByText('Every 3 lights')).toBeInTheDocument();
     send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
     expect(shown.getByRole('status')).toHaveTextContent('Capturing');
   });

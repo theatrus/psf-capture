@@ -29,9 +29,9 @@ export default function TargetFields({
   const names = [...new Set([...filters, ...(draft.filter ? [draft.filter] : [])])];
   return (
     <div className="target-fields" onBlur={() => setLeft(true)}>
-      <div className="row">
+      <div className="row coordinates">
         <label>
-          Name
+          Target
           <input
             type="text"
             placeholder="M 42"
@@ -50,7 +50,7 @@ export default function TargetFields({
           />
         </label>
         <label>
-          RA, J2000
+          RA (J2000)
           <input
             type="text"
             placeholder="5 35 17"
@@ -60,7 +60,7 @@ export default function TargetFields({
           />
         </label>
         <label>
-          Dec, J2000
+          Dec (J2000)
           <input
             type="text"
             placeholder="-5 23 28"
@@ -93,7 +93,7 @@ export default function TargetFields({
             ? `Invalid ${wrong.filter(Boolean).join(' and ')}. Use RA hours and Dec degrees.`
             : 'RA in hours · Dec in degrees'}
       </p>
-      <div className="row">
+      <div className="row equal-fields">
         <label>
           Exposure (s)
           <input

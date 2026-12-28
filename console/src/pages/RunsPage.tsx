@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Plus, Trash2 } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
 import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType } from '../api/types';
+import CameraPicker from '../components/CameraPicker';
 import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
 import TargetFields from '../components/TargetFields';
@@ -93,13 +95,14 @@ function StartForm({
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
   return (
     <form
-      className="controls"
+      className="panel controls run-form"
       aria-label="New run"
       onSubmit={(event) => {
         event.preventDefault();
         void send(() => startExposures(request));
       }}
     >
+      <h3>New run</h3>
       {(target !== undefined || center) && (
         <label className="check">
           <input type="checkbox" checked={center} onChange={(e) => setCenter(e.target.checked)} />
@@ -117,7 +120,8 @@ function StartForm({
       )}
       <ol className="run-steps">
         {steps.map((step, index) => (
-          <li key={step.key} className="row" aria-label={`Step ${index + 1}`}>
+          <li key={step.key} aria-label={`Step ${index + 1}`}>
+            <span className="step-index">{index + 1}</span>
             {(filters.length > 0 || step.filter) && (
               <label>
                 Filter
@@ -163,6 +167,7 @@ function StartForm({
             </label>
             {steps.length > 1 && (
               <button type="button" onClick={() => setSteps((all) => all.filter((s) => s.key !== step.key))}>
+                <Trash2 size={16} aria-hidden="true" />
                 Remove
               </button>
             )}
@@ -179,20 +184,25 @@ function StartForm({
             })
           }
         >
+          <Plus size={16} aria-hidden="true" />
           Add step
         </button>
         <label>
           Rounds
           <input type="number" inputMode="numeric" value={rounds} onChange={(e) => setRounds(e.target.value)} />
         </label>
+      </div>
+      <div className="run-total">
+        <div>
+          {complete && (
+            <strong>{left.frames} {left.frames === 1 ? 'frame' : 'frames'} · {duration(left.seconds)} exposure</strong>
+          )}
+          <p className="muted">Auto-save on · Runs in background</p>
+        </div>
         <button type="submit" className="primary" disabled={sending || !complete}>
           Start run
         </button>
       </div>
-      <p className="muted">
-        {complete && `${left.frames} ${left.frames === 1 ? 'frame' : 'frames'} · ${duration(left.seconds)} · `}
-        Auto-save on · Runs in background
-      </p>
       {error && (
         <p className="command-error" role="alert">
           {error}
@@ -295,15 +305,19 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
           ))}
         </tbody>
       </table>
-      <p className="muted">
-        Started {new Date(run.started_at_ms).toLocaleString()}
-        {request.rounds > 1 && `, ${request.rounds} rounds`}
-        {guide && `, guided by ${guide.settings.camera}`}
-        {guide?.dither &&
-          `, dithered after every ${guide.dither.every === 1 ? 'light' : `${guide.dither.every} lights`}`}
-        {on && `, on ${on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}`}
-        {flip && `, flipped ${Number(flip.at_minutes.toFixed(1))} min past the meridian`}
-      </p>
+      <dl className="frame-facts">
+        <div><dt>Started</dt><dd>{new Date(run.started_at_ms).toLocaleString()}</dd></div>
+        {request.rounds > 1 && <div><dt>Rounds</dt><dd>{request.rounds}</dd></div>}
+        {guide && <div><dt>Guide camera</dt><dd>{guide.settings.camera}</dd></div>}
+        {guide?.dither && (
+          <div>
+            <dt>Dither</dt>
+            <dd>Every {guide.dither.every === 1 ? 'light' : `${guide.dither.every} lights`}</dd>
+          </div>
+        )}
+        {on && <div><dt>Target</dt><dd>{on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}</dd></div>}
+        {flip && <div><dt>Flip</dt><dd>{Number(flip.at_minutes.toFixed(1))} min past meridian</dd></div>}
+      </dl>
     </>
   );
 }
@@ -312,7 +326,6 @@ export default function RunsPage() {
   const { devices, exposureRuns, centering, guiding, loaded } = useRig();
   const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
-  const navigate = useNavigate();
   const cameras = devices.filter((d) => d.class === 'camera');
   const runOf = (id: string) => exposureRuns.find((r) => r.request.camera === id);
   // the one at work, or the main one, unless the address names one
@@ -330,23 +343,10 @@ export default function RunsPage() {
   const mounted = mount !== undefined;
   const ended = !run || runEnded(run.stage);
   return (
-    <div className="focus-page">
-      {(cameras.length > 1 || !camera) && (
-        <div className="image-tools">
-          <select
-            aria-label="Camera"
-            value={camera?.id ?? ''}
-            onChange={(event) => navigate(`/runs/${encodeURIComponent(event.target.value)}`)}
-          >
-            {!camera && <option value="">No camera {chosen}</option>}
-            {cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+    <div className="workspace runs">
+      <div className="image-tools">
+        <CameraPicker cameras={cameras} selected={camera} page="runs" />
+      </div>
       {camera && ended && mayOperate && (
         <StartForm
           key={`${camera.id} ${run?.started_at_ms}`}
@@ -360,12 +360,13 @@ export default function RunsPage() {
         />
       )}
       {camera && run ? (
-        <section className="focus-run" aria-label={ended ? 'Last run' : 'Active run'}>
+        <section className="report panel" aria-label={ended ? 'Last run' : 'Active run'}>
+          <h3>{ended ? 'Last run' : 'Active run'}</h3>
           <Progress run={run} camera={camera} />
           {!ended && mayOperate && <Controls run={run} />}
         </section>
       ) : (
-        !mayOperate && <p className="empty">No runs</p>
+        camera && !mayOperate && <p className="empty">No runs</p>
       )}
     </div>
   );

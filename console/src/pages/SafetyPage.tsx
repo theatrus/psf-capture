@@ -75,11 +75,11 @@ function Override({ source }: { source: SafetySourceState }) {
             onChange={(e) => setMinutes(e.target.value)}
           />
         </label>
-        <button type="submit" disabled={sending || !(Number(minutes) > 0)}>
+        <button type="submit" className="caution" disabled={sending || !(Number(minutes) > 0)}>
           Override source
         </button>
       </form>
-      <p className="muted">
+      <p className="attention">
         Verify safety in person. Readings ignored until timeout or daemon restart.
         {source.kind === 'roof' && ' The mount may move under a closed roof.'}
       </p>
@@ -93,7 +93,7 @@ function Source({ source }: { source: SafetySourceState }) {
   const { text, attention } = sourceText(source);
   const words = (list: [string, string][], key: string) => list.find(([k]) => k === key)![1];
   return (
-    <article>
+    <article className="panel controls">
       <h3>{source.name}</h3>
       <dl className="frame-facts">
         <div>
@@ -294,7 +294,7 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
         All enabled Alpaca sources must report safe. A closed roof blocks mount movement.
       </p>
       <label>
-        Safe delay (min)
+        Resume delay (min safe)
         <input
           type="number"
           inputMode="decimal"
@@ -338,7 +338,7 @@ export default function SafetyPage() {
   const { verdict, sources, blocked } = safety;
   const good = verdict.is === 'safe';
   return (
-    <div className="focus-page">
+    <div className="workspace safety">
       <section className="plan" aria-label="Safety now">
         <p className={`notice ${good ? 'notice-good' : verdict.is === 'unwatched' ? 'focus-stage' : 'notice-warning'}`}>
           {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Unsafe. ' : 'Safety unconfirmed. ')}
@@ -350,7 +350,7 @@ export default function SafetyPage() {
         ))}
       </section>
       {mayConfigure && (
-        <details className="plan-settings" open={sources.length === 0}>
+        <details className="panel plan-settings" open={sources.length === 0}>
           <summary>Settings</summary>
           <Settings />
         </details>

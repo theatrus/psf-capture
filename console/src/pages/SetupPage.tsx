@@ -141,7 +141,7 @@ function Form({ state }: { state: SetupState }) {
   const setWheel = (to: Partial<typeof wheel>) => change({ wheel: { ...wheel, ...to } });
   return (
     <form
-      className="controls setup-form"
+      className="panel controls setup-form"
       aria-label="Equipment"
       onSubmit={(event) => {
         event.preventDefault();
@@ -295,7 +295,8 @@ function Form({ state }: { state: SetupState }) {
           </>
         )}
         <div className="row">
-          <button type="submit">Save & connect</button>
+          <button type="submit" className="primary">Save & connect</button>
+          <Link to="/devices">Cancel</Link>
         </div>
       </fieldset>
       {save.error && (
@@ -338,9 +339,7 @@ export default function SetupPage() {
       )}
       {!may && <p className="empty">Configure access required</p>}
       {may && state && <Form state={state} />}
-      <p>
-        <Link to="/devices">Back to devices</Link>
-      </p>
+      {(!may || !state) && <Link to="/devices">Back to devices</Link>}
     </div>
   );
 }

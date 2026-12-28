@@ -1,6 +1,8 @@
 import { type ReactNode, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { ImageOff } from 'lucide-react';
+import { useParams } from 'react-router-dom';
 import type { CameraState, DeviceSummary, FrameSolve, FrameSummary } from '../api/types';
+import CameraPicker from '../components/CameraPicker';
 import ExposeControl from '../components/ExposeControl';
 import FrameViewer from '../components/FrameViewer';
 import { angle, dms, hms } from '../format';
@@ -51,7 +53,6 @@ export default function ImagePage() {
   const { devices, run, loaded } = useRig();
   const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
-  const navigate = useNavigate();
   const [showStars, setShowStars] = useState(true);
   const cameras = devices.filter(isCamera);
   const camera = chosen ? cameras.find((c) => c.id === chosen) : cameras[0];
@@ -65,21 +66,8 @@ export default function ImagePage() {
   const stats = analysis?.result === 'done' ? analysis.stats : null;
   return (
     <div className="image-page">
-      <div className="image-tools">
-        {(cameras.length > 1 || !camera) && (
-          <select
-            aria-label="Camera"
-            value={camera?.id ?? ''}
-            onChange={(event) => navigate(`/image/${encodeURIComponent(event.target.value)}`)}
-          >
-            {!camera && <option value="">No camera {chosen}</option>}
-            {cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        )}
+      <div className="image-tools panel">
+        <CameraPicker cameras={cameras} selected={camera} page="image" />
         {camera && mayOperate && <ExposeControl key={camera.id} camera={camera} />}
       </div>
       {camera && frame ? (
@@ -94,10 +82,13 @@ export default function ImagePage() {
           onShowStars={setShowStars}
         />
       ) : (
-        <p className="empty">{camera ? 'No frame' : 'Select camera'}</p>
+        <div className="empty empty-frame">
+          <ImageOff size={30} aria-hidden="true" />
+          {camera ? 'No frame' : 'Select camera'}
+        </div>
       )}
       {frame && (
-        <dl className="frame-facts">
+        <dl className="frame-facts panel" aria-label="Frame details">
           <Fact name="Frame">
             #{frame.sequence}, {frame.exposure_seconds} s
           </Fact>

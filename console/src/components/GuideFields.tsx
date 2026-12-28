@@ -25,7 +25,7 @@ export default function GuideFields({
   );
   return (
     <>
-      <div className="row">
+      <div className="row guide-inputs">
         <label>
           Guide camera
           <select
@@ -46,7 +46,7 @@ export default function GuideFields({
         <summary>
           Settling · {draft.settlePixels} px for {draft.settleSeconds} s
         </summary>
-        <div className="row">
+        <div className="row equal-fields">
           {number('Tolerance (px)', 'settlePixels')}
           {number('Duration (s)', 'settleSeconds')}
           {number('Timeout (s)', 'settleWithin')}

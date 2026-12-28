@@ -25,13 +25,14 @@ function PairForm() {
   const { sending, error, send } = useSend();
   return (
     <form
-      className="controls"
+      className="panel controls pair-guard"
       aria-label="Pair with PSF Guard"
       onSubmit={(event) => {
         event.preventDefault();
         void send(() => pairDirector({ address, code }));
       }}
     >
+      <h3>Pair with PSF Guard</h3>
       <label>
         Guard address
         <input
@@ -88,7 +89,7 @@ function LinkPart({ link }: { link: DirectorLink }) {
   const { sending, error, send } = useSend();
   const report = reportText(link.report);
   return (
-    <section className="controls" aria-label="PSF Guard">
+    <section className="panel controls" aria-label="PSF Guard">
       {link.problem && (
         <p className="notice notice-warning" role="alert">
           {link.problem}
@@ -159,7 +160,7 @@ function RunPart({ director }: { director: DirectorState }) {
   const stage = run && planStage(run.stage);
   const frames = uploadsText(uploads);
   return (
-    <section className="controls" aria-label="Plan status">
+    <section className="panel controls plan-status" aria-label="Plan status">
       {stage && (
         <p className={`notice ${stage.tone ? `notice-${stage.tone}` : 'focus-stage'}`} role="status">
           {stage.text}
@@ -243,7 +244,7 @@ function RunPart({ director }: { director: DirectorState }) {
 function Plan({ plan }: { plan: DirectorPlan }) {
   const targets = targetsOf(plan);
   return (
-    <section className="plan" aria-label="The plan">
+    <section className="plan panel" aria-label="The plan">
       {targets.map(({ key, goals }) => (
         <article key={key}>
           <h3>{goals[0].target}</h3>
@@ -391,7 +392,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
       </label>
       {draft.upload && <p className="muted">Enable uploads in PSF Guard → Rig setup → Plugins.</p>}
       <div className="row">
-        <button type="submit" disabled={sending || runs || !settings}>
+        <button type="submit" className="primary" disabled={sending || runs || !settings}>
           Save
         </button>
       </div>
@@ -408,14 +409,14 @@ export default function PlanPage() {
   if (!director || !loaded) return <p className="empty">Connecting…</p>;
   const { link, plan, no_plan: why, settings } = director;
   return (
-    <div className="focus-page">
+    <div className="workspace director">
       {link ? (
         <>
           <RunPart director={director} />
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
           <LinkPart link={link} />
           {mayConfigure && (
-            <details className="plan-settings">
+            <details className="panel plan-settings">
               <summary>Settings</summary>
               <SettingsForm key={JSON.stringify(settings)} director={director} />
             </details>
@@ -423,7 +424,6 @@ export default function PlanPage() {
         </>
       ) : (
         <>
-          <p>Pair with PSF Guard</p>
           {mayConfigure ? <PairForm /> : <p className="empty">Pairing requires configure access.</p>}
         </>
       )}

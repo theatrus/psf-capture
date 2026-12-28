@@ -26,13 +26,14 @@ function StartForm({
   const on = targetOf(draft);
   return (
     <form
-      className="controls"
+      className="panel controls mount-form"
       aria-label="Centre target"
       onSubmit={(event) => {
         event.preventDefault();
         if (on) void send(() => startCentering({ camera, on }));
       }}
     >
+      <h3>Centre target</h3>
       {cameras.length > 1 && (
         <div className="row">
           <label>
@@ -88,7 +89,7 @@ function Report({ centering }: { centering: Centering }) {
   const { name, ra_hours, dec_degrees, tolerance_arcsec } = request.on;
   const { text, tone } = centeringStage(stage);
   return (
-    <section className="focus-run" aria-label={centeringEnded(stage) ? 'Last target' : 'Centring'}>
+    <section className="panel report" aria-label={centeringEnded(stage) ? 'Last target' : 'Centring'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
@@ -144,9 +145,9 @@ export default function MountPage() {
   }
   const running = centering && !centeringEnded(centering.stage);
   return (
-    <div className="focus-page">
+    <div className="workspace mount">
       {lost.map((mount) => (
-        <section key={mount.id} className="controls lost-mount" aria-label={mount.name}>
+        <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
           {mount.state?.class === 'mount' && mount.state.slewing ? (
             <p className="notice focus-stage" role="status">
               {mount.name} · Homing
@@ -167,7 +168,7 @@ export default function MountPage() {
         ) : (
           cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
         ))}
-      {centering ? <Report centering={centering} /> : <p className="empty">No target</p>}
+      {centering ? <Report centering={centering} /> : !mayOperate && <p className="empty">No target</p>}
     </div>
   );
 }

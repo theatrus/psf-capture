@@ -61,6 +61,7 @@
 
 .app-main {
   grid-area: main;
+  container-type: inline-size;
   overflow: auto;
   min-width: 0;
   padding: var(--gutter);
@@ -320,7 +321,8 @@
   gap: 0.75rem;
 }
 
-.controls label {
+.controls label,
+.camera-picker {
   display: grid;
   gap: 0.25rem;
   max-width: 100%;
@@ -362,6 +364,158 @@
 .command-error {
   color: var(--color-status-bad);
   font-size: 0.85rem;
+}
+
+/* Settings and reports */
+.panel {
+  min-width: 0;
+  padding: clamp(0.875rem, 2cqi, 1.25rem);
+  border: 1px solid var(--color-card-border);
+  border-radius: 10px;
+  background: var(--color-card-bg);
+}
+
+.workspace,
+.report,
+.focus-settings {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.workspace {
+  max-width: 58rem;
+}
+
+.workspace .notice,
+.setup-page .notice {
+  border-radius: 6px;
+  padding: 0.8rem 1rem;
+}
+
+.split,
+.run-total {
+  justify-content: space-between;
+  align-items: center;
+}
+
+.row-note {
+  flex-basis: 100%;
+}
+
+.equal-fields,
+.coordinates,
+.guide-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.controls :is(.coordinates, .equal-fields, .guide-inputs) label {
+  grid-template-rows: 1fr auto;
+}
+
+.controls :is(.coordinates, .equal-fields, .guide-inputs) :is(input, select) {
+  width: 100%;
+}
+
+.guide-inputs {
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+}
+
+.focus-settings,
+.run-form,
+.plan-settings {
+  container-type: inline-size;
+}
+
+@container (min-width: 49rem) {
+  .focus-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 36rem) {
+  .coordinates,
+  .guide-inputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :is(.coordinates, .guide-inputs) > label:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .equal-fields {
+    gap: 0.5rem;
+  }
+}
+
+.guide-form, .mount-form {
+  max-width: 41rem;
+}
+
+.guide-form .check,
+.run-form > .check,
+.plan-settings .check {
+  justify-self: start;
+}
+
+.guide-form .row:has(.primary),
+.mount-form .row:has(.primary) {
+  padding-top: 0.35rem;
+}
+
+.plan-status:empty {
+  display: none;
+}
+
+.plan-settings > summary {
+  font-weight: 600;
+}
+
+.plan-settings[open] > summary {
+  border-bottom: 1px solid var(--color-row-divider);
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+}
+
+details > summary {
+  padding-block: 0.25rem;
+  cursor: pointer;
+}
+
+details > summary:hover {
+  color: var(--color-primary);
+}
+
+details[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.caution:not(:disabled),
+.home-check {
+  color: var(--color-status-caution);
+  border-color: var(--color-status-caution);
+}
+
+.pair-guard {
+  max-width: 29rem;
+}
+
+.pair-guard label > input[type='text'] {
+  width: 100%;
+}
+
+.safety .panel > details {
+  border-top: 1px solid var(--color-row-divider);
+  padding-top: 0.6rem;
+}
+
+.safety details .attention {
+  font-size: 0.875rem;
+  margin-block: 0.6rem;
 }
 
 /* Devices */
@@ -480,10 +634,6 @@
 }
 
 /* Keep the mount beside the other devices, even when the sidebar changes width. */
-.app-main:has(.device-grid) {
-  container-type: inline-size;
-}
-
 @container (min-width: 40.5rem) {
   .device-grid:has(> :nth-child(3)) .device-mount {
     grid-row: span 2;
@@ -539,38 +689,103 @@ dd {
   font-variant-numeric: tabular-nums;
 }
 
-/* Image: the frame takes the room the controls leave. */
+/* Image tools and measurements stay out of the frame. */
 .app-main:has(.image-page) {
   display: flex;
   flex-direction: column;
 }
 
 .image-page {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+  display: grid;
   flex: 1;
+  grid-template-rows: auto minmax(17rem, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
 }
 
 .image-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 0.5rem;
+  gap: 0.85rem;
 }
 
-.image-tools select {
-  flex: 0 1 auto;
+.image-tools strong {
+  align-self: center;
+}
+
+.image-tools .controls {
   min-width: 0;
-  max-width: 100%;
+  flex: 1 1 auto;
+}
+
+.image-tools .exposure .row {
+  gap: 0.75rem;
+}
+
+.image-tools .exposure input[type='number'] {
+  width: 5.5rem;
+}
+
+.empty-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  background: var(--color-bg-image);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 8px;
 }
 
 .frame-viewer {
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  min-height: 14rem;
+  min-height: 0;
+}
+
+@container (min-width: 55rem) {
+  .image-page:has(.frame-facts) {
+    grid-template-rows: auto minmax(22rem, 1fr);
+    grid-template-columns: minmax(0, 1fr) clamp(16rem, 24cqi, 21rem);
+  }
+
+  .image-tools {
+    grid-column: 1 / -1;
+  }
+
+  .image-page .frame-facts {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 0;
+    overflow: auto;
+  }
+
+  .image-page .frame-facts > div {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.8rem;
+    padding-block: 0.55rem;
+    border-bottom: 1px solid var(--color-row-divider);
+    justify-content: space-between;
+  }
+
+  .image-page .frame-facts > div:first-child { padding-top: 0; }
+  .image-page .frame-facts > div:last-child { border-bottom: 0; }
+}
+
+@container (max-width: 35rem) {
+  .image-tools .camera-picker,
+  .runs .camera-picker,
+  .image-tools .exposure {
+    flex-basis: 100%;
+  }
+
+  .image-tools .exposure .row { gap: 0.45rem; }
+  .image-tools .exposure .row > :not(.check) { flex-grow: 1; }
+  .image-tools .exposure input[type='number'] { width: 100%; }
+  .image-tools .exposure .row label:first-child { flex-basis: 4rem; }
 }
 
 /* From PSF Guard's viewer.css. */
@@ -658,13 +873,19 @@ dd {
 .frame-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2rem 1.25rem;
-  font-size: 0.85rem;
+  gap: 0.6rem 1.5rem;
+  font-size: 0.875rem;
 }
 
 .frame-facts > div {
   display: flex;
-  gap: 0.4rem;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.5rem;
+  min-width: 0;
+}
+
+.frame-facts dt {
+  color: var(--color-text-muted);
 }
 
 .frame-facts dd,
@@ -735,18 +956,7 @@ dd {
   overflow-wrap: anywhere;
 }
 
-/* Focus: the run's settings, how it stands, and its curve. */
-.focus-page,
-.focus-run {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
-}
-
-.focus-run .notice {
-  border-radius: 6px;
-}
-
+/* Focus and guiding */
 .focus-stage {
   background: var(--color-primary-alpha-10);
   color: var(--color-text-primary);
@@ -927,30 +1137,24 @@ dd {
 }
 
 .triggers {
-  gap: 0.35rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--color-border-primary);
-}
-
-.triggers h2 {
-  margin: 0;
-  font-size: 1rem;
+  gap: 0.45rem;
 }
 
 .trigger {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 2rem;
   align-items: center;
   gap: 0.5rem;
   color: var(--color-text-secondary);
   font-size: 0.9rem;
 }
 
-.controls .trigger label.check {
-  min-width: 11.5rem;
+.controls .trigger > input {
+  width: 100%;
 }
 
-.controls .trigger > input {
-  width: 5rem;
+.triggers .row {
+  margin-top: 0.35rem;
 }
 
 .focus-folder {
@@ -962,7 +1166,7 @@ dd {
   display: grid;
   gap: 0.6rem;
   padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-border-primary);
+  border: 1px solid var(--color-status-caution);
   border-radius: 8px;
   font-size: 0.9rem;
 }
@@ -990,20 +1194,18 @@ dd {
 }
 
 .run-target {
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--color-border-primary);
-  border-radius: 8px;
-}
-
-.controls .target-fields input[type='text'] {
-  width: 9rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-left: 0.875rem;
+  border-left: 2px solid var(--color-border-secondary);
 }
 
 /* Setup: a part of the rig each, with its fields. */
 .setup-page {
   display: grid;
   gap: 0.75rem;
-  max-width: 44rem;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 52rem;
 }
 
 .setup-page .page-title {
@@ -1013,22 +1215,45 @@ dd {
 .setup-fields {
   display: grid;
   gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
+  margin: 0;
   padding: 0;
   border: 0;
 }
 
 .setup-part {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  padding: 0.25rem 0.75rem 0.6rem;
+  margin: 0;
+  padding: 0.6rem 0.875rem;
   border: 1px solid var(--color-border-primary);
   border-radius: 8px;
 }
 
-.controls .setup-part input[type='text'] {
-  width: min(11rem, 100%);
+.setup-fields .row:last-child {
+  align-items: center;
+  gap: 1rem;
+  margin-top: 0.5rem;
+}
+
+.setup-part:has(> .check:first-child :checked) {
+  border-color: var(--color-border-secondary);
+  padding-bottom: 0.95rem;
+}
+
+.setup-part > .row > label {
+  flex: 1 1 9rem;
+}
+
+.controls .setup-part :is(input:not([type='checkbox']), select) {
+  width: 100%;
+}
+
+.setup-part > .row > label:has(input[inputmode='url']) {
+  flex-basis: 16rem;
 }
 
 .setup-found {
@@ -1046,12 +1271,54 @@ dd {
 }
 
 .run-steps li {
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--color-row-divider);
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding-block: 0.8rem;
+  border-block: 1px solid var(--color-row-divider);
+}
+
+.run-steps li + li {
+  border-top: 0;
+}
+
+.run-steps li > label {
+  flex: 1 1 6rem;
 }
 
 .controls .run-steps input {
-  width: 5rem;
+  width: 100%;
+}
+
+.step-index {
+  align-self: center;
+  min-width: 1.5rem;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.run-total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  border-top: 1px solid var(--color-row-divider);
+  padding-top: 1rem;
+}
+
+@container (max-width: 38rem) {
+  .run-steps li {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .step-index {
+    grid-column: 1 / -1;
+  }
+
+  .step-index::before {
+    content: 'Step ';
+  }
 }
 
 .run-progress {
@@ -1068,7 +1335,7 @@ dd {
 }
 
 .run-table {
-  max-width: 28rem;
+  width: 100%;
   border-collapse: collapse;
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
@@ -1089,8 +1356,8 @@ dd {
   font-weight: 600;
 }
 
-.focus-table summary {
-  cursor: pointer;
+.focus-table {
+  overflow: auto;
 }
 
 .focus-table table {
@@ -1115,13 +1382,9 @@ dd {
   gap: 1rem;
 }
 
-.plan h3 {
-  margin: 0;
-}
-
-.plan summary,
-.plan-settings summary {
-  cursor: pointer;
+.plan > article + article {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--color-row-divider);
 }
 
 .plan ul {
@@ -1131,6 +1394,6 @@ dd {
 }
 
 
-form.controls > label > input[type='text'] {
+form.controls:not(.pair-guard) > label > input[type='text'] {
   width: min(100%, 24rem);
 }

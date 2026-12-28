@@ -22,7 +22,7 @@ export default function PairPage() {
 
   if (!error) return <p className="empty">Signing in…</p>;
   return (
-    <div className="sign-in">
+    <div className="sign-in panel">
       <p className="command-error" role="alert">
         {error}
       </p>

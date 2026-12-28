@@ -20,16 +20,17 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
   const whole = Number.isInteger(request.step) && Number.isInteger(request.side);
   const complete = whole && request.seconds > 0 && request.step > 0 && request.side > 0;
   return (
-    <>
+    <div className="focus-settings">
       <form
-        className="controls"
+        className="panel controls focus-form"
+        aria-label="Autofocus"
         onSubmit={(event) => {
           event.preventDefault();
           void send(() => startAutofocus(request));
         }}
       >
-        <div className="row">
-          {cameras.length > 1 && (
+        <h3>{cameras.length === 1 ? cameras[0].name : 'Autofocus'}</h3>
+        {cameras.length > 1 && (
             <label>
               Camera
               <select value={camera} onChange={(e) => setCamera(e.target.value)}>
@@ -40,7 +41,8 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
                 ))}
               </select>
             </label>
-          )}
+        )}
+        <div className="row equal-fields">
           <label>
             Seconds
             <input
@@ -59,6 +61,9 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
             Points/side
             <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
           </label>
+        </div>
+        <p className="muted">Aim for 2–4× the focused star size at both ends.</p>
+        <div className="row split">
           <label className="check">
             <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
             Save frames
@@ -67,9 +72,6 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
             Autofocus
           </button>
         </div>
-        <p className="muted">
-          Aim for 2–4× the focused star size at both ends.
-        </p>
         {error && (
           <p className="command-error" role="alert">
             {error}
@@ -77,7 +79,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
         )}
       </form>
       <FocusTriggers key={camera} request={request} complete={complete} />
-    </>
+    </div>
   );
 }
 
@@ -123,7 +125,7 @@ function Report({ run }: { run: AutofocusRun }) {
   ];
   const { text, tone } = focusStage(stage);
   return (
-    <section className="focus-run" aria-label={focusEnded(stage) ? 'Last run' : 'Active run'}>
+    <section className="panel report" aria-label={focusEnded(stage) ? 'Last run' : 'Active run'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
@@ -164,9 +166,9 @@ export default function FocusPage() {
   }
   const running = autofocus && !focusEnded(autofocus.stage);
   return (
-    <div className="focus-page">
+    <div className="workspace focus">
       {mayOperate && (running ? <Cancel /> : cameras.length > 0 && <StartForm cameras={cameras} last={autofocus?.request} />)}
-      {autofocus ? <Report run={autofocus} /> : <p className="empty">No focus data</p>}
+      {autofocus ? <Report run={autofocus} /> : !mayOperate && <p className="empty">No focus data</p>}
     </div>
   );
 }
