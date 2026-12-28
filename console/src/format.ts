@@ -124,6 +124,8 @@ export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 
 /** What triggered autofocus. */
 export function focusReason(why: AutofocusReason): string {
   switch (why.reason) {
+    case 'requested':
+      return 'Focus next';
     case 'no_run':
       return 'No prior focus';
     case 'filter':
@@ -418,7 +420,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const left = runLeft(run).frames;
       const { text, tone } = runStage(run.stage);
       const count = `${runTaken(run)} of ${runTaken(run) + left} frames`;
-      return line(`${run.request.camera} · ${count} · ${text}`, tone === 'warning');
+      const queued = run.focus_next ? ' · AF queued' : '';
+      return line(`${run.request.camera} · ${count} · ${text}${queued}`, tone === 'warning');
     }
   }
 }

@@ -37,8 +37,8 @@ use capture_pointing::Pointing;
 use capture_safety::Safety;
 use capture_store::StoreError;
 use capture_types::{
-    CenterOn, DeviceClass, DeviceId, EventKind, ExposureRequest, ExposureRun, ExposureStage,
-    ExposureStep, ImageType, JournalRecord, MeridianFlip, RunGuiding,
+    AutofocusRequest, CenterOn, DeviceClass, DeviceId, EventKind, ExposureRequest, ExposureRun,
+    ExposureStage, ExposureStep, ImageType, JournalRecord, MeridianFlip, RunGuiding,
 };
 use ops::{Tools, centering, mount_state, tracks};
 use std::collections::BTreeMap;
@@ -75,6 +75,9 @@ const PAST: usize = 2_000;
 
 struct Kept {
     run: ExposureRun,
+    /// The current light has passed the point where a sweep can be inserted.
+    /// Protected by the same lock as the queue and frame counts.
+    light_started: bool,
     /// Sent anew also when it does not change, which ends a wait.
     wanted: watch::Sender<Wanted>,
     /// Whether the mount tracked as the run was started or resumed. It
@@ -173,6 +176,7 @@ impl ExposureRuns {
         let run = ExposureRun {
             started_at_ms: now_ms(),
             taken: vec![0; request.steps.len()],
+            focus_next: None,
             stage: ExposureStage::Running {},
             request,
         };
@@ -189,6 +193,7 @@ impl ExposureRuns {
             run: run.clone(),
             wanted: watch::Sender::new(Wanted::Frames),
             tracked: false,
+            light_started: false,
         };
         self.go_on(&mut kept);
         runs.insert(camera, kept);
@@ -246,6 +251,47 @@ impl ExposureRuns {
         }
     }
 
+    /// Queue a single sweep before this run's next light. A test frame or a
+    /// calibration must never consume the request.
+    pub fn queue_focus(&self, request: AutofocusRequest) -> Result<ExposureRun, DeviceError> {
+        self.focus.validate(&request)?;
+        self.change(&request.camera.clone(), |kept| {
+            let run = &mut kept.run;
+            if matches!(run.stage, ExposureStage::Ending {}) {
+                return Err(rejected("The run is ending"));
+            }
+            if run.focus_next.is_some() {
+                return Err(rejected("Autofocus is already queued"));
+            }
+            let left: u64 = run
+                .request
+                .steps
+                .iter()
+                .zip(&run.taken)
+                .filter(|(step, _)| step.image_type == ImageType::Light)
+                .map(|(step, &taken)| {
+                    u64::from(step.count) * u64::from(run.request.rounds) - u64::from(taken)
+                })
+                .sum();
+            if left <= u64::from(kept.light_started) {
+                return Err(rejected("No lights left to focus for"));
+            }
+            run.focus_next = Some(request);
+            Ok(true)
+        })
+    }
+
+    /// Withdraw a sweep that has not started yet.
+    pub fn remove_focus(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
+        self.change(camera, |kept| {
+            kept.run
+                .focus_next
+                .take()
+                .ok_or_else(|| rejected("No autofocus queued"))?;
+            Ok(true)
+        })
+    }
+
     /// Pauses a run once the frame under way is done.
     pub fn pause(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
         self.change(camera, |kept| match kept.run.stage {
@@ -282,6 +328,9 @@ impl ExposureRuns {
         self.change(camera, |kept| {
             // nobody works on a paused run
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
+            if paused {
+                kept.run.focus_next = None;
+            }
             kept.run.stage = match paused {
                 true => ExposureStage::Ended {},
                 false => ExposureStage::Ending {},
@@ -338,6 +387,7 @@ impl ExposureRuns {
             if let Err(e) = task.await {
                 tracing::error!(error = %e, "an exposure run crashed");
                 if let Some(kept) = lock(&runs).get_mut(&camera) {
+                    kept.light_started = false;
                     kept.run.stage = paused("The run crashed");
                     record(&rig, &kept.run);
                     publish(&rig, &kept.run);
@@ -494,6 +544,7 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
             run,
             wanted: watch::Sender::new(Wanted::Pause),
             tracked: false,
+            light_started: false,
         });
     }
     Ok(runs)
@@ -590,16 +641,21 @@ impl Worker {
     fn pause(&self, reason: String) {
         tracing::warn!(camera = %self.camera, reason, "the exposure run paused");
         self.update(|kept| {
+            kept.light_started = false;
             kept.run.stage = match *kept.wanted.borrow() {
                 Wanted::End => ExposureStage::Ended {},
                 _ => paused(reason),
             };
+            if kept.run.stage.ended() {
+                kept.run.focus_next = None;
+            }
             true
         });
     }
 
     fn taken(&self, index: usize) {
         self.update(|kept| {
+            kept.light_started = false;
             kept.run.taken[index] += 1;
             true
         });
@@ -610,6 +666,7 @@ impl Worker {
     fn next(&mut self) -> Option<(usize, ExposureStep)> {
         let mut runs = lock(&self.runs);
         let kept = runs.get_mut(&self.camera)?;
+        kept.light_started = false;
         // seen under the lock that changes it, so none is missed
         let wanted = *self.ops.wanted.borrow_and_update();
         let next = kept.run.next_step();
@@ -626,6 +683,9 @@ impl Worker {
             }
         };
         tracing::info!(camera = %self.camera, ?stage, "exposure run");
+        if stage.ended() {
+            kept.run.focus_next = None;
+        }
         kept.run.stage = stage;
         record(&self.rig, &kept.run);
         publish(&self.rig, &kept.run);
@@ -636,6 +696,7 @@ impl Worker {
     async fn wait(&mut self, wait: Duration, reason: String) -> Result<(), Miss> {
         let at_ms = now_ms() + u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         self.update(|kept| {
+            kept.light_started = false;
             // the next look finds what else is wanted
             if *kept.wanted.borrow() == Wanted::Frames {
                 kept.run.stage = ExposureStage::Retrying { reason, at_ms };
@@ -643,6 +704,21 @@ impl Worker {
             false
         });
         self.ops.wait(wait).await
+    }
+
+    /// Pick up a request once, after the filter is in place. Further
+    /// requests belong to the following light, even if a flip takes time.
+    fn begin_light(&self) -> Option<AutofocusRequest> {
+        let mut runs = lock(&self.runs);
+        let kept = runs.get_mut(&self.camera)?;
+        if kept.light_started || *kept.wanted.borrow() != Wanted::Frames {
+            return None;
+        }
+        kept.light_started = true;
+        let request = kept.run.focus_next.take()?;
+        record(&self.rig, &kept.run);
+        publish(&self.rig, &kept.run);
+        Some(request)
     }
 
     fn plan(&self) -> Plan {
@@ -702,11 +778,20 @@ impl Worker {
             if let Some(filter) = &step.filter {
                 self.ops.select_filter(filter).await?;
             }
+            self.safe()?;
+            if let Some(request) = self.begin_light() {
+                self.ops.focus_once(request).await?;
+            } else if self.ops.wanted() == Wanted::Frames {
+                self.ops.focus().await?;
+            }
+            // A pause or end during a sweep must not start another exposure.
+            if self.ops.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
             let Some((on, flip)) = flip else {
                 return Ok(true);
             };
             // all of that takes its time, and so does autofocus
-            self.ops.focus().await?;
             if self.ops.fits(on, flip, step.seconds)? {
                 return Ok(true);
             }

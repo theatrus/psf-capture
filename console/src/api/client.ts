@@ -167,6 +167,18 @@ export const startExposures = (wanted: ExposureRequest) =>
     body: JSON.stringify(wanted),
   });
 
+const focusQueue = (camera: DeviceId) => `/exposures/${encodeURIComponent(camera)}/focus`;
+
+export const queueAutofocus = (wanted: AutofocusRequest) =>
+  request<ExposureRun>(focusQueue(wanted.camera), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+export const removeQueuedAutofocus = (camera: DeviceId) =>
+  request<ExposureRun>(focusQueue(camera), { method: 'DELETE' });
+
 const exposures = (camera: DeviceId, what: 'pause' | 'resume' | 'end') =>
   request<ExposureRun>(`/exposures/${encodeURIComponent(camera)}/${what}`, { method: 'POST' });
 

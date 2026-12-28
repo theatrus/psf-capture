@@ -338,7 +338,7 @@ impl Autofocus {
         };
         let Some(reason) = due else { return Ok(()) };
         tracing::info!(camera = %id, ?reason, "autofocus is due");
-        let run = match self.begin(triggers.request, Some(reason.clone())) {
+        let run = match self.begin(triggers.request, Some(reason.clone()), Some(stops)) {
             Ok((_, run)) => run,
             // the rig's lights go on, and the next one tries again
             Err(e) => {
@@ -366,7 +366,36 @@ impl Autofocus {
     /// Starts a run and returns at once; the rig's bus carries its
     /// progress. Must be called inside a Tokio runtime.
     pub fn start(&self, request: AutofocusRequest) -> Result<AutofocusRun, DeviceError> {
-        Ok(self.begin(request, None)?.0)
+        Ok(self.begin(request, None, None)?.0)
+    }
+
+    /// Checks the settings and optical path without moving the focuser.
+    pub fn validate(&self, request: &AutofocusRequest) -> Result<(), DeviceError> {
+        self.check(request).map(|_| ())
+    }
+
+    /// Focus once at an operator's request, independent of automatic triggers.
+    /// Unlike a routine trigger, a failed or cancelled sweep needs attention
+    /// before the exposure run can continue.
+    pub async fn requested(
+        &self,
+        request: AutofocusRequest,
+        stops: u64,
+    ) -> Result<(), DeviceError> {
+        let gate = self.gates.get(&request.camera).ok_or_else(|| {
+            DeviceError::Rejected(format!("The rig has no camera {}", request.camera))
+        })?;
+        let _guard = gate.lock().await;
+        let (_, task) = self.begin(request, Some(AutofocusReason::Requested {}), Some(stops))?;
+        match task.await.ok().flatten().map(|run| run.stage) {
+            Some(AutofocusStage::Focused { .. }) => Ok(()),
+            Some(AutofocusStage::Stopped { .. }) => Err(stopped()),
+            Some(AutofocusStage::Cancelled { .. }) => {
+                Err(DeviceError::Failed("Autofocus cancelled".into()))
+            }
+            Some(AutofocusStage::Failed { reason, .. }) => Err(DeviceError::Failed(reason)),
+            _ => Err(DeviceError::Failed("Autofocus did not finish".into())),
+        }
     }
 
     /// Whether a run could be asked for so. Returns its camera, its focuser
@@ -400,6 +429,7 @@ impl Autofocus {
         &self,
         request: AutofocusRequest,
         reason: Option<AutofocusReason>,
+        stops: Option<u64>,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
         let (camera, focuser, step) = self.check(&request)?;
         let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
@@ -409,6 +439,10 @@ impl Autofocus {
         let mut devices = vec![request.camera.clone(), focuser.id().clone()];
         devices.extend(wheel.map(|w| w.id().clone()));
         let claim = Claim::take(self.rig.clone(), devices, NAME)?;
+        // From here on a stop cancels the claim. Honour earlier stops too.
+        if stops.is_some_and(|before| camera.stops() != before) {
+            return Err(stopped());
+        }
         let at = focuser_state(&self.rig, focuser.id())?;
         if step > at.max_position {
             return Err(DeviceError::Rejected(format!(

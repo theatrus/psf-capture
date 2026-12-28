@@ -14,9 +14,9 @@ use capture_guide::Guider;
 use capture_pointing::Pointing;
 use capture_safety::{Enlisted, Safety};
 use capture_types::{
-    CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass, DeviceCommand, DeviceId,
-    DeviceState, GuideRequest, GuideSettings, GuideStage, Guiding, ImageType, JournalRecord,
-    MeridianFlip, MountState, PierSide,
+    AutofocusRequest, CenterOn, CenteringRequest, CenteringStage, Connection, DeviceClass,
+    DeviceCommand, DeviceId, DeviceState, GuideRequest, GuideSettings, GuideStage, Guiding,
+    ImageType, JournalRecord, MeridianFlip, MountState, PierSide,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -705,6 +705,17 @@ impl Operations {
     /// Focuses, if that is due before a light.
     pub async fn focus(&self) -> Result<(), DeviceError> {
         self.focus.ready(&self.camera, self.stops).await
+    }
+
+    /// The run waits for a requested sweep, even with all triggers off.
+    pub(crate) async fn focus_once(&self, request: AutofocusRequest) -> Result<(), Miss> {
+        self.focus
+            .requested(request, self.stops)
+            .await
+            .map_err(|e| match e {
+                DeviceError::Aborted(_) => stopped(),
+                e => Miss::Pause(format!("Autofocus: {e}")),
+            })
     }
 
     /// Takes one frame and saves it. A light has its camera focused first

@@ -860,6 +860,8 @@ impl AutofocusTriggers {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum AutofocusReason {
+    /// An operator queued one sweep before the next light in a run.
+    Requested {},
     /// The camera has no earlier run, or its last one did not finish and
     /// may have left it out of focus.
     NoRun {},
@@ -1417,6 +1419,10 @@ pub struct ExposureRun {
     pub started_at_ms: u64,
     /// How many frames of each step are on the disk, over all rounds.
     pub taken: Vec<u32>,
+    /// Focus once before the next light, after selecting its filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_next: Option<AutofocusRequest>,
     pub stage: ExposureStage,
 }
 
@@ -1705,6 +1711,7 @@ mod tests {
             },
             started_at_ms: 0,
             taken: vec![0; 3],
+            focus_next: None,
             stage: ExposureStage::Running {},
         };
         let mut order = Vec::new();

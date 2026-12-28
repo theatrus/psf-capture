@@ -441,7 +441,7 @@ hfr_percent: number | null, };
 /**
  * Why a run started by itself.
  */
-export type AutofocusReason = { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, };
+export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, };
 
 /**
  * An autofocus run, as far as it has come. Once it has ended, this is its
@@ -845,7 +845,11 @@ started_at_ms: number,
 /**
  * How many frames of each step are on the disk, over all rounds.
  */
-taken: Array<number>, stage: ExposureStage, };
+taken: Array<number>, 
+/**
+ * Focus once before the next light, after selecting its filter.
+ */
+focus_next?: AutofocusRequest, stage: ExposureStage, };
 
 export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
 

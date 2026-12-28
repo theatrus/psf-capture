@@ -717,6 +717,178 @@ async fn no_light_is_taken_while_it_is_not_safe() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
+fn sweep() -> AutofocusRequest {
+    AutofocusRequest {
+        camera: id("camera"),
+        seconds: 5.0,
+        step: 100,
+        side: 4,
+        save: false,
+    }
+}
+
+#[tokio::test]
+async fn queued_focus_runs_once_on_the_next_lights_filter() {
+    let bench = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    let dark = ExposureStep {
+        image_type: ImageType::Dark,
+        ..step(Some("R"), 1.0, 1)
+    };
+    let steps = vec![dark, step(Some("Ha"), 5.0, 2)];
+    // On this runtime the worker starts after we yield.
+    bench.runs.start(request(steps, 1)).unwrap();
+    bench.runs.pause(&camera).unwrap();
+    bench.paused().await;
+    let queued = bench.runs.queue_focus(sweep()).unwrap();
+    assert_eq!(queued.focus_next, Some(sweep()));
+    refused(bench.runs.queue_focus(sweep()), "already queued");
+
+    // Manual frame and filter commands do not advance the queue.
+    bench
+        .command("wheel", DeviceCommand::SelectFilter { slot: 0 })
+        .await;
+    bench
+        .command(
+            "camera",
+            DeviceCommand::Expose {
+                seconds: 0.3,
+                image_type: ImageType::Light,
+                save: false,
+                object: None,
+            },
+        )
+        .await;
+    assert_eq!(bench.run("camera").unwrap(), queued);
+    // An automatic filter trigger must not cause a second sweep.
+    bench
+        .focus
+        .set_triggers(AutofocusTriggers {
+            request: sweep(),
+            filter: true,
+            minutes: None,
+            degrees: None,
+            hfr_percent: None,
+        })
+        .unwrap();
+    bench.runs.resume(&camera).unwrap();
+    let run = bench
+        .until(|run| run.stage.ended() || matches!(run.stage, ExposureStage::Paused { .. }))
+        .await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert_eq!(run.taken, [1, 2]);
+    assert!(run.focus_next.is_none());
+    assert_eq!(bench.files().len(), 3);
+    let journal = bench.rig.journal().recent(None, 200).unwrap();
+    let mut counts = vec![];
+    let mut focused_at = vec![];
+    for event in journal.into_iter().rev() {
+        match event.record {
+            JournalRecord::ExposureRun { run } => counts = run.taken,
+            JournalRecord::AutofocusFinished { run } => {
+                assert_eq!(run.reason, Some(AutofocusReason::Requested {}));
+                assert_eq!(run.filter.as_deref(), Some("Ha"));
+                assert!(matches!(run.stage, AutofocusStage::Focused { .. }));
+                focused_at.push(counts.clone());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(focused_at, [vec![1, 0]]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn queued_focus_can_be_removed_and_cannot_outlive_a_run() {
+    let bench = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    refused(bench.runs.queue_focus(sweep()), "no run");
+    let flat = ExposureStep {
+        image_type: ImageType::Flat,
+        ..step(None, 1.0, 1)
+    };
+    bench.runs.start(request(vec![flat], 1)).unwrap();
+    refused(bench.runs.queue_focus(sweep()), "No lights");
+    bench.until(|run| run.stage.ended()).await;
+    bench
+        .runs
+        .start(request(vec![step(None, 1.0, 1)], 1))
+        .unwrap();
+    refused(
+        bench
+            .runs
+            .queue_focus(AutofocusRequest { side: 2, ..sweep() }),
+        "3 to 10",
+    );
+    bench.runs.queue_focus(sweep()).unwrap();
+    let removed = bench.runs.remove_focus(&camera).unwrap();
+    assert!(removed.focus_next.is_none());
+    refused(bench.runs.remove_focus(&camera), "No autofocus");
+    bench.runs.queue_focus(sweep()).unwrap();
+    bench.runs.pause(&camera).unwrap();
+    let (run, _) = bench.paused().await;
+    assert_eq!(run.focus_next, Some(sweep()));
+    let ended = bench.runs.end(&camera).unwrap();
+    assert!(ended.focus_next.is_none());
+    assert!(bench.focus.latest().is_none());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queuing_mid_frame_then_cancelling_the_sweep_pauses_before_the_next_light() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let handle = bench.rig.get("camera").unwrap();
+    bench
+        .runs
+        .start(request(vec![step(Some("L"), 0.5, 2)], 1))
+        .unwrap();
+    bench.until(|_| handle.snapshot().running.is_some()).await;
+    bench
+        .runs
+        .queue_focus(AutofocusRequest {
+            seconds: 0.3,
+            ..sweep()
+        })
+        .unwrap();
+    bench
+        .until(|_| bench.focus.latest().is_some_and(|run| !run.stage.ended()))
+        .await;
+    assert!(bench.focus.cancel());
+    let (run, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("cancelled"));
+    assert_eq!(run.taken, [1]);
+    assert!(run.focus_next.is_none());
+    bench.runs.resume(&camera).unwrap();
+    bench.until(|_| handle.snapshot().running.is_some()).await;
+    refused(bench.runs.queue_focus(sweep()), "No lights");
+    let done = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(done.taken, [2]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn an_impossible_sweep_pauses_without_taking_a_light() {
+    let bench = bench(false, 0, &SOON).await;
+    bench
+        .runs
+        .start(request(vec![step(None, 1.0, 1)], 1))
+        .unwrap();
+    bench
+        .runs
+        .queue_focus(AutofocusRequest {
+            step: 20_000,
+            ..sweep()
+        })
+        .unwrap();
+    let (run, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("travel"));
+    assert_eq!(run.taken, [0]);
+    assert!(run.focus_next.is_none());
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn its_lights_are_focused_first_when_that_is_due() {
     let bench = bench(false, 0, &SOON).await;

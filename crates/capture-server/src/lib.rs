@@ -31,6 +31,8 @@
 //! | `POST /api/v1/guiding/stop` | End it |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/exposures/{camera}/focus` | Queue one autofocus sweep before the next light |
+//! | `DELETE /api/v1/exposures/{camera}/focus` | Remove a queued sweep |
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
 //! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
@@ -332,6 +334,10 @@ pub fn router(state: AppState) -> Router {
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/exposures", get(exposures).post(start_exposures))
+        .route(
+            "/exposures/{camera}/focus",
+            post(queue_focus).delete(remove_focus),
+        )
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
         .route("/exposures/{camera}/end", post(end_exposures))
@@ -906,6 +912,31 @@ async fn start_exposures(
     let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(?request, "exposure run");
     Ok(ok(s.exposures.start(request).map_err(ApiError::Device)?))
+}
+
+async fn queue_focus(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+    body: Result<Json<AutofocusRequest>, JsonRejection>,
+) -> ApiResult<ExposureRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if request.camera != camera {
+        return Err(ApiError::BadRequest("Choose the run's camera".into()));
+    }
+    Ok(ok(s
+        .exposures
+        .queue_focus(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn remove_focus(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s
+        .exposures
+        .remove_focus(&camera)
+        .map_err(ApiError::Device)?))
 }
 
 async fn pause_exposures(
@@ -1638,15 +1669,23 @@ mod tests {
 
     #[tokio::test]
     async fn an_exposure_run_starts_pauses_goes_on_and_ends() {
-        use capture_driver_sim::SimCamera;
+        use capture_driver_sim::{FocusLink, SimCamera, SimFocuser};
         let dir = tempfile::tempdir().unwrap();
         let images = capture_imaging::ImageFolder::open(dir.path(), 0).unwrap();
         let journal = capture_store::Journal::in_memory().unwrap();
         let mut rig = Rig::saving(Arc::new(journal), Arc::new(images));
         let camera = SimCamera::new(320, 240).in_real_time();
+        let focuser = SimFocuser::new(4_900, 10_000, 0, FocusLink::default());
+        rig.add(
+            DeviceId::new("focuser"),
+            Box::new(focuser),
+            OwnerConfig::default(),
+        )
+        .unwrap();
         let id = DeviceId::new("camera");
         rig.add(id, Box::new(camera), OwnerConfig::default())
             .unwrap();
+        rig.set_light_path(DeviceId::new("camera"), vec![DeviceId::new("focuser")]);
         let ready = std::time::Duration::from_secs(2);
         assert!(rig.get("camera").unwrap().settled(ready).await);
         let rig = Arc::new(rig);
@@ -1705,6 +1744,22 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{v}");
             assert_eq!(v["data"]["stage"]["stage"], says);
             until(then).await;
+            if then == "paused" {
+                let focus = of("focus");
+                let wrong = json!({"camera":"other","seconds":1,"step":100});
+                let (status, _) = call(&app, "POST", &focus, Some(wrong)).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                let sweep =
+                    json!({"camera":"camera","seconds":1.0,"step":100,"side":4,"save":false});
+                let (status, v) = call(&app, "POST", &focus, Some(sweep.clone())).await;
+                assert_eq!(status, StatusCode::OK, "{v}");
+                assert_eq!(v["data"]["focus_next"], sweep);
+                let first = read_events(open_stream(&app, None).await, 1).await;
+                assert_eq!(first[0].1["exposure_runs"][0]["focus_next"], sweep);
+                let (status, v) = call(&app, "DELETE", &focus, None).await;
+                assert_eq!(status, StatusCode::OK, "{v}");
+                assert!(v["data"].get("focus_next").is_none());
+            }
         }
         rig.shutdown(std::time::Duration::from_secs(1));
     }
@@ -1980,6 +2035,8 @@ mod tests {
             ("POST", "/guiding/stop"),
             ("GET", "/exposures"),
             ("POST", "/exposures"),
+            ("POST", "/exposures/guide/focus"),
+            ("DELETE", "/exposures/guide/focus"),
             ("POST", "/exposures/guide/pause"),
             ("POST", "/exposures/guide/resume"),
             ("POST", "/exposures/guide/end"),

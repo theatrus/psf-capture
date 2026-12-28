@@ -812,6 +812,30 @@ impl Mcp {
         self.post(&context, "/exposures", body).await
     }
 
+    /// Focus once before the next light of an exposure run, after selecting
+    /// its filter. A paused run waits for resume.
+    #[tool(annotations(destructive_hint = false))]
+    async fn queue_autofocus(
+        &self,
+        Parameters(request): Parameters<AutofocusRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/exposures/{}/focus", api::encode(&request.camera.0));
+        self.post(&context, &path, Some(json_of(&request))).await
+    }
+
+    /// Remove a queued autofocus sweep before it starts. Use cancel_autofocus
+    /// for a sweep already under way.
+    #[tool(annotations(destructive_hint = false))]
+    async fn remove_queued_autofocus(
+        &self,
+        Parameters(args): Parameters<CameraArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/exposures/{}/focus", api::encode(&args.camera.0));
+        either(self.call(&context, Method::DELETE, path, None).await)
+    }
+
     /// Pauses a run after the frame under way.
     #[tool(annotations(destructive_hint = false))]
     async fn pause_exposure_run(

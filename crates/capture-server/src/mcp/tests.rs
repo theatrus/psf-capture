@@ -113,6 +113,8 @@ fn tool_for(route: &str) -> &'static str {
         "POST /guiding/dither" => "dither_guiding",
         "POST /guiding/stop" => "stop_guiding",
         "POST /exposures" => "start_exposure_run",
+        "POST /exposures/{camera}/focus" => "queue_autofocus",
+        "DELETE /exposures/{camera}/focus" => "remove_queued_autofocus",
         "POST /exposures/{camera}/pause" => "pause_exposure_run",
         "POST /exposures/{camera}/resume" => "resume_exposure_run",
         "POST /exposures/{camera}/end" => "end_exposure_run",
