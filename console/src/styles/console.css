@@ -292,8 +292,8 @@
 
 .stop-button {
   min-height: 44px;
-  border-color: #ee6168;
-  background: #b52936;
+  border-color: #e77463;
+  background: #ae382c;
   color: var(--color-text-on-fill);
   font-weight: 700;
 }
