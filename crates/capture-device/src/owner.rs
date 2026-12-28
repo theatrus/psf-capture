@@ -53,6 +53,7 @@ pub struct Snapshot {
     pub connection: Connection,
     /// The command running now.
     pub running: Option<DeviceCommand>,
+    pub running_since_ms: Option<u64>,
     pub state: Option<DeviceState>,
     pub read_at: Option<Instant>,
     /// An earlier motion command's outcome is uncertain; motion is refused
@@ -512,6 +513,7 @@ fn summarize(
         backend: info.backend,
         connection: s.connection.clone(),
         running: s.running.clone(),
+        running_since_ms: s.running_since_ms,
         held_by: s.held_by.clone(),
         state: s.state.clone(),
         age_ms: s
@@ -647,6 +649,7 @@ fn spawn(
     let (publish, snapshot) = watch::channel(Snapshot {
         connection: Connection::Connecting,
         running: None,
+        running_since_ms: None,
         state: None,
         read_at: None,
         motion_blocked: false,
@@ -952,9 +955,10 @@ impl Owner {
             return;
         }
         let _lock = self.board.lock();
-        self.board
-            .snapshot
-            .send_modify(|s| s.running = Some(command.clone()));
+        self.board.snapshot.send_modify(|s| {
+            s.running = Some(command.clone());
+            s.running_since_ms = Some(crate::frame::now_ms());
+        });
         self.board.send();
     }
 
@@ -1008,6 +1012,7 @@ impl Owner {
         }
         after.motion_blocked = self.blocked;
         after.running = None;
+        after.running_since_ms = None;
         let changed = after.connection != before.connection
             || after.state != before.state
             || after.running != before.running
@@ -1914,6 +1919,7 @@ mod tests {
         let rest = async {
             let mut running = camera.snapshot.clone();
             running.wait_for(|s| s.running.is_some()).await.unwrap();
+            let started = camera.summary().running_since_ms.unwrap();
             go.send(true).unwrap();
             let first = next(None).await;
             assert_eq!(sequence(&first), 1);
@@ -1921,12 +1927,14 @@ mod tests {
             let last = next(first).await;
             assert_eq!(sequence(&last), 4, "only the newest had waited");
             assert!(camera.snapshot().running.is_some(), "still exposing");
+            assert_eq!(camera.summary().running_since_ms, Some(started));
             camera.command(DeviceCommand::Abort {}).await.unwrap();
             last
         };
         let (long, last) = tokio::join!(long, rest);
         assert!(matches!(long, Err(DeviceError::Aborted(_))));
         assert_eq!(analysis(&camera.snapshot()), last, "the owner kept it");
+        assert_eq!(camera.summary().running_since_ms, None);
         let mut told = Vec::new();
         while let Ok(event) = events.receiver.try_recv() {
             if let EventKind::Device { device } = &event.kind

@@ -845,6 +845,14 @@ dd {
   font-weight: 600;
 }
 
+.exposure-clock {
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.exposure-clock::before { content: ' · '; }
+
 .run-now .active,
 .run-now .paused { color: var(--color-primary); }
 .run-now .error { color: var(--color-status-bad); }

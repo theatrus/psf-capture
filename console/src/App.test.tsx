@@ -962,6 +962,31 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Test frame' })).toBeDisabled();
   });
 
+  it('counts down from the active exposure across updates and removes the clock at abort', () => {
+    vi.useFakeTimers();
+    try {
+      stubFetch([]);
+      const start = Date.now() - 45_000;
+      const exposing = {
+        ...camera(frame(1)),
+        running: { command: 'expose', image_type: 'light', seconds: 120, save: true },
+        running_since_ms: start,
+      } satisfies DeviceSummary;
+      open('/run', [exposing], null, [], [captureRun({ stage: 'running' })]);
+      const clock = () => screen.getByRole('timer', { name: 'Exposure left' });
+      expect(clock()).toHaveTextContent('1:15 left');
+      act(() => vi.advanceTimersByTime(45_000));
+      send({ type: 'device', device: { ...exposing, age_ms: 45000 } });
+      expect(clock()).toHaveTextContent('30 s left');
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(clock()).toHaveTextContent('Finishing');
+      send({ type: 'device', device: camera(frame(1)) });
+      expect(screen.queryByRole('timer')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('identifies a pending pause during a queued autofocus sweep', () => {
     stubFetch([]);
     const main = { ...camera(frame(4), 'main'), looks_through: ['focuser'] };

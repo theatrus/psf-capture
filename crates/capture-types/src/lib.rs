@@ -93,7 +93,8 @@ pub struct DeviceSummary {
     pub connection: Connection,
     /// The command the device is running now. Its state is not read
     /// meanwhile. Another command waits for this one to end; an abort ends
-    /// it early.
+    /// it early. `running_since_ms` is the start time in milliseconds since
+    /// the Unix epoch.
     pub running: Option<DeviceCommand>,
     /// The operation that has the device to itself, such as Autofocus.
     /// Every other command is refused until it ends. An abort ends it.
@@ -106,6 +107,9 @@ pub struct DeviceSummary {
     /// For a camera, the devices it looks through: its mount, its focuser
     /// and its filter wheel, as far as it has them.
     pub looks_through: Vec<DeviceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub running_since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -855,7 +859,7 @@ impl AutofocusTriggers {
     }
 }
 
-/// Why a run started by itself.
+/// Why autofocus ran before a light.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "reason", rename_all = "snake_case")]
@@ -1410,7 +1414,8 @@ impl ExposureRequest {
     }
 }
 
-/// An exposure run, as far as it has come.
+/// An exposure run, as far as it has come. A queued `focus_next` runs
+/// once before the next light, after selecting its filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExposureRun {
@@ -1419,11 +1424,10 @@ pub struct ExposureRun {
     pub started_at_ms: u64,
     /// How many frames of each step are on the disk, over all rounds.
     pub taken: Vec<u32>,
-    /// Focus once before the next light, after selecting its filter.
+    pub stage: ExposureStage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub focus_next: Option<AutofocusRequest>,
-    pub stage: ExposureStage,
 }
 
 impl ExposureRun {
@@ -1605,6 +1609,7 @@ mod tests {
                 reason: "no reply".into(),
             },
             running: None,
+            running_since_ms: None,
             held_by: None,
             state: Some(DeviceState::Mount(MountState {
                 model: None,

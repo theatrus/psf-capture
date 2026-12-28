@@ -6,6 +6,7 @@ import AbortControl from '../components/AbortControl';
 import CameraPicker from '../components/CameraPicker';
 import CaptureSettings from '../components/CaptureSettings';
 import ExposeControl from '../components/ExposeControl';
+import ExposureClock from '../components/ExposureClock';
 import FrameDetails from '../components/FrameDetails';
 import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
@@ -133,7 +134,13 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       <div className="run-toolbar">
         {picker}
         <div className="run-now">
-          <span>{paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}</span>
+          <span>
+            {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
+            {rig.link === 'live' && camera.running?.command === 'expose' && camera.running.seconds >= 1 &&
+              camera.running_since_ms !== undefined && !camera.held_by && (
+                <ExposureClock key={camera.running_since_ms} start={camera.running_since_ms} seconds={camera.running.seconds} />
+              )}
+          </span>
           <strong className={tone ?? mode} role="status">{now}</strong>
         </div>
         <div className="run-next">

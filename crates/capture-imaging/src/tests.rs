@@ -39,6 +39,7 @@ fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
         backend: Backend::Simulator,
         connection: Connection::Connected,
         running: None,
+        running_since_ms: None,
         state: Some(state),
         age_ms: Some(0),
         held_by: None,

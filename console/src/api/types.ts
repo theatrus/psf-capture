@@ -25,7 +25,8 @@ export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, ba
 /**
  * The command the device is running now. Its state is not read
  * meanwhile. Another command waits for this one to end; an abort ends
- * it early.
+ * it early. `running_since_ms` is the start time in milliseconds since
+ * the Unix epoch.
  */
 running: DeviceCommand | null, 
 /**
@@ -46,7 +47,7 @@ age_ms: number | null,
  * For a camera, the devices it looks through: its mount, its focuser
  * and its filter wheel, as far as it has them.
  */
-looks_through: Array<DeviceId>, };
+looks_through: Array<DeviceId>, running_since_ms?: number, };
 
 export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState;
 
@@ -439,7 +440,7 @@ minutes: number | null,
 hfr_percent: number | null, };
 
 /**
- * Why a run started by itself.
+ * Why autofocus ran before a light.
  */
 export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, };
 
@@ -835,7 +836,8 @@ image_type: ImageType,
 count: number, };
 
 /**
- * An exposure run, as far as it has come.
+ * An exposure run, as far as it has come. A queued `focus_next` runs
+ * once before the next light, after selecting its filter.
  */
 export type ExposureRun = { request: ExposureRequest, 
 /**
@@ -845,11 +847,7 @@ started_at_ms: number,
 /**
  * How many frames of each step are on the disk, over all rounds.
  */
-taken: Array<number>, 
-/**
- * Focus once before the next light, after selecting its filter.
- */
-focus_next?: AutofocusRequest, stage: ExposureStage, };
+taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, };
 
 export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
 

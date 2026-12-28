@@ -199,6 +199,7 @@ fn a_worker_solves_the_frame_it_measured() {
                 backend: Backend::Simulator,
                 connection: Connection::Connected,
                 running: None,
+                running_since_ms: None,
                 state: Some(DeviceState::Mount(mount)),
                 age_ms: Some(0),
                 held_by: None,
