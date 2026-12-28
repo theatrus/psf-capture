@@ -1,5 +1,5 @@
 import type { RigState } from './api/rig';
-import type { DeviceSummary, ExposureRun, PlanRun } from './api/types';
+import type { DeviceSummary, ExposureRun, ExposureStep, PlanRun } from './api/types';
 import {
   centeringEnded, centeringStage, commandText, focusEnded, focusStage, guideEnded, guideStage,
   nextStep, runEnded, runStage, runTaken, stepName,
@@ -12,13 +12,28 @@ export type RunState = {
   tone?: 'good' | 'warning' | 'error';
 };
 
+export function hasNextLight(run: ExposureRun, camera: DeviceSummary) {
+  if (runEnded(run.stage) || run.stage.stage === 'ending') return false;
+  const { steps, rounds } = run.request;
+  const lights = steps.reduce((sum, step, i) =>
+    step.image_type === 'light' ? sum + step.count * rounds - run.taken[i] : sum, 0);
+  const exposing = run.stage.stage !== 'paused' && !camera.held_by &&
+    camera.running?.command === 'expose' && camera.running.image_type === 'light';
+  return lights > (exposing ? 1 : 0);
+}
+
+function describe(run: ExposureRun, step: ExposureStep, number: number) {
+  const label = `#${number} · ${stepName(step)}`;
+  return run.focus_next && step.image_type === 'light' ? `Autofocus → ${label}` : label;
+}
+
 /** The step after the current exposure, including across a round boundary. */
 export function followingStep(run: ExposureRun): string {
   const i = nextStep(run);
   if (i === null) return 'Finish run';
   const taken = run.taken.map((n, index) => index === i ? n + 1 : n);
   const following = nextStep({ ...run, taken });
-  return following === null ? 'Finish run' : `#${runTaken(run) + 2} · ${stepName(run.request.steps[following])}`;
+  return following === null ? 'Finish run' : describe(run, run.request.steps[following], runTaken(run) + 2);
 }
 
 /** The scheduler picks its next goal after the frame. Never predict a target. */
@@ -42,23 +57,26 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   const manually = !automatic || run.stage.stage === 'paused';
   const upcoming = automatic ? nextStep(run) : null;
   const step = run && upcoming !== null ? run.request.steps[upcoming] : null;
-  const next = step ? stepName(step) : 'Finish run';
+  const next = step && run ? describe(run, step, runTaken(run) + 1) : 'Finish run';
+  const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
 
   if (automatic && !starting && !manually) {
     const { text, tone } = runStage(run.stage);
     const stage = run.stage.stage;
-    return { now: text, next: stage === 'ending' ? 'End run' : stage === 'pausing' ? 'Manual' : next, tone };
-  }
-  if (run?.stage.stage === 'paused' && run.stage.reason) {
-    const { text, tone } = runStage(run.stage);
+    if (stage === 'ending') return { now: focusing ? 'Ending after focus' : text, next: 'End run' };
+    if (stage === 'pausing') return { now: focusing ? 'Pausing after focus' : text, next: 'Manual' };
     return { now: text, next, tone };
   }
   const after = automatic ? next : 'Ready';
   if (centering?.request.camera === camera.id && !centeringEnded(centering.stage)) {
     return { now: centeringStage(centering.stage).text, next: after };
   }
-  if (autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage)) {
-    return { now: focusStage(autofocus.stage).text, next: after };
+  if (focusing) {
+    return { now: `Autofocus · ${focusStage(autofocus.stage).text}`, next: after };
+  }
+  if (run?.stage.stage === 'paused' && run.stage.reason && !running) {
+    const { text, tone } = runStage(run.stage);
+    return { now: text, next, tone };
   }
   if (held_by) return { now: `Waiting for ${held_by}`, next: after };
   if (starting) {
@@ -71,7 +89,7 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
     }
     return { now: 'Preparing', next };
   }
-  if (running) return { now: commandText(running), next: automatic ? 'Paused' : 'Ready' };
+  if (running) return { now: commandText(running), next: automatic ? `Paused · ${next}` : 'Ready' };
   if (automatic) {
     const { text, tone } = runStage(run.stage);
     const recenter = run.request.center_on && step?.image_type === 'light';

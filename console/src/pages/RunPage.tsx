@@ -8,9 +8,10 @@ import CaptureSettings from '../components/CaptureSettings';
 import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameViewer from '../components/FrameViewer';
+import RunFocus from '../components/RunFocus';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
-import { runEnded } from '../format';
+import { focusEnded, runEnded } from '../format';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
 import { cameraFor } from '../rig';
@@ -19,7 +20,7 @@ import { RunPart } from './PlanPage';
 
 type Panel = 'sequence' | 'manual' | 'plan';
 
-function Manual({ camera, paused }: { camera: DeviceSummary; paused: boolean }) {
+function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boolean; busy: boolean }) {
   const { devices } = useRig();
   const mayOperate = useMayOperate();
   const { state } = camera;
@@ -29,7 +30,7 @@ function Manual({ camera, paused }: { camera: DeviceSummary; paused: boolean }) 
   if (state?.class !== 'camera') return null;
   return (
     <div className="manual">
-      {mayOperate && <ExposeControl camera={camera} test={paused} />}
+      {mayOperate && <ExposeControl camera={camera} test={paused} blocked={busy} />}
       <CaptureSettings camera={camera} state={state} locked={false} />
       {(mounted || focus) && (
         <div className="adjust-links">
@@ -48,7 +49,8 @@ function RunPanel({ camera, run, busy, initial }: {
   busy: boolean;
   initial: Panel;
 }) {
-  const { director } = useRig();
+  const { director, autofocus } = useRig();
+  const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
   const mayOperate = useMayOperate();
   const active = run && !runEnded(run.stage);
   const paused = run?.stage.stage === 'paused';
@@ -72,7 +74,10 @@ function RunPanel({ camera, run, busy, initial }: {
       ) : (
         <h2>{planned ? 'Plan' : 'Sequence'}</h2>
       )}
-      {tab === 'manual' && <Manual camera={camera} paused={paused} />}
+      {tab !== 'plan' && (active || tab === 'manual' || focusing) && (
+        <RunFocus camera={camera} run={active ? run : undefined} busy={busy} />
+      )}
+      {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (
         <>
@@ -113,9 +118,12 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const paused = active && run.stage.stage === 'paused';
   const state = camera.state?.class === 'camera' ? camera.state : null;
   const frame = state?.last_frame;
-  const busy = !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
+  const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
+  const busy = focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
     devices.some((d) => camera.looks_through.includes(d.id) && (
       (d.class !== 'mount' && (!!d.running || !!d.held_by)) ||
+      (d.state?.class === 'focuser' && d.state.moving) ||
+      (d.state?.class === 'filter_wheel' && d.state.moving) ||
       (d.state?.class === 'mount' && d.state.slewing)
     ));
   const { now, next, tone } = runState(rig, camera, run);
@@ -125,7 +133,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       <div className="run-toolbar">
         {picker}
         <div className="run-now">
-          <span>Now</span>
+          <span>{paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}</span>
           <strong className={tone ?? mode} role="status">{now}</strong>
         </div>
         <div className="run-next">
@@ -134,7 +142,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         </div>
         {active && mayOperate && (
           <RunControls key={camera.id} run={run} busy={busy}>
-            <AbortControl device={camera} />
+            {!focusing && <AbortControl device={camera} />}
           </RunControls>
         )}
         {active && <RunProgress run={run} />}

@@ -1,0 +1,90 @@
+import { Focus, ListPlus } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { cancelAutofocus, queueAutofocus, removeQueuedAutofocus, startAutofocus } from '../api/client';
+import type { DeviceSummary, ExposureRun } from '../api/types';
+import { focusEnded, focusStage } from '../format';
+import { useFocusSettings } from '../hooks/useFocusSettings';
+import { useMayOperate, useRig } from '../hooks/useRig';
+import { useSend } from '../hooks/useSend';
+import { hasNextLight } from '../runState';
+import FocusChart from './FocusChart';
+import FocusFields from './FocusFields';
+
+/** A one-off sweep on the current filter, or on the next light's filter. */
+export default function RunFocus({ camera, run, busy }: {
+  camera: DeviceSummary;
+  run?: ExposureRun;
+  busy: boolean;
+}) {
+  const { autofocus, devices } = useRig();
+  const mayOperate = useMayOperate();
+  const settings = useFocusSettings(camera.id);
+  const { request, problem } = settings;
+  const { error, send, sending } = useSend();
+  const linked = devices.some((d) => d.class === 'focuser' && camera.looks_through.includes(d.id));
+  const focus = autofocus?.request.camera === camera.id ? autofocus : null;
+  const sweeping = focus && !focusEnded(focus.stage);
+  const queued = run?.focus_next;
+  const now = linked && (!run || run.stage.stage === 'paused');
+  const next = linked && run && hasNextLight(run, camera);
+  const result = focus && run && focus.started_at_ms >= run.started_at_ms && focusStage(focus.stage);
+  if (!sweeping && !queued && !result && !(mayOperate && (now || next))) return null;
+  return (
+    <section className="run-focus controls" aria-label="Autofocus">
+      {sweeping ? (
+        <>
+          <div className="row split">
+            <Link className="tool-link" to="/focus"><Focus size={16} />Autofocus</Link>
+            {mayOperate && (
+              <button type="button" disabled={sending || focus.stage.stage === 'returning'}
+                title="Cancel and restore focus" onClick={() => void send(cancelAutofocus)}>
+                Cancel AF
+              </button>
+            )}
+          </div>
+          {focus.points.length > 0 && <FocusChart run={focus} />}
+        </>
+      ) : (
+        <>
+          {queued && (
+            <div className="row split">
+              <div>
+                <strong>AF queued</strong>
+                <p className="muted">Next light · {queued.seconds} s · step {queued.step}</p>
+              </div>
+              {mayOperate && (
+                <button type="button" disabled={sending} onClick={() => void send(() => removeQueuedAutofocus(camera.id))}>
+                  Remove AF
+                </button>
+              )}
+            </div>
+          )}
+          {mayOperate && (now || (next && !queued)) && (
+            <>
+              <div className="row focus-actions">
+                {now && (
+                  <button type="button" disabled={busy || sending || !!problem}
+                    title="Autofocus on the current filter" onClick={() => void send(() => startAutofocus(request))}>
+                    <Focus size={16} /> Focus now
+                  </button>
+                )}
+                {next && !queued && (
+                  <button type="button" disabled={sending || !!problem}
+                    title="Autofocus before the next light" onClick={() => void send(() => queueAutofocus(request))}>
+                    <ListPlus size={16} /> Focus next
+                  </button>
+                )}
+              </div>
+              <details>
+                <summary>AF settings <span className="muted">{problem ?? `${request.seconds} s · step ${request.step}`}</span></summary>
+                <div className="controls"><FocusFields settings={settings} compact /></div>
+              </details>
+            </>
+          )}
+          {result && <Link to="/focus" className={result.tone === 'error' ? 'command-error' : 'focus-result'}>{result.text}</Link>}
+        </>
+      )}
+      {error && <p className="command-error" role="alert">{error}</p>}
+    </section>
+  );
+}

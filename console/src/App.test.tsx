@@ -887,6 +887,92 @@ describe('the console', () => {
     expect(selected()).toHaveValue('main');
   });
 
+  it('offers focus before the next light during an exposure, and shows the queued filter across rounds', async () => {
+    const fetch = stubFetch([]);
+    const user = userEvent.setup();
+    const main = {
+      ...camera(frame(4), 'main'), looks_through: ['focuser'],
+      running: { command: 'expose', image_type: 'light', seconds: 30, save: true },
+    } satisfies DeviceSummary;
+    const run = {
+      ...captureRun({ stage: 'running' }),
+      request: {
+        camera: 'main', rounds: 2, center_on: null, guide: null, flip: null,
+        steps: [
+          { filter: 'Ha', seconds: 60, count: 1, image_type: 'light' },
+          { filter: 'L', seconds: 30, count: 1, image_type: 'light' },
+        ],
+      },
+      taken: [1, 0],
+    } satisfies ExposureRun;
+    const previous = focusRun({ stage: 'focused', position: 5020, hfr: 2.1 });
+    open('/run', [main, focuser], previous, [], [run]);
+    expect(screen.getByText('Exposing · L, 30 s')).toBeInTheDocument();
+    expect(screen.getByText('#3 · Ha, 60 s')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Focus now' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Focus next' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/focus',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(previous.request) }));
+    send({ type: 'exposure_run', run: { ...run, focus_next: previous.request } });
+    expect(screen.getByText('Autofocus → #3 · Ha, 60 s')).toBeInTheDocument();
+    expect(screen.getByText('AF queued')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Focus next' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Remove AF' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/focus', { method: 'DELETE' });
+    send({ type: 'exposure_run', run: { ...run, taken: [2, 1] } });
+    expect(screen.getByText('Finish run')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Focus next' })).toBeNull();
+  });
+
+  it('runs autofocus while paused, locks manual controls during the sweep and retains progress', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(frame(4), 'main'), looks_through: ['focuser'] };
+    const paused = captureRun({ stage: 'paused', reason: null });
+    const run = { ...paused, request: { ...paused.request, camera: 'main' } };
+    const previous = focusRun({ stage: 'focused', position: 5020, hfr: 2.1 });
+    open('/run', [main, focuser], previous, [], [run]);
+    const user = userEvent.setup();
+    await user.click(screen.getByText('AF settings'));
+    const points = screen.getByLabelText('Points/side');
+    await user.clear(points);
+    await user.type(points, '2');
+    expect(screen.getByRole('button', { name: 'Focus now' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Focus next' })).toBeDisabled();
+    await user.clear(points);
+    await user.type(points, '5');
+    await user.click(screen.getByLabelText('Save frames'));
+    await user.click(screen.getByRole('button', { name: 'Focus now' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus',
+      expect.objectContaining({ body: JSON.stringify({ ...previous.request, side: 5, save: false }) }));
+    send({ type: 'device', device: { ...main, held_by: 'Autofocus' } });
+    send({ type: 'autofocus', run: focusRun({ stage: 'measuring', position: 4950 }) });
+    expect(screen.getByText('Autofocus · Measuring at 4950')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Cancel AF' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/cancel', { method: 'POST' });
+    send({ type: 'autofocus', run: focusRun({ stage: 'returning', reason: 'Cancelled' }) });
+    expect(screen.getByRole('button', { name: 'Cancel AF' })).toBeDisabled();
+    send({ type: 'autofocus', run: focusRun({ stage: 'cancelled', position: 5000 }) });
+    send({ type: 'device', device: main });
+    expect(screen.getByText('3 of 8 · 10 s exposure left')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
+    send({ type: 'device', device: { ...focuser, state: { ...focuser.state, moving: true } } });
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Test frame' })).toBeDisabled();
+  });
+
+  it('identifies a pending pause during a queued autofocus sweep', () => {
+    stubFetch([]);
+    const main = { ...camera(frame(4), 'main'), looks_through: ['focuser'] };
+    const run = captureRun({ stage: 'pausing' });
+    const focusing = { ...focusRun({ stage: 'starting' }), reason: { reason: 'requested' } } as const;
+    open('/run', [main, focuser], focusing, [], [{ ...run, request: { ...run.request, camera: 'main' } }]);
+    expect(screen.getByText('Pausing after focus')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel pause' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  });
+
   it('keeps draft steps across Manual, Setup and camera switches until a new run starts', async () => {
     stubFetch([]);
     open('/run/guide', [camera(null), camera(null, 'main')]);

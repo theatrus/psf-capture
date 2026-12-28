@@ -946,6 +946,23 @@ dd {
 .sequence .report { gap: 0.75rem; }
 .sequence .report:has(+ .run-form) { order: 1; }
 
+.run-focus {
+  gap: 0.75rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--color-row-divider);
+}
+
+.run-focus .focus-actions button { flex: 1; }
+.run-focus .focus-result { color: var(--color-text-secondary); font-size: 0.875rem; }
+.run-focus .focus-result:hover { color: var(--color-primary); }
+.run-focus strong { color: var(--color-primary); }
+.run-focus summary { font-size: 0.9rem; }
+.run-focus summary span { padding-left: 0.5rem; }
+.run-focus .muted { font-size: 0.825rem; }
+.run-focus .equal-fields { gap: 0.5rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.run-focus .equal-fields label { font-size: 0.84rem; }
+.run-focus .row { align-items: center; }
+
 .run-sidebar .frame-facts {
   gap: 0.4rem 0.9rem;
 }

@@ -211,15 +211,22 @@ proxy or a VPN in front.
 
 The console is a React app in `console/`. It works on phones and desktops.
 
-- **Devices** shows the rig and its controls. **Abort** stops one device.
-  **Stop** stays on every page for operators. It stops all mounts and
-  focusers and ends every exposure.
-- **Capture** takes single frames. Choose a camera, set **Seconds** and
-  **Type**, then select **Expose**. Open **Equipment** for gain, cooling,
-  filter and focus controls when available. Use **Stars**, **Fit** and
-  **100%** to inspect the latest frame.
-- **New run** opens **Runs** with the same camera. Use **View frame** to
-  watch progress, pause, resume or end the run from **Capture**.
+- **Run** opens on the active camera. **Sequence** sets the steps and
+  rounds. **Start run** saves each frame. **Now** and **Next** show what
+  the rig is doing and which frame is coming up.
+- **Pause** finishes the current frame and opens **Manual**. Adjust
+  **Equipment**, take a **Test frame** or use **Focus now** on the current
+  filter. Test frames default to unsaved. **Resume** continues the sequence
+  without counting any manual frames.
+- **Focus next** queues one autofocus sweep before the next light, after
+  the filter change. **AF settings** changes this sweep only. **Remove AF**
+  withdraws a queued sweep. **Cancel AF** restores the previous position.
+  Cancelling a requested sweep in progress or failing to focus pauses the run.
+- **Manual** also works between runs. Set **Seconds** and **Type**, then
+  select **Expose**. Use **Stars**, **Fit** and **100%** to inspect the image.
+- **Setup** opens Devices, Mount, Focus, Guiding, Plan and Safety.
+  **Abort** stops one device. **Stop** is available on every page to
+  operators and stops all mounts, focusers and exposures.
 - **Journal** searches recent events by device ID, event number or text.
   Choose **Files** for file paths or **Alerts** for events needing attention.
 
@@ -307,7 +314,7 @@ page and the mount's card then offer the ways back that the mount has:
 - **Set home** takes where the mount stands as home. Put it there by hand
   first: counterweight down, telescope at the pole.
 - **Confirm position** accepts what the mount reports. Take a light first,
-  and check **Mount offset** on the **Capture** page.
+  and check **Mount offset** under the image on **Run**.
 
 With the API they are the mount commands `find_home`, `set_home` and
 `confirm_position`. A mount that has not lost its position goes home with
@@ -395,9 +402,8 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   `guiding/logs` in the data folder.
 - It has only been tried on the simulated rig so far.
 
-An **exposure run** takes a list of frames by itself, from the Runs page or
-with the API. This one takes 10 × 300 s in Ha, then 5 × 60 s in L, and
-all of that twice:
+Start an **exposure run** from **Run** or with the API. This example repeats
+10 × 300 s in Ha followed by 5 × 60 s in L twice.
 
 ```sh
 curl -X POST -H 'content-type: application/json' \
@@ -408,8 +414,11 @@ curl -X POST -H 'content-type: application/json' \
 ```
 
 - It goes on with every console closed. Each camera can have one run.
-- Its lights are ordinary ones, so autofocus starts before them when it is
-  set to.
+- Automatic focus triggers apply to saved lights. For one extra sweep,
+  send an autofocus request to `POST /api/v1/exposures/{camera}/focus`.
+  Its camera must match the path. Use `DELETE` at the same path to remove
+  the request before the sweep starts. A queued sweep stays with the run
+  through a pause or restart and skips calibration and manual frames.
 - **Pause** and **End run** let the frame under way finish. **Stop** ends
   the frame at once and pauses the run.
 - With a target (`"center_on"`, with the fields that `"on"` has above) it

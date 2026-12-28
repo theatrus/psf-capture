@@ -1,24 +1,23 @@
 import { useState } from 'react';
 import { cancelAutofocus, startAutofocus } from '../api/client';
-import type { AutofocusRequest, AutofocusRun, DeviceSummary } from '../api/types';
+import type { AutofocusRun, DeviceSummary } from '../api/types';
 import FocusChart, { FocusTable } from '../components/FocusChart';
 import FocusTriggers from '../components/FocusTriggers';
-import { focusReason, focusStage, focusEnded } from '../format';
+import FocusFields from '../components/FocusFields';
+import { useFocusSettings } from '../hooks/useFocusSettings';
+import { focusReason, focusStage, focusEnded, runEnded } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
-function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: AutofocusRequest | undefined }) {
-  // the last run's settings, since they belong to the telescope
-  const known = cameras.some((c) => c.id === last?.camera);
-  const [camera, setCamera] = useState(known ? last!.camera : cameras[0].id);
-  const [seconds, setSeconds] = useState(String(last?.seconds ?? 2));
-  const [step, setStep] = useState(String(last?.step ?? 100));
-  const [side, setSide] = useState(String(last?.side ?? 4));
-  const [save, setSave] = useState(last?.save ?? true);
+function StartForm({ cameras }: { cameras: DeviceSummary[] }) {
+  const { autofocus, exposureRuns } = useRig();
+  const previous = cameras.find((c) => c.id === autofocus?.request.camera);
+  const [camera, setCamera] = useState(previous?.id ?? cameras[0].id);
+  const settings = useFocusSettings(camera);
   const { sending, error, send } = useSend();
-  const request = { camera, seconds: Number(seconds), step: Number(step), side: Number(side), save };
-  const whole = Number.isInteger(request.step) && Number.isInteger(request.side);
-  const complete = whole && request.seconds > 0 && request.step > 0 && request.side > 0;
+  const { request, problem } = settings;
+  const complete = !problem;
+  const active = exposureRuns.some((r) => r.request.camera === camera && !runEnded(r.stage) && r.stage.stage !== 'paused');
   return (
     <div className="focus-settings">
       <form
@@ -26,7 +25,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
         aria-label="Autofocus"
         onSubmit={(event) => {
           event.preventDefault();
-          if (complete && !sending) void send(() => startAutofocus(request));
+          if (complete && !active && !sending) void send(() => startAutofocus(request));
         }}
       >
         <h3>{cameras.length === 1 ? cameras[0].name : 'Autofocus'}</h3>
@@ -42,36 +41,11 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
             </select>
           </label>
         )}
-        <div className="row equal-fields">
-          <label>
-            Seconds
-            <input
-              type="number"
-              inputMode="decimal"
-              step="any"
-              value={seconds}
-              onChange={(e) => setSeconds(e.target.value)}
-            />
-          </label>
-          <label>
-            Step size
-            <input type="number" inputMode="numeric" value={step} onChange={(e) => setStep(e.target.value)} />
-          </label>
-          <label>
-            Points/side
-            <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
-          </label>
-        </div>
-        <p className="muted">Aim for 2–4× the focused star size at both ends.</p>
-        <div className="row split">
-          <label className="check">
-            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-            Save frames
-          </label>
-          <button type="submit" className="primary" disabled={sending || !complete}>
-            Autofocus
-          </button>
-        </div>
+        <FocusFields settings={settings} />
+        {active && <p className="muted">Pause to focus now.</p>}
+        <button type="submit" className="primary" disabled={sending || !complete || active}>
+          Autofocus
+        </button>
         {error && (
           <p className="command-error" role="alert">
             {error}
@@ -131,7 +105,7 @@ function Report({ run }: { run: AutofocusRun }) {
         {text}
       </p>
       {reason && !focusEnded(stage) && (
-        <p className="muted">Light pending. Cancel to use the previous focus.</p>
+        <p className="muted">{reason.reason === 'requested' ? 'Cancel to pause the run.' : 'Light pending. Cancel to use the previous focus.'}</p>
       )}
       {not_saved && (
         <p className="notice notice-error" role="status">
@@ -161,14 +135,14 @@ export default function FocusPage() {
   const { devices, autofocus, loaded } = useRig();
   const mayOperate = useMayOperate();
   const focusers = devices.filter((d) => d.class === 'focuser').map((d) => d.id);
-  const cameras = devices.filter((d) => d.looks_through.some((id) => focusers.includes(id)));
+  const cameras = devices.filter((d) => d.class === 'camera' && d.looks_through.some((id) => focusers.includes(id)));
   if (!cameras.length && !autofocus) {
     return <p className="empty">{loaded ? 'No camera with focuser' : 'Connecting…'}</p>;
   }
   const running = autofocus && !focusEnded(autofocus.stage);
   return (
     <div className="workspace focus">
-      {mayOperate && (running ? <Cancel /> : cameras.length > 0 && <StartForm cameras={cameras} last={autofocus?.request} />)}
+      {mayOperate && (running ? <Cancel /> : cameras.length > 0 && <StartForm cameras={cameras} />)}
       {autofocus ? <Report run={autofocus} /> : !mayOperate && <p className="empty">No focus data</p>}
     </div>
   );

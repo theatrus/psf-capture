@@ -7,7 +7,7 @@ import CommandError from './CommandError';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 
-export default function ExposeControl({ camera, test = false }: { camera: DeviceSummary; test?: boolean }) {
+export default function ExposeControl({ camera, test = false, blocked = false }: { camera: DeviceSummary; test?: boolean; blocked?: boolean }) {
   const { busy, failure, send } = useCommand(camera);
   const [seconds, setSeconds] = useState('2');
   const [type, setType] = useState<ImageType>('light');
@@ -19,7 +19,7 @@ export default function ExposeControl({ camera, test = false }: { camera: Device
       className="controls exposure"
       onSubmit={(event) => {
         event.preventDefault();
-        if (busy || !(value > 0)) return;
+        if (blocked || busy || !(value > 0)) return;
         void send({ command: 'expose', seconds: value, image_type: type, save });
       }}
     >
@@ -48,7 +48,7 @@ export default function ExposeControl({ camera, test = false }: { camera: Device
           <input type="checkbox" checked={save} onChange={(event) => setSave(event.target.checked)} />
           Save
         </label>
-        <button type="submit" className="primary" disabled={busy || !(value > 0)}>
+        <button type="submit" className="primary" disabled={blocked || busy || !(value > 0)}>
           {camera.held_by ? `Busy · ${camera.held_by}` : busy ? (exposing || !camera.running ? 'Exposing' : 'Busy') : test && !save ? 'Test frame' : 'Expose'}
         </button>
         {!test && <AbortControl device={camera} />}
