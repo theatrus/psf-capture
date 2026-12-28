@@ -1,8 +1,8 @@
 # PSF Capture: design record and delivery plan
 
-Draft 5, 2026-12-20. Built so far: the guider's first parts, in the
-tomoshibi repository, and Phase 0's daemon skeleton with spike 1. The
-rest is a plan.
+Draft 5, 2026-12-20. See the **as built** sections for implementation
+details and the [work tracker](#work-tracker) for current issues.
+
 **Decisions** came from the project owner. Items marked **Proposed** are this record's
 recommendations and are listed again under [Open questions](#open-questions).
 
@@ -250,7 +250,7 @@ Every device call returns one of six results, and callers handle each:
 | Alpaca | All | Devices that speak Alpaca themselves, such as PulsarFab's Wi-Fi devices, and devices on another computer behind a bridge such as ASCOM Remote | The `ascom-alpaca` crate's client in the daemon. A device is found by discovery or by a typed address, because discovery is lossy. See [Alpaca](#alpaca). |
 | Simulators | All | Every class | In process, with fault injection. |
 | PHD2 (comparison) | All | Guiding | PHD2's event server. PHD2 opens the guide camera and the mount itself, so it needs its own way to a device that a regain driver owns; see [Guiding](#guiding). The built-in guider is not a backend: it uses the cameras and mounts in the rows above. |
-| INDI (later, by demand) | Linux, macOS | Devices with no other route | An INDI client. |
+| [INDI](https://github.com/theatrus/psf-capture/issues/1) (later, by demand) | Linux, macOS | Devices with no other route | An INDI client. |
 
 The order is decided. A device uses its regain driver when one exists. On
 Windows, an ASCOM COM driver is the fallback. An Alpaca bridge is the
@@ -1260,6 +1260,12 @@ operations.
   until it is done. They end a wait at once. **Stop**, or an abort of any
   device the run is using, loses the frame and pauses the run, since
   whoever sent it wants the equipment still.
+- **[Manual control and focus](https://github.com/theatrus/psf-capture/issues/3).** Pause opens the
+  equipment controls. A test frame or **Focus now** leaves the counts
+  unchanged. **Focus next** queues one sweep on the next light's filter.
+  Darks, flats and manual frames skip the queue. A pending request survives
+  a restart. Removing it leaves the run alone. Cancelling a sweep in
+  progress or failing to focus pauses the run before the light.
 - **Guiding.** A run may guide, from before its first light until it pauses
   or ends, and dither after every so many lights. It stops the guiding to
   centre and starts it again afterwards. Each light waits until the guiding
@@ -2058,6 +2064,15 @@ Focus page or the API.
 
 ## The console
 
+### Run as built
+
+[Run](https://github.com/theatrus/psf-capture/issues/2) opens on the active camera.
+**Now** and **Next** sit beside the latest frame and progress.
+**Sequence** sets up a run. **Manual** lets the operator intervene.
+**Setup** groups device, mount, focus, guiding, plan and safety settings.
+**Journal** lists actions, files and alerts. The page list below describes
+the original design.
+
 ### Recommendation
 
 **Decided: a web console, served by the daemon, built with PSF Guard's
@@ -2125,6 +2140,23 @@ Layouts are designed for a phone first, then widened.
 ## Delivery phases
 
 Each phase ends with something a person can use, and an exit test.
+
+### Work tracker
+
+[GitHub Issues](https://github.com/theatrus/psf-capture/issues) tracks implementation and verification.
+The issues below link back to the design. Proposals still need a decision.
+
+| Area | Work |
+|---|---|
+| [Run](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Arun) | [Plan pause](https://github.com/theatrus/psf-capture/issues/5) · [Queued actions](https://github.com/theatrus/psf-capture/issues/6) · [Saved runs](https://github.com/theatrus/psf-capture/issues/7) · [End limits](https://github.com/theatrus/psf-capture/issues/8) · [Drift correction](https://github.com/theatrus/psf-capture/issues/9) |
+| [Cameras](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [INDI](https://github.com/theatrus/psf-capture/issues/1) · [Alpaca](https://github.com/theatrus/psf-capture/issues/12) · [ASCOM COM](https://github.com/theatrus/psf-capture/issues/13) · [Step settings](https://github.com/theatrus/psf-capture/issues/14) · [Cooling](https://github.com/theatrus/psf-capture/issues/15) |
+| [Mount](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [Polar alignment](https://github.com/theatrus/psf-capture/issues/16) · [Motion limits](https://github.com/theatrus/psf-capture/issues/17) · [Flip rehearsal](https://github.com/theatrus/psf-capture/issues/18) · [Rotation](https://github.com/theatrus/psf-capture/issues/19) |
+| [Focus](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Afocus) | [Off-axis guiding](https://github.com/theatrus/psf-capture/issues/20) · [Filter offsets](https://github.com/theatrus/psf-capture/issues/21) · [Sweep replay](https://github.com/theatrus/psf-capture/issues/22) |
+| [Guiding](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aguiding) | [Star loss](https://github.com/theatrus/psf-capture/issues/23) |
+| [Imaging](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aimaging) | [Full resolution](https://github.com/theatrus/psf-capture/issues/10) · [Frame history](https://github.com/theatrus/psf-capture/issues/11) · [Flats](https://github.com/theatrus/psf-capture/issues/24) · [Write recovery](https://github.com/theatrus/psf-capture/issues/25) · [FITS headers](https://github.com/theatrus/psf-capture/issues/26) |
+| [Safety](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Asafety) | [Source limits](https://github.com/theatrus/psf-capture/issues/27) · [Cloud hold](https://github.com/theatrus/psf-capture/issues/28) |
+| [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |
+| [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) |
 
 ### Phase 0: foundations and spikes
 

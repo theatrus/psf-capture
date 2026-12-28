@@ -1,12 +1,11 @@
 # PSF Capture
 
-A headless daemon that runs a telescope rig, with a control panel that can
-be remote. It is the capture companion to PSF Guard. The design record and
-delivery plan are in [docs/design/psf-capture.md](docs/design/psf-capture.md).
+PSF Capture runs a telescope rig from a phone or computer. The daemon
+controls the equipment, saves frames and runs sequences or PSF Guard plans.
+Closing the console leaves the run in progress.
 
-This is Phase 0: the workspace, a daemon with its journal, event stream
-and API, the start of the web console, simulated devices, and regain's
-cameras, EAF and EFW.
+See the [design record](docs/design/psf-capture.md) and
+[work tracker](docs/design/psf-capture.md#work-tracker).
 
 ```sh
 (cd console && npm ci && npm run build)   # the console, held in the binary
@@ -232,6 +231,7 @@ The console is a React app in `console/`. It works on phones and desktops.
   Choose **Files** for file paths or **Alerts** for events needing attention.
 
 The daemon also builds without the console and then serves build instructions.
+
 For development, run the daemon and, in `console/`, `npm run dev`. Regenerate
 the console's types after changing `capture-types` with the following command.
 
@@ -631,3 +631,9 @@ tomoshibi's `LICENSE`, `NOTICE.md` and `LICENSES`.
 
 regain and tomoshibi are pinned by git revision in the workspace
 `Cargo.toml`. The toolchain is PSF Guard's, from `rust-toolchain.toml`.
+
+## Contributing
+
+Find or open a [GitHub issue](https://github.com/theatrus/psf-capture/issues).
+Link it in commits and pull requests. Record what you tested and distinguish
+simulator results from hardware checks.
