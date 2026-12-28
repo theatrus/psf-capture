@@ -10,8 +10,8 @@ const attention = (text: string) => <span className="attention">{text}</span>;
 
 function coolerText({ target_c, power_percent }: Cooler): string {
   if (target_c === null) return 'Off';
-  const power = power_percent === null ? '' : `, at ${power_percent} %`;
-  return `To ${target_c} °C${power}`;
+  const power = power_percent === null ? '' : ` · ${power_percent}%`;
+  return `${target_c} °C${power}`;
 }
 
 function starCount({ last_frame, last_analysis }: CameraState): ReactNode {
@@ -30,7 +30,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
         ['Pier side', state.pier_side ? words(state.pier_side) : 'Unknown'],
         ['Tracking', yes(state.tracking)],
         ...(state.tracking && state.sidereal_zero_ms !== null
-          ? [['On the meridian', clock(meridianAt(state.ra_hours, state.sidereal_zero_ms, Date.now()))] as [string, ReactNode]]
+          ? [['Meridian', clock(meridianAt(state.ra_hours, state.sidereal_zero_ms, Date.now()))] as [string, ReactNode]]
           : []),
         ['Slewing', yes(state.slewing)],
         ['Parked', yes(state.parked)],
@@ -48,7 +48,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
               #{frame.sequence}, {frame.exposure_seconds} s
             </Link>
           ) : (
-            'None yet'
+            'None'
           ),
         ],
         ...(state.gain ? [['Gain', state.gain.value] as [string, ReactNode]] : []),
@@ -63,10 +63,10 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
     case 'focuser':
       return [
         ['Position', `${state.position} of ${state.max_position}`],
-        ['Temperature', state.temperature_c === null ? 'Not reported' : `${state.temperature_c.toFixed(1)} °C`],
-        ['Last direction', state.last_direction ? words(state.last_direction) : 'Unknown'],
+        ['Temperature', state.temperature_c === null ? 'Unavailable' : `${state.temperature_c.toFixed(1)} °C`],
+        ['Direction', state.last_direction ? words(state.last_direction) : 'Unknown'],
         ...(state.uncompensated
-          ? [['Backlash', attention('Not taken up on the last move')] as [string, ReactNode]]
+          ? [['Backlash', attention('Uncompensated')] as [string, ReactNode]]
           : []),
       ];
     case 'filter_wheel':

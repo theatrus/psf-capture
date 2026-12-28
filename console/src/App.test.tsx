@@ -167,7 +167,7 @@ describe('the console', () => {
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'focuser'] };
     open('/focus', [camera(null), main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
     expect(screen.queryByLabelText('Camera')).toBeNull(); // only one has a focuser
-    expect(screen.getByText('Cancelled. The focuser is at 5000.')).toBeInTheDocument();
+    expect(screen.getByText('Cancelled. Position 5000.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Autofocus' }));
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/autofocus',
@@ -193,9 +193,9 @@ describe('the console', () => {
       point(5050, 3.2, 'far'),
     ];
     send({ type: 'autofocus', run: { ...focusRun({ stage: 'measuring', position: 5050 }), points } });
-    expect(screen.getByText('Measuring the curve, at 5050')).toBeInTheDocument();
+    expect(screen.getByText('Measuring at 5050')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Autofocus' })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel and go back' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel & return' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/cancel', expect.objectContaining({ method: 'POST' }));
 
     const chart = screen.getByRole('img', { name: /3 focuser positions/ });
@@ -229,7 +229,7 @@ describe('the console', () => {
     });
     expect(screen.getByText(/2026-12-21_23-14-55_main/)).toBeInTheDocument();
     expect(screen.getByText(/The disk is full\./)).toBeInTheDocument();
-    expect(screen.getByText('In focus at 4961, with stars of 2.08 px')).toBeInTheDocument();
+    expect(screen.getByText('Focused at 4961 · HFR 2.08 px')).toBeInTheDocument();
     expect(screen.getByText('4961 ± 1.2')).toBeInTheDocument();
     expect(screen.getByText('Best focus 4,961')).toBeInTheDocument();
   });
@@ -238,19 +238,19 @@ describe('the console', () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['focuser'] };
     open('/focus', [main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
-    const form = within(screen.getByRole('form', { name: 'Start by itself' }));
+    const form = within(screen.getByRole('form', { name: 'Refocus triggers' }));
     const save = form.getByRole('button', { name: 'Save' });
     expect(save).toBeDisabled(); // nothing to change yet
-    expect(form.queryByLabelText('The filter changed')).toBeNull(); // no wheel
+    expect(form.queryByLabelText('Filter change')).toBeNull(); // no wheel
     expect(form.getByLabelText('Minutes')).toBeDisabled();
-    await userEvent.click(form.getByLabelText('Time passed'));
+    await userEvent.click(form.getByLabelText('Interval'));
     expect(save).toBeEnabled();
     await userEvent.clear(form.getByLabelText('Minutes'));
     expect(save).toBeDisabled();
     await userEvent.type(form.getByLabelText('Minutes'), '45');
-    await userEvent.click(form.getByLabelText('Temperature changed'));
-    expect(form.getByText(/reports no temperature/)).toBeInTheDocument();
-    await userEvent.click(form.getByLabelText('Temperature changed'));
+    await userEvent.click(form.getByLabelText('Temperature change'));
+    expect(form.getByText(/No temperature data/)).toBeInTheDocument();
+    await userEvent.click(form.getByLabelText('Temperature change'));
     await userEvent.click(save);
     const request = { camera: 'main', seconds: 3, step: 50, side: 4, save: true };
     const wanted = { request, filter: false, degrees: null, minutes: 45, hfr_percent: null };
@@ -261,18 +261,18 @@ describe('the console', () => {
 
     // someone, here or elsewhere, has saved it, with a run of their own
     send({ type: 'autofocus_triggers', triggers: [{ ...wanted, request: { ...request, step: 80 }, hfr_percent: 20 }] });
-    const now = within(screen.getByRole('form', { name: 'Start by itself' }));
-    expect(now.getByLabelText('Stars grew')).toBeChecked();
+    const now = within(screen.getByRole('form', { name: 'Refocus triggers' }));
+    expect(now.getByLabelText('HFR increase')).toBeChecked();
     expect(now.getByLabelText('Percent')).toHaveValue(20);
-    expect(now.getByText(/^These runs use 3 s, step 80, 4 points each side/)).toBeInTheDocument();
+    expect(now.getByText(/^Saved · 3 s, step 80, 4 points\/side/)).toBeInTheDocument();
     expect(now.getByRole('button', { name: 'Save' })).toBeEnabled();
 
     const reason = { reason: 'filter', from: 'L', to: 'Ha' } as const;
     send({ type: 'autofocus', run: { ...focusRun({ stage: 'starting' }), reason } });
-    expect(screen.getByText('the filter changed from L to Ha')).toBeInTheDocument();
-    expect(screen.getByText(/A light waits for this run/)).toBeInTheDocument();
+    expect(screen.getByText('Filter L → Ha')).toBeInTheDocument();
+    expect(screen.getByText(/Light pending/)).toBeInTheDocument();
     send({ type: 'autofocus', run: { ...focusRun({ stage: 'focused', position: 5010, hfr: 2 }), reason } });
-    expect(screen.queryByText(/A light waits/)).toBeNull();
+    expect(screen.queryByText(/Light pending/)).toBeNull();
   });
 
   it('starts a run of exposures, shows how far it is, and pauses and ends it', async () => {
@@ -287,21 +287,21 @@ describe('the console', () => {
     open('/runs', [{ ...camera(null), looks_through: ['mount'] }, main, wheel]);
     expect(screen.getByLabelText('Camera')).toHaveValue('main'); // the one with a telescope
     const form = within(screen.getByRole('form', { name: 'New run' }));
-    const start = form.getByRole('button', { name: 'Start' });
+    const start = form.getByRole('button', { name: 'Start run' });
     const first = within(form.getByRole('listitem', { name: 'Step 1' }));
     expect(first.queryByRole('button', { name: 'Remove' })).toBeNull();
     await userEvent.selectOptions(first.getByLabelText('Filter'), 'Ha');
     await userEvent.clear(first.getByLabelText('Seconds'));
     expect(start).toBeDisabled();
     await userEvent.type(first.getByLabelText('Seconds'), '300');
-    await userEvent.click(form.getByRole('button', { name: 'Add a step' }));
+    await userEvent.click(form.getByRole('button', { name: 'Add step' }));
     const second = within(form.getByRole('listitem', { name: 'Step 2' }));
     await userEvent.selectOptions(second.getByLabelText('Filter'), 'L');
     await userEvent.clear(second.getByLabelText('Frames'));
     await userEvent.type(second.getByLabelText('Frames'), '2');
     await userEvent.clear(form.getByLabelText('Rounds'));
     await userEvent.type(form.getByLabelText('Rounds'), '2');
-    expect(form.getByText(/^24 frames, 2 h of exposure/)).toBeInTheDocument();
+    expect(form.getByText(/^24 frames · 2 h/)).toBeInTheDocument();
     await userEvent.click(start);
     const request: ExposureRun['request'] = {
       camera: 'main',
@@ -329,8 +329,8 @@ describe('the console', () => {
       send({ type: 'exposure_run', run: run(stage, taken) });
     now({ stage: 'running' });
     expect(screen.queryByRole('form', { name: 'New run' })).toBeNull();
-    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
-    expect(shown.getByText('11 of 24, 1 h 5 min of exposure left')).toBeInTheDocument();
+    const shown = within(screen.getByRole('region', { name: 'Active run' }));
+    expect(shown.getByText('11 of 24 · 1 h 5 min exposure left')).toBeInTheDocument();
     expect(shown.getByRole('row', { current: 'step' })).toHaveTextContent('L, 300 s1 of 4');
     await userEvent.click(shown.getByRole('button', { name: 'Pause' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/pause', { method: 'POST' });
@@ -339,7 +339,7 @@ describe('the console', () => {
     expect(shown.getByRole('status')).toHaveTextContent('Waiting for Autofocus');
     now({ stage: 'retrying', reason: 'The disk is full', at_ms: 1_700_000_100_000 });
     expect(shown.getByRole('status')).toHaveTextContent('The disk is full');
-    await userEvent.click(shown.getByRole('button', { name: 'Try now' }));
+    await userEvent.click(shown.getByRole('button', { name: 'Retry' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/main/resume', { method: 'POST' });
     now({ stage: 'paused', reason: 'The mount no longer tracks' });
     expect(shown.getByRole('status')).toHaveTextContent('Paused. The mount no longer tracks');
@@ -400,15 +400,15 @@ describe('the console', () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
     open('/mount', [{ ...camera(null), looks_through: ['mount'] }, main, mount]);
-    const form = within(screen.getByRole('form', { name: 'Centre on a target' }));
+    const form = within(screen.getByRole('form', { name: 'Centre target' }));
     expect(form.getByLabelText('Camera')).toHaveValue('main');
-    const go = form.getByRole('button', { name: 'Slew and centre' });
+    const go = form.getByRole('button', { name: 'Slew & centre' });
     expect(go).toBeDisabled();
     await userEvent.type(form.getByLabelText('Name'), 'M 42');
     await userEvent.type(form.getByLabelText('RA, J2000'), '5 30');
     await userEvent.type(form.getByLabelText('Dec, J2000'), '-95');
     await userEvent.tab();
-    expect(form.getByRole('status')).toHaveTextContent('This is no declination');
+    expect(form.getByRole('status')).toHaveTextContent('Invalid declination');
     expect(go).toBeDisabled();
     await userEvent.clear(form.getByLabelText('Dec, J2000'));
     await userEvent.type(form.getByLabelText('Dec, J2000'), '-5 30');
@@ -420,7 +420,7 @@ describe('the console', () => {
     );
 
     send({ type: 'centering', centering: centred({ stage: 'slewing' }) });
-    expect(screen.queryByRole('form', { name: 'Centre on a target' })).toBeNull();
+    expect(screen.queryByRole('form', { name: 'Centre target' })).toBeNull();
     const { solution } = solve(1) as Extract<ReturnType<typeof solve>, { result: 'solved' }>;
     const looks: Centering['looks'] = [
       { seconds: 5, result: { result: 'unsolved', reason: 'Too few stars' } },
@@ -436,7 +436,7 @@ describe('the console', () => {
     // over: the form is back, with the target it had
     send({ type: 'centering', centering: centred({ stage: 'centered', off_arcsec: 12.2 }, looks) });
     const last = within(screen.getByRole('region', { name: 'Last target' }));
-    expect(last.getByRole('status')).toHaveTextContent('Centred, 12″ off');
+    expect(last.getByRole('status')).toHaveTextContent('Centred · 12″ offset');
     expect(screen.getByLabelText('RA, J2000')).toHaveValue('5h 30m 00.0s');
   });
 
@@ -452,11 +452,11 @@ describe('the console', () => {
     };
     const fetch = stubFetch([orion, { ...orion, name: 'M 43', also: null, ra_hours: 5.6 }]);
     open('/mount', [{ ...camera(null, 'main'), looks_through: ['mount'] }, mount]);
-    const form = within(screen.getByRole('form', { name: 'Centre on a target' }));
+    const form = within(screen.getByRole('form', { name: 'Centre target' }));
     const [name, ra, dec] = ['Name', 'RA, J2000', 'Dec, J2000'].map((label) => form.getByLabelText(label));
-    const go = form.getByRole('button', { name: 'Slew and centre' });
+    const go = form.getByRole('button', { name: 'Slew & centre' });
     await userEvent.type(name, 'm 4');
-    const found = within(await form.findByRole('list', { name: 'Targets by this name' }));
+    const found = within(await form.findByRole('list', { name: 'Matches' }));
     const asked = fetch.mock.calls.map(([url]) => url).filter((url) => url.includes('/targets'));
     expect(asked).toEqual(['api/v1/targets?name=m%204']); // once typing paused
     await userEvent.click(found.getByRole('button', { name: 'M 42 Great Orion Nebula, cluster with nebula, 1.50° wide' }));
@@ -508,7 +508,7 @@ describe('the console', () => {
     expect(card.getByRole('button', { name: 'Cooler off' })).toBeDisabled();
     const sent = () => JSON.parse(fetch.mock.calls.at(-1)![1]!.body as string) as unknown;
 
-    const gain = card.getByLabelText('Gain, 0 to 700');
+    const gain = card.getByLabelText('Gain (0–700)');
     await userEvent.type(gain, '900');
     expect(card.getByRole('button', { name: 'Set' })).toBeDisabled();
     await userEvent.clear(gain);
@@ -516,12 +516,12 @@ describe('the console', () => {
     await userEvent.click(card.getByRole('button', { name: 'Set' }));
     expect(sent()).toMatchObject({ command: 'set_camera', gain: 120, offset: null });
 
-    await userEvent.type(card.getByLabelText('Cool to, °C'), '-10');
+    await userEvent.type(card.getByLabelText('Target (°C)'), '-10');
     await userEvent.click(card.getByRole('button', { name: 'Cool' }));
     expect(sent()).toMatchObject({ command: 'cool', target_c: -10 });
     const cooler = { target_c: -10, power_percent: 60, min_c: -40, max_c: 30 };
     send({ type: 'device', device: { ...cooled, state: { ...cooled.state, cooler } } as DeviceSummary });
-    expect(card.getByText('To -10 °C, at 60 %')).toBeInTheDocument();
+    expect(card.getByText('-10 °C · 60%')).toBeInTheDocument();
     expect(card.getByRole('button', { name: 'Cooler off' })).toBeEnabled();
   });
 
@@ -545,9 +545,9 @@ describe('the console', () => {
     const timed = { ...mount, state: { ...mount.state, sidereal_zero_ms: 1_700_000_000_000 } } as DeviceSummary;
     open('/runs', [main, timed], null, [], [], centred({ stage: 'centered', off_arcsec: 12 }));
     const form = within(screen.getByRole('form', { name: 'New run' }));
-    await userEvent.click(form.getByLabelText('Centre on a target first'));
-    const start = form.getByRole('button', { name: 'Start' });
-    const until = form.getByLabelText('Track until, min past it');
+    await userEvent.click(form.getByLabelText('Centre target'));
+    const start = form.getByRole('button', { name: 'Start run' });
+    const until = form.getByLabelText('Tracking limit (min)');
     await userEvent.type(until, '6');
     expect(start).toBeDisabled(); // later than the flip
     await userEvent.clear(until);
@@ -559,9 +559,9 @@ describe('the console', () => {
 
     const at_ms = 1_700_000_100_000;
     send({ type: 'exposure_run', run: { request, started_at_ms: 1, taken: [0], stage: { stage: 'awaiting_flip', at_ms } } });
-    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
+    const shown = within(screen.getByRole('region', { name: 'Active run' }));
     expect(shown.getByRole('status')).toHaveTextContent(
-      `Waiting to flip the mount at ${new Date(at_ms).toLocaleTimeString()}`,
+      `Meridian flip at ${new Date(at_ms).toLocaleTimeString()}`,
     );
     expect(shown.getByText(/flipped 5 min past the meridian$/)).toBeInTheDocument();
     expect(shown.getByRole('button', { name: 'Pause' })).toBeEnabled();
@@ -574,11 +574,11 @@ describe('the console', () => {
     const form = within(screen.getByRole('form', { name: 'New run' }));
     expect(form.queryByLabelText('RA, J2000')).toBeNull();
     // it begins with the target that was centred last
-    await userEvent.click(form.getByLabelText('Centre on a target first'));
+    await userEvent.click(form.getByLabelText('Centre target'));
     await userEvent.clear(form.getByLabelText('RA, J2000'));
-    expect(form.getByRole('button', { name: 'Start' })).toBeDisabled();
+    expect(form.getByRole('button', { name: 'Start run' })).toBeDisabled();
     await userEvent.type(form.getByLabelText('RA, J2000'), '5.5');
-    await userEvent.click(form.getByRole('button', { name: 'Start' }));
+    await userEvent.click(form.getByRole('button', { name: 'Start run' }));
     const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
     expect(request.center_on).toEqual(m42);
@@ -587,8 +587,8 @@ describe('the console', () => {
     send({ type: 'exposure_run', run: { request, started_at_ms: 1, taken: [0], stage: { stage: 'running' } } });
     send({ type: 'device', device: { ...main, held_by: 'Centring' } });
     send({ type: 'centering', centering: centred({ stage: 'slewing' }) });
-    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
-    expect(shown.getByRole('status')).toHaveTextContent('Slewing to the target');
+    const shown = within(screen.getByRole('region', { name: 'Active run' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Slewing');
     expect(shown.getByText(/on M 42$/)).toBeInTheDocument();
   });
 
@@ -631,11 +631,11 @@ describe('the console', () => {
     open('/guiding', [main, guideCamera, mount]);
     const form = within(screen.getByRole('form', { name: 'Guide' }));
     expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
-    await userEvent.type(form.getByLabelText('Scale, ″/px'), '4');
+    await userEvent.type(form.getByLabelText('Scale (″/px)'), '4');
     const go = form.getByRole('button', { name: 'Start guiding' });
-    await userEvent.clear(form.getByLabelText('Guide exposure, s'));
+    await userEvent.clear(form.getByLabelText('Guide exposure (s)'));
     expect(go).toBeDisabled();
-    await userEvent.type(form.getByLabelText('Guide exposure, s'), '2');
+    await userEvent.type(form.getByLabelText('Guide exposure (s)'), '2');
     await userEvent.click(go);
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/guiding',
@@ -644,8 +644,8 @@ describe('the console', () => {
 
     send({ type: 'guiding', guiding: guiding({ stage: 'calibrating', direction: 'west', step: 3 }) });
     expect(screen.queryByRole('form', { name: 'Guide' })).toBeNull();
-    const shown = within(screen.getByRole('region', { name: 'Guiding under way' }));
-    expect(shown.getByRole('status')).toHaveTextContent('Calibrating, moving west, step 3');
+    const shown = within(screen.getByRole('region', { name: 'Active guiding' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Calibrating west, step 3');
     expect(screen.getByRole('button', { name: 'Dither' })).toBeDisabled();
 
     send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
@@ -669,7 +669,7 @@ describe('the console', () => {
     send({ type: 'guiding', guiding: guiding({ stage: 'failed', reason: 'No star to guide on was found' }) });
     const last = within(screen.getByRole('region', { name: 'Last guiding' }));
     expect(last.getByRole('status')).toHaveTextContent('No star to guide on was found');
-    expect(screen.getByLabelText('Scale, ″/px')).toHaveValue(4);
+    expect(screen.getByLabelText('Scale (″/px)')).toHaveValue(4);
   });
 
   it('starts a run that guides and dithers, and says what it waits for', async () => {
@@ -677,13 +677,13 @@ describe('the console', () => {
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
     open('/runs', [guideCamera, main, mount], null, [], [], null, guiding({ stage: 'ended' }));
     const form = within(screen.getByRole('form', { name: 'New run' }));
-    await userEvent.click(form.getByLabelText('Guide the lights'));
+    await userEvent.click(form.getByLabelText('Guide lights'));
     expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
-    const every = form.getByLabelText('After every, lights');
+    const every = form.getByLabelText('Every (lights)');
     await userEvent.clear(every);
-    expect(form.getByRole('button', { name: 'Start' })).toBeDisabled();
+    expect(form.getByRole('button', { name: 'Start run' })).toBeDisabled();
     await userEvent.type(every, '3');
-    await userEvent.click(form.getByRole('button', { name: 'Start' }));
+    await userEvent.click(form.getByRole('button', { name: 'Start run' }));
     const request = {
       camera: 'main',
       steps: [{ filter: null, seconds: 60, image_type: 'light', count: 10 }],
@@ -700,11 +700,11 @@ describe('the console', () => {
     const run = { request, started_at_ms: 1, taken: [0], stage: { stage: 'running' } };
     send({ type: 'exposure_run', run });
     send({ type: 'guiding', guiding: guiding({ stage: 'settling' }) });
-    const shown = within(screen.getByRole('region', { name: 'Run under way' }));
-    expect(shown.getByRole('status')).toHaveTextContent('Guiding, and settling');
+    const shown = within(screen.getByRole('region', { name: 'Active run' }));
+    expect(shown.getByRole('status')).toHaveTextContent('Settling');
     expect(shown.getByText(/guided by guide, dithered after every 3 lights/)).toBeInTheDocument();
     send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });
-    expect(shown.getByRole('status')).toHaveTextContent('Taking frames');
+    expect(shown.getByRole('status')).toHaveTextContent('Capturing');
   });
 
   it('asks before a mount that is lost searches, and before it is believed', async () => {
@@ -723,7 +723,7 @@ describe('the console', () => {
 
     send({ type: 'device', device: at({ position_state: 'unknown' }) });
     await userEvent.click(card.getByRole('button', { name: 'Find home' }));
-    await userEvent.click(within(card.getByRole('group', { name: 'Find home' })).getByRole('button', { name: 'Not now' }));
+    await userEvent.click(within(card.getByRole('group', { name: 'Find home' })).getByRole('button', { name: 'Cancel' }));
     await userEvent.click(card.getByRole('button', { name: 'Confirm position' }));
     expect(sent()).toHaveLength(1);
     // found from elsewhere: there is nothing left to confirm
@@ -731,7 +731,7 @@ describe('the console', () => {
     expect(card.queryByRole('group', { name: 'Confirm position' })).toBeNull();
     await userEvent.click(card.getByRole('button', { name: 'Set home' }));
     expect(card.getByText(/counterweight down/)).toBeInTheDocument();
-    await userEvent.click(card.getByRole('button', { name: 'It stands at home' }));
+    await userEvent.click(card.getByRole('button', { name: 'Confirm home' }));
     expect(sent()).toEqual(['{"command":"find_home"}', '{"command":"set_home"}']);
 
     // without home sensors, a lost mount cannot go home by itself
@@ -747,9 +747,9 @@ describe('the console', () => {
     const lost = { ...mount, state: { ...mount.state, position_state: 'unknown' } as DeviceSummary['state'] };
     open('/mount', [main, lost]);
     const shown = within(screen.getByRole('region', { name: 'The mount' }));
-    expect(shown.getByRole('status')).toHaveTextContent('has lost its position');
+    expect(shown.getByRole('status')).toHaveTextContent('Position unknown');
     await userEvent.click(shown.getByRole('button', { name: 'Find home' }));
-    await userEvent.click(shown.getByRole('button', { name: 'Search for home' }));
+    await userEvent.click(shown.getByRole('button', { name: 'Start homing' }));
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/devices/mount/commands',
       expect.objectContaining({ body: '{"command":"find_home"}' }),
@@ -760,7 +760,7 @@ describe('the console', () => {
 
   it('offers no target to a camera without a mount', () => {
     open('/runs', [camera(null)]);
-    expect(screen.queryByLabelText('Centre on a target first')).toBeNull();
+    expect(screen.queryByLabelText('Centre target')).toBeNull();
   });
 
   it('holds back a device that autofocus is using, but for Abort', () => {
@@ -776,7 +776,7 @@ describe('the console', () => {
     open('/devices', [focuser]);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     await userEvent.click(screen.getByRole('button', { name: '+100' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('the command may have run');
+    expect(screen.getByRole('alert')).toHaveTextContent('The command may have run');
   });
 
   it('offers Abort while a device runs a command, and holds the others back', async () => {
@@ -866,24 +866,24 @@ describe('the console', () => {
     const user = userEvent.setup();
     const fetch = stubSetup();
     open('/devices', []);
-    await user.click(await screen.findByRole('link', { name: 'Set up your equipment' }));
-    await user.click(await screen.findByRole('button', { name: 'Look for equipment' }));
+    await user.click(await screen.findByRole('link', { name: 'Set up' }));
+    await user.click(await screen.findByRole('button', { name: 'Scan devices' }));
     expect(await screen.findByText('Serial ports: COM4 (iOptron)')).toBeInTheDocument();
     expect(screen.getByText(/The ZWO SDK is not at/)).toBeInTheDocument();
 
     await user.click(screen.getByLabelText('Main camera'));
     await user.type(screen.getByLabelText('Main camera model'), 'ZWO ASI2600MM Pro');
-    expect(screen.getByLabelText(/Speak to it over USB/)).toBeChecked();
+    expect(screen.getByLabelText(/Direct USB/)).toBeChecked();
     await user.click(screen.getByLabelText('Mount'));
     await user.selectOptions(screen.getByLabelText('Make'), 'ioptron');
     await user.type(screen.getByLabelText('Port'), 'COM4');
-    await user.type(screen.getByLabelText('Latitude, °'), '40.1');
-    await user.click(screen.getByRole('button', { name: 'Save and connect' }));
+    await user.type(screen.getByLabelText('Latitude (°)'), '40.1');
+    await user.click(screen.getByRole('button', { name: 'Save & connect' }));
     expect(screen.getByRole('alert')).toHaveTextContent('The longitude is a number from -180 to 180.');
 
-    await user.type(screen.getByLabelText('Longitude, °'), '-75.2');
-    await user.click(screen.getByRole('button', { name: 'Save and connect' }));
-    expect(await screen.findByText('The rig has no devices.')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Longitude (°)'), '-75.2');
+    await user.click(screen.getByRole('button', { name: 'Save & connect' }));
+    expect(await screen.findByText('No devices')).toBeInTheDocument();
     const sent = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
     expect(sent[0]).toBe('api/v1/setup');
     expect(JSON.parse(sent[1]!.body as string)).toEqual({
@@ -904,14 +904,14 @@ describe('the console', () => {
     open('/setup', []);
     expect(await screen.findByText('It is on the command line.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('regain-device is missing');
-    expect(screen.getByRole('button', { name: 'Save and connect' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save & connect' })).toBeDisabled();
   });
 
   it('offers no change of the equipment to who may not make one', async () => {
     stubSetup({}, 'operate');
     open('/devices', []);
-    expect(await screen.findByText('The rig has no devices.')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Set up your equipment' })).toBeNull();
+    expect(await screen.findByText('No devices')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Set up' })).toBeNull();
   });
 
   const goal = (id: string, target: string, filter: string) => ({
@@ -973,7 +973,7 @@ describe('the console', () => {
     open('/plan', []);
     const pairing = { link: null, plan: null, camera: null };
     send({ type: 'director', director: director(pairing) });
-    await user.type(await screen.findByLabelText('PSF Guard’s address'), 'guard.lan:3000');
+    await user.type(await screen.findByLabelText('Guard address'), 'guard.lan:3000');
     expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled();
     await user.type(screen.getByLabelText('Pairing code'), 'a code');
     await user.click(screen.getByRole('button', { name: 'Pair' }));
@@ -987,11 +987,11 @@ describe('the console', () => {
     const [first] = within(plan).getAllByRole('table');
     expect(within(first).getAllByRole('row').map((r) => r.textContent)).toEqual([
       'FramesAccepted',
-      'L, 5 min4 of 20, 1 to judge',
-      'Ha, 5 min4 of 20, 1 to judge',
+      'L, 5 min4 of 20, 1 pending',
+      'Ha, 5 min4 of 20, 1 pending',
     ]);
     expect(within(plan).getByText(/needs a filter the rig does not have/)).toBeInTheDocument();
-    expect(screen.getByText(/Nothing encrypts/)).toBeInTheDocument();
+    expect(screen.getByText(/Unencrypted connection/)).toBeInTheDocument();
   });
 
   it('sets the gain for plans, and asks before it unpairs', async () => {
@@ -1013,7 +1013,7 @@ describe('the console', () => {
 
     await user.click(screen.getByRole('button', { name: 'Unpair' }));
     expect(fetch).not.toHaveBeenCalledWith('api/v1/director/unpair', { method: 'POST' });
-    await user.click(screen.getByRole('button', { name: 'Yes, unpair' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm unpair' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/director/unpair', { method: 'POST' });
   });
 
@@ -1023,16 +1023,16 @@ describe('the console', () => {
     open('/plan', []);
     send({ type: 'director', director: director() });
     send({ type: 'safety', safety: safety({ is: 'unwatched' }) });
-    const start = await screen.findByRole('button', { name: 'Carry it out tonight' });
+    const start = await screen.findByRole('button', { name: 'Start plan' });
     const started = () => fetch.mock.calls.filter(([url]) => url === 'api/v1/director/start').map(([, sent]) => sent!.body);
     // nothing watches, so someone has to
     expect(start).toBeDisabled();
-    await user.click(screen.getByLabelText('Someone stays with the rig tonight'));
+    await user.click(screen.getByLabelText('I’ll monitor the rig tonight'));
     await user.click(start);
     expect(started()).toEqual(['{"attended":true}']);
     expect(start).toBeDisabled();
     send({ type: 'safety', safety: safety({ is: 'safe' }, [weather()]) });
-    expect(screen.getByText(/waits while it is not safe/)).toBeInTheDocument();
+    expect(screen.getByText(/Pauses if unsafe/)).toBeInTheDocument();
     await user.click(start);
     expect(started()[1]).toBe('{"attended":false}');
 
@@ -1040,17 +1040,17 @@ describe('the console', () => {
     const run = (stage: PlanStage) => ({ started_at_ms: 1_700_000_000_000, stage, taken: 3, frame });
     const uploads = { waiting: 2, sent: 1, refused: 0, problem: 'Uploads are off there' };
     send({ type: 'director', director: director({ run: run({ stage: 'working', step: 'exposing' }), uploads }) });
-    const part = screen.getByRole('region', { name: 'Carrying it out' });
+    const part = screen.getByRole('region', { name: 'Plan status' });
     expect(within(part).getByRole('status')).toHaveTextContent('Exposing');
     expect(within(part).getByText('M 31, Ha, 5 min')).toBeInTheDocument();
     expect(within(part).getByText(/1 sent, 2 waiting. Uploads are off there/)).toBeInTheDocument();
-    await user.click(within(part).getByRole('button', { name: 'Stop the plan' }));
+    await user.click(within(part).getByRole('button', { name: 'Stop plan' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/director/stop', { method: 'POST' });
 
     const reason = 'The night is over';
     send({ type: 'director', director: director({ run: run({ stage: 'done', reason }) }) });
     expect(within(part).getByRole('status')).toHaveTextContent(reason);
-    expect(within(part).getByRole('button', { name: 'Carry it out tonight' })).toBeEnabled();
+    expect(within(part).getByRole('button', { name: 'Start plan' })).toBeEnabled();
   });
 
   it('warns that a plan without a flip tracks past the meridian', async () => {
@@ -1058,7 +1058,7 @@ describe('the console', () => {
     const timed = { ...mount, state: { ...mount.state, sidereal_zero_ms: 1_700_000_000_000 } } as DeviceSummary;
     open('/plan', [timed]);
     send({ type: 'director', director: director() });
-    expect(await screen.findByText(/tracks past the meridian.*Set one/)).toBeInTheDocument();
+    expect(await screen.findByText(/tracks past the meridian.*Enable in Settings/)).toBeInTheDocument();
     const flip = { at_minutes: 5, track_until_minutes: null };
     send({ type: 'director', director: director({ settings: { ...planSettings, flip } }) });
     expect(screen.queryByText(/tracks past the meridian/)).toBeNull();
@@ -1072,11 +1072,11 @@ describe('the console', () => {
     send({ type: 'director', director: director({ link, plan: null, no_plan: 'No project is active' }) });
     expect(screen.getByText('No project is active')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('PSF Guard cannot be reached');
-    expect(screen.getByText('Not told yet. The rig has no camera')).toBeInTheDocument();
+    expect(screen.getByText('Report pending. The rig has no camera')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpair' })).toBeNull());
-    expect(screen.queryByRole('button', { name: 'Ask for the plan now' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Refresh plan' })).toBeNull();
     send({ type: 'director', director: director({ link: null, plan: null }) });
-    expect(screen.getByText('Someone who may change the rig has to pair it first.')).toBeInTheDocument();
+    expect(screen.getByText('Pairing requires configure access.')).toBeInTheDocument();
   });
 
   it('says on every page that it is not safe', async () => {
@@ -1088,25 +1088,25 @@ describe('the console', () => {
     const rain = weather({ phase: 'unsafe', permits: false, reason: why });
     send({ type: 'safety', safety: safety({ is: 'unsafe', reason: `Weather: ${why}` }, [rain]) });
     const banner = screen.getByRole('status', { name: 'Safety' });
-    expect(banner).toHaveTextContent(`Not safe. Weather: ${why}.`);
-    await user.click(within(banner).getByRole('link', { name: 'Look' }));
+    expect(banner).toHaveTextContent(`Unsafe. Weather: ${why}.`);
+    await user.click(within(banner).getByRole('link', { name: 'Review' }));
     const now = screen.getByRole('region', { name: 'Safety now' });
     expect(within(now).getByText(why)).toBeInTheDocument();
     expect(screen.queryByText('Settings')).toBeNull();
 
     await user.click(within(now).getByText('Override'));
-    const sure = within(now).getByRole('button', { name: 'I can see that it is safe' });
+    const sure = within(now).getByRole('button', { name: 'Override source' });
     expect(sure).toBeDisabled();
-    await user.type(within(now).getByLabelText('For how many minutes'), '30');
+    await user.type(within(now).getByLabelText('Minutes'), '30');
     await user.click(sure);
     const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     expect([url, sent!.body]).toEqual(['api/v1/safety/override', '{"source":"Weather","minutes":30}']);
     const until = Date.now() + 1_800_000;
     send({ type: 'safety', safety: safety({ is: 'safe' }, [{ ...rain, overridden_until_ms: until }]) });
-    await user.click(within(now).getByRole('button', { name: 'End the override' }));
+    await user.click(within(now).getByRole('button', { name: 'End override' }));
     expect(fetch.mock.lastCall![1]!.body).toBe('{"source":"Weather","minutes":0}');
     await user.click(screen.getByRole('link', { name: 'Focus' }));
-    expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather is overridden until/);
+    expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather override until/);
   });
 
   it('sets up a roof, after trying it out', async () => {
@@ -1125,13 +1125,13 @@ describe('the console', () => {
     vi.stubGlobal('fetch', fetch);
     open('/safety', []);
     send({ type: 'safety', safety: safety(roof) });
-    await user.click(await screen.findByRole('button', { name: 'Add a roof' }));
+    await user.click(await screen.findByRole('button', { name: 'Add roof' }));
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    await user.type(screen.getByLabelText('Alpaca server’s address'), 'dome.lan:11111');
-    await user.click(screen.getByRole('button', { name: 'Try it' }));
-    expect(await screen.findByText('The roof is closed, after 12 ms.')).toBeInTheDocument();
-    await user.click(screen.getByLabelText('Usual timing'));
-    const every = screen.getByLabelText('Asked every, s');
+    await user.type(screen.getByLabelText('Alpaca URL'), 'dome.lan:11111');
+    await user.click(screen.getByRole('button', { name: 'Test source' }));
+    expect(await screen.findByText('Roof closed · 12 ms.')).toBeInTheDocument();
+    await user.click(screen.getByLabelText('Default timing'));
+    const every = screen.getByLabelText('Poll interval (s)');
     expect(every).toHaveValue(5);
     await user.clear(every);
     await user.type(every, '10');
@@ -1162,7 +1162,7 @@ describe('the console', () => {
 
     // the next state may be one the page can show
     send({ type: 'device', device: camera(frame(2)) });
-    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(screen.getByText('#2, 2 s')).toBeInTheDocument();
 
     send({ type: 'device', device: camera(frame(3), 'guide', analysis(3, { stars: undefined })) });
@@ -1228,20 +1228,20 @@ describe('the console', () => {
     const fetch = stubDaemon({ accounts: true, name: 'ada', role: 'operate' });
     const code = '0123456789abcdef'.repeat(2);
     open('/devices', [focuser]);
-    const add = await screen.findByRole('button', { name: 'Add a phone' });
+    const add = await screen.findByRole('button', { name: 'Pair phone' });
     const answer = (data: unknown) =>
       fetch.mockResolvedValue({ json: () => Promise.resolve({ success: true, data, error: null } as never) });
     answer({ code, seconds: 300, address: 'http://192.168.1.20:7340/' });
     await userEvent.click(add);
     expect(fetch).toHaveBeenLastCalledWith('api/v1/session/pairing', { method: 'POST' });
-    const picture = await screen.findByRole('img', { name: 'Code for the phone' });
+    const picture = await screen.findByRole('img', { name: 'Pairing code' });
     expect(scan(picture)).toBe(`http://192.168.1.20:7340/#/pair/${code}`);
 
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
     answer({ code, seconds: 300, address: null });
     await userEvent.click(add);
     expect(await screen.findByText('--listen 0.0.0.0:7340')).toBeInTheDocument();
-    expect(screen.queryByRole('img', { name: 'Code for the phone' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'Pairing code' })).toBeNull();
   });
 
   it('signs a phone in with the code it scanned, sent once', async () => {
@@ -1258,7 +1258,7 @@ describe('the console', () => {
     stubDaemon(SIGNED_OUT, { ...spent, code: 'wrong_code' });
     open('/pair/c0de', []);
     expect(await screen.findByRole('alert')).toHaveTextContent('used already');
-    await userEvent.click(screen.getByRole('link', { name: 'go on without one' }));
+    await userEvent.click(screen.getByRole('link', { name: 'sign in' }));
     expect(screen.getByLabelText('Password')).toBeInTheDocument();
   });
 
@@ -1287,7 +1287,7 @@ describe('the console', () => {
     open('/devices', [focuser]);
     expect(screen.queryByRole('alert')).toBeNull();
     act(() => FakeEventSource.last.fail(FakeEventSource.CONNECTING));
-    expect(screen.getByRole('alert')).toHaveTextContent('may be old');
+    expect(screen.getByRole('alert')).toHaveTextContent('may be outdated');
   });
 
   it('keeps the last frame and its stars up until the next has arrived', () => {
@@ -1343,7 +1343,7 @@ describe('the console', () => {
 
     const failed = { result: 'failed', sequence: 2, reason: 'The worker ended' } as const;
     send({ type: 'device', device: camera(frame(2), 'guide', failed) });
-    expect(fact('Measured')).toBe('No. The worker ended');
+    expect(fact('Measured')).toBe('Failed. The worker ended');
     expect(fact('Stars')).toBeUndefined();
   });
 
@@ -1359,16 +1359,16 @@ describe('the console', () => {
     expect(fact('Centre')).toBe('5h 35m 17s, −5° 23′ 28″ (J2000)');
     expect(fact('Field')).toBe('16.0′ × 12.0′, 1.50″/px');
     expect(fact('Rotation')).toBe('180.5°');
-    expect(fact('Mount off by')).toBe('3.1′');
+    expect(fact('Mount offset')).toBe('3.1′');
 
     const other = solve(2, { mirrored: true, mount_offset_arcsec: null });
     send({ type: 'device', device: camera(frame(2), 'guide', analysis(2), other) });
     expect(fact('Rotation')).toBe('180.5°, mirrored');
-    expect(fact('Mount off by')).toBeUndefined();
+    expect(fact('Mount offset')).toBeUndefined();
 
     const failed = { result: 'failed', sequence: 2, reason: 'Too few stars' } as const;
     send({ type: 'device', device: camera(frame(2), 'guide', analysis(2), failed) });
-    expect(fact('Solved')).toBe('No. Too few stars');
+    expect(fact('Solved')).toBe('Failed. Too few stars');
 
     send({ type: 'device', device: camera(frame(3, { image_type: 'dark' }), 'guide', analysis(3), solve(2)) });
     expect(fact('Solved')).toBeUndefined();

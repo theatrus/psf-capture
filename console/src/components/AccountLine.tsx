@@ -13,11 +13,11 @@ export default function AccountLine() {
     <footer className="account-line">
       <span className="muted">
         Signed in as {session.name}
-        {session.role === 'view' && ', who may watch but not operate'}
+        {session.role === 'view' && ' · View only'}
       </span>
       <div className="row">
         <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}>
-          Add a phone
+          Pair phone
         </button>
         <button
           type="button"

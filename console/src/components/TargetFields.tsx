@@ -72,7 +72,7 @@ export default function TargetFields({
       </div>
       {answer &&
         (answer.targets.length > 0 ? (
-          <ul className="targets" aria-label="Targets by this name">
+          <ul className="targets" aria-label="Matches">
             {answer.targets.map((target) => (
               <li key={`${target.name} ${target.ra_hours}`}>
                 <button type="button" onClick={() => pick(target)}>
@@ -83,19 +83,19 @@ export default function TargetFields({
           </ul>
         ) : (
           <p className="muted">
-            {answer.error ?? 'The catalog has nothing by this name. You can give the coordinates yourself.'}
+            {answer.error ?? 'No match. Enter coordinates.'}
           </p>
         ))}
       <p className="muted" role="status">
         {ra !== null && dec !== null
-          ? `Reads as ${hms(ra, 1)}, ${dms(dec)}`
+          ? `${hms(ra, 1)}, ${dms(dec)}`
           : left && wrong.some(Boolean)
-            ? `This is no ${wrong.filter(Boolean).join(' or ')}. Write hours for RA and degrees for Dec, as 5 35 17 or 5.588.`
-            : 'Hours for RA and degrees for Dec, as 5 35 17 or 5.588.'}
+            ? `Invalid ${wrong.filter(Boolean).join(' and ')}. Use RA hours and Dec degrees.`
+            : 'RA in hours · Dec in degrees'}
       </p>
       <div className="row">
         <label>
-          Solve seconds
+          Exposure (s)
           <input
             type="number"
             inputMode="decimal"
@@ -108,7 +108,7 @@ export default function TargetFields({
           <label>
             Solve filter
             <select value={draft.filter} onChange={(e) => change({ filter: e.target.value })}>
-              <option value="">As it is</option>
+              <option value="">Current</option>
               {names.map((name) => (
                 <option key={name} value={name}>
                   {name}
@@ -118,7 +118,7 @@ export default function TargetFields({
           </label>
         )}
         <label>
-          Within, arcminutes
+          Tolerance (′)
           <input
             type="number"
             inputMode="decimal"

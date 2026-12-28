@@ -144,7 +144,7 @@ export default function FrameViewer({ camera, name, run, frame, analysis, showSt
         )}
         {src !== shown?.src && (
           <p className="frame-note" role="status">
-            {failed === src ? 'This frame could not be loaded.' : 'Loading'}
+            {failed === src ? 'Frame unavailable' : 'Loading'}
           </p>
         )}
       </div>

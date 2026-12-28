@@ -52,11 +52,11 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
             />
           </label>
           <label>
-            Step
+            Step size
             <input type="number" inputMode="numeric" value={step} onChange={(e) => setStep(e.target.value)} />
           </label>
           <label>
-            Points each side
+            Points/side
             <input type="number" inputMode="numeric" value={side} onChange={(e) => setSide(e.target.value)} />
           </label>
           <label className="check">
@@ -68,8 +68,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
           </button>
         </div>
         <p className="muted">
-          Step is how far the focuser moves between points. The stars at the ends of the curve should be 2 to 4 times
-          larger than in focus.
+          Aim for 2–4× the focused star size at both ends.
         </p>
         {error && (
           <p className="command-error" role="alert">
@@ -88,7 +87,7 @@ function Cancel() {
     <div className="controls">
       <div className="row">
         <button type="button" disabled={sending} onClick={() => void send(cancelAutofocus)}>
-          Cancel and go back
+          Cancel & return
         </button>
       </div>
       {error && (
@@ -105,13 +104,13 @@ function Report({ run }: { run: AutofocusRun }) {
   const started = new Date(run.started_at_ms);
   const facts: [string, string][] = [
     ['Started', `${started.toLocaleString()}, at ${run.start_position}`],
-    ...(reason ? [['By itself, as', focusReason(reason)] as [string, string]] : []),
-    ...(start_hfr !== null ? [['HFR at the start', `${start_hfr.toFixed(2)} px`] as [string, string]] : []),
-    ...(stage.stage === 'focused' ? [['HFR now', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
+    ...(reason ? [['Trigger', focusReason(reason)] as [string, string]] : []),
+    ...(start_hfr !== null ? [['Initial HFR', `${start_hfr.toFixed(2)} px`] as [string, string]] : []),
+    ...(stage.stage === 'focused' ? [['Final HFR', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
     ...(curve
       ? ([
           [
-            'Curve’s best focus',
+            'Best position',
             curve.position_error === null
               ? curve.position.toFixed(0)
               : `${curve.position.toFixed(0)} ± ${curve.position_error.toFixed(curve.position_error < 10 ? 1 : 0)}`,
@@ -124,16 +123,16 @@ function Report({ run }: { run: AutofocusRun }) {
   ];
   const { text, tone } = focusStage(stage);
   return (
-    <section className="focus-run" aria-label={focusEnded(stage) ? 'Last run' : 'Run under way'}>
+    <section className="focus-run" aria-label={focusEnded(stage) ? 'Last run' : 'Active run'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
       {reason && !focusEnded(stage) && (
-        <p className="muted">A light waits for this run. If you cancel the run, the light is taken at the old focus.</p>
+        <p className="muted">Light pending. Cancel to use the previous focus.</p>
       )}
       {not_saved && (
         <p className="notice notice-error" role="status">
-          Not every frame or report was saved. {not_saved}.
+          Save incomplete. {not_saved}.
         </p>
       )}
       {run.points.length > 0 && <FocusChart run={run} />}
@@ -147,7 +146,7 @@ function Report({ run }: { run: AutofocusRun }) {
       </dl>
       {folder && (
         <p className="muted focus-folder">
-          Frames{focusEnded(stage) && ' and report'} in the image folder, under {folder}
+          Folder · {folder}
         </p>
       )}
       {run.points.length > 0 && <FocusTable run={run} />}
@@ -161,13 +160,13 @@ export default function FocusPage() {
   const focusers = devices.filter((d) => d.class === 'focuser').map((d) => d.id);
   const cameras = devices.filter((d) => d.looks_through.some((id) => focusers.includes(id)));
   if (!cameras.length && !autofocus) {
-    return <p className="empty">{loaded ? 'The rig has no camera with a focuser.' : 'Waiting for the daemon.'}</p>;
+    return <p className="empty">{loaded ? 'No camera with focuser' : 'Connecting…'}</p>;
   }
   const running = autofocus && !focusEnded(autofocus.stage);
   return (
     <div className="focus-page">
       {mayOperate && (running ? <Cancel /> : cameras.length > 0 && <StartForm cameras={cameras} last={autofocus?.request} />)}
-      {autofocus ? <Report run={autofocus} /> : <p className="empty">No autofocus run yet.</p>}
+      {autofocus ? <Report run={autofocus} /> : <p className="empty">No focus data</p>}
     </div>
   );
 }

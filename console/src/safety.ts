@@ -13,24 +13,24 @@ import type {
 
 export const KINDS: [SafetyKind, string][] = [
   ['monitor', 'Safety monitor'],
-  ['roof', 'Roof or dome'],
+  ['roof', 'Roof / dome'],
 ];
 
 export const RESPONSES: [SafetyResponse, string][] = [
-  ['hold', 'End the frame, then wait'],
-  ['stop', 'Stop at once'],
-  ['park', 'Stop and park'],
+  ['hold', 'Finish frame, then wait'],
+  ['stop', 'Stop immediately'],
+  ['park', 'Stop & park'],
 ];
 
 const PHASES: Record<SafetyPhase, string> = {
-  unknown: 'Not known yet',
-  confirming: 'Not confirmed yet',
+  unknown: 'Unknown',
+  confirming: 'Confirming',
   safe: 'Safe',
-  grace: 'Safe, but not answering',
-  doubtful: 'Safe, but in doubt',
-  unsafe: 'Not safe',
-  stale: 'Too old',
-  faulted: 'Does not work',
+  grace: 'No response · grace period',
+  doubtful: 'Safety in doubt',
+  unsafe: 'Unsafe',
+  stale: 'Stale reading',
+  faulted: 'Fault',
 };
 
 const ROOFS: Record<RoofState, string> = {
@@ -38,7 +38,7 @@ const ROOFS: Record<RoofState, string> = {
   closed: 'closed',
   opening: 'opening',
   closing: 'closing',
-  error: 'in trouble',
+  error: 'fault',
 };
 
 const time = (ms: number) => new Date(ms).toLocaleTimeString();
@@ -51,7 +51,7 @@ export function sourceText(source: SafetySourceState): { text: string; attention
 
 /** What a source said when it was tried out. */
 export const readingText = ({ safe, roof }: SafetyReading) =>
-  roof === null ? `It says it is ${safe ? 'safe' : 'not safe'}` : `The roof is ${ROOFS[roof]}`;
+  roof === null ? (safe ? 'Safe' : 'Unsafe') : `Roof ${ROOFS[roof]}`;
 
 /** Whether it is known not to be safe, rather than not known yet. */
 export const knownUnsafe = ({ verdict, sources }: SafetyState) =>
@@ -63,12 +63,12 @@ export function bannerText(state: SafetyState): string | null {
   const { verdict, sources, acting } = state;
   const parts: string[] = [];
   if (verdict.is === 'unsafe') {
-    parts.push(`${knownUnsafe(state) ? 'Not safe' : 'Not known to be safe yet'}. ${verdict.reason}`);
+    parts.push(`${knownUnsafe(state) ? 'Unsafe' : 'Safety unconfirmed'}. ${verdict.reason}`);
   }
-  if (verdict.is === 'settling') parts.push(`Safe again. Plans go on at ${time(verdict.until_ms)}`);
-  if (acting) parts.push('The equipment is being stopped');
+  if (verdict.is === 'settling') parts.push(`Safe again. Plans resume at ${time(verdict.until_ms)}`);
+  if (acting) parts.push('Stopping equipment');
   for (const { name, overridden_until_ms: until } of sources) {
-    if (until !== null) parts.push(`${name} is overridden until ${time(until)}`);
+    if (until !== null) parts.push(`${name} override until ${time(until)}`);
   }
   return parts.length ? `${parts.join('. ')}.` : null;
 }
@@ -86,14 +86,14 @@ export const usualTiming = (kind: SafetyKind): SafetyTiming => ({
 });
 
 export const TIMINGS: [keyof SafetyTiming, string][] = [
-  ['poll_seconds', 'Asked every, s'],
-  ['timeout_seconds', 'Time to answer, s'],
-  ['attempts', 'Tries for each check'],
-  ['failed_checks', 'Failed checks to be unsafe'],
-  ['unsafe_readings', 'Unsafe answers to be unsafe'],
-  ['safe_readings', 'Safe answers to be safe'],
-  ['hold_seconds', 'Safe for at least, s'],
-  ['max_age_seconds', 'A safe answer holds for, s'],
+  ['poll_seconds', 'Poll interval (s)'],
+  ['timeout_seconds', 'Timeout (s)'],
+  ['attempts', 'Attempts/check'],
+  ['failed_checks', 'Failure threshold'],
+  ['unsafe_readings', 'Unsafe readings'],
+  ['safe_readings', 'Safe readings'],
+  ['hold_seconds', 'Minimum safe time (s)'],
+  ['max_age_seconds', 'Max age (s)'],
 ];
 
 /** One source as a form's fields hold it. */

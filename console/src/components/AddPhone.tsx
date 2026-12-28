@@ -43,28 +43,27 @@ export default function AddPhone({ name, onClose }: { name: string; onClose: () 
 
   const link = code && pairingLink(code, window.location);
   return (
-    <section ref={panel} className="add-phone" aria-label="Add a phone">
+    <section ref={panel} className="add-phone" aria-label="Pair phone">
       {error ? (
         <p className="command-error" role="alert">
           {error}
         </p>
       ) : ended ? (
-        <p role="status">This code has run out.</p>
+        <p role="status">Code expired</p>
       ) : !code ? (
-        <p className="muted">Making a code.</p>
+        <p className="muted">Generating code…</p>
       ) : !link ? (
         <p>
-          This daemon serves its own computer only. To let a phone in, start it with{' '}
+          Local access only. Restart with{' '}
           <code>--listen 0.0.0.0:7340</code>.
         </p>
       ) : (
         <>
-          <QRCodeSVG value={link} size={240} level="M" marginSize={4} title="Code for the phone" />
+          <QRCodeSVG value={link} size={240} level="M" marginSize={4} title="Pairing code" />
           <p>
-            Scan this with the phone&apos;s camera. It signs one phone in as {name}, within{' '}
-            {Math.round(code.seconds / 60)} minutes.
+            Scan to sign in as {name}. One use · {Math.round(code.seconds / 60)} min
           </p>
-          <p className="muted">The phone opens {link.split('#')[0]}</p>
+          <p className="muted">{link.split('#')[0]}</p>
         </>
       )}
       <div className="row">

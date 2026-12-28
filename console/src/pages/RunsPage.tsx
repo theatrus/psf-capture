@@ -103,7 +103,7 @@ function StartForm({
       {(target !== undefined || center) && (
         <label className="check">
           <input type="checkbox" checked={center} onChange={(e) => setCenter(e.target.checked)} />
-          Centre on a target first
+          Centre target
         </label>
       )}
       {center && (
@@ -122,7 +122,7 @@ function StartForm({
               <label>
                 Filter
                 <select value={step.filter} onChange={(e) => change(step.key, { filter: e.target.value })}>
-                  <option value="">As it is</option>
+                  <option value="">Current</option>
                   {/* one the wheel no longer has stays in sight; the daemon refuses it */}
                   {[...new Set([...filters, ...(step.filter ? [step.filter] : [])])].map((name) => (
                     <option key={name} value={name}>
@@ -179,19 +179,19 @@ function StartForm({
             })
           }
         >
-          Add a step
+          Add step
         </button>
         <label>
           Rounds
           <input type="number" inputMode="numeric" value={rounds} onChange={(e) => setRounds(e.target.value)} />
         </label>
         <button type="submit" className="primary" disabled={sending || !complete}>
-          Start
+          Start run
         </button>
       </div>
       <p className="muted">
-        {complete && `${left.frames} ${left.frames === 1 ? 'frame' : 'frames'}, ${duration(left.seconds)} of exposure. `}
-        A round goes through every step once. Every frame is saved, and the run goes on when this page is closed.
+        {complete && `${left.frames} ${left.frames === 1 ? 'frame' : 'frames'} · ${duration(left.seconds)} · `}
+        Auto-save on · Runs in background
       </p>
       {error && (
         <p className="command-error" role="alert">
@@ -206,7 +206,7 @@ function Controls({ run }: { run: ExposureRun }) {
   const { sending, error, send } = useSend();
   const { camera } = run.request;
   const { stage } = run.stage;
-  const on = { running: null, awaiting_flip: null, paused: 'Resume', retrying: 'Try now', pausing: 'Keep going', ending: 'Keep going' };
+  const on = { running: null, awaiting_flip: null, paused: 'Resume', retrying: 'Retry', pausing: 'Continue', ending: 'Continue' };
   const resume = stage in on ? on[stage as keyof typeof on] : null;
   const works = ['running', 'retrying', 'awaiting_flip'].includes(stage);
   return (
@@ -234,7 +234,7 @@ function Controls({ run }: { run: ExposureRun }) {
         )}
       </div>
       {stage === 'running' && (
-        <p className="muted">Pause and End run let the frame under way finish. Stop ends it at once, and pauses the run.</p>
+        <p className="muted">Pause and End run finish this frame. Stop aborts it and pauses the run.</p>
       )}
       {error && (
         <p className="command-error" role="alert">
@@ -274,7 +274,7 @@ function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) 
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
         <span>
           {runTaken(run)} of {total}
-          {!ended && `, ${duration(left.seconds)} of exposure left`}
+          {!ended && ` · ${duration(left.seconds)} exposure left`}
         </span>
       </div>
       <table className="run-table">
@@ -323,7 +323,7 @@ export default function RunsPage() {
         return run && !runEnded(run.stage);
       }) ?? mostEquipped(cameras));
   if (!cameras.length) {
-    return <p className="empty">{loaded ? 'The rig has no camera.' : 'Waiting for the daemon.'}</p>;
+    return <p className="empty">{loaded ? 'No camera' : 'Connecting…'}</p>;
   }
   const run = camera && runOf(camera.id);
   const mount = devices.find((d) => d.class === 'mount' && camera?.looks_through.includes(d.id));
@@ -360,12 +360,12 @@ export default function RunsPage() {
         />
       )}
       {camera && run ? (
-        <section className="focus-run" aria-label={ended ? 'Last run' : 'Run under way'}>
+        <section className="focus-run" aria-label={ended ? 'Last run' : 'Active run'}>
           <Progress run={run} camera={camera} />
           {!ended && mayOperate && <Controls run={run} />}
         </section>
       ) : (
-        !mayOperate && <p className="empty">No run yet.</p>
+        !mayOperate && <p className="empty">No runs</p>
       )}
     </div>
   );

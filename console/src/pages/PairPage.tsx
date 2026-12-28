@@ -20,14 +20,14 @@ export default function PairPage() {
     );
   }, [store, navigate, code]);
 
-  if (!error) return <p className="empty">Signing this device in.</p>;
+  if (!error) return <p className="empty">Signing in…</p>;
   return (
     <div className="sign-in">
       <p className="command-error" role="alert">
         {error}
       </p>
       <p>
-        Show a new code on the other device and scan that, or <Link to="/devices">go on without one</Link>.
+        Scan a new code or <Link to="/devices">sign in</Link>.
       </p>
     </div>
   );

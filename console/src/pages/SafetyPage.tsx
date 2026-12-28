@@ -27,10 +27,10 @@ function Trouble({ error }: { error: string | null }) {
 }
 
 const VERDICTS: Record<SafetyState['verdict']['is'], string> = {
-  unwatched: 'Nothing watches the weather or the roof. A plan starts only if someone stays with the rig.',
+  unwatched: 'Weather and roof unmonitored. Stay with the rig during plans.',
   safe: 'Safe',
-  settling: 'Safe again. Plans wait a little longer.',
-  unsafe: 'Plans wait, and runs with lights are paused.',
+  settling: 'Safe again. Waiting to resume.',
+  unsafe: 'Plans and light runs paused.',
 };
 
 /** Lets someone who can see the sky answer for a source. */
@@ -41,13 +41,13 @@ function Override({ source }: { source: SafetySourceState }) {
   if (until !== null) {
     return (
       <div className="row">
-        <p className="attention">Overridden until {new Date(until).toLocaleTimeString()}, whatever it says.</p>
+        <p className="attention">Ignored until {new Date(until).toLocaleTimeString()}</p>
         <button
           type="button"
           disabled={sending}
           onClick={() => void send(() => overrideSafety({ source: source.name, minutes: 0 }))}
         >
-          End the override
+          End override
         </button>
         <Trouble error={error} />
       </div>
@@ -65,7 +65,7 @@ function Override({ source }: { source: SafetySourceState }) {
         }}
       >
         <label>
-          For how many minutes
+          Minutes
           <input
             type="number"
             inputMode="numeric"
@@ -76,12 +76,12 @@ function Override({ source }: { source: SafetySourceState }) {
           />
         </label>
         <button type="submit" disabled={sending || !(Number(minutes) > 0)}>
-          I can see that it is safe
+          Override source
         </button>
       </form>
       <p className="muted">
-        The rig then goes on whatever this source says{source.kind === 'roof' ? ', and the mount may move' : ''}. That
-        ends after the time, and when the daemon restarts.
+        Verify safety in person. Readings ignored until timeout or daemon restart.
+        {source.kind === 'roof' && ' The mount may move under a closed roof.'}
       </p>
       <Trouble error={error} />
     </details>
@@ -103,17 +103,17 @@ function Source({ source }: { source: SafetySourceState }) {
         {source.enabled && (
           <>
             <div>
-              <dt>Why</dt>
+              <dt>Reason</dt>
               <dd>{source.reason}</dd>
             </div>
             <div>
-              <dt>Last answer</dt>
+              <dt>Last response</dt>
               <dd>
-                {source.answered_at_ms === null ? 'None yet' : new Date(source.answered_at_ms).toLocaleTimeString()}
+                {source.answered_at_ms === null ? 'Never' : new Date(source.answered_at_ms).toLocaleTimeString()}
               </dd>
             </div>
             <div>
-              <dt>If it is not safe</dt>
+              <dt>When unsafe</dt>
               <dd>{words(RESPONSES, source.response)}</dd>
             </div>
           </>
@@ -136,18 +136,18 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
   const test = async () => {
     setSaid(null);
     const { reading, problem, milliseconds } = await testSafety(source!);
-    const text = reading ? `${readingText(reading)}, after ${milliseconds} ms` : (problem ?? 'It did not answer');
+    const text = reading ? `${readingText(reading)} · ${milliseconds} ms` : (problem ?? 'No response');
     setSaid({ text: `${text}.`, attention: !reading?.safe });
   };
   return (
-    <fieldset className="setup-part" aria-label={draft.name || 'A source'}>
+    <fieldset className="setup-part" aria-label={draft.name || 'Source'}>
       <div className="row">
         <label>
           Name
           <input type="text" autoComplete="off" value={draft.name} onChange={(e) => change({ name: e.target.value })} />
         </label>
         <label>
-          Kind
+          Type
           <select
             value={draft.kind}
             onChange={(e) => change({ kind: e.target.value as SafetyKind, timing: null })}
@@ -162,7 +162,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
       </div>
       <div className="row">
         <label>
-          Alpaca server’s address
+          Alpaca URL
           <input
             type="text"
             inputMode="url"
@@ -185,7 +185,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
           />
         </label>
         <label>
-          If it is not safe
+          When unsafe
           <select
             value={draft.response}
             onChange={(e) => change({ response: e.target.value as SourceDraft['response'] })}
@@ -200,16 +200,16 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
       </div>
       <label className="check">
         <input type="checkbox" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
-        Watch it
+        Monitor
       </label>
       <label className="check">
         <input type="checkbox" checked={draft.connect} onChange={(e) => change({ connect: e.target.checked })} />
-        Connect the device if its server has not
+        Auto-connect
       </label>
       {draft.kind === 'roof' && (
         <label className="check">
           <input type="checkbox" checked={draft.clears} onChange={(e) => change({ clears: e.target.checked })} />
-          The telescope fits under it wherever it points
+          Telescope clears roof in all positions
         </label>
       )}
       <label className="check">
@@ -218,7 +218,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
           checked={draft.timing === null}
           onChange={(e) => change({ timing: e.target.checked ? null : ownTiming(draft.kind) })}
         />
-        Usual timing
+        Default timing
       </label>
       {draft.timing && (
         <div className="row">
@@ -238,7 +238,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
       )}
       <div className="row">
         <button type="button" disabled={sending || !source} onClick={() => void send(test)}>
-          {sending ? 'Asking…' : 'Try it'}
+          {sending ? 'Testing…' : 'Test source'}
         </button>
         <button type="button" onClick={onRemove}>
           Remove
@@ -264,7 +264,7 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
   return (
     <form
       className="controls"
-      aria-label="What watches the rig"
+      aria-label="Safety settings"
       onSubmit={(event) => {
         event.preventDefault();
         if (!wanted) return;
@@ -284,18 +284,17 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
       ))}
       <div className="row">
         <button type="button" onClick={() => add('monitor')}>
-          Add a safety monitor
+          Add monitor
         </button>
         <button type="button" onClick={() => add('roof')}>
-          Add a roof
+          Add roof
         </button>
       </div>
       <p className="muted">
-        A source is a device of an Alpaca server. ASCOM Remote serves a computer’s own ASCOM drivers as such. All of
-        them have to be safe. The daemon never moves a roof, and keeps the mount still under one that is not open.
+        All enabled Alpaca sources must report safe. A closed roof blocks mount movement.
       </p>
       <label>
-        Plans go on after it has been safe for, min
+        Safe delay (min)
         <input
           type="number"
           inputMode="decimal"
@@ -335,17 +334,17 @@ function Settings() {
 export default function SafetyPage() {
   const { safety, loaded } = useRig();
   const mayConfigure = useMayConfigure();
-  if (!safety || !loaded) return <p className="empty">Waiting for the daemon.</p>;
+  if (!safety || !loaded) return <p className="empty">Connecting…</p>;
   const { verdict, sources, blocked } = safety;
   const good = verdict.is === 'safe';
   return (
     <div className="focus-page">
       <section className="plan" aria-label="Safety now">
         <p className={`notice ${good ? 'notice-good' : verdict.is === 'unwatched' ? 'focus-stage' : 'notice-warning'}`}>
-          {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Not safe. ' : 'Not known to be safe yet. ')}
+          {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Unsafe. ' : 'Safety unconfirmed. ')}
           {VERDICTS[verdict.is]}
         </p>
-        {blocked && <p className="attention">The mount may not move. {blocked}.</p>}
+        {blocked && <p className="attention">Mount blocked. {blocked}.</p>}
         {sources.map((source) => (
           <Source key={source.name} source={source} />
         ))}

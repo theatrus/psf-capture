@@ -56,15 +56,15 @@ With `--simulate` as well, regain's devices are listed as
 `regain-filter-wheel`.
 
 To **set up your own equipment**, build the workspace as above, start the
-daemon without naming any, and choose **Set up your equipment** on Devices:
+daemon without naming any, and choose **Set up** on Devices:
 
 ```sh
 psf-capture run
 ```
 
-- **Look for equipment** lists the cameras, focusers, wheels and serial
+- **Scan devices** lists the cameras, focusers, wheels and serial
   ports of the daemon's computer. Close other camera programs first.
-- **Save and connect** connects the new rig at once, without a restart. It
+- **Save & connect** connects the new rig at once, without a restart. It
   is refused while a run, guiding or anything else uses a device.
 - The daemon keeps the setup in `setup.json` in its data folder and connects
   the same equipment the next time.
@@ -191,7 +191,7 @@ psf-capture run --simulate --listen 0.0.0.0:7340
 
 The daemon prints the address to open. To skip typing the password on the
 phone, sign in on another device, such as the rig's own computer, choose
-**Add a phone** at the foot of Devices, and scan the code it shows with
+**Pair phone** at the foot of Devices, and scan the code it shows with
 the phone's camera. The code works once, within 5 minutes.
 
 The computer's firewall may ask once whether to let it through. The
@@ -311,12 +311,12 @@ if you name it.
 **Autofocus** sweeps the focuser through focus, fits a curve to the stars'
 HFR as Hocus Focus does, and moves to its lowest point. Set the step so
 that the stars at the ends of the curve are 2 to 4 times larger than in
-focus. **Cancel** puts the focuser back where it started. **Stop** ends the
+focus. **Cancel & return** puts the focuser back where it started. **Stop** ends the
 run and leaves it where it is. While a run is under way, the camera,
 focuser and filter wheel take no other command but an abort. It has only
 been tried on the simulated rig so far.
 
-It can also **start by itself**, set on the Focus page or with the API:
+Set **Refocus triggers** on the Focus page or with the API.
 
 ```sh
 curl -X PUT -H 'content-type: application/json' \
@@ -372,7 +372,7 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   where a mount's right ascension hardly moves a star.
 - The calibration is kept and used again, at any declination. Each side of
   the pier has its own. A new one is made if the scale, the size of the
-  frames or the mount's guide rate has changed. **Calibrate anew** makes one too;
+  frames or the mount's guide rate has changed. **Recalibrate** makes one too;
   do that after turning the guide camera.
 - **Dither** moves the star's place at random, by up to so many pixels along
   each axis, and the mount follows.
@@ -444,7 +444,7 @@ rig with it on the Plan page:
   and what PSF Guard left out and why. It asks for the plan every minute.
 - PSF Guard shows the rig under **Rigs › Live**: where it points and what it
   does.
-- **Carry it out tonight** starts it, for one night. Nothing moves before
+- **Start plan** starts it, for one night. Nothing moves before
   that. At dusk the rig unparks, centres on what PSF Guard's planner picks,
   guides, dithers and exposes. At dawn it parks. How it guides, when it
   flips, and what counts as dark are under **Settings**. The flip is off
@@ -462,12 +462,12 @@ rig with it on the Plan page:
   to a day. What it took is told and sent afterwards.
 - What fails is tried again until dawn, since clouds pass. The mount stands
   still while it waits for a minute or more.
-- **Stop the plan** lets the frame under way finish, and leaves the mount
+- **Stop plan** lets the frame under way finish, and leaves the mount
   where it is. **Stop** ends everything at once, and the plan too.
 - **After a crash or a restart** it goes on by itself, a minute after the
   daemon is back, and the mount moves then. So stop the plan before you work
   on the rig. If the mount lost its position meanwhile, it does not move until it is
-  found again. **Go on after a restart**, under **Settings**, turns this off.
+  found again. **Resume after restart**, under **Settings**, turns this off.
   See [starting with the computer](#start-with-the-computer).
 - While it runs, its camera takes no other runs, and the settings stay as
   they are.
@@ -486,7 +486,7 @@ rules are those of our Field Kit plugin for N.I.N.A. Set them up on the
 
 1. Add a safety monitor or a roof, with the address of its Alpaca server,
    such as `http://192.168.1.30:11111`, and its device number.
-2. Press **Try it** to see what it says. That counts for nothing yet.
+2. Press **Test source** to see what it says. That counts for nothing yet.
 3. Choose what happens when it is not safe: end the frame and wait, stop at
    once, or stop and park. Then save.
 

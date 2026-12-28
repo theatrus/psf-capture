@@ -6,12 +6,13 @@ export default function FlipFields({ draft, onChange }: { draft: FlipDraft; onCh
     <>
       <label className="check">
         <input type="checkbox" checked={draft.flips} onChange={(e) => onChange({ ...draft, flips: e.target.checked })} />
-        Flip the mount after the meridian
+        Meridian flip
       </label>
       {draft.flips && (
         <div className="row">
+          <p className="muted row-note">Minutes past meridian</p>
           <label>
-            Flip, min past it
+            Flip delay (min)
             <input
               type="number"
               inputMode="decimal"
@@ -21,11 +22,11 @@ export default function FlipFields({ draft, onChange }: { draft: FlipDraft; onCh
             />
           </label>
           <label>
-            Track until, min past it
+            Tracking limit (min)
             <input
               type="number"
               step="any"
-              placeholder="The flip"
+              placeholder="At flip"
               value={draft.trackUntil}
               onChange={(e) => onChange({ ...draft, trackUntil: e.target.value })}
             />

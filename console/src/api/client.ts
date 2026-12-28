@@ -67,11 +67,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       'unreachable',
       init?.method === 'POST' && !path.startsWith(SESSION)
-        ? 'No answer from the daemon, and the command may have run. Check the device before sending it again.'
-        : 'No answer from the daemon.',
+        ? 'No response. The command may have run. Check the device before retrying.'
+        : 'No response from daemon.',
     );
   }
-  if (!body.success) throw new ApiError(body.code ?? 'failed', body.error ?? 'The daemon gave no reason.');
+  if (!body.success) throw new ApiError(body.code ?? 'failed', body.error ?? 'Request failed.');
   return body.data as T;
 }
 

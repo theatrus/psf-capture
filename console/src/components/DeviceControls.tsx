@@ -43,12 +43,12 @@ function MountControls({ device, state }: { device: DeviceSummary; state: MountS
         }}
       >
         <label>
-          RA, hours
+          RA (h)
           <input type="number" inputMode="decimal" step="any" value={ra} onChange={(e) => setRa(e.target.value)} />
         </label>
         {/* No inputMode: a phone's decimal pad has no minus sign. */}
         <label>
-          Dec, degrees
+          Dec (°)
           <input type="number" step="any" value={dec} onChange={(e) => setDec(e.target.value)} />
         </label>
         <button type="submit" disabled={busy || raHours === null || decDegrees === null}>
@@ -92,7 +92,7 @@ function CameraSettings({ device, state }: { device: DeviceSummary; state: Camer
         >
           {settings.map(({ label, now, text, set }) => (
             <label key={label}>
-              {label}, {now.min} to {now.max}
+              {label} ({now.min}–{now.max})
               <input
                 type="number"
                 inputMode="numeric"
@@ -117,7 +117,7 @@ function CameraSettings({ device, state }: { device: DeviceSummary; state: Camer
         >
           {/* No inputMode: a phone's number pad has no minus sign. */}
           <label>
-            Cool to, °C
+            Target (°C)
             <input
               type="number"
               placeholder={String(cooler.target_c ?? '')}

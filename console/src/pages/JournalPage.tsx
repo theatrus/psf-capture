@@ -3,7 +3,7 @@ import { useRig } from '../hooks/useRig';
 
 export default function JournalPage() {
   const { journal } = useRig();
-  if (!journal.length) return <p className="empty">The journal is empty.</p>;
+  if (!journal.length) return <p className="empty">No events</p>;
   return (
     <ol className="journal">
       {journal.map(({ seq, at_ms, device, record }) => {

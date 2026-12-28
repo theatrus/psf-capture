@@ -13,7 +13,7 @@ const MAKES: [MountMake, string][] = [
   ['ten_micron', '10Micron'],
 ];
 const WAYS: [MountConnection['by'], string][] = [
-  ['serial', 'USB or serial'],
+  ['serial', 'USB / serial'],
   ['network', 'Network'],
   ['simulated', 'Simulated'],
 ];
@@ -109,7 +109,7 @@ function CameraPart(props: {
         />
         <Text
           label={`${name} serial`}
-          placeholder="If you have two alike"
+          placeholder="For identical models"
           value={camera.serial}
           onChange={(serial) => onChange({ ...camera, serial })}
         />
@@ -120,7 +120,7 @@ function CameraPart(props: {
           checked={camera.direct}
           onChange={(e) => onChange({ ...camera, direct: e.target.checked })}
         />
-        Speak to it over USB, without the maker’s library
+        Direct USB
       </label>
     </Part>
   );
@@ -154,17 +154,17 @@ function Form({ state }: { state: SetupState }) {
       <fieldset className="setup-fields" disabled={state.fixed !== null || busy}>
         <div className="row">
           <Select
-            label="This rig is"
+            label="Rig"
             value={draft.simulate ? 'simulated' : 'real'}
             options={[
-              ['real', 'Your own equipment'],
-              ['simulated', 'Simulated, to try things out'],
+              ['real', 'Hardware'],
+              ['simulated', 'Simulated'],
             ]}
             onChange={(which) => change({ simulate: which === 'simulated' })}
           />
           {!draft.simulate && (
             <button type="button" onClick={() => void search.send(async () => setFound(await findEquipment()))}>
-              {search.sending ? 'Looking…' : 'Look for equipment'}
+              {search.sending ? 'Scanning…' : 'Scan devices'}
             </button>
           )}
         </div>
@@ -188,14 +188,13 @@ function Form({ state }: { state: SetupState }) {
               </div>
             ) : (
               <p className="muted">
-                Looking lists what is connected to the daemon’s computer, to choose from below. What is in the rig now
-                lets go for some seconds, and its coolers go off meanwhile.
+                Scanning briefly disconnects devices and turns off cooling.
               </p>
             )}
             <Part name="Mount" on={mount.on} onSwitch={(on) => setMount({ on })}>
               <div className="row">
                 <Select label="Make" value={mount.make} options={MAKES} onChange={(make) => setMount({ make })} />
-                <Select label="Connected by" value={mount.by} options={WAYS} onChange={(by) => setMount({ by })} />
+                <Select label="Connection" value={mount.by} options={WAYS} onChange={(by) => setMount({ by })} />
                 {mount.by === 'serial' && (
                   <>
                     <Text
@@ -206,8 +205,8 @@ function Form({ state }: { state: SetupState }) {
                       onChange={(port) => setMount({ port })}
                     />
                     <Text
-                      label="Rate"
-                      placeholder="The usual one"
+                      label="Baud rate"
+                      placeholder="Default"
                       value={mount.baud}
                       onChange={(baud) => setMount({ baud })}
                     />
@@ -224,27 +223,26 @@ function Form({ state }: { state: SetupState }) {
               </div>
               <div className="row">
                 <Text
-                  label="Latitude, °"
+                  label="Latitude (°)"
                   placeholder="40.1"
                   value={mount.latitude}
                   onChange={(latitude) => setMount({ latitude })}
                 />
                 <Text
-                  label="Longitude, °"
+                  label="Longitude (°)"
                   placeholder="-75.2"
                   value={mount.longitude}
                   onChange={(longitude) => setMount({ longitude })}
                 />
                 <Text
-                  label="Tracks on without the daemon, minutes"
+                  label="Tracking timeout (min)"
                   value={mount.stopAfter}
                   onChange={(stopAfter) => setMount({ stopAfter })}
                 />
               </div>
               <p className="muted">
-                Where the mount stands. South and west are negative. A wrong sign points the telescope at the wrong part
-                of the sky. If the daemon dies, a slew is stopped at once, and the tracking once these minutes have
-                passed without it.
+                Use negative values for south and west. If the daemon stops, slewing stops immediately.
+                Tracking stops after the timeout.
               </p>
             </Part>
             <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />
@@ -253,13 +251,13 @@ function Form({ state }: { state: SetupState }) {
               <div className="row">
                 <Text
                   label="Focuser serial"
-                  placeholder="If you have two"
+                  placeholder="Optional"
                   value={focuser.serial}
                   choices={known.focusers}
                   onChange={(serial) => setFocuser({ serial })}
                 />
                 <Select
-                  label="Moves end"
+                  label="Final approach"
                   value={focuser.approach}
                   options={[
                     ['outward', 'Outward'],
@@ -268,27 +266,26 @@ function Form({ state }: { state: SetupState }) {
                   onChange={(approach) => setFocuser({ approach })}
                 />
                 <Text
-                  label="Overshoot, steps"
+                  label="Overshoot (steps)"
                   value={focuser.overshoot}
                   onChange={(overshoot) => setFocuser({ overshoot })}
                 />
               </div>
               <p className="muted">
-                A move the other way goes past its target by the overshoot and comes back, to take up backlash. Use more
-                than the focuser has.
+                Set overshoot above measured backlash.
               </p>
             </Part>
             <Part name="ZWO filter wheel (EFW)" on={wheel.on} onSwitch={(on) => setWheel({ on })}>
               <div className="row">
                 <Text
                   label="Wheel serial"
-                  placeholder="If you have two"
+                  placeholder="Optional"
                   value={wheel.serial}
                   choices={known.filter_wheels}
                   onChange={(serial) => setWheel({ serial })}
                 />
                 <Text
-                  label="Filters, by slot"
+                  label="Filter order"
                   placeholder="L, R, G, B"
                   value={wheel.filters}
                   onChange={(filters) => setWheel({ filters })}
@@ -298,7 +295,7 @@ function Form({ state }: { state: SetupState }) {
           </>
         )}
         <div className="row">
-          <button type="submit">Save and connect</button>
+          <button type="submit">Save & connect</button>
         </div>
       </fieldset>
       {save.error && (
@@ -339,10 +336,10 @@ export default function SetupPage() {
           {error}
         </p>
       )}
-      {!may && <p className="empty">Your account may not change the equipment.</p>}
+      {!may && <p className="empty">Configure access required</p>}
       {may && state && <Form state={state} />}
       <p>
-        <Link to="/devices">Back to the devices</Link>
+        <Link to="/devices">Back to devices</Link>
       </p>
     </div>
   );

@@ -17,19 +17,19 @@ export default function RunGuideFields({
     <>
       <label className="check">
         <input type="checkbox" checked={draft.guides} onChange={(e) => change({ guides: e.target.checked })} />
-        Guide the lights
+        Guide lights
       </label>
       {draft.guides && (
         <div className="run-target controls">
           <GuideFields draft={draft.guide} cameras={cameras} onChange={(guide) => change({ guide })} />
           <label className="check">
             <input type="checkbox" checked={draft.dithers} onChange={(e) => change({ dithers: e.target.checked })} />
-            Dither between lights
+            Dither
           </label>
           {draft.dithers && (
             <div className="row">
               <label>
-                After every, lights
+                Every (lights)
                 <input
                   type="number"
                   inputMode="numeric"
@@ -38,7 +38,7 @@ export default function RunGuideFields({
                 />
               </label>
               <label>
-                Up to, guide px
+                Max (guide px)
                 <input
                   type="number"
                   inputMode="decimal"

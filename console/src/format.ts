@@ -91,50 +91,50 @@ export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'failed', '
 
 /** Where an autofocus run stands, and the notice it deserves. */
 export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 'error' } {
-  const left = (position: number | null) => (position === null ? '' : ` The focuser is at ${position}.`);
+  const left = (position: number | null) => (position === null ? '' : ` Position ${position}.`);
   switch (at.stage) {
     case 'starting':
-      return { text: 'Measuring the stars where the focuser is' };
+      return { text: 'Measuring stars' };
     case 'measuring':
-      return { text: `Measuring the curve, at ${at.position}` };
+      return { text: `Measuring at ${at.position}` };
     case 'checking':
-      return { text: `Checking best focus, at ${at.position}` };
+      return { text: `Checking focus at ${at.position}` };
     case 'returning':
-      return { text: 'Putting the focuser back where it started' };
+      return { text: 'Restoring position' };
     case 'focused':
-      return { text: `In focus at ${at.position}, with stars of ${at.hfr.toFixed(2)} px`, tone: 'good' };
+      return { text: `Focused at ${at.position} · HFR ${at.hfr.toFixed(2)} px`, tone: 'good' };
     case 'failed':
       return { text: `Autofocus failed. ${at.reason}.${left(at.position)}`, tone: 'error' };
     case 'cancelled':
       return { text: `Cancelled.${left(at.position)}` };
     case 'stopped':
-      return { text: `Stopped before it was done, so focus may be off.${left(at.position)}`, tone: 'error' };
+      return { text: `Stopped. Verify focus.${left(at.position)}`, tone: 'error' };
   }
 }
 
-/** Why a run started by itself, to follow "as". */
+/** What triggered autofocus. */
 export function focusReason(why: AutofocusReason): string {
   switch (why.reason) {
     case 'no_run':
-      return 'no finished run is known';
+      return 'No prior focus';
     case 'filter':
-      return why.from === null ? `the filter is now ${why.to}` : `the filter changed from ${why.from} to ${why.to}`;
+      return why.from === null ? `Filter ${why.to}` : `Filter ${why.from} → ${why.to}`;
     case 'temperature':
-      return `the focuser went from ${why.from.toFixed(1)} to ${why.to.toFixed(1)} °C`;
+      return `Temperature ${why.from.toFixed(1)} → ${why.to.toFixed(1)} °C`;
     case 'time':
-      return `the last run ended ${why.minutes} minutes before`;
+      return `${why.minutes} min elapsed`;
     case 'hfr':
-      return `the stars grew from ${why.from.toFixed(2)} to ${why.to.toFixed(2)} px`;
+      return `HFR ${why.from.toFixed(2)} → ${why.to.toFixed(2)} px`;
   }
 }
 
 /** What starts a run by itself, as a list. Empty if nothing does. */
 export function triggerList({ filter, degrees, minutes, hfr_percent }: AutofocusTriggers): string {
   return [
-    filter && 'a new filter',
+    filter && 'Filter change',
     degrees !== null && `${degrees} °C`,
-    minutes !== null && `${minutes} minutes`,
-    hfr_percent !== null && `stars ${hfr_percent}% larger`,
+    minutes !== null && `${minutes} min`,
+    hfr_percent !== null && `HFR +${hfr_percent}%`,
   ]
     .filter(Boolean)
     .join(', ');
@@ -146,17 +146,17 @@ export const centeringEnded = ({ stage }: CenteringStage) => stage !== 'slewing'
 export function centeringStage(at: CenteringStage): { text: string; tone?: 'good' | 'error' } {
   switch (at.stage) {
     case 'slewing':
-      return { text: 'Slewing to the target' };
+      return { text: 'Slewing' };
     case 'looking':
-      return { text: 'Looking where the camera points' };
+      return { text: 'Checking alignment' };
     case 'centered':
-      return { text: `Centred, ${angle(at.off_arcsec)} off`, tone: 'good' };
+      return { text: `Centred · ${angle(at.off_arcsec)} offset`, tone: 'good' };
     case 'failed':
-      return { text: `Not centred. ${at.reason}.`, tone: 'error' };
+      return { text: `Centring failed. ${at.reason}.`, tone: 'error' };
     case 'cancelled':
-      return { text: 'Cancelled. The mount stays where it was then.' };
+      return { text: 'Cancelled. Mount stopped.' };
     case 'stopped':
-      return { text: 'Stopped before the target was centred', tone: 'error' };
+      return { text: 'Centring stopped', tone: 'error' };
   }
 }
 
@@ -206,21 +206,21 @@ export const stepName = ({ filter, seconds, image_type }: ExposureStep) =>
 export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'warning' } {
   switch (at.stage) {
     case 'running':
-      return { text: 'Taking frames' };
+      return { text: 'Capturing' };
     case 'pausing':
       return { text: 'Pausing after this frame' };
     case 'ending':
       return { text: 'Ending after this frame' };
     case 'retrying': {
       const when = new Date(at.at_ms).toLocaleTimeString();
-      return { text: `A frame failed, and is tried again at ${when}. ${at.reason}`, tone: 'warning' };
+      return { text: `Frame failed. Retry at ${when}. ${at.reason}`, tone: 'warning' };
     }
     case 'awaiting_flip':
-      return { text: `Waiting to flip the mount at ${new Date(at.at_ms).toLocaleTimeString()}` };
+      return { text: `Meridian flip at ${new Date(at.at_ms).toLocaleTimeString()}` };
     case 'paused':
       return at.reason === null ? { text: 'Paused' } : { text: `Paused. ${at.reason}`, tone: 'warning' };
     case 'done':
-      return { text: 'Every frame is taken', tone: 'good' };
+      return { text: 'Run complete', tone: 'good' };
     case 'ended':
       return { text: 'Ended early' };
   }
@@ -232,19 +232,19 @@ export const guideEnded = ({ stage }: GuideStage) => ['ended', 'stopped', 'faile
 export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'warning' | 'error' } {
   switch (at.stage) {
     case 'starting':
-      return { text: 'Looking for a guide star' };
+      return { text: 'Finding star' };
     case 'calibrating':
-      return { text: `Calibrating, moving ${at.direction}${at.step > 0 ? `, step ${at.step}` : ''}` };
+      return { text: `Calibrating ${at.direction}${at.step > 0 ? `, step ${at.step}` : ''}` };
     case 'settling':
-      return { text: 'Guiding, and settling' };
+      return { text: 'Settling' };
     case 'guiding':
       return { text: 'Guiding', tone: 'good' };
     case 'star_lost':
-      return { text: 'The guide star is lost. Looking for it', tone: 'warning' };
+      return { text: 'Star lost. Searching…', tone: 'warning' };
     case 'ended':
-      return { text: 'Guiding was ended' };
+      return { text: 'Guiding ended' };
     case 'stopped':
-      return { text: 'Someone stopped the equipment, which ended the guiding' };
+      return { text: 'Guiding stopped by Stop' };
     case 'failed':
       return { text: `Guiding failed. ${at.reason}.`, tone: 'error' };
   }
@@ -259,45 +259,45 @@ export function describe(record: JournalRecord): { text: string; attention: bool
   const line = (text: string, attention = false) => ({ text, attention });
   switch (record.kind) {
     case 'started':
-      return line(`Daemon started, version ${record.version}`);
+      return line(`Daemon started · v${record.version}`);
     case 'stopping':
       return line('Daemon stopping');
     case 'setup_changed':
-      return line('The equipment was changed');
+      return line('Equipment updated');
     case 'safety_changed':
-      return line('What watches the weather and the roof was changed');
+      return line('Safety settings updated');
     case 'source_safe':
-      return line(`${record.source} says it is safe`);
+      return line(`${record.source} · Safe`);
     case 'source_unsafe':
-      return line(`${record.source} is not safe. ${record.reason}`, true);
+      return line(`${record.source} · Unsafe. ${record.reason}`, true);
     case 'safety_acted': {
-      const what = record.action === 'parked' ? 'The mount was parked, as it was not safe' : 'The equipment was stopped, as it was not safe';
+      const what = record.action === 'parked' ? 'Unsafe · Mount parked' : 'Unsafe · Equipment stopped';
       return line(record.problem === null ? what : `${what}. ${record.problem}`, record.problem !== null);
     }
     case 'safety_overridden':
-      return line(`Someone answers for ${record.source} until ${new Date(record.until_ms).toLocaleTimeString()}`, true);
+      return line(`${record.source} override until ${new Date(record.until_ms).toLocaleTimeString()}`, true);
     case 'safety_override_ended':
-      return line(`${record.source} counts again`);
+      return line(`${record.source} override ended`);
     case 'director_paired':
       return line(`Paired with PSF Guard at ${record.address}`);
     case 'director_unpaired':
-      return line('No longer paired with PSF Guard');
+      return line('PSF Guard unpaired');
     case 'plan_started':
-      return line('Started to carry the plan out');
+      return line('Plan started');
     case 'plan_resumed':
-      return line('The daemon is back, and goes on with the plan');
+      return line('Plan resumed after restart');
     case 'plan_ended':
-      return line(`The plan ended after ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
+      return line(`Plan ended · ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
     case 'plan_frame':
-      return line(`A frame of ${record.target} for the plan: ${record.file}`);
+      return line(`Plan frame · ${record.target} · ${record.file}`);
     case 'upload_refused':
-      return line(`PSF Guard does not want ${record.file}. ${record.reason}`, true);
+      return line(`PSF Guard rejected ${record.file}. ${record.reason}`, true);
     case 'watchdog_stopped': {
       const what = record.motion === 'slew' ? 'slew' : 'motion';
       return line(
         record.problem === null
-          ? `The daemon was gone, so its watchdog stopped the mount’s ${what}`
-          : `The daemon was gone, and its watchdog could not stop the mount’s ${what}: ${record.problem}`,
+          ? `Daemon offline. Watchdog stopped mount ${what}`
+          : `Daemon offline. Watchdog failed to stop mount ${what}: ${record.problem}`,
         true,
       );
     }
@@ -322,25 +322,25 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'position_state_changed': {
       const state = record.position_state;
       return state === 'unknown'
-        ? line('The mount has lost its position', true)
-        : line(`The mount’s position is ${state === 'known' ? 'known' : 'assumed to be right'}`);
+        ? line('Mount position lost', true)
+        : line(`Mount position ${state}`);
     }
     case 'autofocus_started': {
       const { focuser, position, reason } = record;
-      const how = reason ? `started by itself, as ${focusReason(reason)}` : 'started';
-      return line(`Autofocus ${how}, with ${focuser} at ${position}`);
+      const trigger = reason ? ` · ${focusReason(reason)}` : '';
+      return line(`Autofocus started · ${focuser} at ${position}${trigger}`);
     }
     case 'autofocus_triggers_set': {
       const on = record.triggers.map((t) => [t.request.camera, triggerList(t)]).filter(([, list]) => list);
       return line(
         on.length
-          ? `Autofocus set to start by itself, ${on.map(([camera, list]) => `for ${camera}: ${list}`).join('; ')}`
-          : 'Autofocus set to start only when asked',
+          ? `Refocus triggers · ${on.map(([camera, list]) => `${camera} (${list})`).join(' · ')}`
+          : 'Refocus triggers off',
       );
     }
     case 'autofocus_skipped':
       return line(
-        `Autofocus was due for ${record.camera}, as ${focusReason(record.reason)}, but could not start: ${record.problem}`,
+        `Autofocus skipped · ${record.camera} · ${focusReason(record.reason)} · ${record.problem}`,
         true,
       );
     case 'autofocus_finished': {
@@ -359,19 +359,19 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Centring: ${text} (${frames})`, tone === 'error');
     }
     case 'meridian_flipped':
-      return line(`${record.mount} flipped to the ${record.pier_side} side of its pier`);
+      return line(`${record.mount} flipped · Pier ${record.pier_side}`);
     case 'guiding_started':
-      return line(`Guiding started with ${record.request.settings.camera}`);
+      return line(`Guiding started · ${record.request.settings.camera}`);
     case 'guiding_calibrated': {
       const { ra_rate, dec_rate, problem } = record.calibration;
       const dec = dec_rate === null ? '' : `, Dec ${dec_rate.toFixed(2)} px/s`;
-      const poor = problem ? `. It may be poor: ${problem}` : '';
+      const poor = problem ? `. Check calibration. ${problem}` : '';
       return line(`Guiding calibrated, RA ${ra_rate.toFixed(2)} px/s${dec}${poor}`, problem !== null);
     }
     case 'guiding_dithered': {
       const { pixels, settled_seconds: settled } = record;
-      const how = settled === null ? 'and did not settle in time' : `and settled in ${settled.toFixed(0)} s`;
-      return line(`Dithered by ${pixels.toFixed(1)} px, ${how}`, settled === null);
+      const how = settled === null ? 'settling timed out' : `settled in ${settled.toFixed(0)} s`;
+      return line(`Dithered ${pixels.toFixed(1)} px, ${how}`, settled === null);
     }
     case 'guiding_finished': {
       const { stage, rms, request } = record.guiding;

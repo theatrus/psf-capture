@@ -91,7 +91,7 @@ export default function GuideChart({ steps, scale }: { steps: readonly GuideStep
           Error, {scale ? 'arcseconds' : 'pixels'}
         </text>
         <text className="axis-title" x={MARGIN.left + plot.width} y={HEIGHT - 6} textAnchor="end">
-          Seconds before the last step
+          Seconds ago
         </text>
         {ticks(-high, high, 4).map((value) => (
           <g key={value} className={Math.abs(value) < 1e-9 ? 'zero' : undefined}>
@@ -152,7 +152,7 @@ export default function GuideChart({ steps, scale }: { steps: readonly GuideStep
 export function GuideTable({ steps, scale }: { steps: readonly GuideStep[]; scale: number | null }) {
   return (
     <details className="focus-table">
-      <summary>Last steps: {steps.length}</summary>
+      <summary>Steps ({steps.length})</summary>
       <table>
         <thead>
           <tr>

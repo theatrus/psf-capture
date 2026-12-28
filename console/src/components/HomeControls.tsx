@@ -10,20 +10,20 @@ const CHECKS: Record<Way, { name: string; check: string; go: string }> = {
   find_home: {
     name: 'Find home',
     check:
-      'The mount will turn on its own to look for its home sensors. It does not know where it is, so nothing keeps it off the pier or the cables. Can it turn freely?',
-    go: 'Search for home',
+      'Position unknown. Check pier and cable clearance before moving the mount.',
+    go: 'Start homing',
   },
   set_home: {
     name: 'Set home',
     check:
-      'The mount will take where it stands now as home. Is its counterweight down, and does the telescope point at the pole?',
-    go: 'It stands at home',
+      'Verify counterweight down and telescope aimed at the pole. Save this position as home?',
+    go: 'Confirm home',
   },
   confirm_position: {
     name: 'Confirm position',
     check:
-      'The mount will trust the RA and Dec it reports. Take a short light first: on the Image page, "Mount off by" has to be small. Is it?',
-    go: 'It is right',
+      'Take a short light frame. Verify a small mount offset on Image before trusting RA and Dec.',
+    go: 'Trust coordinates',
   },
 };
 
@@ -68,7 +68,7 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
               {CHECKS[way].go}
             </button>
             <button type="button" onClick={() => setAsked(null)}>
-              Not now
+              Cancel
             </button>
           </div>
         </div>

@@ -33,7 +33,7 @@ function PairForm() {
       }}
     >
       <label>
-        PSF Guard’s address
+        Guard address
         <input
           type="text"
           inputMode="url"
@@ -63,8 +63,7 @@ function PairForm() {
         </button>
       </div>
       <p className="muted">
-        In PSF Guard, open this rig’s setup, then Plugins, and generate a Director pairing code. It works once, for an
-        hour. Nothing moves until someone starts the plan.
+        Generate a Director code in PSF Guard → Rig setup → Plugins. One use · 1 hour
       </p>
       <Trouble error={error} />
     </form>
@@ -74,11 +73,11 @@ function PairForm() {
 function reportText(report: EquipmentReport): { text: string; attention: boolean } {
   switch (report.standing) {
     case 'taken':
-      return { text: 'PSF Guard plans for what this rig has', attention: false };
+      return { text: 'Accepted', attention: false };
     case 'offered':
-      return { text: 'Another program runs this rig for PSF Guard. Accept this one’s equipment there', attention: true };
+      return { text: 'Another controller is active. Accept this rig in PSF Guard.', attention: true };
     case 'waiting':
-      return { text: `Not told yet. ${report.reason}`, attention: true };
+      return { text: `Report pending. ${report.reason}`, attention: true };
   }
 }
 
@@ -101,8 +100,8 @@ function LinkPart({ link }: { link: DirectorLink }) {
           <dd>{link.address}</dd>
         </div>
         <div>
-          <dt>Last answer</dt>
-          <dd>{link.reached_at_ms === null ? 'None yet' : new Date(link.reached_at_ms).toLocaleString()}</dd>
+          <dt>Last response</dt>
+          <dd>{link.reached_at_ms === null ? 'Never' : new Date(link.reached_at_ms).toLocaleString()}</dd>
         </div>
         <div>
           <dt>Equipment</dt>
@@ -110,12 +109,12 @@ function LinkPart({ link }: { link: DirectorLink }) {
         </div>
       </dl>
       {link.in_the_open && (
-        <p className="attention">Nothing encrypts what goes there, so use a network you trust.</p>
+        <p className="attention">Unencrypted connection. Use a trusted network.</p>
       )}
       <div className="row">
         {mayOperate && (
           <button type="button" disabled={sending} onClick={() => void send(refreshDirector)}>
-            Ask for the plan now
+            Refresh plan
           </button>
         )}
         {mayConfigure && !asking && (
@@ -126,18 +125,17 @@ function LinkPart({ link }: { link: DirectorLink }) {
         {asking && (
           <>
             <button type="button" disabled={sending} onClick={() => void send(unpairDirector)}>
-              Yes, unpair
+              Confirm unpair
             </button>
             <button type="button" onClick={() => setAsking(false)}>
-              Keep it
+              Cancel
             </button>
           </>
         )}
       </div>
       {asking && (
         <p className="muted">
-          The rig then gets no more plans until it is paired again, with a new code. Remove it from PSF Guard’s list of
-          plugins too.
+          Unpairing stops plan updates. Remove the plugin in PSF Guard. Reconnect with a new code.
         </p>
       )}
       {/* a refusal to refresh shows above already */}
@@ -146,7 +144,7 @@ function LinkPart({ link }: { link: DirectorLink }) {
   );
 }
 
-const NO_FLIP = 'Without a flip, the mount tracks past the meridian until its own limits stop it.';
+const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
 
 /** The plan being carried out, or how that ended. */
 function RunPart({ director }: { director: DirectorState }) {
@@ -161,7 +159,7 @@ function RunPart({ director }: { director: DirectorState }) {
   const stage = run && planStage(run.stage);
   const frames = uploadsText(uploads);
   return (
-    <section className="controls" aria-label="Carrying it out">
+    <section className="controls" aria-label="Plan status">
       {stage && (
         <p className={`notice ${stage.tone ? `notice-${stage.tone}` : 'focus-stage'}`} role="status">
           {stage.text}
@@ -187,7 +185,7 @@ function RunPart({ director }: { director: DirectorState }) {
       )}
       {frames && (
         <p className={uploads.problem ? 'attention' : 'muted'}>
-          Frames for PSF Guard: {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
+          Uploads · {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
         </p>
       )}
       {mayOperate && (runs || plan) && (
@@ -195,12 +193,11 @@ function RunPart({ director }: { director: DirectorState }) {
           {!runs && unwatched && (
             <>
               <p className="attention">
-                Nothing watches the weather or the roof. <Link to="/safety">Set something up</Link> that does, or stay
-                with the rig.
+                No weather or roof monitoring. <Link to="/safety">Set up safety</Link> or stay with the rig.
               </p>
               <label className="check">
                 <input type="checkbox" checked={attended} onChange={(e) => setAttended(e.target.checked)} />
-                Someone stays with the rig tonight
+                I’ll monitor the rig tonight
               </label>
             </>
           )}
@@ -211,7 +208,7 @@ function RunPart({ director }: { director: DirectorState }) {
                 disabled={sending || run.stage.stage === 'stopping'}
                 onClick={() => void send(stopPlan)}
               >
-                Stop the plan
+                Stop plan
               </button>
             ) : (
               <button
@@ -226,16 +223,16 @@ function RunPart({ director }: { director: DirectorState }) {
                   })
                 }
               >
-                Carry it out tonight
+                Start plan
               </button>
             )}
           </div>
           <p className="muted">
             {runs
-              ? 'That lets the frame under way finish, and leaves the mount where it is. Stop ends everything at once.'
-              : `The rig then works by itself from dusk to dawn${settings.park ? ', and parks' : ''}.${unwatched ? '' : ' It waits while it is not safe.'}`}
+              ? 'Stop plan finishes this frame without parking. Stop aborts immediately.'
+              : `Dusk to dawn${settings.park ? ' · Park at dawn' : ''}${unwatched ? '' : ' · Pauses if unsafe'}`}
           </p>
-          {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Set one under Settings.</p>}
+          {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Enable in Settings.</p>}
         </>
       )}
       <Trouble error={error} />
@@ -279,7 +276,7 @@ function Plan({ plan }: { plan: DirectorPlan }) {
       ))}
       {plan.left_out.length > 0 && (
         <details open={!targets.length}>
-          <summary>PSF Guard left {plan.left_out.length} out</summary>
+          <summary>Excluded ({plan.left_out.length})</summary>
           <ul>
             {plan.left_out.map((why) => (
               <li key={why}>{why}</li>
@@ -288,7 +285,7 @@ function Plan({ plan }: { plan: DirectorPlan }) {
         </details>
       )}
       <p className="muted">
-        Made {new Date(plan.issued_at_ms).toLocaleString()}, and good until{' '}
+        Issued {new Date(plan.issued_at_ms).toLocaleString()} · Expires{' '}
         {new Date(plan.expires_at_ms).toLocaleString()}
       </p>
     </section>
@@ -318,7 +315,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
         <label>
           Camera
           <select value={draft.camera} onChange={(e) => change({ camera: e.target.value })}>
-            <option value="">The best equipped</option>
+            <option value="">Auto</option>
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -328,7 +325,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
         </label>
         {!hasWheel(devices, draft.camera || director.camera) && (
           <label>
-            Its filter
+            Fixed filter
             <input
               type="text"
               autoComplete="off"
@@ -352,7 +349,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
           />
         </label>
       </div>
-      <p className="muted">The gain and the offset are for frames whose plan leaves them to the camera. Left empty, they become what the camera is set to now.</p>
+      <p className="muted">Plan values take priority. Leave blank for camera defaults.</p>
       {(guiders.length > 0 || draft.guide.guides) && (
         <RunGuideFields draft={draft.guide} cameras={guiders} onChange={(guide) => change({ guide })} />
       )}
@@ -360,7 +357,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
       {timed && !draft.flip.flips && <p className="muted">{NO_FLIP}</p>}
       <div className="row">
         <label>
-          Centring exposure, s
+          Centring (s)
           <input
             type="number"
             inputMode="decimal"
@@ -370,7 +367,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
           />
         </label>
         <label title="12 for narrow filters, 18 for the darkest sky">
-          Sun below the horizon, °
+          Sun below horizon (°)
           <input
             type="number"
             inputMode="decimal"
@@ -386,19 +383,19 @@ function SettingsForm({ director }: { director: DirectorState }) {
       </label>
       <label className="check">
         <input type="checkbox" checked={draft.resume} onChange={(e) => change({ resume: e.target.checked })} />
-        Go on after a restart
+        Resume after restart
       </label>
       <label className="check">
         <input type="checkbox" checked={draft.upload} onChange={(e) => change({ upload: e.target.checked })} />
-        Send the frames to PSF Guard
+        Upload frames
       </label>
-      {draft.upload && <p className="muted">PSF Guard takes them once that is turned on there, in the rig’s setup under Plugins.</p>}
+      {draft.upload && <p className="muted">Enable uploads in PSF Guard → Rig setup → Plugins.</p>}
       <div className="row">
         <button type="submit" disabled={sending || runs || !settings}>
           Save
         </button>
       </div>
-      {runs && <p className="muted">These can change once the plan is stopped.</p>}
+      {runs && <p className="muted">Stop the plan to save changes.</p>}
       <Trouble error={error} />
     </form>
   );
@@ -408,14 +405,14 @@ function SettingsForm({ director }: { director: DirectorState }) {
 export default function PlanPage() {
   const { director, loaded } = useRig();
   const mayConfigure = useMayConfigure();
-  if (!director || !loaded) return <p className="empty">Waiting for the daemon.</p>;
+  if (!director || !loaded) return <p className="empty">Connecting…</p>;
   const { link, plan, no_plan: why, settings } = director;
   return (
     <div className="focus-page">
       {link ? (
         <>
           <RunPart director={director} />
-          {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'There is no plan yet.'}</p>}
+          {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
           <LinkPart link={link} />
           {mayConfigure && (
             <details className="plan-settings">
@@ -426,8 +423,8 @@ export default function PlanPage() {
         </>
       ) : (
         <>
-          <p>PSF Guard plans what to take: which targets, through which filters, and how many frames of each.</p>
-          {mayConfigure ? <PairForm /> : <p className="empty">Someone who may change the rig has to pair it first.</p>}
+          <p>Pair with PSF Guard</p>
+          {mayConfigure ? <PairForm /> : <p className="empty">Pairing requires configure access.</p>}
         </>
       )}
     </div>

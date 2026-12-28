@@ -7,7 +7,7 @@ export default function Crashed({ what, error, action, onAction }: {
 }) {
   return (
     <div className="crashed" role="alert">
-      <p>{what} crashed. The daemon and the rig go on without it.</p>
+      <p>{what} crashed. The rig keeps running.</p>
       <p className="muted">{error instanceof Error ? error.message : String(error)}</p>
       <button type="button" onClick={onAction}>
         {action}

@@ -45,7 +45,7 @@ function LimitRow(props: {
 }
 
 function runText({ seconds, step, side, save }: AutofocusRequest) {
-  return `${seconds} s, step ${step}, ${side} points each side${save ? '' : ', frames not saved'}`;
+  return `${seconds} s, step ${step}, ${side} points/side${save ? '' : ', frames not saved'}`;
 }
 
 function same(a: AutofocusRequest, b: AutofocusRequest) {
@@ -88,28 +88,28 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
   return (
     <form
       className="controls triggers"
-      aria-label="Start by itself"
+      aria-label="Refocus triggers"
       onSubmit={(event) => {
         event.preventDefault();
         void send(() => setTriggers(wanted));
       }}
     >
-      <h2>Start by itself</h2>
-      <p className="muted">Before a light that is saved, when any of these has happened since the last run:</p>
+      <h2>Refocus triggers</h2>
+      <p className="muted">Refocus before saving lights when any limit is reached.</p>
       {wheel && (
         <div className="trigger">
           <label className="check">
             <input type="checkbox" checked={filter} onChange={(e) => setFilter(e.target.checked)} />
-            The filter changed
+            Filter change
           </label>
         </div>
       )}
-      <LimitRow name="Degrees" before="Temperature changed" after="°C" value={degrees} onChange={setDegrees} />
+      <LimitRow name="Degrees" before="Temperature change" after="°C" value={degrees} onChange={setDegrees} />
       {degrees.on && unmeasured && (
-        <p className="command-error">The focuser reports no temperature, so this starts nothing.</p>
+        <p className="command-error">No temperature data. Trigger inactive.</p>
       )}
-      <LimitRow name="Percent" before="Stars grew" after="%" value={growth} onChange={setGrowth} />
-      <LimitRow name="Minutes" before="Time passed" after="minutes" value={minutes} onChange={setMinutes} />
+      <LimitRow name="Percent" before="HFR increase" after="%" value={growth} onChange={setGrowth} />
+      <LimitRow name="Minutes" before="Interval" after="min" value={minutes} onChange={setMinutes} />
       <div className="row">
         <button type="submit" disabled={sending || !valid || !changed}>
           Save
@@ -117,10 +117,10 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
       </div>
       {wasOn && !same(request, saved.request) ? (
         <p className="muted">
-          These runs use {runText(saved.request)}. Save again to have them use the settings above.
+          Saved · {runText(saved.request)}. Save to update.
         </p>
       ) : (
-        <p className="muted">These runs use the settings above: {runText(request)}.</p>
+        null
       )}
       {error && (
         <p className="command-error" role="alert">

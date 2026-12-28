@@ -27,7 +27,7 @@ function StartForm({
   return (
     <form
       className="controls"
-      aria-label="Centre on a target"
+      aria-label="Centre target"
       onSubmit={(event) => {
         event.preventDefault();
         if (on) void send(() => startCentering({ camera, on }));
@@ -50,12 +50,9 @@ function StartForm({
       <TargetFields draft={draft} filters={filtersOf(devices, camera)} onChange={setDraft} />
       <div className="row">
         <button type="submit" className="primary" disabled={sending || !on}>
-          Slew and centre
+          Slew & centre
         </button>
       </div>
-      <p className="muted">
-        The mount slews there, the camera takes a frame, and the mount is corrected until the target is in the middle.
-      </p>
       {error && (
         <p className="command-error" role="alert">
           {error}
@@ -104,7 +101,7 @@ function Report({ centering }: { centering: Centering }) {
           </dd>
         </div>
         <div>
-          <dt>Within</dt>
+          <dt>Tolerance</dt>
           <dd>{angle(tolerance_arcsec)}</dd>
         </div>
         <div>
@@ -117,7 +114,7 @@ function Report({ centering }: { centering: Centering }) {
           <thead>
             <tr>
               <th scope="col">Frame</th>
-              <th scope="col">How far off</th>
+              <th scope="col">Offset</th>
             </tr>
           </thead>
           <tbody>
@@ -143,7 +140,7 @@ export default function MountPage() {
   const mounts = devices.filter((d) => d.class === 'mount').map((d) => d.id);
   const cameras = devices.filter((d) => d.looks_through.some((id) => mounts.includes(id)));
   if (!cameras.length && !centering) {
-    return <p className="empty">{loaded ? 'The rig has no camera on a mount.' : 'Waiting for the daemon.'}</p>;
+    return <p className="empty">{loaded ? 'No mounted camera' : 'Connecting…'}</p>;
   }
   const running = centering && !centeringEnded(centering.stage);
   return (
@@ -152,11 +149,11 @@ export default function MountPage() {
         <section key={mount.id} className="controls lost-mount" aria-label={mount.name}>
           {mount.state?.class === 'mount' && mount.state.slewing ? (
             <p className="notice focus-stage" role="status">
-              {mount.name} is searching for home
+              {mount.name} · Homing
             </p>
           ) : (
             <p className="notice notice-error" role="status">
-              {mount.name} has lost its position, so it goes nowhere until it is found again.
+              {mount.name} · Position unknown. Movement blocked.
             </p>
           )}
           {'reason' in mount.connection && <p className="attention">{mount.connection.reason}</p>}
@@ -170,7 +167,7 @@ export default function MountPage() {
         ) : (
           cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
         ))}
-      {centering ? <Report centering={centering} /> : <p className="empty">No target yet.</p>}
+      {centering ? <Report centering={centering} /> : <p className="empty">No target</p>}
     </div>
   );
 }

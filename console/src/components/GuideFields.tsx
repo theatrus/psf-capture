@@ -39,23 +39,22 @@ export default function GuideFields({
             ))}
           </select>
         </label>
-        {number('Guide exposure, s', 'seconds')}
-        {number('Scale, ″/px', 'scale', 'Of the guide camera. Solving one of its frames tells it.')}
+        {number('Guide exposure (s)', 'seconds')}
+        {number('Scale (″/px)', 'scale', 'Solve a guide frame to measure scale.')}
       </div>
       <details className="guide-settling">
         <summary>
-          Settled within {draft.settlePixels} px for {draft.settleSeconds} s
+          Settling · {draft.settlePixels} px for {draft.settleSeconds} s
         </summary>
         <div className="row">
-          {number('Within, px', 'settlePixels')}
-          {number('For, s', 'settleSeconds')}
-          {number('Wait at most, s', 'settleWithin')}
+          {number('Tolerance (px)', 'settlePixels')}
+          {number('Duration (s)', 'settleSeconds')}
+          {number('Timeout (s)', 'settleWithin')}
         </div>
       </details>
       {!draft.scale && (
         <p className="muted">
-          Without the scale, guiding starts from PHD2’s defaults and shows its errors in pixels. Taking a light with the
-          guide camera finds it, if that is solved.
+          Solve a guide frame for scale. Leave blank for pixels.
         </p>
       )}
     </>

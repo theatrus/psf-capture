@@ -25,7 +25,7 @@ function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | n
   if (solve.result === 'failed') {
     return (
       <Fact name="Solved" attention>
-        No. {solve.reason}
+        Failed. {solve.reason}
       </Fact>
     );
   }
@@ -42,7 +42,7 @@ function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | n
       <Fact name="Rotation">
         {solution.rotation_degrees.toFixed(1)}°{solution.mirrored && ', mirrored'}
       </Fact>
-      {solution.mount_offset_arcsec !== null && <Fact name="Mount off by">{angle(solution.mount_offset_arcsec)}</Fact>}
+      {solution.mount_offset_arcsec !== null && <Fact name="Mount offset">{angle(solution.mount_offset_arcsec)}</Fact>}
     </>
   );
 }
@@ -57,7 +57,7 @@ export default function ImagePage() {
   const camera = chosen ? cameras.find((c) => c.id === chosen) : cameras[0];
 
   if (!cameras.length) {
-    return <p className="empty">{loaded ? 'The rig has no camera.' : 'Waiting for the daemon.'}</p>;
+    return <p className="empty">{loaded ? 'No camera' : 'Connecting…'}</p>;
   }
   const frame = camera?.state.last_frame;
   // While a frame is measured, the last one's values stay up, named as such.
@@ -94,7 +94,7 @@ export default function ImagePage() {
           onShowStars={setShowStars}
         />
       ) : (
-        <p className="empty">{camera ? `No frame yet.${mayOperate ? ' Take one with Expose.' : ''}` : 'Choose a camera.'}</p>
+        <p className="empty">{camera ? 'No frame' : 'Select camera'}</p>
       )}
       {frame && (
         <dl className="frame-facts">
@@ -107,7 +107,7 @@ export default function ImagePage() {
           ) : (
             analysis.result === 'failed' && (
               <Fact name="Measured" attention>
-                No. {analysis.reason}
+                Failed. {analysis.reason}
               </Fact>
             )
           )}

@@ -10,7 +10,7 @@ export default function DevicesPage() {
   return (
     <>
       {empty ? (
-        <p className="empty">{loaded ? 'The rig has no devices.' : 'Waiting for the daemon.'}</p>
+        <p className="empty">{loaded ? 'No devices' : 'Connecting…'}</p>
       ) : (
         <div className="device-grid">
           {devices.map((device) => (
@@ -20,7 +20,7 @@ export default function DevicesPage() {
       )}
       {loaded && mayConfigure && (
         <p className={empty ? 'setup-link setup-link-empty' : 'setup-link'}>
-          <Link to="/setup">{empty ? 'Set up your equipment' : 'Change the equipment'}</Link>
+          <Link to="/setup">{empty ? 'Set up' : 'Edit setup'}</Link>
         </p>
       )}
       <AccountLine />

@@ -25,7 +25,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding 
       <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
       <label className="check">
         <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
-        Calibrate anew
+        Recalibrate
       </label>
       <div className="row">
         <button type="submit" className="primary" disabled={sending || !settings}>
@@ -33,8 +33,7 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding 
         </button>
       </div>
       <p className="muted">
-        The first time, it calibrates: it moves the mount in small steps to see which way the star goes. That calibration
-        is used again while it holds.
+        Calibration moves the mount.
       </p>
       {error && (
         <p className="command-error" role="alert">
@@ -56,7 +55,7 @@ function Controls({ guiding }: { guiding: Guiding }) {
           Stop guiding
         </button>
         <label>
-          Up to, px
+          Max (px)
           <input
             type="number"
             inputMode="decimal"
@@ -88,7 +87,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
   const { text, tone } = guideStage(stage);
   const last = steps[steps.length - 1];
   return (
-    <section className="focus-run" aria-label={guideEnded(stage) ? 'Last guiding' : 'Guiding under way'}>
+    <section className="focus-run" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
@@ -139,7 +138,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
           </div>
         )}
       </dl>
-      {calibration?.problem && <p className="attention">The calibration may be poor. {calibration.problem}.</p>}
+      {calibration?.problem && <p className="attention">Check calibration. {calibration.problem}.</p>}
       {steps.length > 0 && <GuideTable steps={steps} scale={scale} />}
     </section>
   );
@@ -150,7 +149,7 @@ export default function GuidingPage() {
   const mayOperate = useMayOperate();
   const cameras = guideCameras(devices);
   if (!cameras.length && !guiding) {
-    return <p className="empty">{loaded ? 'The rig has no camera on a mount.' : 'Waiting for the daemon.'}</p>;
+    return <p className="empty">{loaded ? 'No mounted camera' : 'Connecting…'}</p>;
   }
   const running = guiding && !guideEnded(guiding.stage);
   return (
@@ -161,7 +160,7 @@ export default function GuidingPage() {
         ) : (
           cameras.length > 0 && <StartForm key={guiding?.started_at_ms} cameras={cameras} last={guiding} />
         ))}
-      {guiding ? <Report guiding={guiding} devices={devices} /> : <p className="empty">Nothing has guided yet.</p>}
+      {guiding ? <Report guiding={guiding} devices={devices} /> : <p className="empty">No guide data</p>}
     </div>
   );
 }

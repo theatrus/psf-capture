@@ -10,7 +10,7 @@ const TOOLTIP = 150;
 type Measured = FocusPoint & { hfr: NonNullable<FocusPoint['hfr']> };
 const isMeasured = (point: FocusPoint): point is Measured => point.hfr !== null;
 
-const LEFT_OUT = { outlier: 'Left out: does not fit the others', far: 'Left out: too far from best focus' };
+const LEFT_OUT = { outlier: 'Outlier', far: 'Too far from focus' };
 
 /** Star size against focuser position, with the curve through it. */
 export default function FocusChart({ run }: { run: AutofocusRun }) {
@@ -131,7 +131,7 @@ export default function FocusChart({ run }: { run: AutofocusRun }) {
           )}
         </div>
       )}
-      {points.some((p) => p.left_out) && <p className="muted">Hollow points were left out of the curve.</p>}
+      {points.some((p) => p.left_out) && <p className="muted">Hollow points excluded</p>}
     </div>
   );
 }
@@ -140,7 +140,7 @@ export default function FocusChart({ run }: { run: AutofocusRun }) {
 export function FocusTable({ run }: { run: AutofocusRun }) {
   return (
     <details className="focus-table">
-      <summary>Points measured: {run.points.length}</summary>
+      <summary>Measurements ({run.points.length})</summary>
       <table>
         <thead>
           <tr>

@@ -8,7 +8,7 @@ export default function SafetyBanner() {
   const text = safety && bannerText(safety);
   return text ? (
     <p className="notice notice-warning" role="status" aria-label="Safety">
-      {text} <Link to="/safety">Look</Link>
+      {text} <Link to="/safety">Review</Link>
     </p>
   ) : null;
 }

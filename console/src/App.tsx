@@ -63,7 +63,7 @@ function Console() {
       <div className="app-notices">
         {link === 'reconnecting' && loaded && (
           <p className="notice notice-warning" role="alert">
-            The daemon is not answering. What you see may be old.
+            Connection lost. Data may be outdated.
           </p>
         )}
         {page !== 'safety' && <SafetyBanner />}
@@ -81,7 +81,7 @@ function Console() {
       <main key={page} className="app-main">
         <ErrorBoundary
           fallback={(error, retry) => (
-            <Crashed what="This page" error={error} action="Try again" onAction={retry} />
+            <Crashed what="This page" error={error} action="Retry" onAction={retry} />
           )}
         >
           <Routes>

@@ -18,9 +18,9 @@ export function targetsOf({ goals }: DirectorPlan): PlannedTarget[] {
   return [...targets].map(([key, goals]) => ({ key, goals }));
 }
 
-/** How far a goal is, such as `2 of 10, 1 to judge`. */
+/** How far a goal is, such as `2 of 10, 1 pending`. */
 export const progressOf = ({ wanted, accepted, pending }: PlannedGoal) =>
-  `${accepted} of ${wanted}${pending ? `, ${pending} to judge` : ''}`;
+  `${accepted} of ${wanted}${pending ? `, ${pending} pending` : ''}`;
 
 /** The settings as the form's fields hold them. */
 export interface PlanDraft {
@@ -79,12 +79,12 @@ export function planSettings(draft: PlanDraft): DirectorSettings | null {
 export const planEnded = ({ stage }: PlanStage) => stage === 'stopped' || stage === 'done';
 
 const STEPS: Record<PlanStep, string> = {
-  asking: 'Asking PSF Guard for work',
-  unparking: 'Unparking the mount',
-  centering: 'Centring on the target',
-  guiding: 'Waiting for steady guiding',
+  asking: 'Fetching plan',
+  unparking: 'Unparking',
+  centering: 'Centring',
+  guiding: 'Settling',
   dithering: 'Dithering',
-  preparing: 'Getting ready for the next frame',
+  preparing: 'Preparing frame',
   exposing: 'Exposing',
 };
 
@@ -95,15 +95,15 @@ export function planStage(at: PlanStage): { text: string; tone?: 'good' | 'warni
     case 'working':
       return { text: STEPS[at.step] };
     case 'waiting':
-      return { text: at.until_ms === null ? at.reason : `${at.reason}. It goes on at ${time(at.until_ms)}` };
+      return { text: at.until_ms === null ? at.reason : `${at.reason}. Resumes at ${time(at.until_ms)}` };
     case 'retrying':
-      return { text: `Something failed, and is tried again at ${time(at.at_ms)}. ${at.reason}`, tone: 'warning' };
+      return { text: `Retry at ${time(at.at_ms)}. ${at.reason}`, tone: 'warning' };
     case 'awaiting_flip':
-      return { text: `Waiting to flip the mount at ${time(at.at_ms)}` };
+      return { text: `Meridian flip at ${time(at.at_ms)}` };
     case 'stopping':
       return { text: 'Stopping after this frame' };
     case 'finishing':
-      return { text: 'Putting the mount to rest' };
+      return { text: 'Parking' };
     case 'stopped':
       return { text: `Stopped. ${at.reason}`, tone: 'warning' };
     case 'done':
@@ -116,7 +116,7 @@ export function uploadsText({ waiting, sent, refused }: FrameUploads): string | 
   const parts = [
     sent && `${sent} sent`,
     waiting && `${waiting} waiting`,
-    refused && `${refused} not wanted there, and kept here`,
+    refused && `${refused} rejected (saved locally)`,
   ].filter(Boolean);
   return parts.length ? parts.join(', ') : null;
 }

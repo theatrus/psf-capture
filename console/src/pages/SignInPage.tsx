@@ -12,7 +12,7 @@ export default function SignInPage() {
   if (!session?.accounts) {
     return (
       <p className="empty">
-        This daemon has no accounts, so it answers only at its own computer&apos;s address. Add one there with{' '}
+        Local access only. On the rig computer, run{' '}
         <code>psf-capture users add</code>.
       </p>
     );
@@ -69,7 +69,7 @@ export default function SignInPage() {
         </p>
       )}
       <p className="muted">
-        On a device that is signed in, Add a phone at the foot of Devices shows a code to scan instead.
+        On a signed-in device, select Devices → Pair phone.
       </p>
     </form>
   );
