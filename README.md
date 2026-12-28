@@ -209,14 +209,23 @@ proxy or a VPN in front.
   `--data-dir`, give `users` the same one.
 - A sign-in lasts 30 days, across restarts.
 
-The console is a React app in `console/`, for a phone first: every device
-with its controls, a camera's newest frame to zoom with its stars marked,
-centring on a target, autofocus with its curve, guiding with its graph,
-exposure runs, the journal,
-and **Stop** on every page, which stops every mount and focuser and ends every exposure. A device that is
-running something also has its own **Abort**. The daemon also builds without it, and then serves
-a page that says how to build it. To work on it, run the daemon and, in
-`console/`, `npm run dev`. Its types come from `capture-types`; after changing those:
+The console is a React app in `console/`. It works on phones and desktops.
+
+- **Devices** shows the rig and its controls. **Abort** stops one device.
+  **Stop** stays on every page for operators. It stops all mounts and
+  focusers and ends every exposure.
+- **Capture** takes single frames. Choose a camera, set **Seconds** and
+  **Type**, then select **Expose**. Open **Equipment** for gain, cooling,
+  filter and focus controls when available. Use **Stars**, **Fit** and
+  **100%** to inspect the latest frame.
+- **New run** opens **Runs** with the same camera. Use **View frame** to
+  watch progress, pause, resume or end the run from **Capture**.
+- **Journal** searches recent events by device ID, event number or text.
+  Choose **Files** for file paths or **Alerts** for events needing attention.
+
+The daemon also builds without the console and then serves build instructions.
+For development, run the daemon and, in `console/`, `npm run dev`. Regenerate
+the console's types after changing `capture-types` with the following command.
 
 ```sh
 UPDATE_TYPES=1 cargo test -p capture-types --features ts

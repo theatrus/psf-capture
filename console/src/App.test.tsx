@@ -1193,16 +1193,33 @@ describe('the console', () => {
     await user.click(within(now).getByText('Override'));
     const sure = within(now).getByRole('button', { name: 'Override source' });
     expect(sure).toBeDisabled();
-    await user.type(within(now).getByLabelText('Minutes'), '30');
+    const minutes = within(now).getByLabelText('Minutes');
+    await user.type(minutes, '721');
+    expect(sure).toBeDisabled();
+    await user.clear(minutes);
+    await user.type(minutes, '30');
     await user.click(sure);
     const [url, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
     expect([url, sent!.body]).toEqual(['api/v1/safety/override', '{"source":"Weather","minutes":30}']);
     const until = Date.now() + 1_800_000;
     send({ type: 'safety', safety: safety({ is: 'safe' }, [{ ...rain, overridden_until_ms: until }]) });
+    expect(within(now).getByText('Override active')).toHaveClass('notice-warning');
+    expect(within(now).getByText(/Ignored until/)).toBeInTheDocument();
     await user.click(within(now).getByRole('button', { name: 'End override' }));
     expect(fetch.mock.lastCall![1]!.body).toBe('{"source":"Weather","minutes":0}');
     await user.click(screen.getByRole('link', { name: 'Focus' }));
     expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather override until/);
+  });
+
+  it('shows an active override and expiry to viewers without offering controls', async () => {
+    stubDaemon({ accounts: true, name: 'vic', role: 'view' });
+    open('/safety', []);
+    const source = weather({ overridden_until_ms: Date.now() + 60_000 });
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [source]) });
+    expect(await screen.findByText('View only')).toBeInTheDocument();
+    expect(screen.getByText('Override active')).toHaveClass('notice-warning');
+    expect(screen.getByText(/Ignored until/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'End override' })).toBeNull();
   });
 
   it('parks, closes the roof, and says how far it is', async () => {
@@ -1424,6 +1441,34 @@ describe('the console', () => {
     for (const name of ['Expose', 'Move', '+100']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
+  });
+
+  it('filters live events by file, alert and multiple search terms', async () => {
+    stubFetch([]);
+    open('/journal', [camera(null, 'main')]);
+    expect(screen.getByText('No events')).toBeInTheDocument();
+    const add = (seq: number, record: object) =>
+      send({ type: 'journal', entry: { seq, at_ms: 1_700_000_000_000 + seq, device: 'main', record } });
+    add(1, { kind: 'command_finished', issued: 17, outcome: { result: 'done' } });
+    add(2, { kind: 'frame_saved', file: 'night/Ha_1.fits', issued: 18, bytes: 1024, sha256: '' });
+    add(3, { kind: 'connection_changed', connection: { state: 'lost', reason: 'Cable unplugged' } });
+    const events = () => screen.getAllByRole('listitem');
+    expect(events()).toHaveLength(3);
+    expect(events()[0]).toHaveTextContent('Cable unplugged');
+    await userEvent.click(screen.getByRole('button', { name: 'Files' }));
+    expect(events()).toHaveLength(1);
+    expect(events()[0]).toHaveTextContent('night/Ha_1.fits');
+    const search = screen.getByRole('searchbox', { name: 'Search events' });
+    await userEvent.type(search, 'MAIN ha_2');
+    expect(screen.getByText('No matches')).toBeInTheDocument();
+    add(4, { kind: 'frame_saved', file: 'night/Ha_2.fits', issued: 19, bytes: 1024, sha256: '' });
+    expect(events()[0]).toHaveTextContent('night/Ha_2.fits');
+    await userEvent.clear(search);
+    await userEvent.click(screen.getByRole('button', { name: 'Alerts' }));
+    expect(events()).toHaveLength(1);
+    expect(events()[0]).toHaveTextContent('Cable unplugged');
+    await userEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('4 of 4')).toBeInTheDocument();
   });
 
   it('keeps a single page switcher and closes More after navigating', async () => {

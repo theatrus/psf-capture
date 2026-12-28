@@ -47,11 +47,9 @@ const VERDICTS: Record<SafetyState['verdict']['is'], string> = {
 function Override({ source }: { source: SafetySourceState }) {
   const [minutes, setMinutes] = useState('');
   const { sending, error, send } = useSend();
-  const until = source.overridden_until_ms;
-  if (until !== null) {
+  if (source.overridden_until_ms !== null) {
     return (
       <div className="row">
-        <p className="attention">Ignored until {new Date(until).toLocaleTimeString()}</p>
         <button
           type="button"
           disabled={sending}
@@ -63,15 +61,21 @@ function Override({ source }: { source: SafetySourceState }) {
       </div>
     );
   }
+  const duration = Number(minutes);
+  const valid = Number.isInteger(duration) && duration >= 1 && duration <= 720;
   return (
     <details>
       <summary>Override</summary>
+      <p className="attention">
+        Verify safety in person. Readings ignored until timeout or daemon restart.
+        {source.kind === 'roof' && ' The mount may move under a closed roof.'}
+      </p>
       <form
         className="row"
         aria-label={`Override ${source.name}`}
         onSubmit={(event) => {
           event.preventDefault();
-          void send(() => overrideSafety({ source: source.name, minutes: Number(minutes) }));
+          if (valid && !sending) void send(() => overrideSafety({ source: source.name, minutes: duration }));
         }}
       >
         <label>
@@ -85,14 +89,10 @@ function Override({ source }: { source: SafetySourceState }) {
             onChange={(e) => setMinutes(e.target.value)}
           />
         </label>
-        <button type="submit" className="caution" disabled={sending || !(Number(minutes) > 0)}>
+        <button type="submit" className="caution" disabled={!valid || sending}>
           Override source
         </button>
       </form>
-      <p className="attention">
-        Verify safety in person. Readings ignored until timeout or daemon restart.
-        {source.kind === 'roof' && ' The mount may move under a closed roof.'}
-      </p>
       <Trouble error={error} />
     </details>
   );
@@ -195,6 +195,9 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
           </>
         )}
       </dl>
+      {source.overridden_until_ms !== null && (
+        <p className="attention">Ignored until {new Date(source.overridden_until_ms).toLocaleTimeString()}</p>
+      )}
       {mayOperate && source.enabled && <Override source={source} />}
       {mayOperate && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
     </article>
@@ -439,13 +442,14 @@ export default function SafetyPage() {
   if (!safety || !loaded) return <p className="empty">Connecting…</p>;
   const { verdict, sources, blocked, acting, trouble } = safety;
   const doing = doingText(safety);
-  const good = verdict.is === 'safe';
+  const override = sources.some((s) => s.overridden_until_ms !== null);
+  const good = verdict.is === 'safe' && !override;
   return (
     <div className="workspace safety">
       <section className="plan" aria-label="Safety now">
         <p className={`notice ${good ? 'notice-good' : verdict.is === 'unwatched' ? 'focus-stage' : 'notice-warning'}`}>
           {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Unsafe. ' : 'Safety unconfirmed. ')}
-          {VERDICTS[verdict.is]}
+          {override && verdict.is === 'safe' ? 'Override active' : VERDICTS[verdict.is]}
         </p>
         {doing && (
           <p role={trouble ? 'alert' : 'status'} className={trouble ? 'command-error' : 'attention'}>

@@ -98,7 +98,7 @@ group('format', () => {
     ];
     expect(taken.map(([a, b]) => nextStep(run(a, b)))).toEqual([0, 0, 1, 0, 1, null]);
     expect(describe({ kind: 'exposure_run', run: run(2, 1) })).toEqual({
-      text: 'Run on main, 3 of 6 frames: Paused. The run crashed',
+      text: 'main · 3 of 6 frames · Paused. The run crashed',
       attention: true,
     });
   });

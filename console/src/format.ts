@@ -280,10 +280,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'source_unsafe':
       return line(`${record.source} · Unsafe. ${record.reason}`, true);
     case 'safety_acted': {
-      const did = {
-        stopped: 'Equipment stopped',
-        parked: 'Mount parked',
-        closed: 'Roof closed',
+      const action = {
+        stopped: ['Equipment stopped', 'Stop equipment'],
+        parked: ['Mount parked', 'Park mount'],
+        closed: ['Roof closed', 'Close roof'],
       }[record.action];
       const why = {
         unsafe: 'Unsafe',
@@ -292,8 +292,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         drill: 'Drill',
       }[record.cause];
       const took = record.seconds === null ? '' : ` · ${Math.round(record.seconds)} s`;
-      const what = `${why} · ${did}${took}`;
-      return line(record.problem === null ? what : `${what}. ${record.problem}`, record.problem !== null);
+      const [completed, requested] = action;
+      return record.problem === null
+        ? line(`${why} · ${completed}${took}`)
+        : line(`${why} · ${requested}${took}. ${record.problem}`, true);
     }
     case 'safety_drilled':
       return line(`Drill · ${record.source} marked unsafe`);
@@ -416,7 +418,7 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const left = runLeft(run).frames;
       const { text, tone } = runStage(run.stage);
       const count = `${runTaken(run)} of ${runTaken(run) + left} frames`;
-      return line(`Run on ${run.request.camera}, ${count}: ${text}`, tone === 'warning');
+      return line(`${run.request.camera} · ${count} · ${text}`, tone === 'warning');
     }
   }
 }

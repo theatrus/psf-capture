@@ -1,25 +1,67 @@
+import { TriangleAlert } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { describe } from '../format';
 import { useRig } from '../hooks/useRig';
 
+const FILTERS = ['All', 'Files', 'Alerts'] as const;
+
 export default function JournalPage() {
   const { journal } = useRig();
-  if (!journal.length) return <p className="empty">No events</p>;
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
+  const events = useMemo(() => journal.map(({ seq, at_ms, device, record }) => {
+    const { text, attention } = describe(record);
+    const at = new Date(at_ms);
+    const time = at.toLocaleTimeString();
+    const source = device ?? 'Rig';
+    return {
+      seq, at, time, source, text, attention,
+      file: 'file' in record,
+      search: `#${seq} ${time} ${source} ${text}`.toLowerCase(),
+    };
+  }), [journal]);
+  if (!events.length) return <p className="empty">No events</p>;
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const shown = events.filter((event) =>
+    (filter === 'All' || (filter === 'Files' ? event.file : event.attention)) &&
+    terms.every((term) => event.search.includes(term)),
+  );
   return (
-    <ol className="journal">
-      {journal.map(({ seq, at_ms, device, record }) => {
-        const { text, attention } = describe(record);
-        const at = new Date(at_ms);
-        return (
-          <li key={seq}>
-            <time dateTime={at.toISOString()} title={at.toLocaleString()}>
-              {at.toLocaleTimeString()}
-            </time>
-            <span className="muted">#{seq}</span>
-            {device && <b>{device}</b>}
-            <span className={attention ? 'attention' : undefined}>{text}</span>
-          </li>
-        );
-      })}
-    </ol>
+    <>
+      <div className="journal-tools">
+        <input
+          type="search"
+          aria-label="Search events"
+          placeholder="Search events"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div role="group" aria-label="Event type">
+          {FILTERS.map((name) => (
+            <button type="button" key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <span className="muted">{shown.length} of {events.length}</span>
+      </div>
+      {!shown.length ? (
+        <p className="empty">No matches</p>
+      ) : (
+        <ol className="journal" aria-label="Recent events">
+          {shown.map(({ seq, at, time, source, text, attention }) => (
+            <li key={seq}>
+              <time dateTime={at.toISOString()} title={at.toLocaleString()}>{time}</time>
+              <span className="muted">#{seq}</span>
+              <b>{source}</b>
+              <span className={attention ? 'attention' : undefined}>
+                {attention && <TriangleAlert size={16} aria-label="Alert" />}
+                {text}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
   );
 }
