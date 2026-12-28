@@ -36,6 +36,8 @@ export const JOURNAL_KEPT = 300;
 /** As many as the daemon keeps. */
 const STEPS_KEPT = 120;
 const RETRY_MS = 3000;
+// The daemon emits a heartbeat after five quiet seconds.
+const SILENT_MS = 15_000;
 /** A phone that slept this long may hold a stream that is dead but still
  *  reads as open. */
 const SLEPT_MS = 10_000;
@@ -69,6 +71,7 @@ export class RigStore {
   private asked = 0;
   private source: EventSource | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private silence: ReturnType<typeof setTimeout> | undefined;
   private hiddenAt: number | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -95,6 +98,8 @@ export class RigStore {
 
   private close() {
     clearTimeout(this.retry);
+    clearTimeout(this.silence);
+    this.source?.removeEventListener('heartbeat', this.heard);
     this.source?.close();
     this.source = null;
   }
@@ -136,11 +141,17 @@ export class RigStore {
     this.close();
     const source = new EventSource(EVENTS_URL);
     this.source = source;
-    source.onopen = () => this.set({ link: 'live' });
+    source.onopen = () => {
+      this.heard();
+      this.set({ link: 'live' });
+    };
+    source.addEventListener('heartbeat', this.heard);
     source.onmessage = (message) => {
+      this.heard();
       this.apply(JSON.parse(message.data) as RigEvent, message.lastEventId.split('-')[0]);
     };
     source.onerror = () => {
+      clearTimeout(this.silence);
       this.set({ link: 'reconnecting' });
       // An answer that is not a stream, such as a proxy's 502, ends the
       // browser's own retries.
@@ -151,8 +162,18 @@ export class RigStore {
     };
   }
 
+  private heard = () => {
+    if (this.hiddenAt !== null) return;
+    clearTimeout(this.silence);
+    this.silence = setTimeout(() => {
+      this.set({ link: 'reconnecting' });
+      this.connect();
+    }, SILENT_MS);
+  };
+
   private onVisibility = () => {
     if (document.visibilityState === 'hidden') {
+      clearTimeout(this.silence);
       this.hiddenAt = Date.now();
       return;
     }
@@ -161,6 +182,8 @@ export class RigStore {
     if (slept) {
       this.set({ link: 'reconnecting' });
       this.connect();
+    } else if (this.state.link === 'live') {
+      this.heard();
     }
   };
 

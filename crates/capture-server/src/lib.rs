@@ -64,7 +64,8 @@
 //! The event stream sends a snapshot of the rig, then each change.
 //! Each event's ID is the rig's version; a client that reconnects with
 //! `Last-Event-ID` is sent what it missed, or a fresh snapshot if it fell
-//! too far behind.
+//! too far behind. A quiet stream sends a named `heartbeat` every five
+//! seconds without changing the last event ID.
 //!
 //! The same IDs name frames. `run` is the part of an event's ID before the
 //! dash, and `sequence` comes from the camera's `last_frame`. A frame never
@@ -612,7 +613,12 @@ async fn events(
         .chain(live)
         .take_until(stop)
         .map(move |event| Ok(to_sse(&ids, &event)));
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // A proxy may keep the browser's stream open after the daemon goes
+    // away. Named events, unlike SSE comments, let the console detect that.
+    let heartbeat = KeepAlive::default()
+        .interval(std::time::Duration::from_secs(5))
+        .event(Event::default().event("heartbeat").data("{}"));
+    Sse::new(stream).keep_alive(heartbeat)
 }
 
 async fn health(State(s): State<AppState>) -> ApiResponse<Health> {

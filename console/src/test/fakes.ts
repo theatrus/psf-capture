@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import type { FrameAnalysis, FrameStats, FrameSolve, PlateSolution, DeviceSummary, FrameSummary, JournalEntry } from '../api/types';
 
 /** An EventSource the test drives. */
-export class FakeEventSource {
+export class FakeEventSource extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static readonly CLOSED = 2;
@@ -18,6 +18,7 @@ export class FakeEventSource {
   readonly url: string;
 
   constructor(url: string) {
+    super();
     this.url = url;
     FakeEventSource.all.push(this);
   }

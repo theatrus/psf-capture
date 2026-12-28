@@ -8,7 +8,7 @@ import { planEnded, planStage } from './plan';
 
 export type RunState = {
   now: string;
-  next: string;
+  next: string | null;
   tone?: 'good' | 'warning' | 'error';
 };
 
@@ -99,5 +99,5 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
     return { now: 'reason' in camera.connection ? camera.connection.reason : 'Waiting for camera', next: 'Connect', tone: 'warning' };
   }
   const last = run && runStage(run.stage);
-  return { now: last?.text ?? 'Ready', next: 'New run', tone: last?.tone };
+  return { now: last?.text ?? 'Ready', next: null, tone: last?.tone };
 }

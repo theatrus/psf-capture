@@ -4,7 +4,7 @@ import type { FlipDraft } from '../flip';
 import type { RunGuideDraft } from '../guide';
 import type { TargetDraft } from '../target';
 
-interface StepDraft {
+export interface StepDraft {
   key: number;
   filter: string;
   seconds: string;
@@ -29,17 +29,30 @@ interface Draft {
   draftGuide: RunGuideDraft;
 }
 
+export function stepOf(step: StepDraft): ExposureStep {
+  return {
+    filter: step.filter || null,
+    seconds: Number(step.seconds),
+    image_type: step.type,
+    count: Number(step.count),
+  };
+}
+
 export type RunDrafts = Map<string, { previous?: number; draft: Draft }>;
 export const DraftContext = createContext<[RunDrafts, Dispatch<SetStateAction<RunDrafts>>] | null>(null);
+
+export function useSavedDraft(camera: string, last?: ExposureRun) {
+  const saved = useContext(DraftContext)?.[0].get(camera);
+  return saved?.previous === last?.started_at_ms ? saved?.draft : undefined;
+}
 
 /** Keep edits while visiting Setup or another camera. A newer run replaces them. */
 export function useRunDraft(camera: string, last: ExposureRun | undefined, initial: Draft) {
   const context = useContext(DraftContext);
+  const draft = useSavedDraft(camera, last) ?? initial;
   if (!context) throw new Error('Run drafts need a DraftContext');
-  const [drafts, setDrafts] = context;
+  const [, setDrafts] = context;
   const previous = last?.started_at_ms;
-  const saved = drafts.get(camera);
-  const draft = saved && saved.previous === previous ? saved.draft : initial;
   const update = (changes: Partial<Draft>) => {
     setDrafts((all) => new Map(all).set(camera, { previous, draft: { ...draft, ...changes } }));
   };

@@ -59,6 +59,29 @@ describe('RigStore', () => {
     expect(store.getState().journal.map((e) => e.seq)).toEqual([3, 2, 1]);
   });
 
+  it('replaces an apparently live stream when both messages and heartbeats stop', () => {
+    const first = FakeEventSource.last;
+    first.send({ version: 1, type: 'snapshot', devices: [camera(frame(2))] });
+    vi.advanceTimersByTime(10_000);
+    first.dispatchEvent(new Event('heartbeat'));
+    vi.advanceTimersByTime(10_000);
+    first.send({ version: 2, type: 'device', device: camera(frame(3)) });
+    vi.advanceTimersByTime(10_000);
+    expect(FakeEventSource.all).toHaveLength(1);
+    expect(store.getState().link).toBe('live');
+    vi.advanceTimersByTime(5_000);
+    expect(first.readyState).toBe(FakeEventSource.CLOSED);
+    expect(store.getState().link).toBe('reconnecting');
+    const replacement = FakeEventSource.last;
+    replacement.open();
+    replacement.send({ version: 1, type: 'snapshot', devices: [camera(null)] }, 'new');
+    expect(store.getState()).toMatchObject({ link: 'live', run: 'new' });
+    expect(guide()?.state).toMatchObject({ last_frame: null });
+    stop();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.all).toHaveLength(2);
+  });
+
   it('leaves a broken stream to the browser, and reopens one it gave up on', () => {
     FakeEventSource.last.fail(FakeEventSource.CONNECTING);
     expect(store.getState().link).toBe('reconnecting');

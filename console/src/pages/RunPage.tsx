@@ -12,7 +12,8 @@ import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
-import { focusEnded, runEnded } from '../format';
+import { focusEnded, runEnded, stepName } from '../format';
+import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
 import { cameraFor } from '../rig';
@@ -20,6 +21,14 @@ import { runState } from '../runState';
 import { RunPart } from './PlanPage';
 
 type Panel = 'sequence' | 'manual' | 'plan';
+
+function FirstStep({ camera, run }: { camera: string; run?: ExposureRun }) {
+  const draft = useSavedDraft(camera, run);
+  const step = stepOf(draft?.steps[0] ?? stepDraft(0, run?.request.steps[0]));
+  if (!(step.seconds > 0 && step.seconds <= 3600 && step.count > 0)) return 'Edit step';
+  const center = draft?.center ?? !!run?.request.center_on;
+  return `${center && step.image_type === 'light' ? 'Centre · ' : ''}#1 · ${stepName(step)}`;
+}
 
 function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boolean; busy: boolean }) {
   const { devices } = useRig();
@@ -44,11 +53,12 @@ function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boole
   );
 }
 
-function RunPanel({ camera, run, busy, initial }: {
+function RunPanel({ camera, run, busy, panel, onSelect }: {
   camera: DeviceSummary;
   run?: ExposureRun;
   busy: boolean;
-  initial: Panel;
+  panel: Panel;
+  onSelect: (panel: Panel) => void;
 }) {
   const { director, autofocus } = useRig();
   const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
@@ -57,7 +67,9 @@ function RunPanel({ camera, run, busy, initial }: {
   const paused = run?.stage.stage === 'paused';
   const plan = director?.camera === camera.id && director.link ? director : null;
   const planned = plan?.run && !planEnded(plan.run.stage);
-  const [chosen, setChosen] = useState<Panel>(initial);
+  const [pausedPanel, setPausedPanel] = useState<Panel>('manual');
+  const chosen = paused ? pausedPanel : panel;
+  const setChosen = paused ? setPausedPanel : onSelect;
   const locked = active && !paused;
   const tab = planned ? 'plan' : locked || (chosen === 'plan' && !plan) ? 'sequence' : chosen;
   return (
@@ -100,6 +112,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const mayConfigure = useMayConfigure();
   const { camera: chosen } = useParams();
   const [showStars, setShowStars] = useState(true);
+  const [panel, setPanel] = useState<Panel>(initial);
   const cameras = devices.filter((d) => d.class === 'camera');
   const planned = director?.run && !planEnded(director.run.stage) ? director.camera : null;
   const camera = cameraFor(cameras, exposureRuns, chosen ?? planned ?? undefined);
@@ -120,7 +133,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const state = camera.state?.class === 'camera' ? camera.state : null;
   const frame = state?.last_frame;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
-  const busy = focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
+  const busy = rig.link !== 'live' || focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
     devices.some((d) => camera.looks_through.includes(d.id) && (
       (d.class !== 'mount' && (!!d.running || !!d.held_by)) ||
       (d.state?.class === 'focuser' && d.state.moving) ||
@@ -128,6 +141,9 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       (d.state?.class === 'mount' && d.state.slewing)
     ));
   const { now, next, tone } = runState(rig, camera, run);
+  const selected = panel === 'plan' && (director?.camera !== camera.id || !director.link) ? 'sequence' : panel;
+  const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
+    : <FirstStep camera={camera.id} run={run} />;
   const mode = paused ? 'paused' : active || camera.id === planned ? 'active' : 'idle';
   return (
     <div className="run-workspace" role="region" aria-label={active ? 'Active run' : 'Run'}>
@@ -145,7 +161,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         </div>
         <div className="run-next">
           <span>Next</span>
-          <strong>{next}</strong>
+          <strong>{next ?? ready}</strong>
         </div>
         {active && mayOperate && (
           <RunControls key={camera.id} run={run} busy={busy}>
@@ -181,7 +197,8 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         camera={camera}
         run={run}
         busy={busy}
-        initial={paused ? 'manual' : initial}
+        panel={selected}
+        onSelect={setPanel}
       />
     </div>
   );

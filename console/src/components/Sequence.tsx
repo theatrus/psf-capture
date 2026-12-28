@@ -10,7 +10,7 @@ import { dms, duration, hms, nextStep, runEnded, runLeft, stepName, words } from
 import { guideCameras, runGuideDraft, runGuidingOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-import { stepDraft, useRunDraft } from '../hooks/useRunDraft';
+import { stepDraft, stepOf, type StepDraft, useRunDraft } from '../hooks/useRunDraft';
 import { filtersOf } from '../rig';
 import { targetDraft, targetOf } from '../target';
 
@@ -53,16 +53,11 @@ function StartForm({
   const { sending, error, send } = useSend();
   const guide = runGuidingOf(draftGuide);
   const flip = center ? flipOf(draftFlip) : null;
-  const change = (key: number, to: Partial<(typeof steps)[number]>) =>
+  const change = (key: number, to: Partial<StepDraft>) =>
     update({ steps: steps.map((s) => (s.key === key ? { ...s, ...to } : s)) });
   const request = {
     camera,
-    steps: steps.map((s) => ({
-      filter: s.filter || null,
-      seconds: Number(s.seconds),
-      image_type: s.type,
-      count: Number(s.count),
-    })),
+    steps: steps.map(stepOf),
     rounds: Number(rounds),
     center_on: center ? targetOf(draftTarget) : null,
     guide: guide ?? null,
@@ -88,7 +83,16 @@ function StartForm({
       <ol className="run-steps">
         {steps.map((step, index) => (
           <li key={step.key} aria-label={`Step ${index + 1}`}>
-            <span className="step-index">{index + 1}</span>
+            <div className="step-heading">
+              <span>Step {index + 1}</span>
+              {steps.length > 1 && (
+                <button type="button" title={`Remove step ${index + 1}`}
+                  onClick={() => update({ steps: steps.filter((s) => s.key !== step.key) })}>
+                  <Trash2 size={15} aria-hidden="true" />
+                  Remove
+                </button>
+              )}
+            </div>
             {(filters.length > 0 || step.filter) && (
               <label>
                 Filter
@@ -134,16 +138,10 @@ function StartForm({
                 ))}
               </select>
             </label>
-            {steps.length > 1 && (
-              <button type="button" onClick={() => update({ steps: steps.filter((s) => s.key !== step.key) })}>
-                <Trash2 size={16} aria-hidden="true" />
-                Remove
-              </button>
-            )}
           </li>
         ))}
       </ol>
-      <div className="row">
+      <div className="row step-tools">
         <button
           type="button"
           disabled={steps.length >= 50}

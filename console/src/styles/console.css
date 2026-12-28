@@ -1063,7 +1063,7 @@ dd {
     z-index: 1;
   }
 
-  .run-sidebar .run-form { scroll-margin-bottom: 5rem; }
+  .run-sidebar:has(.run-form) { scroll-padding-bottom: 5rem; }
   .run-preview .frame-viewer { min-height: 10rem; }
   .frame-info dl { max-height: min(26dvh, 15rem); overflow: auto; }
 }
@@ -1624,38 +1624,48 @@ dd {
 /* Runs: the steps to take, and how far they have come. */
 .run-steps {
   display: grid;
-  gap: 0.6rem;
   list-style: none;
 }
 
-.run-steps li {
-  display: flex;
+.run-steps li, .run-form .step-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 0.75rem;
   align-items: end;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  padding-block: 0.8rem;
-  border-block: 1px solid var(--color-row-divider);
 }
 
-.run-steps li + li {
-  border-top: 0;
+.run-steps li {
+  padding-block: 0.5rem 0.85rem;
+  border-bottom: 1px solid var(--color-row-divider);
 }
 
-.run-steps li > label {
-  flex: 1 1 6rem;
-}
+.run-steps li:first-child { padding-top: 0; }
+.run-steps li:has(> label:nth-child(4):last-child) > label:last-child { grid-column: 1 / -1; }
 
-.controls .run-steps input {
-  width: 100%;
-}
+.run-form .step-tools input, .controls .run-steps input { width: 100%; }
 
-.step-index {
+.step-heading {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  min-height: var(--control-height);
-  min-width: 1.5rem;
+  justify-content: space-between;
   color: var(--color-primary);
   font-weight: 600;
+}
+
+.step-heading button {
+  font-size: 0.825rem;
+  padding-inline: 0.45rem;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border-color: transparent;
+}
+
+.step-heading button:hover { color: var(--color-status-bad); }
+
+@container (min-width: 35rem) {
+  .run-steps li { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .run-steps li:has(> label:nth-child(4):last-child) > label:last-child { grid-column: span 2; }
 }
 
 .run-total {
@@ -1664,23 +1674,6 @@ dd {
   gap: 0.75rem;
   border-top: 1px solid var(--color-row-divider);
   padding-top: 1rem;
-}
-
-@container (max-width: 38rem) {
-  .run-steps li {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .step-index {
-    min-height: auto;
-    display: block;
-    grid-column: 1 / -1;
-  }
-
-  .step-index::before {
-    content: 'Step ';
-  }
 }
 
 .run-progress {

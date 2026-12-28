@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import jsQR from 'jsqr';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from './App';
 import { RigStore } from './api/rig';
 import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorSettings, DirectorState, ExposureRun, Guiding, GuideStep, PlanStage, SafetySourceState, SafetyState, Session, Setup, SetupState, Target } from './api/types';
@@ -62,7 +62,7 @@ function open(
   guiding: Guiding | null = null,
 ) {
   const store = new RigStore();
-  store.start();
+  onTestFinished(store.start());
   render(
     <RigContext value={store}>
       <MemoryRouter initialEntries={[path]}>
@@ -975,10 +975,12 @@ describe('the console', () => {
       open('/run', [exposing], null, [], [captureRun({ stage: 'running' })]);
       const clock = () => screen.getByRole('timer', { name: 'Exposure left' });
       expect(clock()).toHaveTextContent('1:15 left');
-      act(() => vi.advanceTimersByTime(45_000));
+      vi.setSystemTime(start + 90_000);
+      act(() => vi.advanceTimersByTime(250));
       send({ type: 'device', device: { ...exposing, age_ms: 45000 } });
       expect(clock()).toHaveTextContent('30 s left');
-      act(() => vi.advanceTimersByTime(30_000));
+      vi.setSystemTime(start + 120_000);
+      act(() => vi.advanceTimersByTime(250));
       expect(clock()).toHaveTextContent('Finishing');
       send({ type: 'device', device: camera(frame(1)) });
       expect(screen.queryByRole('timer')).toBeNull();
@@ -1005,7 +1007,13 @@ describe('the console', () => {
     const frames = () => screen.getByLabelText('Frames');
     await user.clear(frames());
     await user.type(frames(), '12');
+    const seconds = screen.getByLabelText('Seconds');
+    await user.clear(seconds);
+    expect(screen.getByText('Edit step')).toBeInTheDocument();
+    await user.type(seconds, '135');
+    expect(screen.getByText('#1 · Light, 135 s')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Manual' }));
+    expect(screen.queryByText('#1 · Light, 135 s')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Sequence' }));
     expect(frames()).toHaveValue(12);
     await user.selectOptions(screen.getByLabelText('Camera'), 'main');
@@ -1018,6 +1026,7 @@ describe('the console', () => {
     expect(frames()).toHaveValue(12);
     send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
     expect(frames()).toHaveValue(8);
+    expect(screen.getByText('#1 · Light, 2 s')).toBeInTheDocument();
     await user.clear(frames());
     await user.type(frames(), '10001');
     expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();

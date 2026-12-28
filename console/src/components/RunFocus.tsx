@@ -16,7 +16,7 @@ export default function RunFocus({ camera, run, busy }: {
   run?: ExposureRun;
   busy: boolean;
 }) {
-  const { autofocus, devices } = useRig();
+  const { autofocus, devices, link } = useRig();
   const mayOperate = useMayOperate();
   const settings = useFocusSettings(camera.id);
   const { request, problem } = settings;
@@ -69,7 +69,7 @@ export default function RunFocus({ camera, run, busy }: {
                   </button>
                 )}
                 {next && !queued && (
-                  <button type="button" disabled={sending || !!problem}
+                  <button type="button" disabled={link !== 'live' || sending || !!problem}
                     title="Autofocus before the next light" onClick={() => void send(() => queueAutofocus(request))}>
                     <ListPlus size={16} /> Focus next
                   </button>
