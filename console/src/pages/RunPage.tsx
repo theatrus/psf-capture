@@ -12,6 +12,7 @@ import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
+import TestFrame from '../components/TestFrame';
 import { focusEnded, runEnded, stepName } from '../format';
 import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
@@ -163,6 +164,9 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
           <span>Next</span>
           <strong>{next ?? ready}</strong>
         </div>
+        {mode === 'idle' && selected === 'sequence' && mayOperate && state && !focusing && (
+          <TestFrame key={camera.id} camera={camera} blocked={busy} />
+        )}
         {active && mayOperate && (
           <RunControls key={camera.id} run={run} busy={busy}>
             {!focusing && <AbortControl device={camera} />}
@@ -186,8 +190,8 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
             <FrameDetails frame={frame} analysis={state.last_analysis} solve={state.last_solve} />
           </>
         ) : (
-          <div className="empty empty-frame">
-            <Aperture size={36} aria-hidden="true" />
+          <div className="empty empty-frame viewfinder">
+            <Aperture size={40} strokeWidth={1.5} aria-hidden="true" />
             {camera.running?.command === 'expose' ? 'Exposing…' : 'No frame'}
           </div>
         )}

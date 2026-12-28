@@ -820,6 +820,7 @@ dd {
 .run-toolbar .camera-picker,
 .run-toolbar > strong,
 .run-toolbar .run-actions,
+.run-toolbar .quick-frame,
 .run-toolbar .run-progress {
   grid-column: 1 / -1;
 }
@@ -874,9 +875,17 @@ dd {
   min-width: 2rem;
 }
 
-.run-actions .row {
+.run-actions .row,
+.quick-frame .row {
   align-items: center;
 }
+
+.quick-frame .row {
+  justify-content: end;
+}
+
+.quick-frame .muted { font-size: 0.85rem; }
+.quick-frame { max-width: 20rem; }
 
 .run-actions button {
   flex-grow: 1;
@@ -909,6 +918,27 @@ dd {
   border: 1px solid var(--color-border-primary);
   border-radius: 8px;
   background: var(--color-bg-image);
+}
+
+.viewfinder {
+  position: relative;
+  min-height: clamp(10rem, 42dvh, 22rem);
+}
+
+.viewfinder::before {
+  --mark: linear-gradient(var(--color-border-secondary) 0 0);
+  content: '';
+  position: absolute;
+  inset: clamp(1rem, 3cqi, 2.25rem);
+  background:
+    var(--mark) top left, var(--mark) top right,
+    var(--mark) bottom left, var(--mark) bottom right,
+    var(--mark) top left, var(--mark) top right,
+    var(--mark) bottom left, var(--mark) bottom right;
+  background-size: 1.25rem 1px, 1.25rem 1px, 1.25rem 1px, 1.25rem 1px,
+    1px 1.25rem, 1px 1.25rem, 1px 1.25rem, 1px 1.25rem;
+  background-repeat: no-repeat;
+  pointer-events: none;
 }
 
 .run-sidebar {
@@ -1048,6 +1078,7 @@ dd {
 
   .run-toolbar .camera-picker,
   .run-toolbar > strong,
+  .run-toolbar .quick-frame,
   .run-toolbar .run-actions {
     grid-column: auto;
   }
@@ -1078,6 +1109,8 @@ dd {
 
   .run-toolbar .camera-picker select { flex: 1; }
   .run-actions button { padding-inline: 0.6rem; }
+  .quick-frame { max-width: none; }
+  .quick-frame .row { justify-content: space-between; }
 }
 
 .capture-settings {

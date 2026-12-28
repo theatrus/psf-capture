@@ -1000,6 +1000,26 @@ describe('the console', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
   });
 
+  it('takes an unsaved test from the editor without starting or changing the sequence', async () => {
+    const fetch = stubFetch([]);
+    const main = camera(null, 'main');
+    open('/run', [main]);
+    const user = userEvent.setup();
+    await user.clear(screen.getByLabelText('Seconds'));
+    await user.type(screen.getByLabelText('Seconds'), '120');
+    await user.click(screen.getByRole('button', { name: 'Test frame' }));
+    const command = { command: 'expose', seconds: 2, image_type: 'light', save: false };
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/main/commands',
+      expect.objectContaining({ body: JSON.stringify(command) }));
+    send({ type: 'device', device: { ...main, running: command } });
+    expect(screen.getByRole('button', { name: 'Abort' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    send({ type: 'device', device: camera({ ...frame(1), file: null }, 'main') });
+    expect(screen.getByText('Unsaved')).toBeInTheDocument();
+    expect(screen.getByLabelText('Seconds')).toHaveValue(120);
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeEnabled();
+  });
+
   it('keeps draft steps across Manual, Setup and camera switches until a new run starts', async () => {
     stubFetch([]);
     open('/run/guide', [camera(null), camera(null, 'main')]);

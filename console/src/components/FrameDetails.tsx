@@ -52,6 +52,7 @@ export default function FrameDetails({ frame, analysis, solve }: {
       <summary>
         <b>Frame #{frame.sequence}</b>
         <span>{words(frame.image_type)} · {frame.exposure_seconds} s</span>
+        {!frame.file && frame.image_type !== 'focus' && <span>Unsaved</span>}
         {fresh && stats && <span>{stats.star_count} stars</span>}
         {fresh && stats?.hfr && <span>HFR {stats.hfr.median.toFixed(2)} px</span>}
         {!fresh && <span>Measuring</span>}

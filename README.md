@@ -213,7 +213,8 @@ The console is a React app in `console/`. It works on phones and desktops.
 
 - **Run** opens on the active camera. **Sequence** sets the steps and
   rounds. **Start run** saves each frame. **Now** and **Next** show what
-  the rig is doing and which frame is coming up.
+  the rig is doing and which frame is coming up. Before starting, **Test frame**
+  takes a two-second unsaved light through the current filter.
 - **Pause** finishes the current frame and opens **Manual**. Adjust
   **Equipment**, take a **Test frame** or use **Focus now** on the current
   filter. Test frames default to unsaved. **Resume** continues the sequence

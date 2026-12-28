@@ -89,7 +89,7 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
     }
     return { now: 'Preparing', next };
   }
-  if (running) return { now: commandText(running), next: automatic ? `Paused · ${next}` : 'Ready' };
+  if (running) return { now: commandText(running), next: after };
   if (automatic) {
     const { text, tone } = runStage(run.stage);
     const recenter = run.request.center_on && step?.image_type === 'light';
