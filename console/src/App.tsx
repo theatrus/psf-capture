@@ -21,7 +21,7 @@ import SignInPage from './pages/SignInPage';
 
 const PAGES = [
   { to: '/devices', label: 'Devices', icon: Cpu },
-  { to: '/image', label: 'Image', icon: Camera },
+  { to: '/image', label: 'Capture', icon: Camera },
   { to: '/runs', label: 'Runs', icon: Layers },
   { to: '/safety', label: 'Safety', icon: Shield },
 ];
@@ -46,10 +46,15 @@ function Brand() {
 function Navigation({ page }: { page: string }) {
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
+  const cameraPath = useLocation().pathname.match(/^\/(?:image|runs)\/(.+)$/)?.[1];
   const current = MORE.find(({ to }) => to === '/' + page);
   const MoreIcon = expanded ? X : Menu;
   const item = ({ to, label, icon: Icon }: (typeof PAGES)[number]) => (
-    <NavLink key={to} to={to} onClick={() => setExpanded(false)}>
+    <NavLink
+      key={to}
+      to={cameraPath && (to === '/image' || to === '/runs') ? `${to}/${cameraPath}` : to}
+      onClick={() => setExpanded(false)}
+    >
       <Icon size={19} aria-hidden="true" />
       {label}
     </NavLink>

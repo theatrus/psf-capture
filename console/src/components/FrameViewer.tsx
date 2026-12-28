@@ -149,9 +149,9 @@ export default function FrameViewer({ camera, name, run, frame, analysis, showSt
         )}
       </div>
       <div className="viewer-controls">
-        <button type="button" aria-pressed={showStars} onClick={() => onShowStars(!showStars)}>
+        <button type="button" aria-label="Stars" title="Mark stars" aria-pressed={showStars} onClick={() => onShowStars(!showStars)}>
           <Star size={16} aria-hidden="true" />
-          Stars
+          <span>Stars</span>
         </button>
         <div className="zoom-controls" role="group" aria-label="Zoom">
           <button type="button" onClick={zoom.zoomOut} aria-label="Zoom out">

@@ -63,7 +63,7 @@ function MountControls({ device, state }: { device: DeviceSummary; state: MountS
 }
 
 /** Gain, offset and the cooler, for a camera that has them. */
-function CameraSettings({ device, state }: { device: DeviceSummary; state: CameraState }) {
+export function CameraSettings({ device, state }: { device: DeviceSummary; state: CameraState }) {
   const { busy, failure, send } = useCommand(device);
   const [gain, setGain] = useState('');
   const [offset, setOffset] = useState('');
@@ -96,6 +96,8 @@ function CameraSettings({ device, state }: { device: DeviceSummary; state: Camer
               <input
                 type="number"
                 inputMode="numeric"
+                min={now.min}
+                max={now.max}
                 placeholder={String(now.value)}
                 value={text}
                 onChange={(event) => set(event.target.value)}
@@ -120,6 +122,8 @@ function CameraSettings({ device, state }: { device: DeviceSummary; state: Camer
             Target (°C)
             <input
               type="number"
+              min={cooler.min_c}
+              max={cooler.max_c}
               placeholder={String(cooler.target_c ?? '')}
               value={target}
               onChange={(event) => setTarget(event.target.value)}
@@ -151,14 +155,17 @@ function FocuserControls({ device, state }: { device: DeviceSummary; state: Focu
   const { busy, failure, send } = useCommand(device);
   const [target, setTarget] = useState('');
   const position = parse(target);
-  const move = (to: number) => void send({ command: 'move_focuser', position: Math.round(to) });
+  const valid = (to: number) => Number.isInteger(to) && to >= 0 && to <= state.max_position;
+  const move = (to: number) => {
+    if (!busy && valid(to)) void send({ command: 'move_focuser', position: to });
+  };
   return (
     <div className="controls">
       <div className="row">
-        <button type="button" disabled={busy} onClick={() => move(state.position - NUDGE)}>
+        <button type="button" disabled={busy || !valid(state.position - NUDGE)} onClick={() => move(state.position - NUDGE)}>
           −{NUDGE}
         </button>
-        <button type="button" disabled={busy} onClick={() => move(state.position + NUDGE)}>
+        <button type="button" disabled={busy || !valid(state.position + NUDGE)} onClick={() => move(state.position + NUDGE)}>
           +{NUDGE}
         </button>
       </div>
@@ -174,15 +181,19 @@ function FocuserControls({ device, state }: { device: DeviceSummary; state: Focu
           <input
             type="number"
             inputMode="numeric"
+            min={0}
+            max={state.max_position}
+            aria-invalid={position !== null && !valid(position)}
             placeholder={String(state.position)}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
           />
         </label>
-        <button type="submit" disabled={busy || position === null}>
+        <button type="submit" disabled={busy || position === null || !valid(position)}>
           Move
         </button>
       </form>
+      {position !== null && !valid(position) && <p className="attention" role="status">Enter 0–{state.max_position}</p>}
       <AbortControl device={device} />
       <CommandError failure={failure} />
     </div>

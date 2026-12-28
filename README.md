@@ -298,7 +298,7 @@ page and the mount's card then offer the ways back that the mount has:
 - **Set home** takes where the mount stands as home. Put it there by hand
   first: counterweight down, telescope at the pole.
 - **Confirm position** accepts what the mount reports. Take a light first,
-  and see on the Image page how far off the mount was.
+  and check **Mount offset** on the **Capture** page.
 
 With the API they are the mount commands `find_home`, `set_home` and
 `confirm_position`. A mount that has not lost its position goes home with

@@ -159,11 +159,11 @@ describe('the console', () => {
     );
 
     fetch.mockResolvedValue({
-      json: () => Promise.resolve({ success: false, data: null, error: 'Outside its travel', code: 'rejected' } as never),
+      json: () => Promise.resolve({ success: false, data: null, error: 'Motor stalled', code: 'rejected' } as never),
     });
-    await userEvent.type(card.getByLabelText('Position'), '99999');
+    await userEvent.type(card.getByLabelText('Position'), '5500');
     await userEvent.click(card.getByRole('button', { name: 'Move' }));
-    expect(card.getByRole('alert')).toHaveTextContent('Outside its travel');
+    expect(card.getByRole('alert')).toHaveTextContent('Motor stalled');
   });
 
   it('starts autofocus with the last run’s settings and draws the run as it comes', async () => {
@@ -805,6 +805,97 @@ describe('the console', () => {
     send({ type: 'device', device: focuser });
     expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
     expect(screen.getByRole('button', { name: '+100' })).toBeEnabled();
+  });
+
+  const captureRun = (stage: ExposureRun['stage']): ExposureRun => ({
+    request: {
+      camera: 'guide',
+      steps: [{ filter: null, seconds: 2, image_type: 'light', count: 8 }],
+      rounds: 1, center_on: null, guide: null, flip: null,
+    },
+    started_at_ms: 1_700_000_000_000,
+    taken: [3],
+    stage,
+  });
+
+  it('controls a running sequence beside the image without switching cameras at completion', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'focuser'] };
+    open('/image', [main, camera(frame(4))], null, [], [captureRun({ stage: 'running' })]);
+    const selected = () => screen.getByRole('combobox', { name: 'Camera' });
+    expect(selected()).toHaveValue('guide');
+    expect(screen.getByText('3 of 8 · 10 s exposure left')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Expose' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/pause', { method: 'POST' });
+    send({ type: 'exposure_run', run: captureRun({ stage: 'paused', reason: null }) });
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/resume', { method: 'POST' });
+    await userEvent.click(screen.getByRole('button', { name: 'End run' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/end', { method: 'POST' });
+    send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
+    expect(selected()).toHaveValue('guide');
+    expect(screen.getByRole('button', { name: 'Expose' })).toBeEnabled();
+    expect(screen.getByRole('link', { name: 'New run' })).toHaveAttribute('href', '/runs/guide');
+    await userEvent.click(screen.getByRole('link', { name: 'Runs' }));
+    expect(selected()).toHaveValue('guide');
+    await userEvent.selectOptions(selected(), 'main');
+    await userEvent.click(screen.getByRole('link', { name: 'Capture' }));
+    expect(selected()).toHaveValue('main');
+    send({ type: 'exposure_run', run: captureRun({ stage: 'running' }) });
+    expect(selected()).toHaveValue('main');
+  });
+
+  it('shows equipment in the selected optical path and respects focuser limits', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['focuser', 'wheel'] };
+    const wheel: DeviceSummary = {
+      ...focuser, id: 'wheel', name: 'Wheel', class: 'filter_wheel',
+      state: { class: 'filter_wheel', slots: ['L', 'Ha'], current: 0, moving: false },
+    };
+    open('/image', [camera(null), main, wheel, focuser, { ...focuser, id: 'other', name: 'Other' }]);
+    expect(screen.getByLabelText('Camera')).toHaveValue('main');
+    expect(screen.queryByText(/Other/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Ha' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/wheel/commands',
+      expect.objectContaining({ body: '{"command":"select_filter","slot":1}' }));
+    await userEvent.click(screen.getByRole('button', { name: '+100' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/focuser/commands',
+      expect.objectContaining({ body: '{"command":"move_focuser","position":5100}' }));
+    send({ type: 'device', device: { ...focuser, state: { ...focuser.state, position: 9950 } } });
+    expect(screen.getByRole('button', { name: '+100' })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Position'), '10001');
+    expect(screen.getByText('Enter 0–10000')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Move' })).toBeDisabled();
+    send({ type: 'device', device: { ...main, running: { command: 'expose', seconds: 60, image_type: 'light', save: true } } });
+    expect(screen.getByRole('button', { name: 'Ha' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '−100' })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText('Camera'), 'guide');
+    expect(screen.queryByLabelText('Position')).toBeNull();
+    expect(screen.queryByText('Equipment')).toBeNull();
+  });
+
+  it('keeps the selected camera visible until its first reading', () => {
+    stubFetch([]);
+    const device = camera(null, 'main');
+    open('/image/main', [camera(null), { ...device, state: null, connection: { state: 'connecting' } }]);
+    expect(screen.getByLabelText('Camera')).toHaveValue('main');
+    expect(screen.getByText('Waiting for camera')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Expose' })).toBeNull();
+    send({ type: 'device', device });
+    expect(screen.getByRole('button', { name: 'Expose' })).toBeEnabled();
+  });
+
+  it('keeps the live run and equipment read-only for viewers', async () => {
+    stubDaemon({ accounts: true, name: 'vic', role: 'view' });
+    open('/image', [{ ...camera(null), looks_through: ['focuser'] }, focuser], null, [],
+      [captureRun({ stage: 'running' })]);
+    expect(await screen.findByText('View only')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Frames taken' })).toBeInTheDocument();
+    expect(screen.getByText(/EAF · 5000/)).toBeInTheDocument();
+    for (const name of ['Expose', 'Pause', 'End run', 'Abort', '+100']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
   });
 
   it('saves a frame unless told not to, and names its file', async () => {

@@ -13,11 +13,13 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
   const [type, setType] = useState<ImageType>('light');
   const [save, setSave] = useState(true);
   const value = Number(seconds);
+  const exposing = camera.running?.command === 'expose';
   return (
     <form
       className="controls exposure"
       onSubmit={(event) => {
         event.preventDefault();
+        if (busy || !(value > 0)) return;
         void send({ command: 'expose', seconds: value, image_type: type, save });
       }}
     >
@@ -47,7 +49,7 @@ export default function ExposeControl({ camera }: { camera: DeviceSummary }) {
           Save
         </label>
         <button type="submit" className="primary" disabled={busy || !(value > 0)}>
-          {camera.held_by ? `Waiting for ${camera.held_by}` : busy ? 'Exposing' : 'Expose'}
+          {camera.held_by ? `Busy · ${camera.held_by}` : busy ? (exposing || !camera.running ? 'Exposing' : 'Busy') : 'Expose'}
         </button>
         <AbortControl device={camera} />
       </div>

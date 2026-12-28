@@ -25,7 +25,7 @@ export default function AbortControl({ device }: { device: DeviceSummary }) {
   return (
     <>
       {stoppable(device) && (
-        <button type="button" className="abort-button" onClick={() => void send({ command: 'abort' })}>
+        <button type="button" className="abort-button" title={`Abort ${device.name} now`} onClick={() => void send({ command: 'abort' })}>
           Abort
         </button>
       )}

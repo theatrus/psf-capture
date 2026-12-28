@@ -22,7 +22,7 @@ const CHECKS: Record<Way, { name: string; check: string; go: string }> = {
   confirm_position: {
     name: 'Confirm position',
     check:
-      'Take a short light frame. Verify a small mount offset on Image before trusting RA and Dec.',
+      'Take a short light frame. Verify a small mount offset on Capture before trusting RA and Dec.',
     go: 'Trust coordinates',
   },
 };

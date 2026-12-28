@@ -483,8 +483,7 @@ fn write(file: &Path, setup: &Setup) -> Result<()> {
 impl capture_server::Equipment for RigSetup {
     fn state(&self) -> SetupState {
         let inner = self.lock();
-        let fixed = "This daemon was started with its equipment on the command line. Start it \
-                     without that, to set it up here";
+        let fixed = "Setup locked by command line. Restart without equipment flags to edit";
         SetupState {
             setup: inner.setup.clone(),
             fixed: self.file.is_none().then(|| fixed.into()),

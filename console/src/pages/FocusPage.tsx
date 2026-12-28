@@ -31,16 +31,16 @@ function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Autofocu
       >
         <h3>{cameras.length === 1 ? cameras[0].name : 'Autofocus'}</h3>
         {cameras.length > 1 && (
-            <label>
-              Camera
-              <select value={camera} onChange={(e) => setCamera(e.target.value)}>
-                {cameras.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <label>
+            Camera
+            <select value={camera} onChange={(e) => setCamera(e.target.value)}>
+              {cameras.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
         <div className="row equal-fields">
           <label>

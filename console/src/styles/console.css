@@ -714,7 +714,7 @@ dd {
 .image-page {
   display: grid;
   flex: 1;
-  grid-template-rows: auto minmax(17rem, 1fr) auto;
+  grid-template-rows: auto minmax(clamp(17rem, min(70cqi, 58dvh), 36rem), 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.8rem;
 }
@@ -761,9 +761,13 @@ dd {
   min-height: 0;
 }
 
-@container (min-width: 55rem) {
-  .image-page:has(.frame-facts) {
-    grid-template-rows: auto minmax(22rem, 1fr);
+@container (min-width: 48rem) {
+  .image-page {
+    min-height: 0;
+    grid-template-rows: auto minmax(18rem, 1fr);
+  }
+
+  .image-page:has(.capture-sidebar:not(:empty)) {
     grid-template-columns: minmax(0, 1fr) clamp(16rem, 24cqi, 21rem);
   }
 
@@ -771,18 +775,24 @@ dd {
     grid-column: 1 / -1;
   }
 
+  .capture-sidebar {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.85rem 1rem;
+  }
+
   .image-page .frame-facts {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 0;
-    overflow: auto;
   }
 
   .image-page .frame-facts > div {
     flex-wrap: wrap;
     gap: 0.25rem 0.8rem;
-    padding-block: 0.55rem;
+    padding-block: 0.45rem;
     border-bottom: 1px solid var(--color-row-divider);
     justify-content: space-between;
   }
@@ -792,16 +802,171 @@ dd {
 }
 
 @container (max-width: 35rem) {
-  .image-tools .camera-picker,
-  .runs .camera-picker,
-  .image-tools .exposure {
-    flex-basis: 100%;
-  }
-
   .image-tools .exposure .row { gap: 0.45rem; }
   .image-tools .exposure .row > :not(.check) { flex-grow: 1; }
   .image-tools .exposure input[type='number'] { width: 100%; }
   .image-tools .exposure .row label:first-child { flex-basis: 4rem; }
+}
+
+/* Keep the preview usable when the settings or a run report grow. */
+.image-tools.panel {
+  display: grid;
+  grid-template-columns: minmax(0, min(15rem, 28%)) minmax(0, 1fr) auto;
+  padding: 0.875rem 1rem;
+}
+
+.image-tools.panel:has(.run-actions) {
+  grid-template-columns: minmax(0, min(15rem, 28%)) minmax(0, 1fr) auto auto;
+}
+
+.image-tools .camera-picker select {
+  width: 100%;
+}
+
+.tool-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height);
+  padding: 0.4rem 0.8rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-secondary);
+  font-size: 0.875rem;
+  color: var(--color-text-primary);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.tool-link:hover {
+  border-color: var(--color-primary);
+}
+
+.image-tools .tool-link {
+  margin-left: auto;
+  grid-column: -2;
+}
+
+.run-monitor {
+  display: grid;
+  min-width: 0;
+  gap: 0.3rem;
+}
+
+.run-monitor .notice {
+  padding: 0;
+  background: transparent;
+}
+
+.run-monitor .focus-stage {
+  color: var(--color-primary);
+}
+
+.run-monitor .run-progress {
+  gap: 0.2rem;
+  font-size: 0.825rem;
+}
+
+.image-tools .run-actions .row {
+  align-items: center;
+}
+
+@container (max-width: 47.99rem) {
+  .image-tools.panel,
+  .image-tools.panel:has(.run-actions) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.65rem;
+  }
+
+  .image-tools.panel .tool-link {
+    grid-row: 1;
+  }
+
+  .image-tools.panel :is(.run-monitor, .exposure, .run-actions) {
+    grid-column: 1 / -1;
+  }
+
+  .runs .camera-picker {
+    flex: 1 1 8rem;
+  }
+}
+
+@container (max-width: 25rem) {
+  .image-tools.panel {
+    padding: 0.75rem;
+  }
+
+  .image-tools .run-actions button {
+    padding-inline: 0.55rem;
+    flex: auto;
+  }
+}
+
+.capture-sidebar:empty {
+  display: none;
+}
+
+.capture-settings {
+  container-type: inline-size;
+}
+
+.capture-settings + dl {
+  margin-top: 0.8rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--color-row-divider);
+}
+
+.capture-settings summary {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.capture-settings fieldset {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.capture-settings .controls,
+.capture-settings section {
+  margin-top: 0.65rem;
+}
+
+.capture-settings section {
+  border-top: 1px solid var(--color-row-divider);
+  padding-top: 0.75rem;
+}
+
+.capture-settings h3 {
+  font-size: 0.9rem;
+}
+
+.capture-settings .row > label {
+  flex: 1 1 5rem;
+}
+
+.capture-settings .row input {
+  width: 100%;
+}
+
+.capture-settings .filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(2.7rem, 1fr));
+}
+
+.capture-settings .filters button {
+  padding-inline: 0.2rem;
+}
+
+.capture-settings button {
+  flex-grow: 1;
+  padding-inline: 0.65rem;
+}
+
+@container (max-width: 18rem) {
+  .capture-settings .camera-settings button:only-of-type {
+    flex-basis: 100%;
+  }
 }
 
 /* From PSF Guard's viewer.css. */
@@ -875,7 +1040,15 @@ dd {
 }
 
 .viewer-controls button {
-  padding: 0 0.7em;
+  padding: 0 0.65em;
+  min-width: var(--control-height);
+}
+
+@container (max-width: 21rem) {
+  .viewer-controls, .zoom-controls { gap: 0.25rem; }
+  .viewer-controls button { padding-inline: 0.35rem; }
+  .viewer-controls > button span { display: none; }
+  .zoom-controls span { min-width: 2.5em; }
 }
 
 .zoom-controls span {
@@ -1308,7 +1481,9 @@ dd {
 }
 
 .step-index {
-  align-self: center;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height);
   min-width: 1.5rem;
   color: var(--color-primary);
   font-weight: 600;
@@ -1329,6 +1504,8 @@ dd {
   }
 
   .step-index {
+    min-height: auto;
+    display: block;
     grid-column: 1 / -1;
   }
 

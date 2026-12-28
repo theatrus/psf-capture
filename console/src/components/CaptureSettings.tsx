@@ -1,0 +1,51 @@
+import { useState } from 'react';
+import type { CameraState, DeviceSummary } from '../api/types';
+import { useMayOperate, useRig } from '../hooks/useRig';
+import DeviceControls, { CameraSettings } from './DeviceControls';
+
+/** Only show hardware in this camera’s optical path. The same command
+ * components handle busy devices and errors here and on Devices. */
+export default function CaptureSettings({ camera, state, locked }: {
+  camera: DeviceSummary;
+  state: CameraState;
+  locked: boolean;
+}) {
+  const { devices } = useRig();
+  const mayOperate = useMayOperate();
+  const [expanded, setExpanded] = useState(!state.last_frame);
+  const attached = devices.filter(
+    (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel'),
+  );
+  const settings = state.gain || state.offset || state.cooler;
+  if (!settings && !attached.length && state.temperature_c === null) return null;
+  const current = [
+    state.gain && `Gain ${state.gain.value}`,
+    state.offset && `Offset ${state.offset.value}`,
+    state.temperature_c !== null && `${state.temperature_c.toFixed(1)} °C`,
+  ].filter(Boolean);
+  return (
+    <details className="capture-settings" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>Equipment</summary>
+      {current.length > 0 && <p className="muted">{current.join(' · ')}</p>}
+      {locked && mayOperate && <p className="muted">Run active</p>}
+      {mayOperate && !locked && settings && <CameraSettings device={camera} state={state} />}
+      {attached.map((device) => (
+        <section key={device.id} aria-label={device.name}>
+          <h3>
+            {device.name}
+            {device.state?.class === 'focuser' && ` · ${device.state.position}`}
+            {device.state?.class === 'filter_wheel' && device.state.current !== null &&
+              ` · ${device.state.slots[device.state.current]}`}
+          </h3>
+          {'reason' in device.connection && <p className="attention">{device.connection.reason}</p>}
+          {device.held_by && <p className="running">Busy · {device.held_by}</p>}
+          {!locked && mayOperate && (
+            <fieldset disabled={!!camera.running || !!camera.held_by}>
+              <DeviceControls device={device} />
+            </fieldset>
+          )}
+        </section>
+      ))}
+    </details>
+  );
+}

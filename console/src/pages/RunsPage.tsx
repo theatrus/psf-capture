@@ -1,18 +1,19 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { useParams } from 'react-router-dom';
-import { endExposures, pauseExposures, resumeExposures, startExposures } from '../api/client';
+import { Link, useParams } from 'react-router-dom';
+import { startExposures } from '../api/client';
 import type { CenterOn, DeviceSummary, ExposureRun, ExposureStep, GuideSettings, ImageType } from '../api/types';
 import CameraPicker from '../components/CameraPicker';
 import FlipFields from '../components/FlipFields';
+import { RunControls, RunProgress } from '../components/RunProgress';
 import RunGuideFields from '../components/RunGuideFields';
 import TargetFields from '../components/TargetFields';
 import { flipDraft, flipOf, isTimed } from '../flip';
-import { centeringEnded, centeringStage, dms, duration, guideEnded, guideStage, hms, nextStep, runEnded, runLeft, runStage, runTaken, stepName, words } from '../format';
+import { dms, duration, hms, nextStep, runEnded, runLeft, stepName, words } from '../format';
 import { guideCameras, runGuideDraft, runGuidingOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-import { filtersOf, mostEquipped } from '../rig';
+import { cameraFor, filtersOf } from '../rig';
 import { targetDraft, targetOf } from '../target';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
@@ -99,7 +100,7 @@ function StartForm({
       aria-label="New run"
       onSubmit={(event) => {
         event.preventDefault();
-        void send(() => startExposures(request));
+        if (complete && !sending) void send(() => startExposures(request));
       }}
     >
       <h3>New run</h3>
@@ -151,6 +152,7 @@ function StartForm({
               <input
                 type="number"
                 inputMode="numeric"
+                min={1}
                 value={step.count}
                 onChange={(e) => change(step.key, { count: e.target.value })}
               />
@@ -189,7 +191,7 @@ function StartForm({
         </button>
         <label>
           Rounds
-          <input type="number" inputMode="numeric" value={rounds} onChange={(e) => setRounds(e.target.value)} />
+          <input type="number" inputMode="numeric" min={1} value={rounds} onChange={(e) => setRounds(e.target.value)} />
         </label>
       </div>
       <div className="run-total">
@@ -212,81 +214,13 @@ function StartForm({
   );
 }
 
-function Controls({ run }: { run: ExposureRun }) {
-  const { sending, error, send } = useSend();
-  const { camera } = run.request;
-  const { stage } = run.stage;
-  const on = { running: null, awaiting_flip: null, paused: 'Resume', retrying: 'Retry', pausing: 'Continue', ending: 'Continue' };
-  const resume = stage in on ? on[stage as keyof typeof on] : null;
-  const works = ['running', 'retrying', 'awaiting_flip'].includes(stage);
-  return (
-    <div className="controls">
-      <div className="row">
-        {resume && (
-          <button
-            type="button"
-            className={stage === 'paused' ? 'primary' : undefined}
-            disabled={sending}
-            onClick={() => void send(() => resumeExposures(camera))}
-          >
-            {resume}
-          </button>
-        )}
-        {works && (
-          <button type="button" disabled={sending} onClick={() => void send(() => pauseExposures(camera))}>
-            Pause
-          </button>
-        )}
-        {stage !== 'ending' && (
-          <button type="button" disabled={sending} onClick={() => void send(() => endExposures(camera))}>
-            End run
-          </button>
-        )}
-      </div>
-      {stage === 'running' && (
-        <p className="muted">Pause and End run finish this frame. Stop aborts it and pauses the run.</p>
-      )}
-      {error && (
-        <p className="command-error" role="alert">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
 function Progress({ run, camera }: { run: ExposureRun; camera: DeviceSummary }) {
-  const { centering, guiding } = useRig();
   const { request, taken } = run;
   const { center_on: on, guide, flip } = request;
-  const ended = runEnded(run.stage);
-  const total = request.rounds * request.steps.reduce((sum, s) => sum + s.count, 0);
-  const { text, tone } = runStage(run.stage);
-  const next = ended ? null : nextStep(run);
-  const left = runLeft(run);
-  // autofocus before a light, or whoever else has the camera
-  const waits = run.stage.stage === 'running' && camera.held_by;
-  const centres = waits && on && centering?.request.camera === camera.id && !centeringEnded(centering.stage);
-  // between two lights, until the guiding is steady
-  const steadies =
-    run.stage.stage === 'running' &&
-    !camera.running &&
-    guide?.settings.camera === guiding?.request.settings.camera &&
-    guiding &&
-    guiding.stage.stage !== 'guiding' &&
-    !guideEnded(guiding.stage);
+  const next = runEnded(run.stage) ? null : nextStep(run);
   return (
     <>
-      <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {centres ? centeringStage(centering.stage).text : waits ? `Waiting for ${camera.held_by}` : steadies ? guideStage(guiding.stage).text : text}
-      </p>
-      <div className="run-progress">
-        <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
-        <span>
-          {runTaken(run)} of {total}
-          {!ended && ` · ${duration(left.seconds)} exposure left`}
-        </span>
-      </div>
+      <RunProgress run={run} camera={camera} />
       <table className="run-table">
         <thead>
           <tr>
@@ -327,18 +261,11 @@ export default function RunsPage() {
   const mayOperate = useMayOperate();
   const { camera: chosen } = useParams();
   const cameras = devices.filter((d) => d.class === 'camera');
-  const runOf = (id: string) => exposureRuns.find((r) => r.request.camera === id);
-  // the one at work, or the main one, unless the address names one
-  const camera = chosen
-    ? cameras.find((c) => c.id === chosen)
-    : (cameras.find((c) => {
-        const run = runOf(c.id);
-        return run && !runEnded(run.stage);
-      }) ?? mostEquipped(cameras));
+  const camera = cameraFor(cameras, exposureRuns, chosen);
   if (!cameras.length) {
     return <p className="empty">{loaded ? 'No camera' : 'Connecting…'}</p>;
   }
-  const run = camera && runOf(camera.id);
+  const run = exposureRuns.find((r) => r.request.camera === camera?.id);
   const mount = devices.find((d) => d.class === 'mount' && camera?.looks_through.includes(d.id));
   const mounted = mount !== undefined;
   const ended = !run || runEnded(run.stage);
@@ -346,6 +273,7 @@ export default function RunsPage() {
     <div className="workspace runs">
       <div className="image-tools">
         <CameraPicker cameras={cameras} selected={camera} page="runs" />
+        {camera && <Link className="tool-link" to={`/image/${encodeURIComponent(camera.id)}`}>View frame</Link>}
       </div>
       {camera && ended && mayOperate && (
         <StartForm
@@ -363,7 +291,10 @@ export default function RunsPage() {
         <section className="report panel" aria-label={ended ? 'Last run' : 'Active run'}>
           <h3>{ended ? 'Last run' : 'Active run'}</h3>
           <Progress run={run} camera={camera} />
-          {!ended && mayOperate && <Controls run={run} />}
+          {!ended && mayOperate && <RunControls run={run} />}
+          {mayOperate && run.stage.stage === 'running' && (
+            <p className="muted">Pause and End run finish this frame. Stop aborts it.</p>
+          )}
         </section>
       ) : (
         camera && !mayOperate && <p className="empty">No runs</p>
