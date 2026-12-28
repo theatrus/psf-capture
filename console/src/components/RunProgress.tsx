@@ -64,7 +64,7 @@ export function RunProgress({ run, elapsed = 0 }: { run: ExposureRun; elapsed?: 
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
         <span>
           {runTaken(run)} of {total}
-          {!ended && remaining > 0 && ` · ${duration(remaining)} exposure left`}
+          {!ended && run.stage.stage !== 'ending' && remaining > 0 && ` · ${duration(remaining)} exposure left`}
         </span>
       </div>
     </>

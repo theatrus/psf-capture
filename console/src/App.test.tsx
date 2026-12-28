@@ -983,6 +983,11 @@ describe('the console', () => {
       const clock = () => screen.getByRole('timer', { name: 'Exposure left' });
       expect(clock()).toHaveTextContent('1:15 left');
       expect(screen.getByText('3 of 4 · 75 s exposure left')).toBeInTheDocument();
+      // End leaves only the active frame's clock. Cancelling it brings the total back.
+      send({ type: 'exposure_run', run: { ...run, stage: { stage: 'ending' } } });
+      expect(clock()).toHaveTextContent('1:15 left');
+      expect(screen.queryByText(/exposure left/)).toBeNull();
+      send({ type: 'exposure_run', run });
       vi.setSystemTime(start + 90_000);
       act(() => vi.advanceTimersByTime(250));
       send({ type: 'device', device: { ...exposing, age_ms: 45000 } });
