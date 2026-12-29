@@ -20,6 +20,21 @@ fn workers() -> Workers {
     Workers::new(worker.parent().unwrap(), true).unwrap()
 }
 
+#[test]
+fn reports_the_selected_backend_before_opening_a_device() {
+    use capture_types::Backend;
+    let worker = Path::new(env!("CARGO_BIN_EXE_regain-device"));
+    for (flag, expected) in [(false, Backend::Regain), (true, Backend::Simulator)] {
+        let set = Workers::new(worker.parent().unwrap(), flag).unwrap();
+        let camera = RegainCamera::new(&set, CameraSelection::simulated());
+        let wheel = RegainFilterWheel::new(&set, None, vec![]);
+        let focuser = RegainFocuser::new(&set, None);
+        assert_eq!(camera.info().backend, expected);
+        assert_eq!(wheel.info().backend, expected);
+        assert_eq!(focuser.info().backend, expected);
+    }
+}
+
 fn config() -> OwnerConfig {
     OwnerConfig {
         poll_interval: Duration::from_millis(50),

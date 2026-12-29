@@ -37,7 +37,7 @@ pub use regain_mount::Site;
 pub use regain_mount::worker::Address as MountAddress;
 
 use anyhow::{Context, Result, bail};
-use capture_types::{FoundCamera, FoundEquipment, FoundPort};
+use capture_types::{Backend, FoundCamera, FoundEquipment, FoundPort};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -214,6 +214,16 @@ impl Workers {
 
     pub fn simulate(&self) -> bool {
         self.simulate
+    }
+
+    /// Camera and accessory workers all inherit this flag. A mount
+    /// selects its own simulator with its address.
+    fn backend(&self) -> Backend {
+        if self.simulate {
+            Backend::Simulator
+        } else {
+            Backend::Regain
+        }
     }
 
     /// How regain's camera session starts them. `needs_sdk` says that the

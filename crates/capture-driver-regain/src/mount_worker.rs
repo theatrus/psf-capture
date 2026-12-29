@@ -406,7 +406,10 @@ impl Driver for WorkerMount {
         DriverInfo {
             class: DeviceClass::Mount,
             name: name(self.selection.make).into(),
-            backend: Backend::Regain,
+            backend: match self.selection.address {
+                Address::Simulation => Backend::Simulator,
+                _ => Backend::Regain,
+            },
         }
     }
 

@@ -16,8 +16,8 @@ use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
 };
 use capture_types::{
-    Backend, CameraModes, CameraSetting, CameraState, Cooler, DeviceClass, DeviceCommand,
-    DeviceState, ExposureSettings, ImageType, Readout, Region, RegionLimits,
+    CameraModes, CameraSetting, CameraState, Cooler, DeviceClass, DeviceCommand, DeviceState,
+    ExposureSettings, ImageType, Readout, Region, RegionLimits,
 };
 use chrono::{DateTime, Utc};
 use regain_core::cooling::CoolingError;
@@ -623,7 +623,7 @@ impl Driver for RegainCamera {
                 Some(serial) => format!("{} ({serial})", self.camera.name),
                 None => self.camera.name.clone(),
             },
-            backend: Backend::Regain,
+            backend: self.workers.backend(),
         }
     }
 

@@ -16,9 +16,7 @@ use crate::worker::{Retry, start};
 use crate::{Connected, SEARCHING, Workers};
 use anyhow::{Result, bail};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
-use capture_types::{
-    Backend, DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState,
-};
+use capture_types::{DeviceClass, DeviceCommand, DeviceState, FilterWheelState, FocuserState};
 use regain_core::accessory::{AccessoryError, AccessoryWorker};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -312,7 +310,7 @@ impl Driver for RegainFocuser {
         DriverInfo {
             class: DeviceClass::Focuser,
             name: self.link.name(),
-            backend: Backend::Regain,
+            backend: self.link.workers.backend(),
         }
     }
 
@@ -392,7 +390,7 @@ impl Driver for RegainFilterWheel {
         DriverInfo {
             class: DeviceClass::FilterWheel,
             name: self.link.name(),
-            backend: Backend::Regain,
+            backend: self.link.workers.backend(),
         }
     }
 

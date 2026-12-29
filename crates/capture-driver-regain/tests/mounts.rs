@@ -19,6 +19,10 @@ const HERE: Site = Site {
 };
 
 fn rig_with(selection: MountSelection) -> Rig {
+    let backend = match selection.address {
+        MountAddress::Simulation => capture_types::Backend::Simulator,
+        _ => capture_types::Backend::Regain,
+    };
     let worker = Path::new(env!("CARGO_BIN_EXE_regain-device"));
     let workers = Workers::new(worker.parent().unwrap(), false).unwrap();
     let mut rig = Rig::in_memory().unwrap();
@@ -31,6 +35,7 @@ fn rig_with(selection: MountSelection) -> Rig {
         },
     )
     .unwrap();
+    assert_eq!(rig.get("mount").unwrap().summary().backend, backend);
     rig
 }
 
