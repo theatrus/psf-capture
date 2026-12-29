@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
 import type { CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
 import FlipFields from './FlipFields';
+import SequenceLibrary from './SequenceLibrary';
 import { RunProgress } from './RunProgress';
 import RunGuideFields from './RunGuideFields';
 import TargetFields from './TargetFields';
@@ -63,8 +65,19 @@ function StartForm({
     guide: guide ?? null,
     flip: flip ?? null,
   };
+  const active = last && !runEnded(last.stage);
+  const missing = new Set([
+    ...steps.map(s => s.filter),
+    center && draftTarget.filter,
+  ].filter((f): f is string => !!f && !filters.includes(f)));
+  if (center && target === undefined) missing.add('Mount');
+  if (center && flip && !timed) missing.add('Meridian time');
+  if (draftGuide.guides && !guiders.some(g => g.id === draftGuide.guide.camera)) {
+    missing.add(draftGuide.guide.camera || 'Guide camera');
+  }
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
   const complete =
+    missing.size === 0 &&
     flip !== undefined &&
     (!center || request.center_on !== null) &&
     guide !== undefined &&
@@ -72,128 +85,144 @@ function StartForm({
     left.frames <= 10_000 &&
     request.steps.every((s) => s.seconds > 0 && s.seconds <= 3600 && whole(s.count));
   return (
-    <form
-      className="controls run-form"
-      aria-label="New run"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (complete && !sending && !busy) void send(() => startExposures(request));
-      }}
-    >
-      <ol className="run-steps">
-        {steps.map((step, index) => (
-          <li key={step.key} aria-label={`Step ${index + 1}`}>
-            <div className="step-heading">
-              <span>Step {index + 1}</span>
-              {steps.length > 1 && (
-                <button type="button" title={`Remove step ${index + 1}`}
-                  onClick={() => update({ steps: steps.filter((s) => s.key !== step.key) })}>
-                  <Trash2 size={15} aria-hidden="true" />
-                  Remove
-                </button>
+    <div className="controls run-form">
+      <SequenceLibrary name={draft.name ?? ''} request={request} valid={complete}
+        rename={name => update({ name })}
+        load={({ name, request: r }) => update({
+          name,
+          steps: r.steps.map((s, key) => stepDraft(key, s)),
+          rounds: String(r.rounds),
+          center: !!r.center_on,
+          draftTarget: targetDraft(r.center_on),
+          draftFlip: flipDraft(r.flip),
+          draftGuide: runGuideDraft(guiders, r.guide, guided),
+        })}
+      />
+      <form
+        className="controls"
+        aria-label={active ? "Edit draft" : "New run"}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!active && complete && !sending && !busy) void send(() => startExposures(request));
+        }}
+      >
+        <ol className="run-steps">
+          {steps.map((step, index) => (
+            <li key={step.key} aria-label={`Step ${index + 1}`}>
+              <div className="step-heading">
+                <span>Step {index + 1}</span>
+                {steps.length > 1 && (
+                  <button type="button" title={`Remove step ${index + 1}`}
+                    onClick={() => update({ steps: steps.filter((s) => s.key !== step.key) })}>
+                    <Trash2 size={15} aria-hidden="true" />
+                    Remove
+                  </button>
+                )}
+              </div>
+              {(filters.length > 0 || step.filter) && (
+                <label>
+                  Filter
+                  <select value={step.filter} onChange={(e) => change(step.key, { filter: e.target.value })}>
+                    <option value="">Current</option>
+                    {/* one the wheel no longer has stays in sight; the daemon refuses it */}
+                    {[...new Set([...filters, ...(step.filter ? [step.filter] : [])])].map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               )}
-            </div>
-            {(filters.length > 0 || step.filter) && (
               <label>
-                Filter
-                <select value={step.filter} onChange={(e) => change(step.key, { filter: e.target.value })}>
-                  <option value="">Current</option>
-                  {/* one the wheel no longer has stays in sight; the daemon refuses it */}
-                  {[...new Set([...filters, ...(step.filter ? [step.filter] : [])])].map((name) => (
-                    <option key={name} value={name}>
-                      {name}
+                Seconds
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  max={3600}
+                  value={step.seconds}
+                  onChange={(e) => change(step.key, { seconds: e.target.value })}
+                />
+              </label>
+              <label>
+                Frames
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  value={step.count}
+                  onChange={(e) => change(step.key, { count: e.target.value })}
+                />
+              </label>
+              <label>
+                Type
+                <select value={step.type} onChange={(e) => change(step.key, { type: e.target.value as ImageType })}>
+                  {TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {words(t)}
                     </option>
                   ))}
                 </select>
               </label>
+            </li>
+          ))}
+        </ol>
+        <div className="row step-tools">
+          <button
+            type="button"
+            disabled={steps.length >= 50}
+            onClick={() => {
+              const key = Math.max(...steps.map((s) => s.key)) + 1;
+              update({ steps: [...steps, { ...steps[steps.length - 1], key }] });
+            }}
+          >
+            <Plus size={16} aria-hidden="true" />
+            Add step
+          </button>
+          <label>
+            Rounds
+            <input type="number" inputMode="numeric" min={1} value={rounds} onChange={(e) => update({ rounds: e.target.value })} />
+          </label>
+        </div>
+        {(target !== undefined || center) && (
+          <label className="check">
+            <input type="checkbox" checked={center} onChange={(e) => update({ center: e.target.checked })} />
+            Centre target
+          </label>
+        )}
+        {center && (
+          <div className="run-target">
+            <TargetFields draft={draftTarget} filters={filters} onChange={(draftTarget) => update({ draftTarget })} />
+            {(timed || draftFlip.flips) && <FlipFields draft={draftFlip} onChange={(draftFlip) => update({ draftFlip })} />}
+          </div>
+        )}
+        {(guiders.length > 0 || draftGuide.guides) && (
+          <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
+        )}
+        <div className="run-total">
+          <div>
+            {complete && (
+              <strong>{left.frames} {left.frames === 1 ? 'frame' : 'frames'} · {duration(left.seconds)} exposure</strong>
             )}
-            <label>
-              Seconds
-              <input
-                type="number"
-                inputMode="decimal"
-                step="any"
-                max={3600}
-                value={step.seconds}
-                onChange={(e) => change(step.key, { seconds: e.target.value })}
-              />
-            </label>
-            <label>
-              Frames
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                value={step.count}
-                onChange={(e) => change(step.key, { count: e.target.value })}
-              />
-            </label>
-            <label>
-              Type
-              <select value={step.type} onChange={(e) => change(step.key, { type: e.target.value as ImageType })}>
-                {TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {words(t)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </li>
-        ))}
-      </ol>
-      <div className="row step-tools">
-        <button
-          type="button"
-          disabled={steps.length >= 50}
-          onClick={() => {
-            const key = Math.max(...steps.map((s) => s.key)) + 1;
-            update({ steps: [...steps, { ...steps[steps.length - 1], key }] });
-          }}
-        >
-          <Plus size={16} aria-hidden="true" />
-          Add step
-        </button>
-        <label>
-          Rounds
-          <input type="number" inputMode="numeric" min={1} value={rounds} onChange={(e) => update({ rounds: e.target.value })} />
-        </label>
-      </div>
-      {(target !== undefined || center) && (
-        <label className="check">
-          <input type="checkbox" checked={center} onChange={(e) => update({ center: e.target.checked })} />
-          Centre target
-        </label>
-      )}
-      {center && (
-        <div className="run-target">
-          <TargetFields draft={draftTarget} filters={filters} onChange={(draftTarget) => update({ draftTarget })} />
-          {(timed || draftFlip.flips) && <FlipFields draft={draftFlip} onChange={(draftFlip) => update({ draftFlip })} />}
+            {missing.size > 0 ? (
+              <p role="alert" className="command-error">Missing · {[...missing].join(', ')}</p>
+            ) : left.frames > 10_000 ? (
+              <p className="command-error">10,000 frames max</p>
+            ) : request.steps.some((s) => s.seconds > 3600) ? (
+              <p className="command-error">3,600 s max</p>
+            ) : <p className="muted">Auto-save on</p>}
+          </div>
+          {!active && <button type="submit" className="primary" disabled={sending || !complete || busy}>
+            Start run
+          </button>}
         </div>
-      )}
-      {(guiders.length > 0 || draftGuide.guides) && (
-        <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
-      )}
-      <div className="run-total">
-        <div>
-          {complete && (
-            <strong>{left.frames} {left.frames === 1 ? 'frame' : 'frames'} · {duration(left.seconds)} exposure</strong>
-          )}
-          {left.frames > 10_000 ? (
-            <p className="command-error">10,000 frames max</p>
-          ) : request.steps.some((s) => s.seconds > 3600) ? (
-            <p className="command-error">3,600 s max</p>
-          ) : <p className="muted">Auto-save on</p>}
-        </div>
-        <button type="submit" className="primary" disabled={sending || !complete || busy}>
-          Start run
-        </button>
-      </div>
-      {error && (
-        <p className="command-error" role="alert">
-          {error}
-        </p>
-      )}
-    </form>
+        {error && (
+          <p className="command-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </div>
   );
 }
 
@@ -239,6 +268,17 @@ function Progress({ run }: { run: ExposureRun }) {
   );
 }
 
+function DraftPanel({ active, children }: { active: boolean; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!active) return children;
+  return (
+    <details className="library" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Edit draft</summary>
+      {open && children}
+    </details>
+  );
+}
+
 export default function Sequence({ camera, run, busy }: {
   camera: DeviceSummary;
   run?: ExposureRun;
@@ -256,18 +296,19 @@ export default function Sequence({ camera, run, busy }: {
           <Progress run={run} />
         </section>
       )}
-      {ended && mayOperate && (
-        <StartForm
-          key={run?.started_at_ms}
-          camera={camera.id}
-          filters={filtersOf(devices, camera.id)}
-          last={run}
-          target={mount ? (centering?.request.on ?? null) : undefined}
-          timed={isTimed(mount)}
-          guiders={mount ? guideCameras(devices).filter((c) => c.id !== camera.id) : []}
-          guided={guiding?.request.settings}
-          busy={busy}
-        />
+      {mayOperate && (
+        <DraftPanel key={run?.started_at_ms} active={!ended}>
+          <StartForm
+            camera={camera.id}
+            filters={filtersOf(devices, camera.id)}
+            last={run}
+            target={mount ? (centering?.request.on ?? null) : undefined}
+            timed={isTimed(mount)}
+            guiders={mount ? guideCameras(devices).filter((c) => c.id !== camera.id) : []}
+            guided={guiding?.request.settings}
+            busy={busy}
+          />
+        </DraftPanel>
       )}
       {!run && !mayOperate && <p className="empty">No runs</p>}
     </div>

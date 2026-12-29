@@ -365,6 +365,43 @@ fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sequences_survive_restart_independently_of_the_live_run() {
+    let bench = bench(true, 0, &SOON).await;
+    let original = request(vec![step(Some("L"), 0.1, 2)], 2);
+    let save = |name: &str, request| bench.runs.set_sequence(name.to_owned(), request);
+    refused(save(" ", Some(original.clone())), "characters");
+    refused(save("a/b", Some(original.clone())), "slashes");
+    assert!(save("Bad", Some(request(vec![step(Some("missing"), 1., 1)], 1))).is_err());
+    save("M 42", Some(original.clone())).unwrap();
+    save("Remove", Some(original.clone())).unwrap();
+    assert!(bench.runs.latest().is_empty());
+    let active = bench.runs.sequences()[0].request.clone();
+    bench.runs.start(active).unwrap();
+    let edited = guided(9, Some(3));
+    save("M 42", Some(edited.clone())).unwrap();
+    save("Remove", None).unwrap();
+    let run = bench.until(|r| r.stage.ended()).await;
+    assert_eq!(run.request, original);
+    assert_eq!(run.taken, [4]);
+    let again = ExposureRuns::new(
+        bench.rig.clone(),
+        bench.focus.clone(),
+        bench.pointing.clone(),
+        bench.guider.clone(),
+        bench.safety.clone(),
+    );
+    assert_eq!(
+        again.sequences(),
+        vec![capture_types::SavedSequence {
+            name: "M 42".into(),
+            request: edited
+        }]
+    );
+    assert_eq!(again.latest(), vec![run]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn it_takes_every_frame_in_order() {
     let bench = bench(false, 0, &SOON).await;
     let steps = vec![step(Some("Ha"), 3.0, 2), step(Some("L"), 1.0, 1)];

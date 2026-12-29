@@ -849,6 +849,30 @@ describe('the console', () => {
     stage,
   });
 
+  it('loads a saved sequence as a draft, flags a missing filter and updates without starting', async () => {
+    const fetch = stubFetch([]);
+    open('/runs', [camera(null)]);
+    const { request } = captureRun({ stage: 'running' });
+    const missing = { ...request, steps: [{ ...request.steps[0], filter: 'Ha' }], rounds: 3 };
+    send({ type: 'sequences', sequences: [{ name: 'M 42', request: missing }] });
+    await userEvent.click(screen.getByText('Saved sequences · 1'));
+    await userEvent.selectOptions(screen.getByLabelText('Sequence'), 'M 42');
+    await userEvent.click(screen.getByRole('button', { name: 'Load' }));
+    expect(screen.getByText('Missing · Ha')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText('Filter'), '');
+    expect(screen.getByLabelText('Rounds')).toHaveValue(3);
+    expect(screen.getByLabelText('Sequence name')).toHaveValue('M 42');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/sequences', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ name: 'M 42', request: { ...request, rounds: 3 } }),
+    }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/sequences/M%2042', { method: 'DELETE' });
+    expect(fetch).not.toHaveBeenCalledWith('api/v1/exposures', expect.anything());
+  });
+
   it('controls a running sequence beside the image without switching cameras at completion', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'focuser'] };

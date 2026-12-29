@@ -381,7 +381,7 @@ settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: Device
 /**
  * The side it is on now.
  */
-pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, };
+pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
 
 /**
  * A request to find best focus.
@@ -819,6 +819,12 @@ guide: RunGuiding | null,
 flip: MeridianFlip | null, };
 
 /**
+ * Reusable exposure settings. A sequence never includes progress or
+ * pending actions. Names are unique across the rig.
+ */
+export type SavedSequence = { name: string, request: ExposureRequest, };
+
+/**
  * Frames of one kind in a run. All of them are saved.
  */
 export type ExposureStep = { 
@@ -884,7 +890,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+safety: SafetyState, sequences: Array<SavedSequence>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
 /**
@@ -914,7 +920,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+safety: SafetyState, sequences: Array<SavedSequence>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.

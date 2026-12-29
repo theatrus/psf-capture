@@ -1,5 +1,5 @@
 import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorState, ExposureRun, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
+import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -22,6 +22,7 @@ export interface RigState {
   centering: Centering | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   exposureRuns: readonly ExposureRun[];
+  sequences: readonly SavedSequence[];
   /** The guiding under way, or the last one. */
   guiding: Guiding | null;
   /** What PSF Guard is to the rig, and what it plans. */
@@ -52,6 +53,7 @@ const EMPTY: RigState = {
   triggers: [],
   centering: null,
   exposureRuns: [],
+  sequences: [],
   guiding: null,
   director: null,
   safety: null,
@@ -193,7 +195,7 @@ export class RigStore {
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, sequences: event.sequences ?? [], guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -205,6 +207,8 @@ export class RigStore {
         this.set({ triggers: event.triggers });
       } else if (event.type === 'centering') {
         this.set({ centering: event.centering });
+      } else if (event.type === 'sequences') {
+        this.set({ sequences: event.sequences });
       } else if (event.type === 'exposure_run') {
         const others = this.state.exposureRuns.filter((r) => r.request.camera !== event.run.request.camera);
         this.set({ exposureRuns: [...others, event.run] });

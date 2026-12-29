@@ -11,6 +11,7 @@ import type {
   DirectorSettings,
   DirectorState,
   ExposureRequest,
+  SavedSequence,
   ExposureRun,
   FoundEquipment,
   GuideRequest,
@@ -166,6 +167,16 @@ export const startExposures = (wanted: ExposureRequest) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+export const saveSequence = (sequence: SavedSequence) =>
+  request<SavedSequence[]>('/sequences', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(sequence),
+  });
+
+export const deleteSequence = (name: string) =>
+  request<SavedSequence[]>(`/sequences/${encodeURIComponent(name)}`, { method: 'DELETE' });
 
 const focusQueue = (camera: DeviceId) => `/exposures/${encodeURIComponent(camera)}/focus`;
 

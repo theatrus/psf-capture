@@ -21,6 +21,7 @@ export const stepDraft = (key: number, step?: ExposureStep): StepDraft => ({
 });
 
 interface Draft {
+  name?: string;
   steps: StepDraft[];
   rounds: string;
   center: boolean;

@@ -792,6 +792,11 @@ pub enum JournalRecord {
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
     ExposureRun { run: Box<ExposureRun> },
+    /// A named sequence was saved or removed.
+    SequenceChanged {
+        name: String,
+        request: Option<Box<ExposureRequest>>,
+    },
 }
 
 /// A request to find best focus.
@@ -1329,6 +1334,17 @@ pub struct Dither {
     pub pixels: f64,
 }
 
+/// Reusable exposure settings. A sequence never includes progress or
+/// pending actions. Names are unique across the rig.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct SavedSequence {
+    pub name: String,
+    pub request: ExposureRequest,
+}
+
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1511,6 +1527,7 @@ pub enum EventKind {
         director: Box<DirectorState>,
         /// What watches the weather and the roof, and what it says.
         safety: Box<SafetyState>,
+        sequences: Vec<SavedSequence>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -1524,6 +1541,8 @@ pub enum EventKind {
     Centering { centering: Box<Centering> },
     /// An exposure run came further, paused, went on or ended.
     ExposureRun { run: Box<ExposureRun> },
+    /// The current library after saving or deleting a sequence.
+    Sequences { sequences: Vec<SavedSequence> },
     /// Guiding came to another stage, or ended.
     Guiding { guiding: Box<Guiding> },
     /// The tie to PSF Guard or its plan changed.

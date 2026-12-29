@@ -62,7 +62,8 @@ impl Journal {
                  kind TEXT NOT NULL,
                  record TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);",
+             CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
+             CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);",
         )?;
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { db: Mutex::new(db) })
@@ -102,6 +103,18 @@ impl Journal {
         self.read(
             "SELECT seq, at_ms, device, record FROM journal WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
             params![before, limit as i64],
+        )
+    }
+
+    /// The last change to each named sequence, including deletions.
+    /// No history cutoff. A sequence may predate years of captures.
+    pub fn sequence_changes(&self) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq, at_ms, device, record FROM journal WHERE seq IN (
+                SELECT MAX(seq) FROM journal WHERE kind = 'sequence_changed'
+                GROUP BY json_extract(record, '$.name')
+             )",
+            [],
         )
     }
 

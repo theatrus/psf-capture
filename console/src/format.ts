@@ -415,6 +415,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const error = rms ? ` (RMS error ${guideDistance(rms.total, request.settings.scale_arcsec)})` : '';
       return line(`${text}${error}`, tone === 'error');
     }
+    case 'sequence_changed':
+      return line(`${record.name} · ${record.request ? 'Sequence saved' : 'Sequence deleted'}`);
     case 'exposure_run': {
       const { run } = record;
       const left = runLeft(run).frames;

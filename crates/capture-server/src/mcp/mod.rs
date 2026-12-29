@@ -21,7 +21,8 @@ use base64::Engine;
 use capture_types::{
     AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId,
     DirectorPairing, DirectorSettings, EventKind, ExposureRequest, ExposureStage, GuideRequest,
-    GuideStage, PlanStart, RigEvent, SafetyDrill, SafetySettings, SafetySource, Setup,
+    GuideStage, PlanStart, RigEvent, SafetyDrill, SafetySettings, SafetySource, SavedSequence,
+    Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -123,6 +124,12 @@ struct DeviceArgs {
 struct CameraArgs {
     /// The run's camera: its `id` in get_rig.
     camera: DeviceId,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SequenceName {
+    name: String,
 }
 
 /// What the rig does, and what it was last told.
@@ -797,6 +804,42 @@ impl Mcp {
     #[tool(annotations(destructive_hint = false))]
     async fn stop_guiding(&self, context: RequestContext<RoleServer>) -> Answer {
         self.post(&context, "/guiding/stop", None).await
+    }
+
+    /// Read the rig's named sequences. To start one, pass its request
+    /// to start_exposure_run after checking its equipment.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_sequences(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/sequences").await
+    }
+
+    /// Save or replace a named sequence. Leaves current runs alone.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn save_sequence(
+        &self,
+        Parameters(saved): Parameters<SavedSequence>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        either(
+            self.call(
+                &context,
+                Method::PUT,
+                "/sequences".into(),
+                Some(json_of(&saved)),
+            )
+            .await,
+        )
+    }
+
+    /// Delete a named sequence. Leaves current runs alone.
+    #[tool(annotations(destructive_hint = true))]
+    async fn delete_sequence(
+        &self,
+        Parameters(saved): Parameters<SequenceName>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/sequences/{}", api::encode(&saved.name));
+        either(self.call(&context, Method::DELETE, path, None).await)
     }
 
     /// Takes a list of frames by itself: centred on a target, guided,

@@ -38,7 +38,7 @@ use capture_safety::Safety;
 use capture_store::StoreError;
 use capture_types::{
     AutofocusRequest, CenterOn, DeviceClass, DeviceId, EventKind, ExposureRequest, ExposureRun,
-    ExposureStage, ExposureStep, ImageType, JournalRecord, MeridianFlip, RunGuiding,
+    ExposureStage, ExposureStep, ImageType, JournalRecord, MeridianFlip, RunGuiding, SavedSequence,
 };
 use ops::{Tools, centering, mount_state, tracks};
 use std::collections::BTreeMap;
@@ -95,6 +95,7 @@ pub struct ExposureRuns {
     guider: Arc<Guider>,
     safety: Safety,
     runs: Arc<Mutex<Runs>>,
+    library: Mutex<BTreeMap<String, ExposureRequest>>,
     turns: Turns,
     waits: Arc<[Duration]>,
     lost: Duration,
@@ -137,7 +138,23 @@ impl ExposureRuns {
             tracing::warn!(error = %e, "the past exposure runs cannot be read");
             Runs::new()
         });
+        let mut library = BTreeMap::new();
+        match rig.journal().sequence_changes() {
+            Ok(changes) => {
+                for entry in changes {
+                    if let JournalRecord::SequenceChanged {
+                        name,
+                        request: Some(request),
+                    } = entry.record
+                    {
+                        library.insert(name, *request);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot read saved sequences"),
+        }
         Self {
+            library: Mutex::new(library),
             rig,
             focus,
             pointing,
@@ -154,6 +171,68 @@ impl ExposureRuns {
     /// Each camera's run: the one under way, or the last one.
     pub fn latest(&self) -> Vec<ExposureRun> {
         lock(&self.runs).values().map(|k| k.run.clone()).collect()
+    }
+
+    /// Saved drafts, including those whose equipment has since changed.
+    pub fn sequences(&self) -> Vec<SavedSequence> {
+        Self::list(&self.library.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn list(library: &BTreeMap<String, ExposureRequest>) -> Vec<SavedSequence> {
+        library
+            .iter()
+            .map(|(name, request)| SavedSequence {
+                name: name.clone(),
+                request: request.clone(),
+            })
+            .collect()
+    }
+
+    /// Save or delete a draft without taking equipment or altering a run.
+    pub fn set_sequence(
+        &self,
+        name: String,
+        request: Option<ExposureRequest>,
+    ) -> Result<Vec<SavedSequence>, DeviceError> {
+        if name.trim().is_empty()
+            || name.trim() != name
+            || name.chars().count() > 64
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+            || matches!(name.as_str(), "." | "..")
+        {
+            return Err(rejected(
+                "Use 1–64 characters without slashes or outer spaces",
+            ));
+        }
+        if let Some(request) = &request {
+            self.check_settings(request)?;
+        }
+        let mut library = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        if !library.contains_key(&name) {
+            if request.is_none() {
+                return Err(rejected("Sequence not found"));
+            }
+            if library.len() >= 100 {
+                return Err(rejected("Remove a saved sequence first (100 max)"));
+            }
+        }
+        self.rig
+            .record(JournalRecord::SequenceChanged {
+                name: name.clone(),
+                request: request.clone().map(Box::new),
+            })
+            .map_err(|e| DeviceError::Failed(format!("Cannot update sequences: {e}")))?;
+        if let Some(request) = request {
+            library.insert(name, request);
+        } else {
+            library.remove(&name);
+        }
+        let sequences = Self::list(&library);
+        self.rig.bus().publish(EventKind::Sequences {
+            sequences: sequences.clone(),
+        });
+        Ok(sequences)
     }
 
     /// Has the runs start nothing more, as the daemon stops.
@@ -397,7 +476,7 @@ impl ExposureRuns {
         });
     }
 
-    fn check(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
+    fn check_settings(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
         let ExposureRequest {
             camera,
             steps,
@@ -447,6 +526,11 @@ impl ExposureRuns {
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
         }
+        Ok(())
+    }
+
+    fn check(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
+        self.check_settings(request)?;
         if needs_the_sky(request)
             && let Some(why) = self.safety.forbids()
         {

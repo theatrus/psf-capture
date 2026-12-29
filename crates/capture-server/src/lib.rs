@@ -29,6 +29,9 @@
 //! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
 //! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
 //! | `POST /api/v1/guiding/stop` | End it |
+//! | `GET /api/v1/sequences` | List saved sequences |
+//! | `PUT /api/v1/sequences` | Save or replace a named sequence |
+//! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/exposures/{camera}/focus` | Queue one autofocus sweep before the next light |
@@ -101,7 +104,7 @@ use capture_types::{
     DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState,
     EventKind, ExposureRequest, ExposureRun, ExposureStage, FoundEquipment, GuideRequest, Guiding,
     Health, JournalEntry, PlanStart, RigEvent, Role, SafetyDrill, SafetyOverride, SafetySettings,
-    SafetySource, SafetyState, SafetyTest, Setup, SetupState, SignIn, Target,
+    SafetySource, SafetyState, SafetyTest, SavedSequence, Setup, SetupState, SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -334,6 +337,8 @@ pub fn router(state: AppState) -> Router {
         .route("/guiding", get(guiding).post(start_guiding))
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
+        .route("/sequences", get(sequences).put(save_sequence))
+        .route("/sequences/{name}", axum::routing::delete(delete_sequence))
         .route("/exposures", get(exposures).post(start_exposures))
         .route(
             "/exposures/{camera}/focus",
@@ -563,6 +568,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             triggers: s.focus.triggers(),
             centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
+            sequences: s.exposures.sequences(),
             guiding: s.guider.latest().map(Box::new),
             director: Box::new(s.director.state()),
             safety: Box::new(s.safety.state()),
@@ -904,6 +910,31 @@ async fn test_source(
     s.access.check(&headers, Role::Configure)?;
     let Json(source) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     Ok(ok(Safety::test(source).await.map_err(ApiError::Device)?))
+}
+
+async fn sequences(State(s): State<AppState>) -> ApiResponse<Vec<SavedSequence>> {
+    ok(s.exposures.sequences())
+}
+
+async fn save_sequence(
+    State(s): State<AppState>,
+    body: Result<Json<SavedSequence>, JsonRejection>,
+) -> ApiResult<Vec<SavedSequence>> {
+    let Json(saved) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .exposures
+        .set_sequence(saved.name, Some(saved.request))
+        .map_err(ApiError::Device)?))
+}
+
+async fn delete_sequence(
+    State(s): State<AppState>,
+    Path(name): Path<String>,
+) -> ApiResult<Vec<SavedSequence>> {
+    Ok(ok(s
+        .exposures
+        .set_sequence(name, None)
+        .map_err(ApiError::Device)?))
 }
 
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {

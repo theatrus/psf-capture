@@ -32,6 +32,9 @@ export default function GuideFields({
             value={draft.camera}
             onChange={(e) => onChange(guidedBy(draft, cameras.find((c) => c.id === e.target.value)!))}
           >
+            {draft.camera && !cameras.some(c => c.id === draft.camera) && (
+              <option value={draft.camera} disabled>{draft.camera} · Missing</option>
+            )}
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}

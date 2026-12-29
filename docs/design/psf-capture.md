@@ -1243,6 +1243,10 @@ operations.
 
 - **It runs in the daemon.** The console starts it and shows it; closing
   the console changes nothing. Each camera can have one run at a time.
+- **Saved sequences** live in the rig journal. **Load** copies the camera's
+  steps, rounds, target, guiding and flip settings into a draft. Check the
+  equipment, then choose **Start run**. **Update** changes the named draft
+  for all consoles. Counts and pending actions stay with the current run.
 - **Each frame is an ordinary command,** so all that holds for a single
   light holds here: autofocus runs first when it is due, a full disk
   refuses the exposure, and the frame is measured and solved.

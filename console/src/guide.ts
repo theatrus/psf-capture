@@ -85,7 +85,9 @@ export function runGuideDraft(
 ): RunGuideDraft {
   return {
     guides: !!last,
-    guide: guideDraft(cameras, last?.settings ?? guided),
+    guide: last
+      ? { ...guideDraft(cameras, last.settings), camera: last.settings.camera, scale: String(last.settings.scale_arcsec ?? '') }
+      : guideDraft(cameras, guided),
     dithers: last?.dither !== null,
     every: String(last?.dither?.every ?? 1),
     pixels: String(last?.dither?.pixels ?? 5),
