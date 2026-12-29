@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DirectorState {
+    /// Starts only at dusk, after fresh Guard, safety and equipment checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub nightly: Option<Nightly>,
     /// None if the rig is not paired.
     pub link: Option<DirectorLink>,
     pub settings: DirectorSettings,
@@ -22,6 +26,42 @@ pub struct DirectorState {
     pub run: Option<PlanRun>,
     /// The plan's frames on their way to PSF Guard.
     pub uploads: FrameUploads,
+}
+
+/// A recurring schedule for one pairing. A hold applies to future starts.
+/// The current run has its own Pause and Stop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Nightly {
+    pub id: String,
+    pub suspended: bool,
+    pub next_start_ms: Option<u64>,
+    pub dawn_ms: Option<u64>,
+    pub last_start_ms: Option<u64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum NightlyAction {
+    Enable,
+    Suspend,
+    Resume,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct NightlyCommand {
+    pub action: NightlyAction,
+    /// Required for changes to an existing schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub id: Option<String>,
 }
 
 /// The rig carrying out its plan, for one night.

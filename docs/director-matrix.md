@@ -83,6 +83,10 @@ cancel Skip, queue Recenter and remove it. Each leaves the original run paused.
 The Plan row must show the requested 2×2 binning, mode 1, gain 127 and
 offset 21. The test compares these values and the 400×300 region with the
 saved records for all uploads, including the replacement after restart.
+A temporary Alpaca safety monitor lets each browser schedule, suspend,
+resume and cancel future starts. The test verifies the next dusk, checks
+that the two controls line up and leaves the current plan paused. The
+fixture restores the original monitoring settings before restarting.
 
 Use a new output file each time. The command starts two loopback servers
 with a disposable account, catalog, registry and synthetic sky. It uses a

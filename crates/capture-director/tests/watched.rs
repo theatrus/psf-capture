@@ -230,3 +230,223 @@ async fn a_daemon_that_comes_back_looks_first() {
     bench.restart_with(all_night(), alone).await;
     bench.until(|run| waits_for(run, "any more")).await;
 }
+
+fn schedule(b: &Bench, action: NightlyAction) -> Option<Nightly> {
+    let id = b.director.state().nightly.map(|s| s.id);
+    b.director
+        .nightly(NightlyCommand { action, id })
+        .unwrap()
+        .nightly
+}
+
+fn observing_window(length_ms: u64) -> capture_director::Timing {
+    let mut timing = until_dawn(length_ms + 3500);
+    timing.night.as_mut().unwrap().0 = capture_device::frame::now_ms() + 3500;
+    timing
+}
+
+fn located() -> MountState {
+    MountState {
+        position_state: PositionState::Known,
+        ..bench::MOUNT
+    }
+}
+
+async fn schedule_until(b: &Bench, check: impl Fn(&Nightly) -> bool) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if b.director.state().nightly.is_some_and(|s| check(&s)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Missed schedule state: {:?}, run: {:?}",
+            b.director.state().nightly,
+            b.run()
+        )
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nightly_starts_after_dusk_only_once_even_if_the_daemon_restarts() {
+    let timing = observing_window(12000);
+    let (dusk, dawn) = timing.night.unwrap();
+    let mut b = Bench::with(located(), timing.clone(), goals()).await;
+    assert!(b.director.state().nightly.is_none());
+    let enable = NightlyCommand {
+        action: NightlyAction::Enable,
+        id: None,
+    };
+    assert!(
+        b.director
+            .nightly(enable.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("monitor")
+    );
+    let _weather = weather(&b, SafetyResponse::Park).await;
+    let armed = b.director.nightly(enable.clone()).unwrap().nightly.unwrap();
+    assert_eq!(armed.next_start_ms, Some(dusk));
+    assert!(b.director.nightly(enable).is_err());
+    assert!(b.run().is_none());
+    b.restart(timing.clone()).await;
+    assert_eq!(b.director.state().nightly, Some(armed));
+    schedule_until(&b, |s| s.last_start_ms.is_some()).await;
+    let run = b.until(is_through).await;
+    assert!(run.started_at_ms >= dusk);
+    assert_eq!(run.taken, 3);
+    let later = b.director.state().nightly.unwrap();
+    assert!(later.next_start_ms.unwrap() >= dawn);
+    assert_eq!(later.last_start_ms, Some(run.started_at_ms));
+    b.emptied().await;
+    b.restart(timing.clone()).await;
+    let done = b.until(|r| r.stage.ended()).await;
+    assert!(matches!(done.stage, PlanStage::Done { .. }), "{done:?}");
+    assert!(b.mount().parked);
+    assert_eq!(done.taken, 3);
+    assert_eq!(done.started_at_ms, run.started_at_ms);
+    assert_eq!(b.director.state().nightly, Some(later));
+    assert_eq!(
+        b.story()
+            .iter()
+            .filter(|e| matches!(e, JournalRecord::PlanStarted {}))
+            .count(),
+        1
+    );
+}
+
+async fn blocked_on(b: &Bench, why: &str) {
+    schedule_until(b, |s| {
+        s.reason.as_ref().is_some_and(|reason| reason.contains(why))
+    })
+    .await;
+    assert!(b.mount().parked);
+    assert!(b.run().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nightly_rechecks_the_coordinator_clock_weather_hold_and_ownership() {
+    let b = Bench::with(located(), observing_window(60_000), long()).await;
+    let _server = weather(&b, SafetyResponse::Park).await;
+    let source = b.safety.settings().sources[0].name.clone();
+    let answer = |minutes| {
+        b.safety
+            .answer_for(&SafetyOverride {
+                source: source.clone(),
+                minutes,
+            })
+            .unwrap()
+    };
+    answer(5.);
+    b.guard.said().down = true;
+    schedule(&b, NightlyAction::Enable);
+    blocked_on(&b, "PSF Guard").await;
+    {
+        let mut guard = b.guard.said();
+        guard.down = false;
+        guard.skew_ms = -120_000;
+    }
+    blocked_on(&b, "Clock").await;
+    b.guard.said().skew_ms = 0;
+    blocked_on(&b, &source).await;
+    let hold = b.director.hold_automation(false).unwrap();
+    answer(0.);
+    blocked_on(&b, "hold").await;
+    let device = DeviceId::new("camera");
+    let actor = CommandActor {
+        source: CommandSource::Console,
+        account: Some("Observer".into()),
+        token_label: None,
+    };
+    let reservation = capture_device::operator::run(actor.clone(), async {
+        b.director.reserve_device(ReserveDevice {
+            device: device.clone(),
+            seconds: 120,
+            reason: None,
+        })
+    })
+    .await
+    .unwrap();
+    b.director.release_automation(hold.since_ms).unwrap();
+    blocked_on(&b, "camera").await;
+    capture_device::operator::run(actor, async {
+        b.rig.release_device(&ReleaseDevice {
+            device,
+            id: reservation.id,
+        })
+    })
+    .await
+    .unwrap();
+    schedule_until(&b, |s| s.last_start_ms.is_some()).await;
+    b.until(exposes).await;
+    schedule(&b, NightlyAction::Suspend);
+    assert!(!b.run().unwrap().stage.ended());
+    b.director.stop().unwrap();
+    b.until(|run| run.stage.ended()).await;
+    assert!(schedule(&b, NightlyAction::Cancel).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nightly_manual_start_claims_the_window_and_stop_survives_reboot() {
+    let timing = observing_window(60_000);
+    let mut b = Bench::with(located(), timing.clone(), goals()).await;
+    let _server = weather(&b, SafetyResponse::Park).await;
+    let armed = schedule(&b, NightlyAction::Enable).unwrap();
+    let paused = schedule(&b, NightlyAction::Suspend).unwrap();
+    assert!(paused.suspended && paused.next_start_ms.is_none());
+    assert!(
+        b.director
+            .nightly(NightlyCommand {
+                action: NightlyAction::Resume,
+                id: Some(armed.id)
+            })
+            .is_err()
+    );
+    schedule(&b, NightlyAction::Resume);
+    let state = b.director.start(ATTENDED).unwrap();
+    let later = state.nightly.unwrap().next_start_ms.unwrap();
+    assert!(later >= timing.night.unwrap().1);
+    b.director.stop().unwrap();
+    b.until(|run| run.stage.ended()).await;
+    b.restart(timing.clone()).await;
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    assert!(b.run().is_none());
+    assert_eq!(
+        b.director.state().nightly.unwrap().next_start_ms,
+        Some(later)
+    );
+    b.director.stop_nights().unwrap();
+    b.restart(timing).await;
+    assert!(b.director.state().nightly.unwrap().suspended);
+    assert!(b.run().is_none());
+    b.director.unpair().await.unwrap();
+    assert!(b.director.state().nightly.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nightly_holds_for_an_expired_assignment_and_an_unconfirmed_mount() {
+    let b = Bench::new(observing_window(60_000), goals()).await;
+    let _server = weather(&b, SafetyResponse::Park).await;
+    {
+        let mut guard = b.guard.said();
+        let old = capture_device::frame::now_ms() - 2 * 86_400_000;
+        guard.windows.insert("first", (old, old + 3_600_000));
+        guard.revision += 1;
+    }
+    schedule(&b, NightlyAction::Enable);
+    blocked_on(&b, "valid Guard plan").await;
+    {
+        let mut guard = b.guard.said();
+        guard.windows.clear();
+        guard.revision += 1;
+    }
+    blocked_on(&b, "mount position").await;
+    b.safety.set(SafetySettings::default()).unwrap();
+    schedule_until(&b, |s| s.suspended).await;
+    assert!(b.mount().parked);
+    assert!(b.run().is_none());
+}

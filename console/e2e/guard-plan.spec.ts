@@ -50,5 +50,41 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
     await expect(goals).toContainText('2×2 · Mode 1 · Gain 127 · Offset 21');
     await goals.scrollIntoViewIfNeeded();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    const nights = page.getByRole('region', { name: 'Nightly starts' });
+    const state = async () => (await (await request.get(api + '/director')).json()).data;
+    expect((await state()).nightly).toBeUndefined();
+    try {
+      await button('Schedule').click();
+      await expect(nights).toContainText('move unattended');
+      await button('Enable nightly').click();
+      await expect(nights).toContainText('Next start');
+      const future = (await (await request.get(api + '/director')).json()).data.nightly;
+      expect(future.next_start_ms).toBeGreaterThan(Date.now());
+      await page.getByRole('link', { name: 'Run', exact: true }).click();
+      await expect(page.getByRole('complementary', { name: 'Run tools' })).toBeVisible();
+      await nights.scrollIntoViewIfNeeded();
+      await expect(nights).toContainText('Next start');
+      await expect(button('Resume')).toBeEnabled();
+      const [suspend, cancel] = await Promise.all([button('Suspend').boundingBox(), button('Cancel schedule').boundingBox()]);
+      expect(Math.abs(suspend!.width - cancel!.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(suspend!.y - cancel!.y)).toBeLessThanOrEqual(1);
+      await button('Suspend').click();
+      await expect(nights).toContainText('Suspended');
+      await page.reload();
+      await button('Resume nightly').click();
+      await button('Enable nightly').click();
+      await expect(nights).toContainText('Next start');
+      await button('Cancel schedule').click();
+      await expect(button('Remove schedule')).toBeEnabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+      await button('Remove schedule').click();
+      await expect(nights).toHaveCount(0);
+    } finally {
+      const held = await state();
+      if (held.nightly && held.run?.started_at_ms === before.started_at_ms) {
+        await request.post(api + '/director/nightly', { data: { action: 'cancel', id: held.nightly.id } });
+      }
+    }
+    expect(await run()).toEqual(before);
   });
 }

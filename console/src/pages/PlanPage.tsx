@@ -1,6 +1,7 @@
 import { lazy, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { reserved } from '../reservations';
+import NightlyStarts from '../components/NightlyStarts';
 import { pairDirector, refreshDirector, setDirector, startPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
@@ -431,6 +432,7 @@ export default function PlanPage() {
       {link ? (
         <>
           <RunPart director={director} />
+          <NightlyStarts key={director.nightly?.id} director={director} />
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
           <LinkPart link={link} />
           {mayConfigure && <LiveAccessPanel key={link.address} />}

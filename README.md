@@ -938,12 +938,24 @@ rig with it on the Plan page:
 - [**Live access**](docs/live.md) lets a signed-in Guard user open this rig’s
   console from **Rigs › Live**. Install the relay beside Guard, then grant
   **View** or **Operate** under **Setup › Plan**. Access starts off.
-- **Start plan** starts it, for one night. Nothing moves before
-  that. At dusk the rig unparks, centres on what PSF Guard's planner picks,
+- **Start plan** runs one night. At dusk the rig unparks, centres on
+  what PSF Guard's planner picks,
   guides, dithers and exposes. At dawn it parks. How it guides, when it
   flips, and what counts as dark are under **Settings**. The flip is off
   until you set it, and the mount then tracks past the meridian until its own
   limits stop it.
+- For recurring starts, enable safety monitoring and **Park at dawn**.
+  In **Setup → Plan**, choose **Schedule → Enable nightly**. This allows
+  unattended mount motion. Check **Next start** on **Run**. Enabling after
+  dark schedules the following dusk. A manual start counts for that night.
+- **Suspend** and **Cancel schedule** affect future starts. **Resume nightly**
+  schedules the next dusk. **Stop** and **Shut down** also suspend nightly
+  starts. Changing equipment or safety settings requires review. Re-pairing
+  clears the schedule.
+- At dusk Capture waits for current Guard time, a valid plan, available
+  equipment, a trusted mount position and fresh safety readings. It cannot
+  open a roof. Check any waiting reason on **Run**. An outage can delay the
+  start until later that night. No missed night is replayed.
 - **It waits while it is not safe**, and goes on once it has been safe for a
   while. With nothing that [watches the weather and the
   roof](#watch-the-weather-and-the-roof), it starts only if you say that

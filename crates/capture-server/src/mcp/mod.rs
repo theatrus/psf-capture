@@ -1477,6 +1477,19 @@ impl Mcp {
         self.post(&context, "/director/refresh", None).await
     }
 
+    /// Change future starts at dusk on a monitored rig. Enable and resume may
+    /// cause unattended motion and require Configure. For suspend, resume and
+    /// cancel, pass the current nightly id from get_plan. Does not stop a run.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = false))]
+    async fn schedule_nights(
+        &self,
+        Parameters(command): Parameters<capture_types::NightlyCommand>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/director/nightly", Some(json_of(&command)))
+            .await
+    }
+
     /// Carries PSF Guard's plan out for the night under way, or for the next
     /// one: centres, guides, dithers and exposes as the plan asks, tells PSF
     /// Guard of each frame and sends it. Returns at once. `run` in get_plan

@@ -46,7 +46,7 @@ import type {
   LiveAccess,
   LiveStatus,
   PairingCode,
-  PlanStart,
+  PlanStart, NightlyCommand,
   SafetyDrill,
   SafetyOverride,
   SafetySettings,
@@ -409,6 +409,11 @@ export const startPlan = (how: PlanStart) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(how),
+  });
+
+export const scheduleNights = (input: NightlyCommand) =>
+  request<DirectorState>('/director/nightly', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   });
 
 export const reserveDevice = (input: ReserveDevice) =>

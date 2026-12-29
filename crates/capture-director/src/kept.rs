@@ -51,6 +51,12 @@ pub(crate) struct Kept {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) live: Vec<capture_types::LiveGrant>,
     pub(crate) settings: DirectorSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) nightly: Option<crate::nightly::Schedule>,
+    /// Persist this in the same replacement as the run, including a manual
+    /// start before dusk. Stopping or cancelling cannot spend a night twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claimed_until_ms: Option<u64>,
     /// A confirmed discrepancy needs a fresh coordinator reading, even after restart.
     pub(crate) clock_wrong: bool,
     /// The work PSF Guard counts the rig as having.

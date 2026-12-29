@@ -919,6 +919,11 @@ pub enum JournalRecord {
     },
     /// Someone ended that.
     DirectorUnpaired {},
+    /// Change to future nightly starts, or the result of a scheduled check.
+    Nightly {
+        detail: String,
+        next_start_ms: Option<u64>,
+    },
     /// The rig began to carry out PSF Guard's plan.
     PlanStarted {},
     /// The operator has the equipment between planned lights.

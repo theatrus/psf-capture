@@ -12,7 +12,7 @@ pub(crate) const CHECK_CLOCK: &str = "Clock differs from PSF Guard. Check both c
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Bounds {
     site: Option<(f64, f64)>,
-    limits: Option<MountLimits>,
+    pub(super) limits: Option<MountLimits>,
     flip: Option<MeridianFlip>,
 }
 
@@ -30,6 +30,7 @@ impl Director {
     /// Register the setup used to build the current rig before beginning the
     /// coordinator. Command-line equipment has no editable file.
     pub fn watch_setup(&self, file: Option<PathBuf>, setup: &Setup) {
+        let _ = self.shared.setup_key.set(crate::nightly::setup_key(setup));
         self.shared
             .setup
             .set((file, Bounds::on(setup)))

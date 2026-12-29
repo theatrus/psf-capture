@@ -383,6 +383,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Paired with PSF Guard at ${record.address}`);
     case 'director_unpaired':
       return line('PSF Guard unpaired');
+    case 'nightly':
+      return line(['Nightly', record.detail, record.next_start_ms ? new Date(record.next_start_ms).toLocaleString() : ''].filter(Boolean).join(' · '));
     case 'plan_started':
       return line('Plan started');
     case 'plan_paused':

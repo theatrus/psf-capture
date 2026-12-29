@@ -90,6 +90,7 @@
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
 //! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
 //! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
+//! | `POST /api/v1/director/nightly` | Enable, suspend, resume or cancel future dusk starts. Enabling and resuming require Configure |
 //! | `POST /api/v1/director/start` | Carry the plan out, for one night. Unless a safety source watches the rig, `attended` has to say that someone stays with it |
 //! | `POST /api/v1/director/pause` | Pause after the active frame |
 //! | `POST /api/v1/director/resume` | Check the rig and resume the plan |
@@ -482,6 +483,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/director/unpair", post(unpair_director))
         .route("/director/settings", put(set_director))
         .route("/director/refresh", post(refresh_director))
+        .route("/director/nightly", post(change_nights))
         .route("/director/start", post(start_plan))
         .route("/director/pause", post(pause_plan))
         .route("/director/resume", post(resume_plan))
@@ -1314,6 +1316,25 @@ async fn refresh_director(State(s): State<AppState>) -> ApiResult<DirectorState>
     Ok(ok(s.director.refresh().await.map_err(ApiError::Device)?))
 }
 
+async fn change_nights(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::NightlyCommand>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    use capture_types::NightlyAction;
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if matches!(
+        request.action,
+        NightlyAction::Enable | NightlyAction::Resume
+    ) {
+        s.access.check(&headers, Role::Configure)?;
+    }
+    let result = tokio::task::spawn_blocking(move || s.director.nightly(request))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(result.map_err(ApiError::Device)?))
+}
+
 /// Answers once the run has started. Without a body, nobody stays with the
 /// rig.
 async fn start_plan(
@@ -1417,10 +1438,12 @@ async fn shut_down(State(s): State<AppState>) -> ApiResult<SafetyState> {
     let state = s.safety.shut_down().map_err(ApiError::Device)?;
     // whatever is not under way need not end
     s.exposures.finish_manual();
+    let suspension = s.director.stop_nights();
     let _ = s.director.stop();
     for run in s.exposures.latest() {
         let _ = s.exposures.end(&run.request.camera);
     }
+    suspension.map_err(ApiError::Device)?;
     Ok(ok(state))
 }
 
@@ -1823,6 +1846,7 @@ async fn preview_response(
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
     s.exposures.finish_manual();
+    let suspension = s.director.stop_nights();
     let _ = s.director.stop();
     s.safety.stop();
     let stoppable = s.rig.devices().iter().filter(|d| {
@@ -1835,13 +1859,16 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
         stoppable.map(async |d| (d, d.command(DeviceCommand::Abort {}).await)),
     )
     .await;
-    let failures: Vec<String> = results
+    let mut failures: Vec<String> = results
         .iter()
         .filter_map(|(d, result)| {
             let error = result.as_ref().err()?;
             Some(format!("{} may not have stopped: {error}", d.info().name))
         })
         .collect();
+    if let Err(error) = suspension {
+        failures.push(error.to_string());
+    }
     if !failures.is_empty() {
         return Err(ApiError::Device(DeviceError::Uncertain(
             failures.join(". "),
@@ -3086,6 +3113,7 @@ mod tests {
             ("POST", "/director/unpair"),
             ("PUT", "/director/settings"),
             ("POST", "/director/refresh"),
+            ("POST", "/director/nightly"),
             ("POST", "/director/start"),
             ("GET", "/automation"),
             ("POST", "/automation/reservations"),
@@ -3144,6 +3172,19 @@ mod tests {
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
             assert_eq!(status, StatusCode::OK);
             let cookie = cookie.unwrap();
+            for action in ["enable", "resume"] {
+                assert_eq!(
+                    send(
+                        "POST",
+                        "/director/nightly",
+                        &cookie,
+                        Some(json!({"action":action}))
+                    )
+                    .await
+                    .0,
+                    StatusCode::FORBIDDEN
+                );
+            }
             for (method, path) in [
                 ("GET", "/setup/profiles"),
                 ("PUT", "/setup/profiles"),

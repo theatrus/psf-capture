@@ -14,6 +14,8 @@ import FrameViewer from '../components/FrameViewer';
 import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
+import { nextNight } from '../plan';
+import NightlyStarts from '../components/NightlyStarts';
 import RunRules from '../components/RunRules';
 import RunActions, { PlanActions } from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
@@ -87,7 +89,9 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const reservation = !held && !preview && !busy && (paused || mode === 'idle') &&
     equipment(rig.devices, camera.id, guide?.settings.camera).find(d => d.reservation);
   const saved = !held && next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
-  const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
+  const scheduled = mode === 'idle' && !busy && rig.director?.camera === camera.id ? rig.director.nightly : null;
+  const ready = scheduled && !scheduled.suspended ? `Guard · ${nextNight(scheduled)}`
+    : !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
   const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save
     ? clock?.elapsed : undefined;
@@ -203,6 +207,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       ) : (
         <h2>{planned ? 'Plan' : 'Sequence'}</h2>
       )}
+      {!active && !planned && director?.nightly && <NightlyStarts key={director.nightly.id} director={director} compact />}
       <RoutineStatus camera={camera.id} toolbar />
       <RunGuide camera={camera} expected={planned ? plan.settings.guide?.settings.camera : active ? run.request.guide?.settings.camera : undefined} />
       {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
@@ -215,6 +220,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {planned && plan.run && <RunRules key={`plan-${plan.run.started_at_ms}`} camera={camera.id} run={plan.run} settings={plan.settings} />}
       {active && <RunRules key={`run-${run.started_at_ms}`} camera={camera.id} run={run} settings={run.request} />}
       <DeviceAccess devices={equipment(devices, camera.id, guide)} offer={!!planned || !!active || tab === 'manual'} />
+      {(active || planned) && director?.nightly && <NightlyStarts key={director.nightly.id} director={director} compact />}
       {tab === 'manual' && <ManualRoutine camera={camera.id} busy={busy} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
@@ -245,6 +251,8 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const camera = cameraFor(cameras, exposureRuns, chosen ?? aligning ?? planned ?? preview?.request.camera);
   if (!cameras.length) {
     return (
+      <>
+      {director?.nightly && <NightlyStarts key={director.nightly.id} director={director} />}
       <FrameReview showStars={showStars} onShowStars={setShowStars}>
         <div className="empty empty-frame">
           <Aperture size={30} aria-hidden="true" />
@@ -252,6 +260,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
           {loaded && <Link className="tool-link" to={mayConfigure ? '/setup' : '/devices'}>Set up</Link>}
         </div>
       </FrameReview>
+      </>
     );
   }
   const picker = <CameraPicker cameras={cameras} selected={camera} />;

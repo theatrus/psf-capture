@@ -14,12 +14,15 @@ import secrets
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from http.cookiejar import CookieJar
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -478,7 +481,58 @@ def delivered(c, sent):
     until(ready, done, "Plan upload")
 
 
+class Monitor(BaseHTTPRequestHandler):
+    """Read-only safety monitor for the temporary simulator only."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        key = self.path.partition("?")[0].rsplit("/", 1)[-1].lower()
+        values = {"interfaceversion": 1, "issafe": True, "connected": True}
+        if key not in values:
+            self.send_error(404)
+            return
+        txn = int(parse_qs(urlsplit(self.path).query)["ClientTransactionID"][0])
+        data = json.dumps({
+            "Value": values[key], "ErrorNumber": 0, "ErrorMessage": "",
+            "ClientTransactionID": txn, "ServerTransactionID": 1,
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 def check_console(c, started):
+    require(all(d["backend"] == "simulator" for d in c("/report")["devices"]), "Test rig only")
+    original = c("/safety/settings")
+    require(not original["sources"], "Expected a new simulator")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Monitor) as monitor:
+        thread = threading.Thread(target=monitor.serve_forever, daemon=True)
+        thread.start()
+        try:
+            source = {
+                "name": "Fixture", "kind": "monitor", "device": 0, "response": "hold",
+                "address": f"http://127.0.0.1:{monitor.server_port}",
+                "timing": {
+                    "poll_seconds": 0.5, "timeout_seconds": 2.0, "attempts": 1,
+                    "failed_checks": 1, "unsafe_readings": 1, "safe_readings": 2,
+                    "max_age_seconds": 20.0, "hold_seconds": 0.0,
+                },
+            }
+            c("/safety/settings", {"sources": [source], "resume_minutes": 0}, "PUT")
+            until(lambda: c("/safety"), lambda s: s["verdict"]["is"] == "safe", "Safety fixture", 15)
+            check_pages(c, started)
+            require(not c("/director").get("nightly"), "Console left a scheduled start")
+        finally:
+            c("/safety/settings", original, "PUT")
+            monitor.shutdown()
+            thread.join()
+
+
+def check_pages(c, started):
     console = ROOT / "console"
     subprocess.run(
         [

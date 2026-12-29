@@ -11,8 +11,8 @@
 //! picks each frame, which runs here: the rig goes on with its plan when PSF
 //! Guard cannot be reached.
 //!
-//! A plan that arrives is only shown. The rig carries it out once a person
-//! starts it, for one night.
+//! A plan starts for one night at an operator's request or under an
+//! explicitly enabled nightly schedule on a monitored rig.
 
 use capture_device::frame::now_ms;
 use capture_device::{DeviceError, Rig};
@@ -42,6 +42,7 @@ mod guard;
 mod intervention;
 mod kept;
 mod live;
+mod nightly;
 mod policy;
 use capture_astro::night;
 pub use live::LiveTarget;
@@ -119,6 +120,8 @@ struct Shared {
     session: Uuid,
     now: Mutex<Now>,
     setup: std::sync::OnceLock<(Option<PathBuf>, guard::Bounds)>,
+    setup_key: std::sync::OnceLock<String>,
+    schedule_changed: Notify,
     /// Held while PSF Guard is spoken to, so that two answers cannot
     /// overtake each other.
     speaking: tokio::sync::Mutex<()>,
@@ -147,6 +150,7 @@ struct Now {
     no_plan: Option<String>,
     /// When PSF Guard last said which plan it has.
     pulled_at_ms: u64,
+    checked_clock_ms: Option<u64>,
     /// The last of the work's events that this plan counts.
     counted: Option<u64>,
     /// Where the rig stands, as its own setup has it.
@@ -171,6 +175,7 @@ impl Now {
             plan: None,
             no_plan: None,
             pulled_at_ms: 0,
+            checked_clock_ms: None,
             counted: None,
             site: None,
             work: None,
@@ -227,6 +232,7 @@ impl Shared {
             },
         });
         DirectorState {
+            nightly: now.kept.nightly.as_ref().map(nightly::Schedule::shown),
             link,
             camera: report::camera(&self.rig, &now.kept.settings),
             settings: now.kept.settings.clone(),
@@ -401,6 +407,7 @@ impl Shared {
         if let Some(ms) = received {
             self.compare_clock(sent, ms, now_ms())?;
         }
+        self.lock().checked_clock_ms = received.map(|_| sent);
         if self.lock().kept.clock_wrong {
             return Err(Trouble::Odd(guard::CHECK_CLOCK.into()));
         }
@@ -1000,6 +1007,8 @@ impl Director {
                 session: Uuid::new_v4(),
                 now: Mutex::new(Now::new(None, Kept::default())),
                 setup: std::sync::OnceLock::new(),
+                setup_key: std::sync::OnceLock::new(),
+                schedule_changed: Notify::new(),
                 speaking: tokio::sync::Mutex::default(),
                 wake: Notify::new(),
                 changed: Notify::new(),
@@ -1055,6 +1064,7 @@ impl Director {
             tokio::select! {
                 () = looks => {}
                 () = shared.clone().send_all() => {}
+                () = shared.clone().schedule_loop() => {}
                 _ = closing.wait_for(|closing| *closing) => {}
             }
         });
@@ -1063,6 +1073,14 @@ impl Director {
     /// Carries the plan out for the night under way, or for the next one.
     /// While it is not safe it waits. Something, or someone, has to know.
     pub fn start(&self, how: PlanStart) -> Result<DirectorState, DeviceError> {
+        self.start_for(how, None)
+    }
+
+    fn start_for(
+        &self,
+        how: PlanStart,
+        scheduled: Option<&nightly::Due>,
+    ) -> Result<DirectorState, DeviceError> {
         let shared = &self.shared;
         shared.runs.check_automation()?;
         shared.paired().map_err(|e| rejected(e.to_string()))?;
@@ -1091,12 +1109,7 @@ impl Director {
         let camera = report::camera(&shared.rig, &settings);
         let camera = camera.ok_or_else(|| rejected("The rig has no camera"))?;
         shared.ready(&camera, &settings)?;
-        let site = {
-            let now = shared.lock();
-            let planned = now.issued.as_ref().and_then(|(plan, _)| plan.rig.site);
-            let had = now.work.as_ref().map(|work| work.constraints.rig.site);
-            now.site.or(planned).or(had)
-        };
+        let site = shared.lock().observing_site();
         let site = site.ok_or_else(|| {
             rejected("Nobody knows where the rig is. Set its site up here or in PSF Guard")
         })?;
@@ -1108,6 +1121,10 @@ impl Director {
         if shared.local_changed(&bounds) {
             return Err(rejected("Check site and limits. Restart the daemon"));
         }
+        if let Some(due) = scheduled {
+            shared.unattended(due, &settings, &camera, site, night)?;
+        }
+        let following = nightly::following(shared, night, &settings);
         let ops = shared.runs.lend(&camera, shared.wanted.subscribe())?;
         let started_at_ms = now_ms();
         {
@@ -1116,6 +1133,12 @@ impl Director {
             shared
                 .runs
                 .check_available(&camera, settings.guide.as_ref())?;
+            if now.runs() || now.kept.settings != settings {
+                return Err(rejected("Check the current plan"));
+            }
+            if let Some(due) = scheduled {
+                due.recheck(shared, &now, &settings, started_at_ms)?;
+            }
             let running = Running {
                 bounds: Some(bounds),
                 since_ms: started_at_ms,
@@ -1129,9 +1152,11 @@ impl Director {
                 target: None,
                 action_next: None,
             };
-            now.keep(|kept| kept.running = Some(running)).map_err(|e| {
-                DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
-            })?;
+            now.keep(|kept| {
+                nightly::claim(kept, night, started_at_ms, following);
+                kept.running = Some(running);
+            })
+            .map_err(|e| DeviceError::Failed(format!("The plan's start could not be kept: {e}")))?;
             now.run = Some(PlanRun {
                 policy_holds: vec![],
                 cloud: None,
@@ -1147,6 +1172,7 @@ impl Director {
             });
             shared.wanted.send_replace(Wanted::Frames);
         }
+        shared.schedule_changed.notify_one();
         shared.record(JournalRecord::PlanStarted {});
         shared.publish();
         shared.carry_out(Session::new(
@@ -1230,6 +1256,7 @@ impl Director {
             let another = now.kept.work_of != Some(of);
             now.keep(|kept| {
                 kept.live.clear();
+                kept.nightly = None;
                 kept.pairing = Some(pairing);
                 kept.work_of = Some(of);
                 if another {
@@ -1267,6 +1294,7 @@ impl Director {
             now.keep(|kept| {
                 kept.pairing = None;
                 kept.live.clear();
+                kept.nightly = None;
             })
             .map_err(|e| {
                 DeviceError::Failed(format!(
@@ -1314,7 +1342,12 @@ impl Director {
         }
         shared
             .lock()
-            .keep(|kept| kept.settings = settings)
+            .keep(|kept| {
+                if kept.settings != settings {
+                    nightly::pause(kept, "Plan settings changed");
+                }
+                kept.settings = settings;
+            })
             .map_err(|e| DeviceError::Failed(format!("The settings could not be kept: {e}")))?;
         shared.publish();
         shared.wake.notify_one();

@@ -2009,6 +2009,49 @@ describe('the console', () => {
     expect(screen.getByText(/Unencrypted connection/)).toBeInTheDocument();
   });
 
+  it('requires monitoring and explicit approval for nightly starts', async () => {
+    const user = userEvent.setup();
+    const fetch = stubDaemon(role('configure'));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    send({ type: 'safety', safety: safety({ is: 'unwatched' }) });
+    const panel = within(await screen.findByRole('region', { name: 'Nightly starts' }));
+    await user.click(panel.getByRole('button', { name: 'Schedule' }));
+    expect(panel.getByText('Enable nightly')).toBeDisabled();
+    expect(panel.getByText('Enable monitoring')).toHaveAttribute('href', '/safety');
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [weather()]) });
+    expect(panel.getByText(/move unattended/)).toBeInTheDocument();
+    expect(fetch.mock.calls.some(([p]) => p.endsWith('/nightly'))).toBe(false);
+    await user.click(panel.getByText('Enable nightly'));
+    const enable = fetch.mock.calls.find(([p]) => p.endsWith('/nightly'));
+    expect(JSON.parse(enable![1]!.body as string)).toEqual({ action: 'enable' });
+  });
+
+  it('controls future starts on Run while keeping the active light and its controls in view', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    open('/runs', [camera(frame(1), 'main')]);
+    const nights = { id: 'first', next_start_ms: 1_800_000_000_000, dawn_ms: 1_800_040_000_000,
+      suspended: false, last_start_ms: null, reason: null };
+    const plan = director({ nightly: nights, run: { started_at_ms: 1, taken: 1, stage: { stage: 'working', step: 'exposing' },
+      frame: { goal_id: 'a', target: 'M 31', filter: 'Ha', seconds: 120 } } });
+    send({ type: 'director', director: plan });
+    const panel = () => within(screen.getByRole('region', { name: 'Nightly starts' }));
+    const posts = () => fetch.mock.calls.filter(([p]) => p.endsWith('/nightly')).map(([, i]) => JSON.parse(i!.body as string));
+    await screen.findByText('Next start');
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeEnabled();
+    await user.click(panel().getByText('Suspend'));
+    expect(posts()).toEqual([{ action: 'suspend', id: 'first' }]);
+    send({ type: 'director', director: { ...plan, nightly: { ...nights, id: 'second', suspended: true, next_start_ms: null } } });
+    expect(panel().getByText('Suspended')).toBeInTheDocument();
+    expect(panel().queryByText('Resume nightly')).toBeNull();
+    await user.click(panel().getByText('Cancel schedule'));
+    expect(posts()).toHaveLength(1);
+    await user.click(panel().getByText('Remove schedule'));
+    expect(posts()[1]).toEqual({ action: 'cancel', id: 'second' });
+    expect(fetch.mock.calls.some(([p]) => p.endsWith('/director/stop'))).toBe(false);
+  });
+
   it('keeps Live off until a local configurator saves a grant', async () => {
     const user = userEvent.setup();
     const fetch = stubDaemon(role('configure'));

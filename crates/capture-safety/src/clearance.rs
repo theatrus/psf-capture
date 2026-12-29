@@ -23,6 +23,23 @@ impl Safety {
         target: (f64, f64),
         now: u64,
     ) -> Result<(), String> {
+        self.unattended_clearance()?;
+        let (ra, dec) = capture_astro::apparent(target, now);
+        let (az, alt) = capture_astro::horizontal(site, ra, dec, now);
+        let floor = self
+            .shared
+            .clearance
+            .get()
+            .map_or(20., |c| c.limits.floor(az).max(20.));
+        if !alt.is_finite() || alt <= floor {
+            return Err(format!("Target below {floor:.1}°"));
+        }
+        Ok(())
+    }
+
+    /// Require affirmative observations before automatic motion, even if a
+    /// person temporarily overrode a source for manual work.
+    pub fn unattended_clearance(&self) -> Result<(), String> {
         let state = self.state();
         if state.acting || !matches!(state.verdict, SafetyVerdict::Safe {}) {
             return Err("Wait for safety".into());
@@ -46,15 +63,15 @@ impl Safety {
                 return Err(format!("Check {}", source.name));
             }
         }
-        let (ra, dec) = capture_astro::apparent(target, now);
-        let (az, alt) = capture_astro::horizontal(site, ra, dec, now);
-        let floor = self
-            .shared
-            .clearance
-            .get()
-            .map_or(20., |c| c.limits.floor(az).max(20.));
-        if !alt.is_finite() || alt <= floor {
-            return Err(format!("Target below {floor:.1}°"));
+        if let Some(why) = state.trouble {
+            return Err(why);
+        }
+        if state
+            .rehearsal
+            .as_ref()
+            .is_some_and(|r| r.active() || r.held())
+        {
+            return Err("Check the flip in Mount".into());
         }
         Ok(())
     }

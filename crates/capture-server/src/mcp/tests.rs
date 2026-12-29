@@ -161,6 +161,7 @@ fn tool_for(route: &str) -> &'static str {
         "PUT /director/settings" => "set_plan_settings",
         "POST /director/refresh" => "refresh_plan",
         "POST /director/start" => "start_plan",
+        "POST /director/nightly" => "schedule_nights",
         "POST /director/pause" => "pause_plan",
         "POST /director/resume" => "resume_plan",
         "POST /director/action" => "queue_plan_action",

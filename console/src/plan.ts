@@ -1,7 +1,14 @@
-import type { DeviceSummary, DirectorPlan, DirectorSettings, ExposureSettings, FrameUploads, PlannedGoal, PlanStage, PlanStep } from './api/types';
+import type { DeviceSummary, DirectorPlan, DirectorSettings, ExposureSettings, FrameUploads, Nightly, PlannedGoal, PlanStage, PlanStep } from './api/types';
 import { coolingDraft, coolingOf, type CoolingDraft } from './cooling';
 import { flipDraft, flipOf, type FlipDraft } from './flip';
 import { mountDitherOf, runGuideDraft, runGuidingOf, type RunGuideDraft } from './guide';
+
+export const nightTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+export function nextNight(n: Nightly) {
+  if (n.suspended) return 'Suspended';
+  return n.reason ? 'Waiting' : n.next_start_ms ? nightTime.format(n.next_start_ms) : 'Checking dusk';
+}
 
 export function plannedCamera(s: ExposureSettings | PlannedGoal, angle?: number) {
   return [

@@ -523,7 +523,7 @@ problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -1885,6 +1885,10 @@ export type FoundPort = { port: string, what: string, };
  */
 export type DirectorState = {
 /**
+ * Starts only at dusk, after fresh Guard, safety and equipment checks.
+ */
+nightly?: Nightly,
+/**
  * None if the rig is not paired.
  */
 link: DirectorLink | null, settings: DirectorSettings,
@@ -1909,6 +1913,20 @@ run: PlanRun | null,
  * The plan's frames on their way to PSF Guard.
  */
 uploads: FrameUploads, };
+
+/**
+ * A recurring schedule for one pairing. A hold applies to future starts.
+ * The current run has its own Pause and Stop.
+ */
+export type Nightly = { id: string, suspended: boolean, next_start_ms: number | null, dawn_ms: number | null, last_start_ms: number | null, reason: string | null, };
+
+export type NightlyCommand = { action: NightlyAction,
+/**
+ * Required for changes to an existing schedule.
+ */
+id?: string, };
+
+export type NightlyAction = "enable" | "suspend" | "resume" | "cancel";
 
 /**
  * The rig carrying out its plan, for one night.

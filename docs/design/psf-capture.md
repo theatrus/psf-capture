@@ -1229,8 +1229,26 @@ revision, and changes nothing there.
 
 #### Carrying out a plan as built
 
-A person starts the plan, for one night. The rig then follows the loop
-above until dawn.
+A person starts a single night or enables a recurring start at dusk.
+Every run follows the loop above until dawn.
+
+- **Nightly starts are off by default.** A configurator can enable or
+  resume them with `POST /api/v1/director/nightly` or `schedule_nights`.
+  Operators can suspend or cancel future starts. Changes use the current
+  schedule id. The global Stop and shutdown suspend future starts. Plan
+  pause and Stop plan still control just one run.
+- **Dusk uses the observing site and the plan's solar threshold.** Arming
+  after dusk selects the following night. Both automatic and manual starts
+  record the claimed dawn together with the running plan in `director.json`.
+  A restart can resume that run. A backwards clock step, cancellation or
+  early stop cannot trigger the same scheduled night again.
+- **Automatic admission requires fresh evidence.** The scheduler refreshes
+  Guard, checks its clock, validity window, equipment report and recipe,
+  and requires a safe monitor with no overrides or drills. Roof readings
+  must be open. Check mount position and parking support. Reservations and
+  active local work take priority. A blocked start retries until dawn.
+  Equipment, monitoring and plan settings bind the schedule to its rig.
+  Pairing changes clear it. A changed target list still uses the latest plan.
 
 - **The same operations as an exposure run.** `capture-session` lends them:
   centring, guiding, dithering, the flip, autofocus and the light. While they
@@ -1321,8 +1339,7 @@ above until dawn.
   within 0.5°. A later motor shift beyond tolerance triggers a fresh solve.
   `PSFREQPA` and `PSFSOLPA` distinguish requested and last solved sky
   angles. `ROTMECH` records a stationary motor reading.
-- **Still to do** includes scheduling each night and applying horizon
-  profiles to the flip.
+- **Still to do** includes applying horizon profiles to the flip.
 
 #### Exposure runs as built
 
