@@ -43,8 +43,9 @@ export const test = base.extend<{ simulator: Simulator }>({
         const catalogs = mode === 'polar' ? resolve(data, 'sky') : data;
         if (mode === 'polar') {
           // Three synthetic star fields. No installed catalog or real equipment.
-          await promisify(execFile)('cargo', ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs],
-            { cwd: resolve('..'), windowsHide: true });
+          const sky = process.env.PSF_TEST_POLAR_SKY;
+          const args = sky ? [catalogs] : ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs];
+          await promisify(execFile)(sky || 'cargo', args, { cwd: resolve('..'), windowsHide: true });
         }
         child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
