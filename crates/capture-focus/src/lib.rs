@@ -523,7 +523,7 @@ impl Autofocus {
             Some(AutofocusStage::Focused { .. }) => Ok(()),
             Some(AutofocusStage::Stopped { .. }) => Err(stopped()),
             Some(AutofocusStage::Cancelled { .. }) => {
-                Err(DeviceError::Failed("Autofocus cancelled".into()))
+                Err(DeviceError::Aborted("Autofocus cancelled".into()))
             }
             Some(AutofocusStage::Failed { reason, .. }) => {
                 Err(DeviceError::Failed(format!("Autofocus failed. {reason}")))

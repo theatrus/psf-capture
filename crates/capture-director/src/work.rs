@@ -241,6 +241,23 @@ impl Work {
         found.map_err(|e| Broken(format!("{e:?}")))
     }
 
+    /// Quota covered for this assignment, subject to Guard's later grades.
+    /// Several goals (often different filters) can share one target.
+    pub(crate) fn target_covered(&self, target: &str) -> Result<bool> {
+        let saved = self.saved()?;
+        let mut found = false;
+        for goal in &self.assignment().goals {
+            if self.goal(&goal.id)?.target.id == target {
+                found = true;
+                if crate::changed::owed(goal, saved.get(&goal.id).copied().unwrap_or_default()) > 0
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// What PSF Guard's planner says is next.
     pub(crate) fn next(
         &self,

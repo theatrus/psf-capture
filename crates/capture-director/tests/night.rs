@@ -326,9 +326,20 @@ async fn simulated_nights() {
     for day in 0..days {
         let noon = START + day * DAY;
         let b = &mut ex.b;
+        let faults = schedule(&mut seed);
         {
             let mut said = b.guard.said();
-            said.plan_anew(|g| *g = goals(count));
+            said.plan_anew(|g| {
+                *g = goals(count);
+                // Leave room for the simulated HTTP monitor to poll after
+                // observing Exposing, even under parallel CI load. The
+                // safety response must still interrupt the first light.
+                for (goal, fault) in g.iter_mut().zip(faults) {
+                    if matches!(fault, Fault::Storm) {
+                        goal.seconds = 1.75;
+                    }
+                }
+            });
             said.windows = FIELDS
                 .iter()
                 .enumerate()
@@ -347,7 +358,7 @@ async fn simulated_nights() {
             .await;
         assert!(b.mount().parked);
         ex.record("Before dusk");
-        for (i, fault) in schedule(&mut seed).into_iter().enumerate() {
+        for (i, fault) in faults.into_iter().enumerate() {
             ex.window(noon, i, fault, count, total).await;
             total += count as usize;
         }

@@ -206,6 +206,7 @@ pub struct Operations {
 }
 
 /// What [`Operations`] are made of.
+#[derive(Clone)]
 pub(crate) struct Tools {
     pub(crate) routines: crate::routines::Registry,
     pub(crate) rig: Arc<Rig>,
@@ -292,7 +293,7 @@ impl Operations {
     }
 
     /// The guiding under way, if this work started it.
-    fn own_guiding(&self) -> Option<Guiding> {
+    pub(crate) fn own_guiding(&self) -> Option<Guiding> {
         let guiding = self.guider.latest()?;
         (Some(guiding.started_at_ms) == self.guided).then_some(guiding)
     }

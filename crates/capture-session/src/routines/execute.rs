@@ -22,7 +22,24 @@ impl Invocation {
         hook: Option<Hook>,
         session_ms: Option<u64>,
     ) -> ResultOf<Self> {
-        state.ready(&r.camera)?;
+        if matches!(hook, Some(Hook::Safe | Hook::Unsafe)) {
+            state.readable()?;
+            // Recheck the stored list at dispatch as well as at edit time.
+            // The supervisor never calls or waits on this code.
+            if !r.steps.iter().all(|step| {
+                matches!(
+                    step,
+                    Step::Snapshot {}
+                        | Step::Note { .. }
+                        | Step::CheckDevice { .. }
+                        | Step::CheckTracking {}
+                )
+            }) {
+                return Err(rejected("Unsafe routine configuration"));
+            }
+        } else {
+            state.ready(&r.camera)?;
+        }
         let run = RoutineRun {
             id: Uuid::new_v4().to_string(),
             name: r.name,
@@ -121,11 +138,11 @@ impl Invocation {
                 }
             }
         }
-        let stage = if *self.cancel.borrow() {
-            Stage::Cancelled {}
-        } else if let Some(reason) = failed {
+        // A failed return to the original focus position needs attention,
+        // even when a cancellation requested it.
+        let stage = if let Some(reason) = failed {
             Stage::Failed { reason }
-        } else if self.run.results.len() != self.run.steps.len() {
+        } else if *self.cancel.borrow() || self.run.results.len() != self.run.steps.len() {
             Stage::Cancelled {}
         } else {
             Stage::Complete {}
@@ -275,10 +292,15 @@ async fn execute(
             {
                 return Err("Check mount tracking before AF".into());
             }
-            ops.focus
+            match ops
+                .focus
                 .requested_while(request, ops.stops, cancel.clone())
                 .await
-                .map_err(|e| e.to_string())?;
+            {
+                Ok(()) => (),
+                Err(DeviceError::Aborted(_)) if *cancel.borrow() => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            }
             "Focused".into()
         }
         Step::Dither { pixels } => {
@@ -305,8 +327,18 @@ async fn execute(
                 .map(|d| d.id().clone())
                 .collect();
             let claim = Claim::take(ops.rig.clone(), ids, "Dither").map_err(|e| e.to_string())?;
-            if !ops.dither(pixels).await.map_err(message)? {
-                return Ok(None);
+            // A routine may stop the guider its session owns. A guider
+            // started by hand must settle before we release the cameras.
+            let owned = ops.own_guiding().is_some();
+            tokio::select! {
+                biased;
+                () = async { let _ = cancel.wait_for(|c| *c).await; }, if owned => {
+                    ops.stop_guiding().await;
+                    return Ok(None);
+                }
+                result = ops.dither(pixels) => if !result.map_err(message)? {
+                    return Ok(None);
+                },
             }
             if claim.ending() != Ending::None {
                 return Err("Dither interrupted".into());
@@ -368,10 +400,31 @@ impl Operations {
         session_ms: u64,
         holds: &[PolicyHold],
     ) -> ResultOf<bool> {
+        self.hook_until(hook, session_ms, holds, None).await
+    }
+
+    pub fn has_hook(&self, hook: Hook) -> bool {
+        self.routines
+            .lock()
+            .book
+            .routines
+            .iter()
+            .any(|r| r.camera == self.camera && r.hooks.contains(&hook))
+    }
+
+    /// End a pending wait or return a focus sweep at dawn. Never drop a
+    /// device operation in flight when a deadline or a pause wins.
+    pub async fn hook_until(
+        &mut self,
+        hook: Hook,
+        session_ms: u64,
+        holds: &[PolicyHold],
+        deadline_ms: Option<u64>,
+    ) -> ResultOf<bool> {
         if self.wanted() != Wanted::Frames {
             return Ok(false);
         }
-        let job = {
+        let (job, stop) = {
             let mut state = self.routines.lock();
             state.readable()?;
             let Some(r) = state
@@ -394,16 +447,132 @@ impl Operations {
             {
                 return Ok(false);
             }
-            Invocation::begin(
+            let job = Invocation::begin(
                 &self.routines,
                 &self.rig,
                 &mut state,
                 r,
                 Some(hook),
                 Some(session_ms),
-            )?
+            )?;
+            let stop = state.active[&job.run.id].cancel.clone();
+            (job, stop)
         };
-        job.drive(self, holds).await?;
+        let mut wanted = self.wanted.clone();
+        let deadline = async {
+            match deadline_ms {
+                Some(ms) => {
+                    tokio::time::sleep(Duration::from_millis(ms.saturating_sub(now_ms()))).await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let work = job.drive(self, holds);
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = wanted.wait_for(|w| *w != Wanted::Frames) => (),
+            () = deadline => (),
+            result = &mut work => return result.map(|()| true),
+        }
+        stop.send_replace(true);
+        work.await?;
         Ok(true)
+    }
+}
+
+impl ExposureRuns {
+    /// Observe transitions independently. A hook may never delay the
+    /// safety response or authorize a resume. Start once with the daemon.
+    pub fn watch_safety_hooks(&self) {
+        use capture_types::SafetyVerdict;
+        let mut events = self.rig.bus().subscribe(None).receiver;
+        let mut closing = self.closing.subscribe();
+        let registry = self.routines.clone();
+        let tools = self.tools();
+        let initial = tools.safety.state();
+        tokio::spawn(async move {
+            let mut next = Some(initial);
+            let mut unsafe_now = false;
+            let mut pending = Vec::new();
+            loop {
+                let state = if let Some(s) = next.take() {
+                    s
+                } else {
+                    tokio::select! {
+                        biased;
+                        _=closing.changed()=>return,
+                        event=events.recv()=>match event{
+                            Ok(e)=>match e.kind {EventKind::Safety{safety}=> *safety,_=>continue},
+                            Err(tokio::sync::broadcast::error::RecvError::Closed)=>return,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>tools.safety.state(),
+                        }
+                    }
+                };
+                match state.verdict {
+                    SafetyVerdict::Unsafe { .. } if !unsafe_now => {
+                        pending.push(Hook::Unsafe);
+                        unsafe_now = true;
+                    }
+                    SafetyVerdict::Safe {} if unsafe_now => {
+                        pending.push(Hook::Safe);
+                        unsafe_now = false;
+                    }
+                    SafetyVerdict::Unwatched {} => unsafe_now = false,
+                    _ => {}
+                }
+                if state.acting || pending.is_empty() || tools.safety.state().acting {
+                    continue;
+                }
+                for hook in pending.drain(..) {
+                    let jobs = {
+                        let mut state = registry.lock();
+                        let lists = state
+                            .book
+                            .routines
+                            .iter()
+                            .filter(|r| r.hooks.contains(&hook))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        lists
+                            .into_iter()
+                            .map(|r| {
+                                Invocation::begin(
+                                    &registry,
+                                    &tools.rig,
+                                    &mut state,
+                                    r,
+                                    Some(hook),
+                                    None,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    for job in jobs {
+                        let job = match job {
+                            Ok(j) => j,
+                            Err(e) => {
+                                tracing::warn!(error=%e,"Safety report unavailable");
+                                continue;
+                            }
+                        };
+                        let camera = job.run.camera.clone();
+                        let turn = Turns::default().next(&camera);
+                        let (_keep, wanted) = watch::channel(Wanted::Frames);
+                        let mut ops =
+                            Operations::new(tools.clone(), camera, turn, None, wanted, false);
+                        // A removed camera leaves an actionable journal entry.
+                        if ops.rig.get(&ops.camera.0).is_none() {
+                            let mut job = job;
+                            let _ = job.finish(Stage::Failed {
+                                reason: "Connect the routine camera".into(),
+                            });
+                        } else if let Err(e) = job.drive(&mut ops, &[]).await {
+                            tracing::warn!(error=%e,"Safety report failed");
+                        }
+                    }
+                }
+            }
+        });
     }
 }

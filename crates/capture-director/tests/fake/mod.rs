@@ -47,6 +47,8 @@ pub struct Said {
     pub skew_ms: i64,
     pub moon: Option<&'static str>,
     pub goals: Vec<Goal>,
+    /// Test programs may bind several goals to one object.
+    pub shared_targets: bool,
     pub windows: std::collections::BTreeMap<&'static str, (u64, u64)>,
     /// Where the rig is, in degrees.
     pub latitude: f64,
@@ -157,6 +159,7 @@ impl Guard {
             skew_ms: 0,
             moon: None,
             goals: goals(),
+            shared_targets: false,
             windows: Default::default(),
             latitude: 40.0,
             longitude: -3.0,
@@ -369,6 +372,30 @@ impl Said {
         });
         let wanted: Vec<_> = wanted.collect();
         let each = |of: &dyn Fn(&Goal) -> Value| wanted.iter().map(|g| of(g)).collect::<Vec<_>>();
+        // A program binds each filter goal to its shared target.
+        let owner = |g: &Goal| {
+            if !self.shared_targets {
+                return g.id;
+            }
+            wanted
+                .iter()
+                .find(|other| {
+                    other.target == g.target && other.place == g.place && other.angle == g.angle
+                })
+                .unwrap()
+                .id
+        };
+        let targets = wanted
+            .iter()
+            .filter(|g| g.id == owner(g))
+            .map(|g| {
+                json!({
+                    "id": format!("target-{}", g.id), "name": g.target,
+                    "icrs_ra_mas": mas(g.place.0), "icrs_dec_mas": mas(g.place.1),
+                    "position_angle_mas": g.angle.map(|a| a * 3_600_000),
+                })
+            })
+            .collect::<Vec<_>>();
         let filter = |place: usize| {
             let named = configuration["filters"][place]["id"].as_str();
             named.unwrap_or("filter-only").to_owned()
@@ -387,11 +414,7 @@ impl Said {
                 })),
             },
             "configuration": configuration,
-            "targets": each(&|g| json!({
-                "id": format!("target-{}", g.id), "name": g.target,
-                "icrs_ra_mas": mas(g.place.0), "icrs_dec_mas": mas(g.place.1),
-                "position_angle_mas": g.angle.map(|a| a * 3_600_000),
-            })),
+            "targets": targets,
             "recipes": each(&|g| json!({
                 "id": format!("recipe-{}", g.id), "exposure_ms": (g.seconds * 1000.0) as u64,
                 "filter_id": filter(g.filter), "binning": { "x": self.readout.0, "y": self.readout.0 }, "gain": null,
@@ -403,7 +426,7 @@ impl Said {
                 })),
             })),
             "bindings": each(&|g| json!({
-                "goal_id": g.id, "target_id": format!("target-{}", g.id),
+                "goal_id": g.id, "target_id": format!("target-{}", owner(g)),
                 "recipe_id": format!("recipe-{}", g.id),
             })),
         })

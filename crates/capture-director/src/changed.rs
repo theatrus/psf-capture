@@ -34,7 +34,7 @@ struct Asked<'a> {
 }
 
 /// Frames that are neither accepted nor waiting to be judged.
-fn owed(goal: &Goal, saved: u32) -> u32 {
+pub(crate) fn owed(goal: &Goal, saved: u32) -> u32 {
     let there = u64::from(goal.accepted) + u64::from(goal.pending) + u64::from(saved);
     u32::try_from(u64::from(goal.requested).saturating_sub(there)).unwrap_or(0)
 }

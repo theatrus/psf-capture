@@ -809,6 +809,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             polar: s.pointing.polar().map(Box::new),
             exposure_runs: s.exposures.latest(),
             automation_hold: s.exposures.automation_hold(),
+            routines: s.exposures.routines().ok().map(Box::new),
             camera_loops: s.exposures.camera_loops(),
             guide_darks: Box::new(s.guider.darks()),
             sequences: s.exposures.sequences(),
@@ -1849,6 +1850,7 @@ pub async fn serve(
     let guiding = guider.clone();
     let (director, safety) = (state.director.clone(), state.safety.clone());
     // before a plan goes on that has to ask it
+    exposures.watch_safety_hooks();
     safety.begin();
     director.begin();
     let _live = live::start(state.clone());

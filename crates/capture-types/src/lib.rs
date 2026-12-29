@@ -2329,6 +2329,10 @@ pub enum EventKind {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional))]
         automation_hold: Option<AutomationHold>,
+        /// Manual actions, outstanding reviews and work in progress on reconnect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        routines: Option<Box<RoutineState>>,
         #[serde(default)]
         camera_loops: Vec<CameraLoop>,
         #[serde(default)]

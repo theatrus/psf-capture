@@ -91,7 +91,9 @@ impl State {
         if self.interrupted.iter().any(|r| &r.camera == camera) {
             return Err(rejected("Check the interrupted routine first"));
         }
-        if self.active.values().any(|a| &a.run.camera == camera) {
+        if self.active.values().any(|a| {
+            &a.run.camera == camera && !matches!(a.run.hook, Some(Hook::Unsafe | Hook::Safe))
+        }) {
             return Err(rejected("Finish the routine first"));
         }
         Ok(())

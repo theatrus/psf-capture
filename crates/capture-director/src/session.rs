@@ -8,6 +8,8 @@
 //! parked meanwhile, which is not a person's stop: once it has been safe
 //! for a while, the plan goes on by itself.
 
+mod hooks;
+
 use crate::Shared;
 use crate::changed::Change;
 use crate::client::{Granted, Trouble};
@@ -103,6 +105,7 @@ pub(crate) struct Session {
     failures: usize,
     /// The mount stands still, as there is nothing to take.
     resting: bool,
+    boundaries: hooks::Boundaries,
     /// The latest time the ledger was given, which must not go back.
     clock_ms: u64,
     /// When the run was started, if the daemon came back to it and has yet
@@ -179,6 +182,7 @@ impl Session {
             undithered: BTreeMap::new(),
             failures: 0,
             resting: false,
+            boundaries: hooks::Boundaries::new(stamp),
             clock_ms: 0,
             back,
             returns: back.is_some(),
@@ -203,6 +207,7 @@ impl Session {
                         if self.settings.park {
                             self.ops.safety().close_for_the_night();
                         }
+                        self.finish_routines().await;
                         self.shared.ended(PlanStage::Done { reason });
                         return;
                     }
@@ -533,12 +538,19 @@ impl Session {
             }
             cloud::Status::Exhausted => return Ok(Some(End::Done("Cloud budget spent".into()))),
         }
+        if !self.start_routines().await? {
+            return Ok(None);
+        }
         // before dusk too, so that a person learns early if there is none
         let Some(work) = self.work().await? else {
             return Ok(None);
         };
         if self.ops.wanted() != Wanted::Frames {
             return Ok(None);
+        }
+        let (now, dawn) = self.times();
+        if now >= dawn {
+            return Ok(Some(End::Done("The night is over".into())));
         }
         if now < self.night.dusk_ms {
             let dusk = Some(self.night.dusk_ms);
@@ -552,6 +564,9 @@ impl Session {
             return Ok(None);
         }
         let (now, dawn) = self.times();
+        if !self.boundaries.started {
+            return Ok(None);
+        }
         let skipped = self.shared.take_action(PlanAction::SkipTarget)?;
         let skip = skipped.as_ref().and_then(|q| q.target_id.as_deref());
         if self.ops.wanted() != Wanted::Frames {
@@ -569,6 +584,9 @@ impl Session {
         }
         let reason = match next {
             Decision::Acquire { goal_id, .. } => {
+                if !self.visit(&work, &goal_id, skip).await? {
+                    return Ok(None);
+                }
                 self.resting = false;
                 if !self.frame(&work, &goal_id).await? && self.ops.wanted() == Wanted::Frames {
                     // whatever was in the way, it is not looked at in haste
@@ -625,6 +643,9 @@ impl Session {
         if !self.resting {
             self.rest().await?;
             self.resting = true;
+        }
+        if !self.begin_wait().await? {
+            return Ok(());
         }
         self.stage(PlanStage::Waiting { reason, until_ms });
         let next = until_ms.unwrap_or(self.night.dawn_ms);
@@ -985,6 +1006,7 @@ impl Session {
         self.shared
             .taken(&capture, goal_id, &target.name, saved.capture_id);
         self.clouds.saved(&self.ops, &on, &saved, listener).await;
+        self.light_saved(work, &target.id).await?;
         Ok(true)
     }
 
@@ -1160,6 +1182,10 @@ impl Session {
         }
         self.step(PlanStep::Preparing);
         if !self.ops.free().await? {
+            return Ok(false);
+        }
+        self.safe()?;
+        if !self.at_target().await? || self.ops.wanted() != Wanted::Frames {
             return Ok(false);
         }
         self.safe()?;

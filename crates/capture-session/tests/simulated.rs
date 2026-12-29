@@ -4952,3 +4952,54 @@ async fn routine_duplicate_duties_are_checked_on_both_sides() {
     );
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routine_safety_snapshot_waits_for_the_park_and_recovery_never_resumes() {
+    let b = bench(true, 0, &SOON).await;
+    let server = fake::Server::start().await;
+    b.safety.begin();
+    b.safety.set(server.weather(SafetyResponse::Park)).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while b.safety.verdict() != (SafetyVerdict::Safe {}) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    b.runs
+        .save_routines(book(vec![routine(
+            "Weather",
+            vec![RoutineHook::Unsafe, RoutineHook::Safe],
+            vec![RoutineStep::Snapshot {}],
+        )]))
+        .unwrap();
+    b.runs.watch_safety_hooks();
+    b.start_paused(request(vec![step(None, 1., 2)], 1)).await;
+    let hold = b.runs.hold_automation(false).unwrap();
+    server.sky().safe = false;
+    let report = async |hook| {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                let state = b.runs.routines().unwrap();
+                if let Some(r) = state.recent.into_iter().find(|r| r.hook == Some(hook)) {
+                    break r;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let parked = report(RoutineHook::Unsafe).await;
+    assert_eq!(parked.stage, RoutineStage::Complete {});
+    assert!(parked.results[0].result.contains("Parked"), "{parked:?}");
+    server.sky().safe = true;
+    let safe = report(RoutineHook::Safe).await;
+    assert!(safe.results[0].result.contains("Parked"));
+    assert_eq!(b.runs.routines().unwrap().recent.len(), 2);
+    b.runs.release_automation(hold.since_ms).unwrap();
+    assert_eq!(b.paused().await.0.taken, [0]);
+    b.runs.close();
+    b.safety.close();
+    b.rig.shutdown(Duration::from_secs(5));
+}

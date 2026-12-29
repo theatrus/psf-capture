@@ -1783,3 +1783,174 @@ async fn reservation_pauses_a_guard_plan_at_a_light_boundary_and_needs_resume() 
     b.until(|r| r.stage.ended()).await;
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+fn attach_routine(bench: &Bench, hooks: Vec<RoutineHook>, steps: Vec<RoutineStep>) {
+    bench
+        .director
+        .save_routines(RoutineBook {
+            revision: 0,
+            routines: vec![Routine {
+                name: "Night".into(),
+                camera: id("camera"),
+                hooks,
+                steps,
+            }],
+        })
+        .unwrap();
+}
+
+fn routine_results(bench: &Bench) -> Vec<RoutineRun> {
+    bench
+        .story()
+        .into_iter()
+        .filter_map(|e| match e {
+            JournalRecord::RoutineProgress { run }
+                if !matches!(
+                    run.stage,
+                    RoutineStage::Running {} | RoutineStage::Cancelling {}
+                ) =>
+            {
+                Some(*run)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routine_visits_span_filters_and_scheduler_polls() {
+    use RoutineHook::*;
+    let mut wanted = goals();
+    wanted.push(fake::Goal {
+        id: "another-filter",
+        filter: 2,
+        priority: 50,
+        requested: 3,
+        accepted: 1,
+        pending: 1,
+        ..wanted[0].clone()
+    });
+    let mut timing = until_dawn(10_000);
+    timing.look = Duration::from_millis(300);
+    let b = Bench::new(timing, wanted).await;
+    {
+        let mut guard = b.guard.said();
+        guard.shared_targets = true;
+        guard.plan_anew(|_| {});
+    }
+    b.director.refresh().await.unwrap();
+    attach_routine(
+        &b,
+        vec![
+            SessionStart,
+            SessionEnd,
+            BeforeWait,
+            AfterWait,
+            BeforeNewTarget,
+            AfterNewTarget,
+            AfterEachExposure,
+            AfterEachTarget,
+            AfterTargetComplete,
+        ],
+        vec![RoutineStep::Snapshot {}],
+    );
+    b.director.start(ATTENDED).unwrap();
+    let r = b.until(|r| r.stage.ended()).await;
+    assert!(matches!(r.stage, PlanStage::Done { .. }), "{r:?}");
+    assert_eq!(
+        frames(&b.story()),
+        ["first", "first", "another-filter", "second"]
+    );
+    let results = routine_results(&b);
+    assert!(
+        results
+            .iter()
+            .all(|r| matches!(r.stage, RoutineStage::Complete {})),
+        "{results:?}"
+    );
+    assert_eq!(
+        results.iter().map(|r| r.hook.unwrap()).collect::<Vec<_>>(),
+        [
+            SessionStart,
+            BeforeNewTarget,
+            AfterNewTarget,
+            AfterEachExposure,
+            AfterEachExposure,
+            AfterEachExposure,
+            AfterTargetComplete,
+            AfterEachTarget,
+            BeforeNewTarget,
+            AfterNewTarget,
+            AfterEachExposure,
+            AfterTargetComplete,
+            AfterEachTarget,
+            BeforeWait,
+            AfterWait,
+            SessionEnd,
+        ]
+    );
+    assert!(
+        results.last().unwrap().results[0]
+            .result
+            .to_lowercase()
+            .contains("parked")
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routine_failure_needs_operator_and_cannot_be_retried_as_a_light() {
+    let b = Bench::new(all_night(), goals()).await;
+    attach_routine(
+        &b,
+        vec![RoutineHook::BeforeNewTarget],
+        vec![RoutineStep::CheckTracking {}],
+    );
+    b.director.start(ATTENDED).unwrap();
+    let r = b
+        .until(
+            |r| matches!(&r.stage, PlanStage::Paused{reason:Some(why)} if why.contains("tracking")),
+        )
+        .await;
+    assert_eq!(r.taken, 0);
+    assert!(frames(&b.story()).is_empty());
+    assert_eq!(routine_results(&b).len(), 1);
+    assert!(matches!(
+        routine_results(&b)[0].stage,
+        RoutineStage::Failed { .. }
+    ));
+    refused(
+        b.director.save_routines(RoutineBook {
+            revision: 1,
+            routines: vec![],
+        }),
+        "End the plan",
+    );
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routine_wait_cannot_hold_up_parking_at_dawn() {
+    let b = Bench::new(until_dawn(4_000), goals()).await;
+    attach_routine(
+        &b,
+        vec![RoutineHook::AfterNewTarget],
+        vec![RoutineStep::Wait { seconds: 60 }],
+    );
+    b.director.start(ATTENDED).unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(15), b.until(|r| r.stage.ended()))
+        .await
+        .unwrap();
+    assert_eq!(r.taken, 0);
+    assert!(b.mount().parked);
+    assert!(matches!(r.stage, PlanStage::Done { .. }), "{r:?}");
+    let results = routine_results(&b);
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        matches!(results[0].stage, RoutineStage::Cancelled {}),
+        "{results:?}"
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}

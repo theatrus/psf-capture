@@ -1522,7 +1522,11 @@ centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
+exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold,
+/**
+ * Manual actions, outstanding reviews and work in progress on reconnect.
+ */
+routines?: RoutineState, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
 /**
  * The guiding under way, or the last one.
  */
@@ -1552,7 +1556,11 @@ centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
+exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold,
+/**
+ * Manual actions, outstanding reviews and work in progress on reconnect.
+ */
+routines?: RoutineState, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
 /**
  * The guiding under way, or the last one.
  */
