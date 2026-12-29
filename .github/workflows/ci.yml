@@ -165,9 +165,9 @@ jobs:
 
   browsers:
     name: Chromium and WebKit
-    # Use a disposable runner for Playwright's system packages.
+    # Use a disposable runner for the browser image and its two simulators.
     runs-on: ubuntu-24.04
-    # Package mirrors can be slow. The suite includes real-time guide pulses.
+    # The suite includes real-time guide exposures and pulses.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -185,10 +185,19 @@ jobs:
       - run: npm ci && npm run build
         working-directory: console
       - run: cargo build -p psf-capture --locked
-      - run: npx playwright install --with-deps chromium webkit
-        working-directory: console
-      - run: npm run test:browser -- --workers=2
-        working-directory: console
+      # Keep the browser build in sync with console/package-lock.json.
+      # A fresh apt install has sometimes taken over 25 minutes by itself.
+      - name: Run desktop and phone checks
+        env:
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
+        run: |
+          version=$(node -p "require('./console/node_modules/@playwright/test/package.json').version")
+          [[ "$PLAYWRIGHT_IMAGE" == *":v$version-noble@"* ]] || { echo "Update PLAYWRIGHT_IMAGE for $version"; exit 1; }
+          docker run --rm --init --shm-size=1g \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=true \
+            -v "$PWD/console:/work/console" -w /work/console \
+            -v "$PWD/target/debug/psf-capture:/work/target/debug/psf-capture:ro" \
+            "$PLAYWRIGHT_IMAGE" npm run test:browser -- --workers=2
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
