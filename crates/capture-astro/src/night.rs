@@ -8,6 +8,28 @@ const DAY_MS: u64 = 86_400_000;
 /// How finely the Sun is looked at.
 const STEP_MS: u64 = 120_000;
 
+/// Geometric altitude of the Sun's centre at the configured site.
+/// An observing cutoff only. It cannot detect daylight or shield optics.
+pub fn sun_altitude(site: (f64, f64), at_ms: u64) -> Option<f64> {
+    if !(-90.0..=90.).contains(&site.0) || !(-180.0..=180.).contains(&site.1) {
+        return None;
+    }
+    let sun = psf_guard_director_core::ephemeris::sun_position(at_ms)?;
+    let (ra, dec) = crate::apparent((sun.ra_degrees, sun.dec_degrees), at_ms);
+    let altitude = crate::horizontal(site, ra, dec, at_ms).1;
+    altitude.is_finite().then_some(altitude)
+}
+
+#[test]
+fn geometric_sun_crosses_the_equator_near_the_equinox() {
+    // 2024-03-20 00:00 and 12:00 UTC, equator and prime meridian.
+    let midnight = 1710892800000;
+    assert!(sun_altitude((0., 0.), midnight).unwrap() < -87.);
+    assert!(sun_altitude((0., 0.), midnight + 43_200_000).unwrap() > 87.);
+    assert!(sun_altitude((0., 180.), midnight).unwrap() > 87.);
+    assert!(sun_altitude((91., 0.), midnight).is_none());
+}
+
 /// From dusk to dawn, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Night {

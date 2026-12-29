@@ -27,6 +27,9 @@ pub enum Mood {
 
 #[derive(Debug)]
 pub struct Sky {
+    pub wind: f64,
+    pub humidity: f64,
+    pub age: f64,
     pub safe: bool,
     /// As Alpaca counts: 0 is open, and then closed, opening, closing, error.
     pub shutter: i32,
@@ -51,6 +54,9 @@ impl Server {
     pub async fn start() -> Self {
         let sky = Arc::new(Mutex::new(Sky {
             safe: true,
+            wind: 2.5,
+            humidity: 45.,
+            age: 0.,
             shutter: 0,
             closes: Some(Duration::from_millis(300)),
             closing: None,
@@ -72,10 +78,12 @@ impl Server {
 
     pub fn source(&self, kind: SafetyKind, response: SafetyResponse) -> SafetySource {
         let (name, device) = match kind {
+            SafetyKind::Limit => ("Wind", 0),
             SafetyKind::Monitor => ("Weather", 0),
             SafetyKind::Roof => ("Roof", 2),
         };
         SafetySource {
+            limit: None,
             name: name.into(),
             kind,
             address: self.address.clone(),
@@ -165,6 +173,22 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             }
             ("connected", false) => sky.connected.to_string(),
             ("issafe", _) => sky.safe.to_string(),
+            ("timesincelastupdate", false)
+                if parts.uri.path() == "/api/v1/observingconditions/0/timesincelastupdate"
+                    && pairs
+                        .split('&')
+                        .any(|p| matches!(p, "SensorName=WindSpeed" | "SensorName=Humidity")) =>
+            {
+                sky.age.to_string()
+            }
+            ("windspeed", false)
+                if parts.uri.path() == "/api/v1/observingconditions/0/windspeed" =>
+            {
+                sky.wind.to_string()
+            }
+            ("humidity", false) if parts.uri.path() == "/api/v1/observingconditions/0/humidity" => {
+                sky.humidity.to_string()
+            }
             ("shutterstatus", _) => {
                 let long = sky.closes.unwrap_or(Duration::MAX);
                 if sky.closing.take_if(|at| at.elapsed() >= long).is_some() {

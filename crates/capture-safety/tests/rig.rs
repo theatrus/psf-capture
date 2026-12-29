@@ -229,6 +229,119 @@ fn both(server: &Server) -> SafetySettings {
     ])
 }
 
+fn reading(server: &Server, metric: SafetyMetric, threshold: f64) -> SafetySource {
+    let mut source = server.source(SafetyKind::Limit, SafetyResponse::Hold);
+    source.limit = Some(SafetyLimit { metric, threshold });
+    source.name = format!("{metric:?}");
+    if source.local() {
+        source.address.clear();
+    }
+    source
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn numeric_crossing_age_loss_and_recovery_use_the_individual_sensor() {
+    let bench = Bench::new(|s| {
+        settings([
+            reading(s, SafetyMetric::WindSpeed, 6.),
+            reading(s, SafetyMetric::Humidity, 85.),
+        ])
+    })
+    .await;
+    bench.until_safe().await;
+    let weather = bench.safety.state().sources;
+    assert_eq!(weather[0].reading.unwrap().sample.unwrap().value, 2.5);
+    assert_eq!(weather[1].reading.unwrap().sample.unwrap().value, 45.);
+    bench.server.sky().wind = 6.1;
+    let state = bench
+        .until("wind hold", |s| s.sources[0].phase == SafetyPhase::Unsafe)
+        .await;
+    assert!(state.sources[0].reason.contains("max 6 m/s"));
+    assert!(bench.safety.forbids().is_some());
+    assert!(state.sources[1].permits);
+    let manual = bench
+        .expose(DeviceCommand::look(0.1))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(manual.to_string().contains("WindSpeed"));
+    bench.server.sky().wind = 6.;
+    bench.until_safe().await;
+    // A new HTTP response with an old reading cannot renew the evidence.
+    bench.server.sky().age = 99.;
+    let state = bench
+        .until("stale sensor", |s| s.sources[0].phase == SafetyPhase::Stale)
+        .await;
+    assert!(!state.sources[0].permits);
+    bench.server.sky().age = 0.;
+    bench.until_safe().await;
+    bench.server.sky().mood = Mood::Status(500);
+    bench
+        .until("missing sensor", |s| {
+            s.sources[0].phase == SafetyPhase::Faulted && !s.sources[0].permits
+        })
+        .await;
+    bench.server.sky().mood = Mood::Well;
+    bench.until_safe().await;
+    let changed = bench
+        .safety
+        .set(settings([reading(
+            &bench.server,
+            SafetyMetric::WindSpeed,
+            2.,
+        )]))
+        .unwrap();
+    assert!(!changed.sources[0].permits);
+    bench
+        .until("new threshold", |s| {
+            s.sources[0].phase == SafetyPhase::Unsafe
+        })
+        .await;
+    bench.server.sky().wind = -1.;
+    bench
+        .until("invalid sensor", |s| {
+            s.sources[0].phase == SafetyPhase::Faulted
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_limits_are_required_but_cannot_replace_a_weather_watch() {
+    let bench = Bench::new(|s| settings([reading(s, SafetyMetric::SunAltitude, 90.)])).await;
+    let state = bench
+        .until("missing site", |s| {
+            s.sources[0].phase == SafetyPhase::Faulted
+        })
+        .await;
+    assert!(state.sources[0].reason.contains("site"));
+    assert!(bench.safety.forbids().is_some());
+    bench.rig.set_site(48., 7.);
+    let state = bench
+        .until("sun below maximum", |s| s.sources[0].permits)
+        .await;
+    assert!(
+        state.sources[0]
+            .reading
+            .unwrap()
+            .sample
+            .unwrap()
+            .value
+            .abs()
+            <= 90.
+    );
+    assert_eq!(state.verdict, SafetyVerdict::Unwatched {});
+    assert!(bench.safety.refuses(false).is_some());
+    let mut new = reading(&bench.server, SafetyMetric::SunAltitude, -90.);
+    new.response = SafetyResponse::Stop;
+    bench.safety.set(settings([new])).unwrap();
+    bench
+        .until("sun hold", |s| s.sources[0].phase == SafetyPhase::Unsafe)
+        .await;
+    let disk = reading(&bench.server, SafetyMetric::DiskFree, 2.);
+    let sample = bench.safety.test_here(disk).await.unwrap();
+    assert!(sample.problem.is_some() && sample.reading.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn it_parks_when_the_weather_turns() {
     let bench = Bench::new(|s| s.weather(SafetyResponse::Park)).await;
@@ -579,6 +692,7 @@ async fn a_test_counts_for_nothing() {
     let source = server.source(SafetyKind::Roof, SafetyResponse::Stop);
     let read = Safety::test(source.clone()).await.unwrap();
     let open = SafetyReading {
+        sample: None,
         safe: true,
         roof: Some(RoofState::Open),
     };

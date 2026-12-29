@@ -36,6 +36,7 @@ mod act;
 mod alpaca;
 mod clearance;
 mod evidence;
+mod limits;
 mod rehearsal;
 mod roof;
 
@@ -123,6 +124,7 @@ pub struct Safety {
 struct Shared {
     rig: Arc<Rig>,
     clearance: std::sync::OnceLock<clearance::Clearance>,
+    local: limits::Local,
     pace: Pace,
     began: Instant,
     now: Mutex<Now>,
@@ -199,12 +201,15 @@ impl Watched {
     /// Whether what is known of it still holds for `source`.
     fn same(&self, source: &SafetySource) -> bool {
         let what = |s: &SafetySource| (s.kind, s.address.clone(), s.device, s.connect, s.enabled);
-        what(&self.source) == what(source) && self.source.timing() == source.timing()
+        what(&self.source) == what(source)
+            && self.source.timing() == source.timing()
+            && self.source.limit == source.limit
     }
 
     fn state(&self) -> SafetySourceState {
         let e = &self.evidence;
         SafetySourceState {
+            limit: self.source.limit,
             name: self.source.name.clone(),
             kind: self.source.kind,
             response: self.source.response,
@@ -350,6 +355,11 @@ impl Now {
             }
             self.wary = false;
         }
+        // The local Sun and disk limits veto work. They cannot supply the
+        // independent weather or roof monitoring an unattended plan needs.
+        if self.enabled().all(|w| w.source.local()) {
+            return SafetyVerdict::Unwatched {};
+        }
         SafetyVerdict::Safe {}
     }
 
@@ -467,6 +477,7 @@ impl Shared {
         let at = self.began.elapsed();
         if let Some(w) = now.watched.iter_mut().find(|w| w.source.name == name) {
             let closed = SafetyReading {
+                sample: None,
                 safe: false,
                 roof: Some(RoofState::Closed),
             };
@@ -514,14 +525,19 @@ impl Shared {
     /// Asks one source for as long as it is one.
     async fn ask(self: Arc<Self>, id: u64, source: SafetySource) {
         let timing = source.timing();
-        let mut alpaca = Alpaca::new(source);
+        let mut alpaca = Alpaca::new(source.clone());
         let mut failures = 0u32;
         loop {
             let mut next = Duration::from_secs_f64(timing.poll_seconds);
             for attempt in 1..=timing.attempts {
-                let answer = alpaca.ask().await;
+                let (answer, sent) = if source.local() {
+                    let sent = Instant::now();
+                    (self.local.ask(&self.rig, &source, sent).await, sent)
+                } else {
+                    (alpaca.ask().await, alpaca.sent)
+                };
                 let last = attempt == timing.attempts;
-                if !self.heard(id, &answer, alpaca.sent, last) {
+                if !self.heard(id, &answer, sent, last) {
                     return;
                 }
                 match answer {
@@ -530,7 +546,9 @@ impl Shared {
                         break;
                     }
                     Answer::Fault(_) => {
-                        next = self.pace.longest_wait;
+                        if source.limit.is_none() {
+                            next = self.pace.longest_wait;
+                        }
                         break;
                     }
                     Answer::Failed { after, .. } => {
@@ -557,13 +575,20 @@ impl Shared {
             let at = self.began.elapsed();
             let asked = sent.saturating_duration_since(self.began);
             match answer {
+                // A missing numeric observation is not evidence of safety.
+                Answer::Failed { why, .. } if w.source.limit.is_some() => {
+                    w.evidence.checked(&Answer::Fault(why.clone()), asked, at)
+                }
                 Answer::Failed { why, .. } if !last => w.evidence.attempt_failed(at, why),
                 _ => w.evidence.checked(answer, asked, at),
             }
             if let Answer::Reading(reading) = answer {
                 w.answered_at_ms = Some(now_ms());
                 if reading.safe {
-                    let ago = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let ago = reading.sample.map_or_else(
+                        || u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        |s| (s.age_seconds * 1000.) as u64,
+                    );
                     w.safe_at_ms = Some(now_ms().saturating_sub(ago));
                 }
             }
@@ -584,6 +609,25 @@ impl Guard for UnderRoof {
         command: &DeviceCommand,
     ) -> Result<(), String> {
         if let Some(shared) = self.0.upgrade() {
+            // Repeat the numeric checks at dispatch. This also covers a
+            // manual test frame or focus exposure from the paused console.
+            if matches!(
+                command,
+                DeviceCommand::Expose {
+                    image_type: capture_types::ImageType::Light
+                        | capture_types::ImageType::Focus
+                        | capture_types::ImageType::Guide,
+                    ..
+                }
+            ) {
+                let now = shared.lock();
+                if let Some(source) = now
+                    .enabled()
+                    .find(|w| w.source.limit.is_some() && !w.passes())
+                {
+                    return Err(format!("{}: {}", source.source.name, source.reason()));
+                }
+            }
             if let DeviceCommand::Expose {
                 image_type: capture_types::ImageType::Light,
                 save,
@@ -691,8 +735,17 @@ fn rejected(why: impl Into<String>) -> DeviceError {
 fn check(settings: &SafetySettings) -> Result<(), String> {
     settings.check()?;
     for (i, source) in settings.sources.iter().enumerate() {
-        let of = |s: &SafetySource| Some((s.kind, s.device, alpaca::address(&s.address).ok()?));
-        alpaca::address(&source.address).map_err(|e| format!("{}: {e}", source.name))?;
+        let of = |s: &SafetySource| {
+            (
+                s.kind,
+                s.device,
+                s.limit.map(|l| l.metric),
+                alpaca::address(&s.address).ok(),
+            )
+        };
+        if !source.local() {
+            alpaca::address(&source.address).map_err(|e| format!("{}: {e}", source.name))?;
+        }
         // the same one twice is no second opinion
         if let Some(other) = settings.sources[..i].iter().find(|s| of(s) == of(source)) {
             return Err(format!(
@@ -757,6 +810,7 @@ impl Safety {
                 looked: (Instant::now(), SystemTime::now()),
             }),
             clearance: Default::default(),
+            local: Default::default(),
             verdict: watch::Sender::new(SafetyVerdict::Unwatched {}),
             owed: watch::Sender::new(None),
             asked: watch::Sender::new(None),
@@ -1014,6 +1068,23 @@ impl Safety {
             roofs: roofs.cloned().collect(),
             at_once: now.closing,
         }
+    }
+
+    /// Test a source on this rig without changing its live verdict.
+    pub async fn test_here(&self, source: SafetySource) -> Result<SafetyTest, DeviceError> {
+        let mut test = source;
+        if test.kind == SafetyKind::Limit {
+            test.response = SafetyResponse::Hold;
+        }
+        if !test.local() {
+            return Self::test(test).await;
+        }
+        let settings = SafetySettings {
+            sources: vec![test.clone()],
+            ..Default::default()
+        };
+        check(&settings).map_err(rejected)?;
+        Ok(limits::test(&self.shared.local, &self.shared.rig, &test).await)
     }
 
     /// Asks a source once, which counts for nothing.

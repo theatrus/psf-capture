@@ -14,6 +14,7 @@ import { useSend } from '../hooks/useSend';
 import {
   doingText,
   KINDS,
+  METRICS,
   knownUnsafe,
   newSource,
   ownTiming,
@@ -158,9 +159,20 @@ function Closing({ closes, wait }: { closes: boolean; wait: boolean }) {
   );
 }
 
+function SampleAge({ at, age }: { at: number; age: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
+  return <>{Math.floor(Math.max(0, now - at) / 1000 + age)} s</>;
+}
+
 function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) {
   const mayOperate = useMayOperate();
   const { text, attention } = sourceText(source);
+  const metric = source.limit && METRICS[source.limit.metric];
+  const sample = source.reading?.sample;
   const words = (list: [string, string][], key: string) => list.find(([k]) => k === key)![1];
   return (
     <article className="panel controls">
@@ -172,10 +184,18 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
         </div>
         {source.enabled && (
           <>
-            <div>
-              <dt>Reason</dt>
-              <dd>{source.reason}</dd>
-            </div>
+            {metric && source.limit && <>
+              <div><dt>{metric.name}</dt>
+                <dd>{sample ? `${+sample.value.toFixed(3)} ${metric.unit}` : 'No reading'}</dd></div>
+              <div><dt>{metric.lower ? 'Minimum' : 'Maximum'}</dt>
+                <dd>{source.limit.threshold} {metric.unit}</dd></div>
+              {source.answered_at_ms != null && sample && (
+                <div><dt>Age</dt><dd><SampleAge at={source.answered_at_ms} age={sample.age_seconds} /></dd></div>
+              )}
+            </>}
+            {(!metric || !sample || !['safe', 'unsafe'].includes(source.phase)) && (
+              <div><dt>Reason</dt><dd>{source.reason}</dd></div>
+            )}
             <div>
               <dt>Last response</dt>
               <dd>
@@ -213,6 +233,8 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
     props.onChange({ ...draft, ...to });
   };
   const source = sourceOf(draft);
+  const metric = METRICS[draft.metric];
+  const local = draft.kind === 'limit' && metric.local;
   const test = async () => {
     setSaid(null);
     const { reading, problem, milliseconds } = await testSafety(source!);
@@ -244,7 +266,25 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
           </select>
         </label>
       </div>
+      {draft.kind === 'limit' && (
+        <div className="row">
+          <label>Reading
+            <select value={draft.metric} onChange={e => {
+              const next = e.target.value as SourceDraft['metric'];
+              change({ metric: next, threshold: '',
+                ...(draft.name === metric.name && { name: METRICS[next].name }) });
+            }}>
+              {Object.entries(METRICS).map(([key, m]) => <option key={key} value={key}>{m.name}</option>)}
+            </select>
+          </label>
+          <label>{metric.lower ? 'Min' : 'Max'} ({metric.unit})
+            <input type="number" step="any" min={metric.min} max={metric.max}
+              value={draft.threshold} onChange={e => change({ threshold: e.target.value })} />
+          </label>
+        </div>
+      )}
       <div className="row">
+        {!local && <>
         <label>
           Alpaca URL
           <input
@@ -268,6 +308,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
             onChange={(e) => change({ device: e.target.value })}
           />
         </label>
+        </>}
         <label>
           When unsafe
           <select
@@ -286,10 +327,10 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
         <input type="checkbox" checked={draft.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
         Monitor
       </label>
-      <label className="check">
+      {!local && <label className="check">
         <input type="checkbox" checked={draft.connect} onChange={(e) => change({ connect: e.target.checked })} />
         Auto-connect
-      </label>
+      </label>}
       {draft.kind === 'roof' && (
         <>
           <label className="check">
@@ -326,7 +367,7 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
       </label>
       {draft.timing && (
         <div className="row">
-          {TIMINGS.map(([key, name]) => (
+          {TIMINGS.filter(([key]) => draft.kind !== 'limit' || key !== 'failed_checks').map(([key, name]) => (
             <label key={key}>
               {name}
               <input
@@ -396,12 +437,13 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
         <button type="button" onClick={() => add('monitor')}>
           Add monitor
         </button>
+        <button type="button" onClick={() => add('limit')}>Add limit</button>
         <button type="button" onClick={() => add('roof')}>
           Add roof
         </button>
       </div>
       <p className="muted">
-        All enabled Alpaca sources must report safe. Open the roof manually.
+        All enabled sources must report safe. Open the roof manually.
       </p>
       <label>
         Safe interval (min)

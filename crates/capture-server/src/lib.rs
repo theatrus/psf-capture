@@ -1032,7 +1032,11 @@ async fn test_source(
 ) -> ApiResult<SafetyTest> {
     s.access.check(&headers, Role::Configure)?;
     let Json(source) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    Ok(ok(Safety::test(source).await.map_err(ApiError::Device)?))
+    Ok(ok(s
+        .safety
+        .test_here(source)
+        .await
+        .map_err(ApiError::Device)?))
 }
 
 async fn sequences(State(s): State<AppState>) -> ApiResponse<Vec<SavedSequence>> {

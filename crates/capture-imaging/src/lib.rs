@@ -189,6 +189,10 @@ impl ImageFolder {
 }
 
 impl Images for ImageFolder {
+    fn available_bytes(&self) -> Result<u64, String> {
+        fs4::available_space(&self.folder).map_err(|e| format!("Cannot read image drive: {e}"))
+    }
+
     fn ready(&self) -> Result<(), String> {
         std::fs::create_dir_all(&self.folder)
             .map_err(|e| format!("No image can be saved in {}: {e}", self.folder.display()))?;

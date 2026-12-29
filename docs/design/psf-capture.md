@@ -683,7 +683,7 @@ does not go through the session or the planner.
 `capture-safety` watches safety monitors and roofs, and stops or parks the
 mount. Its rules are nina-field-kit's, ported with its tests' cases.
 
-- **Sources** are Alpaca devices: `safetymonitor`, and `dome` for its
+- **Sources** include Alpaca devices `safetymonitor` and `dome` for its
   shutter. Only an open shutter is safe. Each source has a name, an address,
   a response, and the timing above unless it is given its own. A roof is
   asked every 5 s and its answer holds for 30 s. ASCOM COM drivers are
@@ -717,7 +717,8 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
   over a restart.
 - **At dawn** under a shut roof a plan ends the tracking and does not park.
 - **Exposure runs** with lights are refused and paused while it is unsafe,
-  and stay paused. Darks, flats and bias frames go on.
+  and stay paused. Darks, fixed flats and bias frames go on. Automatic
+  flat steps wait for safety. Numeric limits also gate manual sky frames.
 - **Overrides** are for one source, for up to 12 hours, by who may operate the
   rig. They are in the journal and on every page, and end with the daemon.
   Agents have no tool for them.
@@ -725,9 +726,13 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
 - **Tried** in tests, and with the daemon on the simulated rig, against
   stand-ins for an Alpaca server and against ASCOM's own simulated monitor
   and dome (Platform 7.1). No real monitor or roof has been asked.
-- **Still to do:** opening the roof; limits on weather numbers, the Sun and
-  the disk as sources; a hold for clouds, from the frames themselves; telling
-  someone who is not at the console.
+- **Numeric limits.** Observing Conditions, Sun altitude and free space
+  use the same local supervisor. The sample age includes the instrument's
+  own time since update. A stale, missing or invalid sample withdraws
+  permission immediately. A changed threshold needs fresh evidence.
+  The Sun and disk sources cannot make an unwatched plan attended.
+- **Still to do** are opening the roof, a hold for clouds from the frames
+  themselves and notifying someone away from the console.
 
 #### Closing the roof as built
 

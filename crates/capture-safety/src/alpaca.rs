@@ -213,7 +213,41 @@ impl Alpaca {
             self.ready = true;
         }
         match self.source.kind {
+            SafetyKind::Limit => {
+                let limit = self.source.limit.ok_or_else(|| fault("Missing limit"))?;
+                let sensor = limit
+                    .metric
+                    .sensor()
+                    .ok_or_else(|| fault("Local measurement required"))?;
+                // Ask for age first. If the observation changes between the
+                // two requests we use the older, more conservative age.
+                let began = Instant::now();
+                let age = self
+                    .request(
+                        Method::GET,
+                        "timesincelastupdate",
+                        &[("SensorName", sensor)],
+                    )
+                    .await?
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .ok_or_else(|| fault("Missing weather observation time"))?;
+                let value = self
+                    .get(&sensor.to_ascii_lowercase())
+                    .await?
+                    .as_f64()
+                    .filter(|v| limit.metric.valid(*v))
+                    .ok_or_else(|| fault("Invalid weather reading"))?;
+                self.sent = began;
+                Ok(crate::limits::reading(
+                    limit,
+                    value,
+                    age + began.elapsed().as_secs_f64(),
+                    self.source.timing().max_age_seconds,
+                ))
+            }
             SafetyKind::Monitor => Ok(SafetyReading {
+                sample: None,
                 safe: boolean(&self.get("issafe").await?)?,
                 roof: None,
             }),
@@ -227,6 +261,7 @@ impl Alpaca {
                     _ => return Err(fault("Its answer is no state of a roof")),
                 };
                 Ok(SafetyReading {
+                    sample: None,
                     safe: roof == RoofState::Open,
                     roof: Some(roof),
                 })
@@ -338,6 +373,7 @@ impl Alpaca {
             .ok_or_else(|| fault("It has no address"))?;
         let device = match self.source.kind {
             SafetyKind::Monitor => "safetymonitor",
+            SafetyKind::Limit => "observingconditions",
             SafetyKind::Roof => "dome",
         };
         let number = self.source.device.to_string();
@@ -353,7 +389,7 @@ impl Alpaca {
         ];
         let request = match method {
             Method::GET => {
-                url.query_pairs_mut().extend_pairs(&ids);
+                url.query_pairs_mut().extend_pairs(&ids).extend_pairs(form);
                 client.get(url)
             }
             _ => {

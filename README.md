@@ -653,6 +653,27 @@ rules are those of our Field Kit plugin for N.I.N.A. Set them up on the
    once, stop and park, or [park and close the roof](#close-the-roof). Then
    save.
 
+Choose **Add limit** to set a threshold. Choose **When unsafe** for
+each source. **Test source** checks the reading without changing the
+active limits. Save to enable the checks.
+
+| Reading | Limit | Source |
+| --- | --- | --- |
+| Wind speed, gust | Maximum m/s | Alpaca station |
+| Humidity, cloud cover | Maximum % | Alpaca station |
+| Rain rate | Maximum mm/h | Alpaca station |
+| Low or high temperature | Minimum or maximum °C | Alpaca station |
+| Sun altitude | Maximum geometric altitude in degrees | Configured site and clock |
+| Free space | Minimum decimal GB | Image folder volume |
+
+Each weather limit queries an [ASCOM Observing Conditions sensor](https://ascom-standards.org/newdocs/observingconditions.html)
+and its last update time. A missing value, missing timestamp or stale
+reading blocks capture. **Default timing** checks numeric limits every
+5 s and expires readings after 30 s, including time spent at the station.
+The Sun and disk checks alone leave unattended plans unwatched. The disk
+limit is separate from the reserve checked when writing each file.
+The Sun limit is an observing cutoff. Use independent physical safeguards.
+
 - An ASCOM driver that is not Alpaca works through
   [ASCOM Remote](https://github.com/ASCOMInitiative/ASCOMRemote), on the
   computer that has the driver.

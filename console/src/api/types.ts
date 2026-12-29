@@ -1529,7 +1529,17 @@ left_out: Array<string>, };
 /**
  * What a source of safety is.
  */
-export type SafetyKind = "monitor" | "roof";
+export type SafetyKind = "monitor" | "limit" | "roof";
+
+export type SafetyMetric = "wind_speed" | "wind_gust" | "humidity" | "cloud_cover" | "rain_rate" | "low_temperature" | "high_temperature" | "sun_altitude" | "disk_free";
+
+export type SafetyLimit = { metric: SafetyMetric, threshold: number, };
+
+export type SafetySample = { limit: SafetyLimit, value: number,
+/**
+ * How old the observation was at the start of this request.
+ */
+age_seconds: number, };
 
 /**
  * What the rig does once a source no longer says it is safe. Each does
@@ -1577,7 +1587,7 @@ hold_seconds: number, };
 /**
  * One device that says whether it is safe.
  */
-export type SafetySource = {
+export type SafetySource = { limit?: SafetyLimit,
 /**
  * What it is called. No two have the same name.
  */
@@ -1645,7 +1655,7 @@ export type RoofState = "open" | "closed" | "opening" | "closing" | "error";
 /**
  * What a source last said.
  */
-export type SafetyReading = { safe: boolean,
+export type SafetyReading = { sample?: SafetySample, safe: boolean,
 /**
  * Only from a roof. It is safe while it is open.
  */
@@ -1659,7 +1669,7 @@ export type SafetyPhase = "unknown" | "confirming" | "safe" | "grace" | "doubtfu
 /**
  * How one source stands.
  */
-export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean,
+export type SafetySourceState = { limit?: SafetyLimit, name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean,
 /**
  * The daemon may close this roof.
  */

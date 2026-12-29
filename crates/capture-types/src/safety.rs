@@ -1,5 +1,6 @@
 //! What watches the weather and the roof, and what it means for the rig.
 
+use crate::{SafetyLimit, SafetySample};
 use serde::{Deserialize, Serialize};
 
 /// What a source of safety is.
@@ -10,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub enum SafetyKind {
     /// An Alpaca safety monitor, which says whether it is safe.
     Monitor,
+    /// One numeric reading and its configured threshold.
+    Limit,
     /// An Alpaca dome, which says whether its shutter is open. A roof that
     /// rolls off is one too.
     Roof,
@@ -78,6 +81,13 @@ impl SafetyTiming {
     pub fn usual(kind: SafetyKind) -> Self {
         match kind {
             SafetyKind::Monitor => Self::default(),
+            SafetyKind::Limit => Self {
+                poll_seconds: 5.,
+                max_age_seconds: 30.,
+                failed_checks: 1,
+                unsafe_readings: 1,
+                ..Self::default()
+            },
             SafetyKind::Roof => Self {
                 poll_seconds: 5.0,
                 max_age_seconds: 30.0,
@@ -93,10 +103,14 @@ impl SafetyTiming {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct SafetySource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limit: Option<SafetyLimit>,
     /// What it is called. No two have the same name.
     pub name: String,
     pub kind: SafetyKind,
     /// Where its Alpaca server answers, such as http://192.168.1.30:11111.
+    #[serde(default)]
     pub address: String,
     /// Its number among the server's devices of this kind, from 0.
     #[serde(default)]
@@ -132,6 +146,9 @@ fn yes() -> bool {
 }
 
 impl SafetySource {
+    pub fn local(&self) -> bool {
+        self.limit.is_some_and(|l| l.metric.sensor().is_none())
+    }
     pub fn timing(&self) -> SafetyTiming {
         self.timing
             .unwrap_or_else(|| SafetyTiming::usual(self.kind))
@@ -212,6 +229,26 @@ impl SafetySettings {
             }
             if source.address.len() > LONGEST_ADDRESS {
                 return Err(format!("{name}: that cannot be an address"));
+            }
+            match (source.kind, source.limit) {
+                (SafetyKind::Limit, Some(limit)) => {
+                    if !limit.metric.valid(limit.threshold) {
+                        return Err(format!(
+                            "{name}: check the limit in {}",
+                            limit.metric.unit()
+                        ));
+                    }
+                    if source.local()
+                        && (!source.address.is_empty() || source.connect || source.device != 0)
+                    {
+                        return Err(format!("{name}: local readings take no Alpaca connection"));
+                    }
+                }
+                (SafetyKind::Limit, None) => return Err(format!("{name}: choose a limit")),
+                (_, Some(_)) => {
+                    return Err(format!("{name}: choose a numeric source for this limit"));
+                }
+                _ => {}
             }
             let roof = source.kind == SafetyKind::Roof;
             if source.clears && !roof {
@@ -303,9 +340,12 @@ pub enum RoofState {
 }
 
 /// What a source last said.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SafetyReading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sample: Option<SafetySample>,
     pub safe: bool,
     /// Only from a roof. It is safe while it is open.
     pub roof: Option<RoofState>,
@@ -343,6 +383,9 @@ impl SafetyPhase {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SafetySourceState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limit: Option<SafetyLimit>,
     pub name: String,
     pub kind: SafetyKind,
     pub response: SafetyResponse,

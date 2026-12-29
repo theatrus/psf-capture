@@ -28,8 +28,8 @@ pub(crate) struct Evidence {
     pub(crate) failed_checks: u32,
     pub(crate) unsafe_readings: u32,
     pub(crate) safe_readings: u32,
-    /// When the last safe reading was asked for.
-    safe_from: Option<Duration>,
+    /// Expiry of the last safe reading, including the sensor's own age.
+    expires: Option<Duration>,
     /// When the first of the safe readings in a row arrived.
     run_from: Option<Duration>,
 }
@@ -45,7 +45,7 @@ impl Evidence {
             failed_checks: 0,
             unsafe_readings: 0,
             safe_readings: 0,
-            safe_from: None,
+            expires: None,
             run_from: None,
         }
     }
@@ -63,9 +63,7 @@ impl Evidence {
     /// Lets go of a safe reading that is too old. To be called often, since
     /// that happens while nothing answers.
     pub(crate) fn expire(&mut self, now: Duration) {
-        let old = self
-            .safe_from
-            .is_some_and(|from| now.saturating_sub(from) >= seconds(self.timing.max_age_seconds));
+        let old = self.expires.is_some_and(|until| now >= until);
         if old && !self.phase.confirmed() {
             let seconds = self.timing.max_age_seconds;
             let why = format!("It last said it is safe more than {seconds} s ago");
@@ -113,6 +111,17 @@ impl Evidence {
         };
         self.failed_checks = 0;
         self.reading = Some(reading);
+        if let Some(sample) = reading.sample
+            && sample.age_seconds >= self.timing.max_age_seconds
+        {
+            return self.withdraw(
+                SafetyPhase::Stale,
+                format!(
+                    "Observation {:.1} s old. Limit {} s",
+                    sample.age_seconds, self.timing.max_age_seconds
+                ),
+            );
+        }
         match reading.safe {
             true => self.says_safe(reading, asked, now),
             false => self.says_unsafe(reading),
@@ -140,7 +149,11 @@ impl Evidence {
             let why = "Its answer was too old when it came".into();
             return self.withdraw(SafetyPhase::Stale, why);
         }
-        self.safe_from = Some(asked);
+        let (base, age) = reading
+            .sample
+            .map_or((asked, Duration::ZERO), |s| (now, seconds(s.age_seconds)));
+        self.expires =
+            Some(base.saturating_add(seconds(self.timing.max_age_seconds).saturating_sub(age)));
         // from its arrival on, as nothing was known before
         let run_from = *self.run_from.get_or_insert(now);
         self.safe_readings = self.safe_readings.saturating_add(1);
@@ -162,6 +175,18 @@ impl Evidence {
 }
 
 fn said(reading: SafetyReading) -> String {
+    if let Some(sample) = reading.sample {
+        let bound = if sample.limit.metric.minimum() {
+            "min"
+        } else {
+            "max"
+        };
+        let unit = sample.limit.metric.unit();
+        return format!(
+            "{:.3} {unit} · {bound} {} {unit}",
+            sample.value, sample.limit.threshold
+        );
+    }
     use capture_types::RoofState::*;
     match (reading.roof, reading.safe) {
         (None, true) => "It says it is safe",
@@ -179,6 +204,30 @@ fn said(reading: SafetyReading) -> String {
 mod tests {
     use super::*;
     use SafetyPhase::*;
+
+    #[test]
+    fn a_recent_poll_cannot_refresh_an_old_sample() {
+        let mut e = Evidence::new(SafetyTiming {
+            safe_readings: 1,
+            hold_seconds: 0.,
+            max_age_seconds: 30.,
+            ..Default::default()
+        });
+        let limit = capture_types::SafetyLimit {
+            metric: capture_types::SafetyMetric::Humidity,
+            threshold: 90.,
+        };
+        let start = Duration::from_secs(2);
+        e.checked(
+            &Answer::Reading(crate::limits::reading(limit, 30., 28., 30.)),
+            start,
+            start,
+        );
+        assert!(e.permits);
+        e.expire(start + Duration::from_secs(2));
+        assert_eq!(e.phase, Stale);
+        assert!(!e.permits);
+    }
 
     /// A source whose requests take no time.
     struct Bench(Evidence);
@@ -198,7 +247,14 @@ mod tests {
 
         fn says(&mut self, now: u64, safe: bool) -> (SafetyPhase, bool) {
             let roof = None;
-            self.at(now, &Answer::Reading(SafetyReading { safe, roof }))
+            self.at(
+                now,
+                &Answer::Reading(SafetyReading {
+                    safe,
+                    roof,
+                    sample: None,
+                }),
+            )
         }
 
         fn fails(&mut self, now: u64) -> (SafetyPhase, bool) {
@@ -307,7 +363,11 @@ mod tests {
         let mut s = Bench::safe(|_| {});
         let at = Duration::from_secs;
         let (safe, roof) = (true, None);
-        let reading = Answer::Reading(SafetyReading { safe, roof });
+        let reading = Answer::Reading(SafetyReading {
+            safe,
+            roof,
+            sample: None,
+        });
         // it took from 61 s to 152 s, and what was known has expired
         s.0.checked(&reading, at(61), at(152));
         assert_eq!((s.0.phase, s.0.permits), (Stale, false));
@@ -323,7 +383,11 @@ mod tests {
         let mut s = Bench::new(|_| {});
         let roof = |roof, safe| {
             let roof = Some(roof);
-            Answer::Reading(SafetyReading { safe, roof })
+            Answer::Reading(SafetyReading {
+                safe,
+                roof,
+                sample: None,
+            })
         };
         s.at(0, &roof(capture_types::RoofState::Closing, false));
         assert_eq!((s.0.phase, &*s.0.reason), (Unsafe, "It is closing"));

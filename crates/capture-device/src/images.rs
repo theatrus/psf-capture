@@ -18,6 +18,12 @@ pub type Stage<'a> = dyn FnMut(&str, Option<&Saved>) -> Result<(), String> + 'a;
 
 /// Where frames are saved.
 pub trait Images: Send + Sync {
+    /// A read-only check on the volume that holds images. The independent
+    /// write-time reserve in ready() remains in force.
+    fn available_bytes(&self) -> Result<u64, String> {
+        Err("Image drive has no free-space reading".into())
+    }
+
     /// Whether an exposure can be saved, asked before it starts. `Err`
     /// says why not.
     fn ready(&self) -> Result<(), String>;

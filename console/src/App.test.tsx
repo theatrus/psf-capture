@@ -1827,6 +1827,48 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
   });
 
+  it('sets weather and local limits with units and reports stale evidence', async () => {
+    const user = userEvent.setup();
+    const limit = { metric: 'sun_altitude', threshold: -12 } as const;
+    const reading = { safe: true, roof: null, sample: { limit, value: -15.3, age_seconds: 2.1 } };
+    const answers: Record<string, unknown> = {
+      'api/v1/session': role('configure'),
+      'api/v1/safety/settings': { sources: [], resume_minutes: 5 },
+      'api/v1/safety/test': { reading, problem: null, milliseconds: 2 },
+    };
+    const fetch = vi.fn((url: string, init?: RequestInit) => {
+      void init;
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: answers[url] ?? [], error: null }) });
+    });
+    vi.stubGlobal('fetch', fetch);
+    open('/safety', []);
+    send({ type: 'safety', safety: safety({ is: 'unwatched' }) });
+    await user.click(await screen.findByRole('button', { name: 'Add limit' }));
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.type(screen.getByLabelText('Alpaca URL'), 'station.lan:11111');
+    await user.type(screen.getByLabelText('Max (m/s)'), '8');
+    expect(save).toBeEnabled();
+    await user.selectOptions(screen.getByLabelText('Reading'), 'sun_altitude');
+    expect(screen.queryByLabelText('Alpaca URL')).toBeNull();
+    expect(save).toBeDisabled();
+    await user.type(screen.getByLabelText('Max (°)'), '-12');
+    await user.click(screen.getByRole('button', { name: 'Test source' }));
+    expect(await screen.findByText('Safe · -15.3 ° · 3 s old · 2 ms.')).toBeVisible();
+    await user.click(save);
+    const saved = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(JSON.parse(saved[1]!.body as string).sources[0]).toMatchObject({
+      name: 'Sun altitude', kind: 'limit', address: '', limit, connect: false, device: 0, response: 'hold',
+    });
+    const state = weather({ kind: 'limit', name: 'Sun altitude', phase: 'stale', limit, reading,
+      answered_at_ms: Date.now() - 35000, permits: false, reason: 'Reading expired' });
+    send({ type: 'safety', safety: safety({ is: 'unsafe', reason: 'Stale Sun' }, [state]) });
+    expect(screen.getByText('-15.3 °')).toBeVisible();
+    expect(screen.getByText('-12 °')).toBeVisible();
+    expect(screen.getByText('Age')).toBeVisible();
+    expect(screen.getByText('Reading expired')).toBeVisible();
+  });
+
   it('sets up a roof, after trying it out', async () => {
     const user = userEvent.setup();
     const roof = { is: 'unwatched' } as const;
