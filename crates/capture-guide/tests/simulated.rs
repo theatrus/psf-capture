@@ -533,3 +533,91 @@ async fn each_side_of_the_pier_has_its_calibration() {
     assert!((turn - 180.0).abs() < 5.0, "{turn}");
     bench.rig.shutdown(Duration::from_secs(5));
 }
+
+async fn darks_complete(guider: &Guider) -> GuideDarks {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let library = guider.darks();
+            if library.job.as_ref().is_some_and(|job| !job.active) {
+                return library;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("darks finished")
+}
+
+#[tokio::test]
+async fn dark_job_claims_until_cancel_and_restores_the_selected_master() {
+    let bench = bench().await;
+    let folder = tempfile::tempdir().unwrap();
+    let guider = &bench.guider;
+    guider.keep_in(folder.path().to_path_buf());
+    let stack =
+        |seconds, frames, covered| guider.build_darks(id("camera"), seconds, frames, covered);
+    refused(stack(SECONDS, 3, false), "Cover");
+    refused(stack(SECONDS, 0, true), "2 to");
+    let active = stack(0.5, 12, true).unwrap().job.unwrap();
+    assert!(active.active);
+    refused(stack(SECONDS, 3, true), "progress");
+    refused(guider.start(request()), "darks");
+    refused(
+        guider
+            .edit_darks(GuideDarkAction::Cancel { id: active.id - 1 })
+            .await,
+        "current",
+    );
+    guider
+        .edit_darks(GuideDarkAction::Cancel { id: active.id })
+        .await
+        .unwrap();
+    let aborted = darks_complete(guider).await;
+    assert!(aborted.items.is_empty() && aborted.job.unwrap().stopping);
+    let built = stack(SECONDS, 3, true).unwrap().job.unwrap();
+    let library = darks_complete(guider).await;
+    assert_eq!(library.items.len(), 1, "{library:?}");
+    assert_eq!(library.items[0].mode, GuideDarkMode::Off);
+    assert_eq!(library.job.unwrap().done, 3);
+    let action = GuideDarkAction::Select {
+        id: built.id,
+        mode: GuideDarkMode::Dark,
+    };
+    guider.edit_darks(action).await.unwrap();
+    let restored = Guider::new(bench.rig.clone());
+    restored.keep_in(folder.path().to_path_buf());
+    let saved = restored.darks();
+    assert_eq!(saved.items[0].mode, GuideDarkMode::Dark);
+    assert!(saved.job.is_none());
+    restored.start(request()).unwrap();
+    let guiding = tokio::time::timeout(Duration::from_secs(60), restored.settled(0))
+        .await
+        .unwrap()
+        .unwrap();
+    let correction = guiding.correction.unwrap();
+    assert_eq!(correction.mode, GuideDarkMode::Dark, "{correction:?}");
+    assert_eq!(correction.id, built.id);
+    // Settling at zero seconds can finish before the first RMS sample.
+    let tracked = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let live = restored.latest().unwrap();
+            if live.rms.is_some() || live.stage.ended() {
+                break live;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(tracked.rms.is_some(), "{tracked:?}");
+    assert_eq!(tracked.correction.unwrap(), correction);
+    restored.stop();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !restored.latest().unwrap().stage.ended() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    bench.rig.shutdown(Duration::from_secs(5));
+}

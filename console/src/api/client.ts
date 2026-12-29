@@ -30,6 +30,8 @@ import type {
   Discovery,
   DriverDialog,
   GuideRequest,
+  GuideDarks,
+  GuideDarkAction,
   GuideView,
   Guiding,
   Health,
@@ -212,6 +214,11 @@ export const startGuiding = (wanted: GuideRequest) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const editGuideDarks = (action: GuideDarkAction) =>
+  request<GuideDarks>('/guiding/darks', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
   });
 
 export const guideView = (camera: DeviceId, signal: AbortSignal) =>

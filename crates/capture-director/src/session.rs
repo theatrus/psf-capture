@@ -193,7 +193,7 @@ impl Session {
                 let ended = match self.run_checked().await {
                     End::Done(reason) => {
                         self.stage(PlanStage::Finishing {});
-                        self.shared.runs.finish_loops();
+                        self.shared.runs.finish_manual();
                         self.finish().await;
                         self.ops.give_back();
                         // whoever wants the mount left alone wants the roof
@@ -206,7 +206,7 @@ impl Session {
                     }
                     End::Stopped(reason) => {
                         self.stage(PlanStage::Stopping {});
-                        self.shared.runs.finish_loops();
+                        self.shared.runs.finish_manual();
                         PlanStage::Stopped { reason }
                     },
                 };

@@ -898,7 +898,7 @@ describe('the console', () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
     open('/guiding', [main, guideCamera, mount]);
-    const form = within(screen.getByRole('form', { name: 'Guide' }));
+    const form = within(await screen.findByRole('form', { name: 'Guide' }));
     expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
     await userEvent.type(form.getByLabelText('Scale (″/px)'), '4');
     const go = form.getByRole('button', { name: 'Start guiding' });

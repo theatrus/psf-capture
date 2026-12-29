@@ -15,6 +15,9 @@ capture-types.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+seiza-fits.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tomoshibi.workspace = true
 tomoshibi-runtime.workspace = true
@@ -22,7 +25,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 capture-driver-sim.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

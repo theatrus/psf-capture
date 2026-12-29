@@ -34,6 +34,8 @@
 //! | `POST /api/v1/flip` | Preview, start, stop or acknowledge an attended flip. Safety carries progress. |
 //! | `POST /api/v1/centering/verify` | Verify a hand rotation with another plate solve |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
+//! | `GET /api/v1/guiding/darks` | Guide masters, settings and build progress |
+//! | `POST /api/v1/guiding/darks` | Build, cancel, select or discard a guide dark |
 //! | `GET /api/v1/guiding/star/{camera}` | One guide frame with its star and pixel profile |
 //! | `GET /api/v1/guiding` | The guiding under way, or the last one, with its newest steps |
 //! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
@@ -402,6 +404,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/flip", post(rehearse_flip))
         .route("/guiding", get(guiding).post(start_guiding))
         .route("/guiding/star/{camera}", get(guide_star))
+        .route("/guiding/darks", get(guide_darks).post(edit_guide_darks))
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/sequences", get(sequences).put(save_sequence))
@@ -745,6 +748,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             polar: s.pointing.polar().map(Box::new),
             exposure_runs: s.exposures.latest(),
             camera_loops: s.exposures.camera_loops(),
+            guide_darks: Box::new(s.guider.darks()),
             sequences: s.exposures.sequences(),
             site_configured: s.rig.site().is_some(),
             guiding: s.guider.latest().map(Box::new),
@@ -1046,6 +1050,27 @@ async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
     Ok(ok(()))
 }
 
+async fn guide_darks(State(s): State<AppState>) -> ApiResponse<capture_types::GuideDarks> {
+    ok(s.guider.darks())
+}
+
+async fn edit_guide_darks(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::GuideDarkAction>, JsonRejection>,
+) -> ApiResult<capture_types::GuideDarks> {
+    let Json(action) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let result = match action {
+        capture_types::GuideDarkAction::Build {
+            camera,
+            seconds,
+            frames,
+            covered,
+        } => s.director.build_darks(camera, seconds, frames, covered),
+        change => s.guider.edit_darks(change).await,
+    };
+    Ok(ok(result.map_err(ApiError::Device)?))
+}
+
 async fn guide_star(
     State(s): State<AppState>,
     Path(camera): Path<DeviceId>,
@@ -1233,7 +1258,7 @@ async fn shut_down(State(s): State<AppState>) -> ApiResult<SafetyState> {
     tracing::info!("shut down");
     let state = s.safety.shut_down().map_err(ApiError::Device)?;
     // whatever is not under way need not end
-    s.exposures.finish_loops();
+    s.exposures.finish_manual();
     let _ = s.director.stop();
     for run in s.exposures.latest() {
         let _ = s.exposures.end(&run.request.camera);
@@ -1492,7 +1517,7 @@ async fn preview_response(
 /// since it cannot stop between two.
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
-    s.exposures.finish_loops();
+    s.exposures.finish_manual();
     let _ = s.director.stop();
     s.safety.stop();
     let stoppable = s.rig.devices().iter().filter(|d| {
@@ -2670,6 +2695,8 @@ mod tests {
             ("POST", "/centering/cancel"),
             ("GET", "/guiding"),
             ("GET", "/guiding/star/guide"),
+            ("GET", "/guiding/darks"),
+            ("POST", "/guiding/darks"),
             ("POST", "/guiding"),
             ("POST", "/guiding/dither"),
             ("POST", "/guiding/stop"),
@@ -2761,6 +2788,7 @@ mod tests {
                 );
                 for path in [
                     "/loops",
+                    "/guiding/darks",
                     "/exposures",
                     "/exposures/guide/step",
                     "/exposures/check/step",

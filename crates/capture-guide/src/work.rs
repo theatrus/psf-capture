@@ -42,6 +42,7 @@ pub(crate) struct Work {
     shared: Arc<Shared>,
     calibrations: Arc<Calibrations>,
     devices: Devices,
+    correction: Arc<Mutex<Option<capture_types::GuideCorrection>>>,
     guiding: Guiding,
     settles: u64,
     settling: bool,
@@ -85,6 +86,7 @@ impl Work {
             shared,
             calibrations,
             devices,
+            correction: Arc::default(),
             guiding,
             settles: 0,
             settling: true,
@@ -207,7 +209,15 @@ impl Work {
             dither_seed: self.guiding.started_at_ms,
             ..SessionConfig::new(profile)
         };
+        let correction = self.shared.darks.prepare(
+            &self.rig,
+            &self.devices.camera,
+            &frame,
+            self.correction.clone(),
+        );
+        self.show_correction();
         let camera = Camera {
+            correction,
             devices: self.devices.clone(),
             properties,
         };
@@ -332,8 +342,21 @@ impl Work {
             .unwrap_or_else(|| "Guiding stopped by itself".into())
     }
 
+    fn show_correction(&mut self) {
+        let actual = self
+            .correction
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if self.guiding.correction != actual {
+            self.guiding.correction = actual;
+            self.publish();
+        }
+    }
+
     /// Takes in what the guider says. Returns why it is over, if it is.
     fn hear(&mut self, record: EventRecord) -> Option<String> {
+        self.show_correction();
         match record.event {
             Event::StartCalibration => {
                 self.guiding.calibration = None;

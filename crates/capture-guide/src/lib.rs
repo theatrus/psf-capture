@@ -36,6 +36,7 @@ mod calibration;
 mod focus;
 pub use focus::FocusHold;
 mod clock;
+mod darks;
 mod devices;
 mod evidence;
 mod inspection;
@@ -66,6 +67,7 @@ pub(crate) struct Shared {
     now: watch::Sender<Now>,
     live: Mutex<Option<Live>>,
     losses: Mutex<loss::History>,
+    darks: Arc<darks::Library>,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +121,7 @@ impl Guider {
                 now: watch::Sender::new(now),
                 live: Mutex::default(),
                 losses: Mutex::default(),
+                darks: Arc::default(),
             }),
             calibrations: Arc::default(),
         }
@@ -127,6 +130,7 @@ impl Guider {
     /// Keeps the calibrations and the guide logs in `folder`. Without one,
     /// a calibration lasts as long as the process, and there are no logs.
     pub fn keep_in(&self, folder: PathBuf) {
+        self.shared.darks.keep_in(&folder);
         self.calibrations.keep_in(folder);
     }
 
@@ -203,6 +207,7 @@ impl Guider {
         let mut claim = Claim::take(self.rig.clone(), camera, NAME)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {
+            correction: None,
             lost_since_ms: None,
             mount: mount.id().clone(),
             started_at_ms: now_ms(),
@@ -408,6 +413,7 @@ fn last(rig: &Rig) -> Result<Option<Guiding>, StoreError> {
         return Ok(None);
     };
     Ok(Some(Guiding {
+        correction: None,
         lost_since_ms: None,
         request,
         mount,

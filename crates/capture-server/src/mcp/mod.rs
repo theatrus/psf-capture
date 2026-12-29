@@ -258,6 +258,12 @@ struct OffsetArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct GuideDarkArgs {
+    command: capture_types::GuideDarkAction,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct DiscoveryArgs {
     request: capture_types::Discovery,
 }
@@ -990,6 +996,23 @@ impl Mcp {
     #[tool(annotations(destructive_hint = false))]
     async fn stop_guiding(&self, context: RequestContext<RoleServer>) -> Answer {
         self.post(&context, "/guiding/stop", None).await
+    }
+
+    /// Inspect guide master darks and the current stack.
+    #[tool(annotations(read_only_hint = true))]
+    async fn guide_darks(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/guiding/darks").await
+    }
+
+    /// Manage guide darks. Build only after the operator covers the camera. Enable a reviewed dark or defect map for the next guide session.
+    #[tool(annotations(destructive_hint = true))]
+    async fn edit_guide_darks(
+        &self,
+        Parameters(args): Parameters<GuideDarkArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/guiding/darks", Some(json_of(&args.command)))
+            .await
     }
 
     /// See the guide frame, the measurement and a native-pixel star crop.

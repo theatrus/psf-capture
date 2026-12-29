@@ -12,6 +12,7 @@ mod cloud;
 mod director;
 mod flat;
 mod flip;
+mod guide_darks;
 mod metrics;
 mod mount_limits;
 mod offsets;
@@ -26,6 +27,7 @@ pub use cloud::*;
 pub use director::*;
 pub use flat::*;
 pub use flip::*;
+pub use guide_darks::*;
 pub use metrics::*;
 pub use mount_limits::*;
 pub use offsets::*;
@@ -1519,6 +1521,9 @@ pub struct GuideRequest {
 pub struct Guiding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub correction: Option<GuideCorrection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub lost_since_ms: Option<u64>,
     pub request: GuideRequest,
     pub mount: DeviceId,
@@ -2123,6 +2128,8 @@ pub enum EventKind {
         exposure_runs: Vec<ExposureRun>,
         #[serde(default)]
         camera_loops: Vec<CameraLoop>,
+        #[serde(default)]
+        guide_darks: Box<GuideDarks>,
         /// The guiding under way, or the last one.
         guiding: Option<Box<Guiding>>,
         /// What PSF Guard is to the rig, and what it plans.
@@ -2158,6 +2165,9 @@ pub enum EventKind {
     /// One camera's preview loop changed.
     CameraLoop {
         preview: CameraLoop,
+    },
+    GuideDarks {
+        library: Box<GuideDarks>,
     },
     /// An exposure run came further, paused, went on or ended.
     ExposureRun {

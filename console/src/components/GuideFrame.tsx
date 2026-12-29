@@ -61,7 +61,7 @@ function Profile({ star }: { star: GuideStar }) {
         <img alt="Guide star" src={`data:image/png;base64,${star.crop}`} />
       </div>
       <div className="star-profile">
-        <div><strong>Profile</strong><span>{high.toLocaleString()} ADU</span></div>
+        <div><strong>Raw profile</strong><span>{high.toLocaleString()} ADU</span></div>
         <svg viewBox="0 0 200 70" preserveAspectRatio="none" role="img" aria-label="Star brightness">
           <path d="M0 66H200 M0 35H200 M0 5H200" stroke="var(--color-border-primary)" />
           <path d={`M${center} 0V70`} stroke="currentColor" strokeDasharray="3 3" />
@@ -113,7 +113,8 @@ function Image({ camera, version }: { camera: string; version: string }) {
 }
 
 export default function GuideFrame({ camera, guiding }: { camera: DeviceSummary; guiding?: Guiding }) {
-  const { link, run } = useRig();
+  const { link, run, guideDarks } = useRig();
+  const stack = guideDarks.job?.active && guideDarks.job.camera === camera.id ? guideDarks.job : null;
   const frame = camera.state?.class === 'camera' ? camera.state.last_frame : null;
   const stage = guiding?.stage.stage;
   const step = guiding?.steps.at(-1)?.frame;
@@ -124,10 +125,10 @@ export default function GuideFrame({ camera, guiding }: { camera: DeviceSummary;
   const offline = camera.connection.state !== 'connected' || link !== 'live';
   return (
     <section className="panel star-panel" aria-label="Guide frame">
-      {offline || !available ? (
+      {offline || !available || stack ? (
         <div className="star-empty">
           <Aperture size={30} aria-hidden="true" />
-          <p>{offline ? 'Camera offline' : guiding ? 'Acquiring' : 'Start Loop to inspect a star.'}</p>
+          <p>{offline ? 'Camera offline' : stack ? `Darks · ${stack.done} of ${stack.total}` : guiding ? 'Acquiring' : 'Start Loop to inspect a star.'}</p>
         </div>
       ) : (
         <Image key={`${run}-${camera.id}-${guiding?.started_at_ms}-${state}`} camera={camera.id} version={version} />

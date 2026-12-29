@@ -664,6 +664,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   the mount can move safely and is tracking. Pause the run and stop
   guiding first. A preview loop can stay on. Check **Journal** for the
   result and check the mount before repeating any uncertain move.
+- To correct hot pixels, [build guide darks](docs/guide-darks.md).
+  Cover the guide camera, take the stack, then uncover it. Review the
+  master and choose **Dark** or **Defects**. New masters start **Off**.
 - The guider is [tomoshibi](https://github.com/theatrus/tomoshibi), a Rust
   port of PHD2's guiding core. PHD2 itself is not needed.
 - `scale_arcsec` is the guide camera's scale, in arcseconds for each pixel.

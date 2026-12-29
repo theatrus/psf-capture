@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { ClipboardList, Cpu, Crosshair, Focus, PlayCircle, ScrollText, Settings2, Shield, Target } from 'lucide-react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { liveRig } from './api/client';
@@ -10,7 +10,6 @@ import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
 import DevicesPage from './pages/DevicesPage';
 import FocusPage from './pages/FocusPage';
-import GuidingPage from './pages/GuidingPage';
 import RunPage from './pages/RunPage';
 import JournalPage from './pages/JournalPage';
 import MountPage from './pages/MountPage';
@@ -19,6 +18,8 @@ import PlanPage from './pages/PlanPage';
 import SafetyPage from './pages/SafetyPage';
 import SetupPage from './pages/SetupPage';
 import SignInPage from './pages/SignInPage';
+
+const GuidingPage = lazy(() => import('./pages/GuidingPage'));
 
 const SETUP = [
   { to: '/devices', label: 'Devices', icon: Cpu },
@@ -164,7 +165,7 @@ function Console() {
               <Route path="/image/:camera?" element={<RunPage initial="manual" />} />
               <Route path="/mount" element={<MountPage />} />
               <Route path="/focus" element={<FocusPage />} />
-              <Route path="/guiding" element={<GuidingPage />} />
+              <Route path="/guiding" element={<Suspense fallback={<p className="empty">Loading…</p>}><GuidingPage /></Suspense>} />
               <Route path="/plan" element={<PlanPage />} />
               <Route path="/runs/:camera?" element={<RunPage />} />
               <Route path="/safety" element={<SafetyPage />} />

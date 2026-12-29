@@ -117,6 +117,8 @@ fn tool_for(route: &str) -> &'static str {
         "POST /centering/verify" => "verify_angle",
         "POST /centering" => "start_centering",
         "POST /centering/cancel" => "cancel_centering",
+        "GET /guiding/darks" => "guide_darks",
+        "POST /guiding/darks" => "edit_guide_darks",
         "GET /guiding/star/{camera}" => "inspect_guide_star",
         "POST /guiding" => "start_guiding",
         "POST /guiding/dither" => "dither_guiding",

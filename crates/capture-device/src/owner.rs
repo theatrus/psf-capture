@@ -1338,6 +1338,7 @@ impl Owner {
 /// Every device of the rig, with its journal and event bus.
 pub struct Rig {
     devices: Vec<DeviceHandle>,
+    camera_profiles: HashMap<DeviceId, Vec<u8>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
     shared: Arc<Shared>,
@@ -1358,6 +1359,7 @@ impl Rig {
     fn build(journal: Arc<Journal>, images: Option<Arc<dyn Images>>) -> Self {
         Self {
             devices: Vec::new(),
+            camera_profiles: HashMap::new(),
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
             analysts: Arc::new(|| Box::new(InProcess)),
@@ -1378,6 +1380,16 @@ impl Rig {
         if (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude) {
             let _ = self.shared.site.set((latitude, longitude));
         }
+    }
+
+    /// The local selection (serial number, driver endpoint, etc.). Never
+    /// include this in the API, journal, FITS headers or calibration index.
+    pub fn set_camera_profile(&mut self, id: DeviceId, profile: Vec<u8>) {
+        self.camera_profiles.insert(id, profile);
+    }
+
+    pub fn camera_profile(&self, id: &DeviceId) -> Option<&[u8]> {
+        self.camera_profiles.get(id).map(Vec::as_slice)
     }
 
     /// The main telescope never supplies metadata to the guide camera.

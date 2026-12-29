@@ -5,6 +5,7 @@ import type { DeviceSummary, Guiding } from '../api/types';
 import GuideChart, { GuideTable } from '../components/GuideChart';
 import GuideFields from '../components/GuideFields';
 import GuideFrame from '../components/GuideFrame';
+import GuideDarks from '../components/GuideDarks';
 import PulseTest from '../components/PulseTest';
 import LoopControls from '../components/LoopControls';
 import { activeLoop } from '../rig';
@@ -15,10 +16,13 @@ import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useSend } from '../hooks/useSend';
 
 function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | null }) {
-  const { cameraLoops, devices, link } = useRig();
+  const { cameraLoops, devices, link, guideDarks } = useRig();
   const mayOperate = useMayOperate();
   const [draft, setDraft] = useState(() => {
     const initial = guideDraft(cameras, last?.request.settings);
+    const stack = guideDarks.job;
+    const covered = stack?.active && cameras.find(c => c.id === stack.camera);
+    if (covered) return { ...guidedBy(initial, covered), seconds: String(stack.exposure_ms / 1000) };
     const looping = cameras.find(c => activeLoop(cameraLoops, c.id));
     return looping && looping.id !== initial.camera ? guidedBy(initial, looping) : initial;
   });
@@ -77,6 +81,7 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
               )}
             </form>
           )}
+          {camera && !preview && <GuideDarks key={camera.id} camera={camera} seconds={seconds} busy={busy} />}
           {mount && <PulseTest key={mount.id} mount={mount} />}
         </div>
       )}
@@ -134,6 +139,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
         {loss?.now ?? text}
       </p>
       {warning && !guideEnded(stage) && <p className="attention">{warning}</p>}
+      {guiding.correction?.problem && <p className="attention">{guiding.correction.problem} · Using raw frames</p>}
       {rms && (
         <dl className="guide-rms" aria-label="RMS error">
           <div>
@@ -162,6 +168,12 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
           <dt>Started</dt>
           <dd>{new Date(started_at_ms).toLocaleString()}</dd>
         </div>
+        {guiding.correction && guiding.correction.mode !== 'off' && (
+          <div>
+            <dt>Correction</dt>
+            <dd>{guiding.correction.mode === 'dark' ? 'Dark' : 'Defects'} · {new Date(guiding.correction.id).toLocaleString()}</dd>
+          </div>
+        )}
         {last && (
           <div>
             <dt>Star</dt>

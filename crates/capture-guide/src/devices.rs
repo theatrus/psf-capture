@@ -52,6 +52,7 @@ impl Devices {
 }
 
 pub(crate) struct Camera {
+    pub correction: Option<super::darks::Corrector>,
     pub devices: Devices,
     pub properties: CameraProperties,
 }
@@ -75,8 +76,12 @@ impl GuideCamera for Camera {
     fn capture(&mut self, exposure_ms: u32, _: u32) -> Result<GuideFrame, Fault> {
         let seconds = Duration::from_millis(exposure_ms.into()).as_secs_f64();
         let taken = self.devices.look(seconds).and_then(|frame| {
-            GuideFrame::new(frame.width, frame.height, frame.pixels.to_vec())
-                .map_err(|e| DeviceError::Failed(e.to_string()))
+            let mut light = GuideFrame::new(frame.width, frame.height, frame.pixels.to_vec())
+                .map_err(|e| DeviceError::Failed(e.to_string()))?;
+            if let Some(master) = &self.correction {
+                master.apply(&self.devices.rig, &frame, &mut light);
+            }
+            Ok(light)
         });
         taken.map_err(|e| {
             let why = e.to_string();

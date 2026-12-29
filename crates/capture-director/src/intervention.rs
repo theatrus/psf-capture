@@ -11,6 +11,17 @@ use capture_types::{
 };
 
 impl Now {
+    fn manual(&self, shared: &Shared) -> Result<bool, DeviceError> {
+        let paused = self.runs();
+        if paused
+            && (!matches!(self.active_plan()?.stage, PlanStage::Paused { .. })
+                || *shared.wanted.borrow() != Wanted::Pause)
+        {
+            return Err(rejected("Pause the plan first"));
+        }
+        Ok(paused)
+    }
+
     fn active_plan(&self) -> Result<&PlanRun, DeviceError> {
         self.run
             .as_ref()
@@ -129,13 +140,21 @@ impl Director {
         milliseconds: u32,
     ) -> Result<capture_session::PulseTest, DeviceError> {
         let now = self.shared.lock();
-        if now.runs()
-            && (!matches!(now.active_plan()?.stage, PlanStage::Paused { .. })
-                || *self.shared.wanted.borrow() != Wanted::Pause)
-        {
-            return Err(rejected("Pause the plan first"));
-        }
+        now.manual(&self.shared)?;
         self.shared.runs.pulse_test(mount, direction, milliseconds)
+    }
+
+    pub fn build_darks(
+        &self,
+        camera: DeviceId,
+        seconds: f64,
+        frames: u32,
+        covered: bool,
+    ) -> Result<capture_types::GuideDarks, DeviceError> {
+        let now = self.shared.lock();
+        self.shared
+            .runs
+            .build_darks(camera, seconds, frames, covered, now.manual(&self.shared)?)
     }
 
     /// Permit unsaved previews while a plan has released its devices.
@@ -146,14 +165,7 @@ impl Director {
     ) -> Result<capture_types::CameraLoop, DeviceError> {
         let shared = &self.shared;
         let now = shared.lock();
-        let paused = now.runs();
-        if paused
-            && (!matches!(now.active_plan()?.stage, PlanStage::Paused { .. })
-                || *shared.wanted.borrow() != Wanted::Pause)
-        {
-            return Err(rejected("Pause the plan first"));
-        }
-        shared.runs.start_loop(request, paused)
+        shared.runs.start_loop(request, now.manual(shared)?)
     }
 
     /// Finish the current frame, then release all active equipment commands.

@@ -3690,3 +3690,29 @@ async fn test_pulses_do_not_steal_guiding_or_move_a_light() {
     assert!(b.guider.stop());
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn guide_darks_wait_for_pause_block_resume_and_end_on_shutdown() {
+    let b = bench(true, 0, &SOON).await;
+    b.guider.keep_in(b.dir.path().join("guiding"));
+    let request = guided(3, None);
+    b.runs.start(request).unwrap();
+    let build = || b.runs.build_darks(id("guide"), 0.3, 10, true, false);
+    refused(build(), "Pause the run");
+    b.runs.pause(&id("camera")).unwrap();
+    b.paused().await;
+    build().unwrap();
+    refused(b.runs.resume(&id("camera")), "Finish darks");
+    refused(b.runs.step(&id("camera")), "Finish darks");
+    b.runs.close();
+    tokio::time::timeout(PATIENCE, async {
+        while b.guider.stacking().is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(b.guider.darks().items.is_empty());
+    assert!(b.rig.get("guide").unwrap().summary().held_by.is_none());
+    b.rig.shutdown(Duration::from_secs(5));
+}

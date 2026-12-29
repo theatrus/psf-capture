@@ -1,5 +1,5 @@
 import { ApiError, EVENTS_URL, getJournal, getSession, liveRig, signIn, signOut } from './client';
-import type { CameraLoop, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
+import type { CameraLoop, GuideDarks, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -25,6 +25,7 @@ export interface RigState {
   polar: PolarAlignment | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   cameraLoops: readonly CameraLoop[];
+  guideDarks: GuideDarks;
   exposureRuns: readonly ExposureRun[];
   sequences: readonly SavedSequence[];
   siteConfigured: boolean;
@@ -60,6 +61,7 @@ const EMPTY: RigState = {
   centering: null,
   polar: null,
   cameraLoops: [],
+  guideDarks: { items: [], job: null, problem: null },
   exposureRuns: [],
   sequences: [],
   siteConfigured: false,
@@ -229,7 +231,7 @@ export class RigStore {
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, exposureRuns, cameraLoops: event.camera_loops ?? [], offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, exposureRuns, cameraLoops: event.camera_loops ?? [], guideDarks: event.guide_darks ?? { items: [], job: null, problem: null }, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -245,6 +247,8 @@ export class RigStore {
         this.set({ centering: event.centering });
       } else if (event.type === 'sequences') {
         this.set({ sequences: event.sequences });
+      } else if (event.type === 'guide_darks') {
+        this.set({ guideDarks: event.library });
       } else if (event.type === 'camera_loop') {
         const others = this.state.cameraLoops.filter(p => p.request.camera !== event.preview.request.camera);
         this.set({ cameraLoops: [...others, event.preview] });

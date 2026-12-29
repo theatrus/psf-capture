@@ -282,7 +282,7 @@ impl ExposureRuns {
     /// Has the runs start nothing more, as the daemon stops.
     pub fn close(&self) {
         self.closing.send_replace(true);
-        self.finish_loops();
+        self.finish_manual();
         self.stop_rehearsal();
     }
 

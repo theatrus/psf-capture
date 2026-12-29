@@ -352,6 +352,10 @@ impl Parts {
                     },
                 )),
             };
+            rig.set_camera_profile(
+                id.clone(),
+                serde_json::to_vec(&(camera, self.simulate_workers))?,
+            );
             rig.set_light_path(id.clone(), path);
             rig.add_linked(
                 id,

@@ -71,6 +71,9 @@ impl ExposureRuns {
 
     fn no_loop(&self, uses: impl Fn(&DeviceId) -> bool) -> Result<(), DeviceError> {
         self.check_pulse()?;
+        if let Some(camera) = self.guider.stacking().filter(|camera| uses(camera)) {
+            return Err(rejected(format!("Finish darks on {camera} first")));
+        }
         if let Some((id, _)) = self
             .loops
             .lock()
@@ -82,20 +85,12 @@ impl ExposureRuns {
         Ok(())
     }
 
-    /// The Director verifies its paused state under the same lock that
-    /// resumes the plan. A local caller never borrows a lent camera.
-    pub fn start_loop(
+    /// The caller keeps this guard through the device reservation.
+    fn reserve_manual(
         &self,
-        request: LoopRequest,
+        camera: &DeviceId,
         paused_plan: bool,
-    ) -> Result<CameraLoop, DeviceError> {
-        if !(request.seconds > 0. && request.seconds <= LONGEST) {
-            return Err(rejected(format!("Use up to {LONGEST} s")));
-        }
-        if matches!(request.image_type, ImageType::Focus | ImageType::Guide) {
-            return Err(rejected("Use Light, Dark, Flat or Bias"));
-        }
-        let camera = &request.camera;
+    ) -> Result<MutexGuard<'_, super::Runs>, DeviceError> {
         let runs = lock(&self.runs);
         self.check_pulse()?;
         if *self.closing.borrow() {
@@ -115,6 +110,39 @@ impl ExposureRuns {
             return Err(rejected("Pause the run first"));
         }
         self.rig.storage_clear(camera)?;
+        if self.safety.state().acting {
+            return Err(rejected("Wait for safety shutdown"));
+        }
+        Ok(runs)
+    }
+
+    pub fn build_darks(
+        &self,
+        camera: DeviceId,
+        seconds: f64,
+        frames: u32,
+        covered: bool,
+        paused_plan: bool,
+    ) -> Result<capture_types::GuideDarks, DeviceError> {
+        let _reserve = self.reserve_manual(&camera, paused_plan)?;
+        self.guider.build_darks(camera, seconds, frames, covered)
+    }
+
+    /// The Director verifies its paused state under the same lock that
+    /// resumes the plan. A local caller never borrows a lent camera.
+    pub fn start_loop(
+        &self,
+        request: LoopRequest,
+        paused_plan: bool,
+    ) -> Result<CameraLoop, DeviceError> {
+        if !(request.seconds > 0. && request.seconds <= LONGEST) {
+            return Err(rejected(format!("Use up to {LONGEST} s")));
+        }
+        if matches!(request.image_type, ImageType::Focus | ImageType::Guide) {
+            return Err(rejected("Use Light, Dark, Flat or Bias"));
+        }
+        let camera = &request.camera;
+        let _reserve = self.reserve_manual(camera, paused_plan)?;
         ready(&self.rig, &self.safety, &request)?;
         let command = DeviceCommand::Expose {
             image_type: request.image_type,
@@ -184,7 +212,8 @@ impl ExposureRuns {
         Ok(preview.clone())
     }
 
-    pub fn finish_loops(&self) {
+    pub fn finish_manual(&self) {
+        self.guider.cancel_darks();
         for preview in self.loops.lock().values_mut().filter(|p| p.stage.active()) {
             preview.stage = LoopStage::Finishing {};
             publish(&self.rig, preview);
