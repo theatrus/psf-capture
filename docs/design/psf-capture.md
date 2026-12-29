@@ -2816,11 +2816,16 @@ Every light is solved after it is measured, in the same worker, with
 Seiza. A camera's state has `last_solve`
 beside `last_analysis`, and it names its frame in the same way.
 
-- **Nothing to configure.** The solver starts from the mount's position
-  and the scale of the camera's last solution, and then searches the whole
-  sky. The first solve has no scale, so it is blind, and finds it. If it
-  cannot, nine scales from 0.27″ to 9.5″ a pixel are tried around the
-  mount's position. The scale is forgotten when the daemon restarts.
+- **First solve.** Seiza estimates the scale from the effective focal
+  length in Optics, the camera's unbinned pitch and the actual exposure
+  binning. A measured scale on the same camera, optics and readout mode
+  takes precedence, adjusted for binning. A crop preserves the scale.
+  Without readout data only equal dimensions can reuse a measurement.
+  The cache lasts until the worker owner or daemon restarts.
+- **Fallback.** Seiza can search the whole sky with its blind index.
+  With a trusted mount position, nine scales from 0.27″ to 9.5″ a pixel
+  are also tried there, even if an initial estimate was wrong. All
+  attempts share one deadline.
 - **What it gives:** the centre in J2000, the scale, which way is up,
   whether the image is mirrored, and how far from the centre the mount
   said it pointed. That offset is only shown.
@@ -2847,9 +2852,10 @@ beside `last_analysis`, and it names its frame in the same way.
   of scales is there for this: with it, all of 24 frames at the pole
   solved, in up to 10 s. Polar alignment will meet this too. It is to be
   looked at in Seiza.
-- **Still to do:** the solution in the FITS header or the journal; the
-  scale kept between runs, or a focal length in the rig's settings;
-  refraction, which the mount's coordinates may or may not include.
+- **History** links the solution and measurements to the exposure in the
+  journal. The original FITS or XISF file keeps its receipt hash.
+- **Still to do** is refraction, which the mount's coordinates may or may
+  not include.
 
 ### Phase 1: the bench console
 

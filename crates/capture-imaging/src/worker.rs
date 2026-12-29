@@ -12,6 +12,9 @@
 //! little-endian. A request to solve is about the frame that was measured
 //! last. The worker ends when its input does, so none outlives the daemon.
 
+mod scale;
+
+use self::scale::MeasuredScale;
 use crate::header;
 use crate::solver::{Hint, Solver};
 use capture_astro::separation_arcsec;
@@ -75,9 +78,7 @@ pub struct Worker {
     arguments: Vec<OsString>,
     deadline: Deadline,
     running: Option<Running>,
-    /// The image scale of the last solution, and that frame's width: a
-    /// binned frame has another scale.
-    scale: Option<(usize, f64)>,
+    scale: Option<MeasuredScale>,
 }
 
 struct Running {
@@ -242,7 +243,9 @@ impl Analyst for Worker {
             center: mount,
             scale_arcsec: self
                 .scale
-                .and_then(|(width, scale)| (width == frame.width).then_some(scale)),
+                .as_ref()
+                .and_then(|scale| scale.for_frame(exposure.camera, frame))
+                .or_else(|| frame.nominal_scale_arcsec()),
             bayer: frame.sensor.bayer.map(Into::into),
         };
         // it holds the frame, which another would not
@@ -252,7 +255,7 @@ impl Analyst for Worker {
             .ok_or("The analysis worker ended before the solve")?;
         let within = self.within(frame) + hint.limit();
         let mut solution: PlateSolution = self.ask(running, &Request::Solve(hint), &[], within)?;
-        self.scale = Some((frame.width, solution.scale_arcsec));
+        self.scale = MeasuredScale::new(exposure.camera, frame, solution.scale_arcsec);
         let center = (solution.ra_hours * 15.0, solution.dec_degrees);
         // a lost position guides no solve, but how far off it is tells
         // whether it was lost after all

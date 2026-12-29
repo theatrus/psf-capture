@@ -134,6 +134,17 @@ pub struct Shot {
 }
 
 impl Frame {
+    /// An initial plate scale in arcseconds per output pixel. Only use
+    /// the readout reported for this exposure. A crop says nothing about binning.
+    pub fn nominal_scale_arcsec(&self) -> Option<f64> {
+        let pitch = self.sensor.pixel_um? * f64::from(self.sensor.readout?.bin);
+        seiza_stars::hocus_focus_star_detection::pixel_scale_arcsec(
+            self.metadata.optics.focal_length_mm?,
+            pitch,
+        )
+        .filter(|scale| scale.is_finite() && *scale > 0.)
+    }
+
     /// A 16-bit frame, row by row, `width` × `height`.
     pub fn new(
         width: usize,

@@ -622,9 +622,14 @@ unchanged. Recheck any HFR limits after switching presets.
 
 A light is also plate solved, with Seiza, and the console shows where it
 points, its scale and rotation, and how far off the mount was. This needs
-Seiza's star catalog and blind index. They are found where Seiza or PSF
-Guard installed them, or in the folder `--catalogs` names. Nothing else
-has to be set: the first solve finds the image scale.
+Seiza's star catalog. Install the blind index too for all-sky searches.
+Capture checks the Seiza or PSF Guard location, or the folder named by
+`--catalogs`. For a faster first solve, set **Focal length** in **Optics**
+to the effective focal length in mm, including any reducer. Seiza uses it
+when the camera reports pixel size and binning. Later solves prefer the
+last measured scale for those optics, adjusted for binning. Missing or
+incorrect settings still allow blind search and a range of scales around
+a trusted mount position. Open **History** to inspect saved solutions.
 
 To **centre on a target**, type its name on the Mount page and pick it from
 the list, or give its coordinates there or with the API. The mount slews there, the camera takes a frame, the frame is solved,

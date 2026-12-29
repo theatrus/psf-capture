@@ -191,25 +191,28 @@ fn a_worker_solves_the_frame_it_measured() {
     // 3′ north and 1.5′ east of where the mount says
     let (size, scale) = ((900, 700), 3.8);
     let truth = mount_at(10.0, 40.0);
-    let sky = Sky::open(Some(folder.path())).unwrap();
-    let seen = truth.clone();
-    let view = move || {
-        let stars = sky.stars(&seen, frame::now_ms(), (90.0, 180.0), scale, size);
-        let flux = |m: f64| 1e6 * 10_f64.powf(-0.4 * (m - 8.0));
-        Some(
-            stars
-                .iter()
-                .map(|s| (s.x, s.y, flux(s.magnitude)))
-                .collect(),
-        )
+    let expose = |scale: f64| {
+        let sky = Sky::open(Some(folder.path())).unwrap();
+        let seen = truth.clone();
+        let view = move || {
+            let stars = sky.stars(&seen, frame::now_ms(), (90.0, 180.0), scale, size);
+            let flux = |m: f64| 1e6 * 10_f64.powf(-0.4 * (m - 8.0));
+            Some(
+                stars
+                    .iter()
+                    .map(|s| (s.x, s.y, flux(s.magnitude)))
+                    .collect(),
+            )
+        };
+        let mut camera = SimCamera::new(900, 700).looking_at(Box::new(view));
+        let look = DeviceCommand::look(1.0);
+        camera.command(&look, &Interrupt::default()).unwrap();
+        camera.frame().unwrap()
     };
-    let mut camera = SimCamera::new(900, 700).looking_at(Box::new(view));
-    let look = DeviceCommand::look(1.0);
-    camera.command(&look, &Interrupt::default()).unwrap();
-    let frame = camera.frame().unwrap();
+    let frame = expose(scale);
 
     let id = DeviceId::new("camera");
-    let solve = |worker: &mut Worker, mount: Option<MountState>| {
+    let solve_frame = |worker: &mut Worker, mount: Option<MountState>, frame: &Frame| {
         let path: Vec<_> = mount
             .map(|mount| DeviceSummary {
                 network: None,
@@ -229,16 +232,17 @@ fn a_worker_solves_the_frame_it_measured() {
             })
             .into_iter()
             .collect();
-        worker.analyse(&frame).unwrap();
+        worker.analyse(frame).unwrap();
         worker.solve(&Exposure {
             camera: &id,
-            frame: &frame,
+            frame,
             before: &path,
             after: &path,
             folder: None,
             object: None,
         })
     };
+    let solve = |w: &mut Worker, m| solve_frame(w, m, &frame);
     let right = |s: &PlateSolution| {
         assert!((s.scale_arcsec - scale).abs() < 0.01, "{s:?}");
         let up = s.rotation_degrees;
@@ -285,5 +289,39 @@ fn a_worker_solves_the_frame_it_measured() {
     std::fs::remove_file(folder.path().join("blind-gaia16.idx")).unwrap();
     let mut second = start();
     assert!(solve(&mut second, None).is_err());
-    right(&solve(&mut second, Some(truth)).unwrap());
+    right(&solve(&mut second, Some(truth.clone())).unwrap());
+
+    // A two-by-two image and an unbinned crop of the same width, taken
+    // with the same optics. No blind index can rescue a wrong guess here.
+    let optical = |mut f: Frame, bin| {
+        f.sensor.pixel_um = Some(3.8);
+        f.metadata.optics.focal_length_mm = Some(412.53);
+        f.sensor.readout = Some(capture_types::Readout {
+            bin,
+            readout_mode: 0,
+            region: capture_types::Region {
+                x: 0,
+                y: 0,
+                width: 900,
+                height: 700,
+            },
+        });
+        f
+    };
+    let mut third = start();
+    let mut binned = optical(frame.clone(), 2);
+    right(&solve_frame(&mut third, Some(truth.clone()), &binned).unwrap());
+    let crop = optical(expose(scale / 2.), 1);
+    let narrow = solve_frame(&mut third, Some(truth.clone()), &crop).unwrap();
+    assert!(
+        (narrow.scale_arcsec - scale / 2.).abs() < 0.01,
+        "{narrow:?}"
+    );
+    assert!(narrow.matched_stars >= 12);
+
+    // The focal length was entered with an extra zero. A trusted
+    // position still lets the ladder find the real field.
+    binned.metadata.optics.focal_length_mm = Some(4125.3);
+    assert!(solve_frame(&mut start(), None, &binned).is_err());
+    right(&solve_frame(&mut start(), Some(truth), &binned).unwrap());
 }

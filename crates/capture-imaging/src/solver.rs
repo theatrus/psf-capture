@@ -1,11 +1,8 @@
 //! Where a frame points: plate solving, with Seiza.
 //!
-//! Seiza looks first around where the mount says it points, at the image
-//! scale of the camera's last solution, and then over the whole sky. On a
-//! 61-megapixel frame either takes well under a second. A hint that is
-//! wrong costs a few seconds and not the solution, so nothing has to be
-//! configured: the first solve finds the scale. If it cannot, a range of
-//! scales is tried around the mount's position.
+//! Seiza uses the mount's position and the latest measured plate scale
+//! or the optical estimate. It can also search the whole sky. If those
+//! attempts fail, try a range of scales near a trusted mount position.
 //!
 //! This runs in the analysis worker. The star catalog and blind index are
 //! Seiza's, found where its other programs find them.
@@ -139,11 +136,14 @@ impl Solver {
         let size = (width as u32, height as u32);
         // blind solves of small fields fail in places, the pole among them,
         // so a mount's position is worth a try without a scale too
-        let ladder = hint.center.filter(|_| hint.scale_arcsec.is_none());
-        let first = match ladder {
-            Some(_) => limit.min(BLIND_LIMIT),
-            None => limit,
-        };
+        // Reserve time for the ladder even with a scale. The rig might
+        // have a different reducer, and a blind index is optional.
+        let first = match (hint.center, hint.scale_arcsec) {
+            (None, _) => limit,
+            (Some(_), None) => BLIND_LIMIT,
+            (Some(_), Some(_)) => 2 * BLIND_LIMIT,
+        }
+        .min(limit.saturating_sub(started.elapsed()));
         let found = solve_with_prior(
             &stars,
             &catalogs.stars,
@@ -159,10 +159,13 @@ impl Solver {
         )
         .map(|found| found.solution);
         let found = found.or_else(|e| {
+            let Some(center) = hint.center else {
+                return Err(e);
+            };
             let left = SolveLimits::within(limit.saturating_sub(started.elapsed()));
             let tried = |scale_arcsec_px| {
                 let hint = SolveHint {
-                    center: ladder?,
+                    center,
                     radius_deg: 2.0,
                     scale_arcsec_px,
                     scale_tolerance: 0.25,
