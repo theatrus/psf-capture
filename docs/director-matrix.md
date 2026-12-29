@@ -83,9 +83,10 @@ simulated iOptron worker and Capture's camera, wheel and focuser simulators.
 It never asks for a personal Guard address or access token.
 
 1. Activate a three-light objective and wait for all three uploads.
-2. Pause, restart both processes and verify the same paused run and files.
+2. Pause, restart both processes and verify the same paused run, ledger and files.
 3. Grade two lights accepted and one rejected in Guard. Refresh Capture,
-   resume and accept one replacement.
+   resume and accept one replacement. Verify that Capture removed the
+   previous assignment and its ledger after handing the work back.
 4. Restart Guard again. Confirm four unique files, three accepted, one
    rejected and no more work. Check each file's byte count, digest,
    imported FITS ID, grade, goal, exposure and journal record.

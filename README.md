@@ -724,8 +724,9 @@ rig with it on the Plan page:
 - A clock difference of more than 30 seconds on a status check blocks the
   plan. Check the clocks on both computers and press **Refresh**. A restart
   or outage cannot clear a known mismatch.
-- It goes on when PSF Guard cannot be reached, with the plan it has, for up
-  to a day. What it took is told and sent afterwards.
+- If Guard goes offline, Capture can use its current assignment until it
+  expires, up to a day. Frames and receipts wait locally. After handing
+  back an assignment, Capture waits for Guard to confirm new work.
 - What fails is tried again until dawn, since clouds pass. The mount stands
   still while it waits for a minute or more.
 - **Pause** finishes the current light and opens **Manual**. Take a test

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use uuid::Uuid;
 
 /// Where work is kept, inside the data folder.
@@ -61,6 +61,20 @@ pub(crate) struct Work {
     program: BoundProgram,
     pub(crate) ledger_id: Uuid,
     ledger: Mutex<Ledger>,
+    // Fields drop in declaration order. Close SQLite before deleting
+    // its file, including when a reader outlives the coordinator call.
+    cleanup: RetiredFiles,
+}
+
+#[derive(Default)]
+struct RetiredFiles(OnceLock<(PathBuf, Uuid)>);
+
+impl Drop for RetiredFiles {
+    fn drop(&mut self) {
+        if let Some((folder, id)) = self.0.take() {
+            Work::delete_files(&folder, id);
+        }
+    }
 }
 
 /// A text as the ledger takes one: printable, and without spaces.
@@ -185,11 +199,20 @@ impl Work {
             program,
             ledger_id: ledger_id.parse().map_err(|e| unread(&e))?,
             ledger: Mutex::new(ledger),
+            cleanup: RetiredFiles::default(),
         })
     }
 
     /// Deletes what was kept of it, once PSF Guard has all of it.
-    pub(crate) fn forget(folder: &Path, id: Uuid) {
+    pub(crate) fn forget(folder: &Path, id: Uuid, loaded: Option<&Self>) {
+        if let Some(work) = loaded.filter(|work| work.id == id) {
+            work.cleanup.0.get_or_init(|| (folder.to_owned(), id));
+        } else {
+            Self::delete_files(folder, id);
+        }
+    }
+
+    fn delete_files(folder: &Path, id: Uuid) {
         let (file, ledger) = Self::files(folder, id);
         for file in [file, ledger] {
             match std::fs::remove_file(&file) {

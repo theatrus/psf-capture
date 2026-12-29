@@ -42,6 +42,8 @@ pub struct Said {
     /// Answers nothing sensible.
     pub down: bool,
     pub defer: bool,
+    /// Drop the reply after accepting a replacement or retiring the old grant.
+    pub lose_handoff: Option<&'static str>,
     pub skew_ms: i64,
     pub moon: Option<&'static str>,
     pub goals: Vec<Goal>,
@@ -151,6 +153,7 @@ impl Guard {
             nothing: None,
             down: false,
             defer: false,
+            lose_handoff: None,
             skew_ms: 0,
             moon: None,
             goals: goals(),
@@ -498,6 +501,10 @@ async fn request(
         },
     });
     said.work = Some((id, given.clone()));
+    if said.lose_handoff == Some("grant") && !said.back.is_empty() {
+        said.down = true;
+        return no(StatusCode::SERVICE_UNAVAILABLE, "Grant reply lost");
+    }
     ok(given)
 }
 
@@ -555,6 +562,11 @@ async fn reconcile(
         assert_eq!(body[what], true, "{what}");
     }
     match said.work.as_ref().is_some_and(|(held, _)| *held == id) {
+        true if said.lose_handoff == Some("reconcile") => {
+            let _ = said.end("reconciled");
+            said.down = true;
+            no(StatusCode::SERVICE_UNAVAILABLE, "Reconcile reply lost")
+        }
         true => said.end("reconciled"),
         false => no(StatusCode::NOT_FOUND, "The rig has no such work"),
     }

@@ -481,11 +481,15 @@ def check(tmp, stack, guard, capture, sky):
 
     c("/director/pause", {})
     started = check_pause(c)
+    [ledger] = (tmp / "capture" / "plans").glob("*.ledger")
+    old_files = [ledger, ledger.with_suffix(".json")]
+    require(all(f.exists() for f in old_files), "Missing recovery files")
     stop(cs)
     stop(gs)
     gs = restart_guard()
     restart_rig()
     require(check_pause(c) == started, "Different run after restart")
+    require(all(f.exists() for f in old_files), "Paused ledger discarded")
     c("/director/refresh", {})
     require(
         first == check_frames(c, g(endpoint), goal, images, 3),
@@ -513,7 +517,8 @@ def check(tmp, stack, guard, capture, sky):
         [f["grade"] for f in final] == ["accepted", "accepted", "rejected", "accepted"],
         "Wrong grades by capture ID",
     )
-    print("One replacement saved and accepted")
+    require(not any(f.exists() for f in old_files), "Retired grant still on disk")
+    print("One replacement saved and accepted. Old ledger released")
 
     stop(gs)
     restart_guard()

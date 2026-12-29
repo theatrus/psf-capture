@@ -345,7 +345,9 @@ impl Shared {
                 matches!(m.snapshot().state,
                 Some(DeviceState::Mount(mount)) if mount.parked && !mount.slewing)
             });
-        let whole = parked && work.clean().unwrap_or(false);
+        let whole = parked
+            && work.clean().unwrap_or(false)
+            && self.held(&work).is_some_and(|h| !h.reconciling);
         self.return_work(whole.then_some(&work)).await
     }
 
@@ -490,6 +492,13 @@ impl Shared {
         self.held(work).is_some()
     }
 
+    /// Check-in may still need an old ledger after its authority to
+    /// expose ended. Only a current, unreturned grant may run offline.
+    fn may_expose(&self, work: &Work) -> bool {
+        self.held(work)
+            .is_some_and(|h| !h.finishing && !h.reconciling)
+    }
+
     /// The equipment PSF Guard plans for, by the name it was told.
     fn planned_for(&self) -> Option<String> {
         match &self.lock().told {
@@ -559,6 +568,11 @@ impl Shared {
         let told = match self.tell(client, &pairing, profile).await {
             Ok(_) => true,
             Err(e @ (Trouble::Unreachable(_) | Trouble::Forgotten)) => return Err(e.into()),
+            // A temporary outage during check-in has not transferred
+            // authority. Keep the terminal ledger for a parked release.
+            Err(e @ Trouble::Refused { status, .. }) if status.is_server_error() => {
+                return Err(e.into());
+            }
             Err(e) => {
                 tracing::error!(error = %e, "PSF Guard does not take what the plan came to");
                 false
@@ -579,16 +593,22 @@ impl Shared {
             None => false,
         };
         if !released {
+            // Mark this durably before Guard could have retired the grant.
+            if !held.reconciling {
+                self.hold(Some(Held {
+                    reconciling: true,
+                    ..held.clone()
+                }))?;
+            }
             client.reconcile(&pairing, profile, held.id).await?;
         }
         self.hold(None)?;
-        let folder = {
+        let (folder, retired) = {
             let mut now = self.lock();
-            now.work = None;
-            now.folder.clone().filter(|_| told)
+            (now.folder.clone().filter(|_| told), now.work.take())
         };
         if let Some(folder) = folder {
-            Work::forget(&folder, held.id);
+            Work::forget(&folder, held.id, retired.as_deref());
         }
         Ok(())
     }
@@ -1159,9 +1179,9 @@ impl Director {
             .map_err(unkept)?;
             now.anew();
             if another {
-                now.work = None;
+                let retired = now.work.take();
                 if let Some((folder, old)) = now.folder.as_ref().zip(old) {
-                    Work::forget(folder, old.id);
+                    Work::forget(folder, old.id, retired.as_deref());
                 }
             }
             drop(now);

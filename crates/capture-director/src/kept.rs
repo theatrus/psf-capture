@@ -102,6 +102,10 @@ pub(crate) struct Held {
     /// start an exposure from it, including after a daemon restart.
     #[serde(default)]
     pub(crate) finishing: bool,
+    /// The reconcile request can have reached Guard even when its reply
+    /// was lost. Only retry the handoff, never execute this allocation.
+    #[serde(default)]
+    pub(crate) reconciling: bool,
     pub(crate) standing: Standing,
     /// The last event and the last operation that PSF Guard has.
     pub(crate) events: u64,

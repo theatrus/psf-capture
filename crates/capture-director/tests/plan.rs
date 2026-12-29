@@ -1114,3 +1114,88 @@ async fn an_unacknowledged_upload_retries_the_same_file() {
     b.director.close();
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+/// The previous grant still has frames. The coordinator changes the target
+/// and either retires the old grant or issues the next one before going away.
+async fn lost_handoff(at: &'static str) {
+    let mut desired = goals();
+    desired[0].seconds = 1.5;
+    let timing = || Timing {
+        look: Duration::from_millis(300),
+        ..all_night()
+    };
+    let mut bench = Bench::new(timing(), desired).await;
+    bench.director.start(ATTENDED).unwrap();
+    bench
+        .until(|r| {
+            matches!(
+                r.stage,
+                PlanStage::Working {
+                    step: PlanStep::Exposing
+                }
+            )
+        })
+        .await;
+    let old = {
+        let mut server = bench.guard.said();
+        server.lose_handoff = Some(at);
+        server.plan_anew(|goals| {
+            goals.remove(0);
+        });
+        server.work.as_ref().unwrap().0.clone()
+    };
+    let folder = bench.data.path().join("plans");
+    let files = [
+        folder.join(format!("{old}.ledger")),
+        folder.join(format!("{old}.json")),
+    ];
+    bench.director.refresh().await.unwrap();
+    bench
+        .heard(|said| said.down && said.back == ["reconciled"])
+        .await;
+    let waiting = |r: &PlanRun| matches!(r.stage, PlanStage::Waiting { .. });
+    bench.until(waiting).await;
+    assert_eq!(frames(&bench.story()), ["first"]);
+    if at == "reconcile" {
+        assert!(files.iter().all(|p| p.exists()));
+    } else {
+        wait_for_disk(|| files.iter().all(|p| !p.exists())).await;
+    }
+    bench
+        .restart_with(timing(), |kept| {
+            if at == "reconcile" {
+                assert_eq!(kept["work"]["reconciling"], true);
+                assert_eq!(kept["work"]["id"], old);
+            } else {
+                assert_ne!(kept["work"]["id"], old);
+                assert_eq!(kept["work"]["standing"], "asked");
+            }
+        })
+        .await;
+    bench.until(waiting).await;
+    assert_eq!(frames(&bench.story()), ["first"]);
+    {
+        let mut server = bench.guard.said();
+        server.down = false;
+        server.lose_handoff = None;
+    }
+    bench.director.refresh().await.unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 2);
+    assert_eq!(frames(&bench.story()), ["first", "second"]);
+    wait_for_disk(|| files.iter().all(|p| !p.exists())).await;
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    assert_eq!(bench.guard.said().back.len(), 1);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_handoff_reply_never_reopens_a_reconciled_ledger() {
+    lost_handoff("reconcile").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_handoff_grant_reply_never_runs_the_old_target() {
+    lost_handoff("grant").await;
+}

@@ -617,7 +617,7 @@ impl Session {
             let clean = work.clean();
             let good = self.wrote(clean).unwrap_or(false)
                 && !self.broken
-                && self.shared.begun(&work)
+                && self.shared.may_expose(&work)
                 && work.assignment().expires_at_ms > now + LAST_MS;
             let change = self.shared.change(&work, now);
             let leave = change == Change::Other || change == Change::More && self.resting;
@@ -637,11 +637,16 @@ impl Session {
                 Ok(Some(work))
             }
             Err(NoWork::Miss(miss)) => Err(miss),
-            Err(NoWork::Away(why)) if old.is_some() => {
+            Err(NoWork::Away(why))
+                if old
+                    .as_ref()
+                    .is_some_and(|work| self.shared.may_expose(work)) =>
+            {
                 tracing::warn!(why, "PSF Guard is away, so the plan goes on as it was");
                 Ok(old)
             }
             Err(NoWork::Away(why) | NoWork::Not(why)) => {
+                drop(old);
                 self.idle(why, None).await?;
                 Ok(None)
             }
@@ -658,8 +663,8 @@ impl Session {
         let mut id = None;
         if let Some(held) = held {
             match held.standing {
-                Standing::Asked => id = Some(held.id),
-                Standing::Given | Standing::Started => {
+                Standing::Asked if !held.reconciling => id = Some(held.id),
+                Standing::Asked | Standing::Given | Standing::Started => {
                     shared.look().await?;
                     // PSF Guard takes the rig's word that nothing moves
                     self.rest().await.map_err(|e| NoWork::Miss(e.into()))?;
@@ -674,6 +679,7 @@ impl Session {
                 shared.hold(Some(Held {
                     id,
                     finishing: false,
+                    reconciling: false,
                     standing: Standing::Asked,
                     events: 0,
                     operations: 0,
@@ -1099,7 +1105,10 @@ impl Session {
         }
         let work = self.shared.lock().work.clone();
         let whole = work.filter(|work| {
-            parked && !self.broken && work.clean().unwrap_or(false) && self.shared.begun(work)
+            parked
+                && !self.broken
+                && work.clean().unwrap_or(false)
+                && self.shared.held(work).is_some_and(|h| !h.reconciling)
         });
         if let Err(e) = self.shared.give_back(whole.as_deref()).await {
             tracing::warn!(why = %e, "the plan's work is given back the next time");

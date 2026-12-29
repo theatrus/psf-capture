@@ -1203,8 +1203,12 @@ above until dawn.
 - **Another plan** takes the place of the work between two frames. That the
   frames just taken now count is no change. That it wants more of what was
   taken is one, but it waits until nothing else is left to take.
-- **Without PSF Guard** the work goes on until it expires, which is after a
-  day. Frames and events wait on the disk.
+- **Without PSF Guard** the rig can use the work it still owns until its
+  expiry. Frames and events wait on disk. A temporary check-in failure keeps
+  the original receipts for retry. Before handing work back the rig records
+  that intent. A lost reply leaves the handoff pending across a restart.
+  Capture requires a fresh grant to expose again. Once Guard acknowledges
+  the work, the last reader closes the ledger before removing both files.
 - **The night** is from dusk to dawn at the rig's own site, or at the one
   PSF Guard has. Dusk is where the Sun is 12° down, unless set otherwise. The
   planner begins no frame that would end after dawn.
@@ -2235,7 +2239,7 @@ The issues below link back to the design. Proposals still need a decision.
 | [Imaging](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aimaging) | [Full resolution](https://github.com/theatrus/psf-capture/issues/10) · [Frame history](https://github.com/theatrus/psf-capture/issues/11) · [Flats](https://github.com/theatrus/psf-capture/issues/24) · [Write recovery](https://github.com/theatrus/psf-capture/issues/25) · [FITS headers](https://github.com/theatrus/psf-capture/issues/26) |
 | [Safety](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Asafety) | [Source limits](https://github.com/theatrus/psf-capture/issues/27) · [Cloud hold](https://github.com/theatrus/psf-capture/issues/28) |
 | [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Rig check](https://github.com/theatrus/psf-capture/issues/39) · [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |
-| [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) · [Guard grades](https://github.com/theatrus/psf-capture/issues/40) |
+| [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) · [Guard grades](https://github.com/theatrus/psf-capture/issues/40) · [Plan handoff](https://github.com/theatrus/psf-capture/issues/42) |
 
 ### Phase 0: foundations and spikes
 
