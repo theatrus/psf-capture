@@ -15,7 +15,7 @@ import RunActions from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
-import { focusEnded, polarActive, runEnded, stepName } from '../format';
+import { focusEnded, polarActive, runEnded, runTaken, stepName } from '../format';
 import { useCloudHold } from '../hooks/useCloudHold';
 import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
@@ -66,6 +66,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const cloud = useCloudHold(managed ? (plan.stage.stage === 'working' || plan.stage.stage === 'waiting' ? plan.cloud : undefined)
     : run?.stage.stage === 'running' ? run.cloud : undefined);
   const { now, next, tone } = cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
+  const saved = next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
   const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save
@@ -81,8 +82,8 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
         <strong className={tone ?? mode} role="status">{cooling ?? now}</strong>
       </div>
       <div className="run-next">
-        <span>Next</span>
-        <strong>{next ?? ready}</strong>
+        <span>{saved === null ? 'Next' : 'Saved'}</span>
+        <strong>{saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
       </div>
       {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
       {!aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (

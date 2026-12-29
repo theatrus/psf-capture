@@ -907,6 +907,8 @@ dd {
 
 .quick-frame .muted { font-size: 0.85rem; }
 .quick-frame { max-width: 20rem; }
+.quick-frame .row > button { min-height: 2.75rem; }
+.run-toolbar > strong, .run-now, .run-next { overflow-wrap: anywhere; }
 
 .run-actions button {
   flex-grow: 1;
@@ -1207,6 +1209,19 @@ dd {
   .run-actions button { padding-inline: 0.6rem; }
   .quick-frame { max-width: none; }
   .quick-frame .row { justify-content: space-between; }
+  .quick-frame .row > button:only-child { flex: 1; }
+
+  @container page (min-width: 22rem) {
+    .run-toolbar:has(> .quick-frame .row > button:only-child) > strong {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .run-toolbar:has(> strong) > .quick-frame:has(.row > button:only-child) {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+  }
 }
 
 @media (max-width: 55rem) and (min-height: 42rem) {

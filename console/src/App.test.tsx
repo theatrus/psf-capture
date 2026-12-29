@@ -479,6 +479,9 @@ describe('the console', () => {
 
     // over: the next starts from its steps
     now({ stage: 'done' }, [20, 4]);
+    expect(screen.getByText('Saved')).toBeVisible();
+    expect(screen.getByText('24 frames')).toBeVisible();
+    expect(screen.queryByText('Next')).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Last run' })).getByText('24 of 24')).toBeInTheDocument();
     const again = within(screen.getByRole('form', { name: 'New run' }));
     expect(again.getAllByRole('listitem')).toHaveLength(2);
@@ -1432,8 +1435,12 @@ describe('the console', () => {
     expect(frames()).toHaveValue(12);
     send({ type: 'exposure_run', run: captureRun({ stage: 'ended' }) });
     expect(frames()).toHaveValue(8);
-    expect(screen.getByText('#1 · Light, 2 s')).toBeInTheDocument();
+    expect(screen.getByText('Saved')).toBeVisible();
+    expect(screen.getByText('3 frames')).toBeVisible();
+    expect(screen.queryByText('#1 · Light, 2 s')).toBeNull();
     await user.clear(frames());
+    expect(screen.getByText('Next')).toBeVisible();
+    expect(screen.getByText('Edit step')).toBeVisible();
     await user.type(frames(), '10001');
     expect(screen.getByRole('button', { name: 'Start run' })).toBeDisabled();
     expect(screen.getByText('10,000 frames max')).toBeInTheDocument();

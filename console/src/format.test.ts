@@ -1,8 +1,14 @@
 import { describe as group, expect, it } from 'vitest';
 import type { ExposureRun } from './api/types';
-import { angle, describe, dms, duration, hms, meridianAt, nextStep, parseDeclination, parseRightAscension, stepName } from './format';
+import { angle, describe, dms, duration, exposureTime, hms, meridianAt, nextStep, parseDeclination, parseRightAscension, stepName } from './format';
 
 group('format', () => {
+  it('keeps short exposures legible without losing bias readings', () => {
+    expect(exposureTime(0.2057278)).toBe('0.206 s');
+    expect(exposureTime(0.00003)).toBe('30 µs');
+    expect(exposureTime(0)).toBe('0 s');
+    expect(exposureTime(120)).toBe('120 s');
+  });
   it('writes angles as an observer reads them', () => {
     expect(hms(5.5881)).toBe('5h 35m 17s');
     expect(hms(23.99999)).toBe('0h 00m 00s');

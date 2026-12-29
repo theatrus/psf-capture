@@ -2,7 +2,7 @@ import { Camera, Cpu, Crosshair, Disc3, Focus, RotateCw } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
-import { commandText, dms, hms, meridianAt, words } from '../format';
+import { commandText, dms, exposureTime, hms, meridianAt, words } from '../format';
 import DeviceControls from './DeviceControls';
 
 const ICONS = new Map([
@@ -55,7 +55,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
           'Frame',
           frame ? (
             <Link to={`/image/${encodeURIComponent(id)}`}>
-              #{frame.sequence}, {frame.exposure_seconds} s
+              #{frame.sequence}, {exposureTime(frame.exposure_seconds)}
             </Link>
           ) : (
             'None'

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { FrameAnalysis, FrameSolve, FrameSummary } from '../api/types';
-import { angle, dms, hms, words } from '../format';
+import { angle, dms, exposureTime, hms, words } from '../format';
 
 function Fact({ name, attention, children }: { name: string; attention?: boolean; children: ReactNode }) {
   return (
@@ -54,7 +54,7 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
         <b>Frame #{frame.sequence}</b>
         {frame.guide_lost && <span className="command-error">Guide lost</span>}
         {frame.mount_moved && <span className="command-error">Mount moved</span>}
-        <span>{words(frame.image_type)} · {frame.exposure_seconds} s</span>
+        <span>{words(frame.image_type)} · {exposureTime(frame.exposure_seconds)}</span>
         {!frame.file && frame.image_type !== 'focus' && <span>Unsaved</span>}
         {fresh && stats && <span>{stats.star_count} stars</span>}
         {fresh && stats?.hfr && <span>HFR {stats.hfr.median.toFixed(2)} px</span>}

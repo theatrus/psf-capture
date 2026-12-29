@@ -30,6 +30,7 @@ if (process.platform === 'win32' && process.env.PSF_TEST_ASCOM === '1') {
     await step.getByLabel('Frames').fill('1');
     await page.getByRole('button', { name: 'Start run' }).click();
     await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+    await expect(page.locator('.run-next strong')).toHaveText('1 frame');
     await page.getByRole('button', { name: 'Frame history' }).click();
     const saved = page.getByRole('dialog').getByRole('button', { name: /#/ });
     await expect(saved).toHaveCount(1);

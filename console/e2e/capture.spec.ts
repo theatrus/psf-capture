@@ -73,6 +73,8 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await expect(current).toHaveText('Run complete');
   await expect(image).toBeVisible();
   await expect(progress).toHaveJSProperty('value', 2);
+  await expect(next).toHaveText('2 frames');
+  await expect(page.locator('.run-next span')).toHaveText('Saved');
   await noOverflow();
   expect(errors).toEqual([]);
 });

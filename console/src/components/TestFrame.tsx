@@ -19,11 +19,12 @@ export default function TestFrame({ camera, blocked }: { camera: DeviceSummary; 
           <AbortControl device={camera} />
         ) : (
           <>
-            <span className="muted">{filter && `${filter} · `}2 s · Unsaved</span>
+            {filter && <span className="muted">{filter}</span>}
             <button type="button" disabled={blocked || busy}
-              title="Unsaved light on the current filter"
+              aria-label="Test frame" aria-description="2 s light on the current filter. Not saved."
+              title="2 s preview only"
               onClick={() => void send({ command: 'expose', seconds: 2, image_type: 'light', save: false })}>
-              <Camera size={16} aria-hidden="true" /> Test frame
+              <Camera size={16} aria-hidden="true" /> Test frame · 2 s
             </button>
           </>
         )}

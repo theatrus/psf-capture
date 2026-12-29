@@ -203,6 +203,12 @@ export function meridianAt(raHours: number, zero: number, now: number): number {
 
 export const runEnded = ({ stage }: ExposureStage) => stage === 'done' || stage === 'ended' || stage === 'limited';
 
+/** Short exposure labels. The details and original FITS keep full precision. */
+export function exposureTime(seconds: number): string {
+  if (seconds > 0 && seconds < 0.001) return `${Number((seconds * 1e6).toPrecision(3))} µs`;
+  return `${Number(seconds.toFixed(3))} s`;
+}
+
 /** How many frames a run has on the disk. */
 export const runTaken = ({ taken }: Pick<ExposureRun, 'taken'>) => taken.reduce((sum, n) => sum + n, 0);
 
