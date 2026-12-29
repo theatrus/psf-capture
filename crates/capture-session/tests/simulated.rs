@@ -5073,3 +5073,26 @@ async fn routine_focus_uses_the_session_camera_before_the_first_light() {
     ));
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn routine_cancel_before_focus_admission_never_moves_equipment() {
+    let b = bench(false, 0, &SOON).await;
+    let (_stop, cancel) = tokio::sync::watch::channel(true);
+    let stops = b.rig.get("camera").unwrap().stops();
+    assert!(
+        !b.focus
+            .requested_while(sweep(), stops, cancel)
+            .await
+            .unwrap()
+    );
+    assert!(b.focus.latest().is_none());
+    assert!(
+        b.rig
+            .journal()
+            .recent(None, 100)
+            .unwrap()
+            .iter()
+            .all(|e| !matches!(e.record, JournalRecord::CommandIssued { .. }))
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}

@@ -487,22 +487,27 @@ impl Autofocus {
         stops: u64,
     ) -> Result<(), DeviceError> {
         let (_keep, cancel) = watch::channel(false);
-        self.requested_while(request, stops, cancel).await
+        if self.requested_while(request, stops, cancel).await? {
+            Ok(())
+        } else {
+            Err(DeviceError::Failed("Autofocus cancelled".into()))
+        }
     }
 
-    /// Cancelling a routine returns its own sweep and waits for restoration.
+    /// Return false on cancellation after restoration. An equipment stop
+    /// or a failed return is still an error.
     pub async fn requested_while(
         &self,
         request: AutofocusRequest,
         stops: u64,
         mut cancel: watch::Receiver<bool>,
-    ) -> Result<(), DeviceError> {
+    ) -> Result<bool, DeviceError> {
         let gate = self.gates.get(&request.camera).ok_or_else(|| {
             DeviceError::Rejected(format!("The rig has no camera {}", request.camera))
         })?;
         let _guard = tokio::select! {
             biased;
-            ()=async{let _=cancel.wait_for(|c|*c).await;}=>return Err(DeviceError::Aborted("Focus cancelled".into())),
+            ()=async{let _=cancel.wait_for(|c|*c).await;}=>return Ok(false),
             lock=gate.lock()=>lock,
         };
         let (start, mut task) =
@@ -520,11 +525,9 @@ impl Autofocus {
             }
         };
         match result.ok().flatten().map(|run| run.stage) {
-            Some(AutofocusStage::Focused { .. }) => Ok(()),
+            Some(AutofocusStage::Focused { .. }) => Ok(true),
             Some(AutofocusStage::Stopped { .. }) => Err(stopped()),
-            Some(AutofocusStage::Cancelled { .. }) => {
-                Err(DeviceError::Aborted("Autofocus cancelled".into()))
-            }
+            Some(AutofocusStage::Cancelled { .. }) => Ok(false),
             Some(AutofocusStage::Failed { reason, .. }) => {
                 Err(DeviceError::Failed(format!("Autofocus failed. {reason}")))
             }

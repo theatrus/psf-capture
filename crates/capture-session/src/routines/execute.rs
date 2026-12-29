@@ -297,8 +297,8 @@ async fn execute(
                 .requested_while(request, ops.stops, cancel.clone())
                 .await
             {
-                Ok(()) => (),
-                Err(DeviceError::Aborted(_)) if *cancel.borrow() => return Ok(None),
+                Ok(true) => (),
+                Ok(false) => return Ok(None),
                 Err(e) => return Err(e.to_string()),
             }
             "Focused".into()
