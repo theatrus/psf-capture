@@ -634,13 +634,23 @@ async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
         ..bench.director.state().settings
     };
     bench.director.set(settings).unwrap();
+    // Block the second file after its checksum is durable. "Exposing" can
+    // precede the actual camera command on a busy host.
+    let publish = bench.disk.stall_after(1);
     bench.director.start(ATTENDED).unwrap();
-    let exposing = |run: &PlanRun| {
-        let step = PlanStep::Exposing;
-        run.taken == 1 && run.stage == PlanStage::Working { step }
-    };
-    bench.until(exposing).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_for_disk(|| {
+        bench.run().is_some_and(|run| run.taken == 1)
+            && bench
+                .rig
+                .journal()
+                .pending_frames()
+                .unwrap()
+                .iter()
+                .any(|p| p.prepared.is_some())
+    })
+    .await;
+    bench.director.close();
+    publish.send(()).unwrap();
     bench.restart(all_night()).await;
     let run = bench.run().unwrap();
     // The receipt written during shutdown counts in both the console and PSF Guard.

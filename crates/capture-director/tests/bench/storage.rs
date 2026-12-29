@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 pub struct Disk {
     images: ImageFolder,
-    latch: Mutex<Option<mpsc::Receiver<()>>>,
+    latch: Mutex<Option<(usize, mpsc::Receiver<()>)>>,
     pub full: AtomicBool,
 }
 
@@ -19,8 +19,12 @@ impl Disk {
     }
 
     pub fn stall(&self) -> mpsc::Sender<()> {
+        self.stall_after(0)
+    }
+
+    pub fn stall_after(&self, skip: usize) -> mpsc::Sender<()> {
         let (tx, rx) = mpsc::channel();
-        *self.latch.lock().unwrap() = Some(rx);
+        *self.latch.lock().unwrap() = Some((skip, rx));
         tx
     }
 }
@@ -33,7 +37,7 @@ impl Images for Disk {
         self.images.ready()
     }
     fn write_deadline(&self) -> Duration {
-        if self.latch.lock().unwrap().is_some() {
+        if matches!(*self.latch.lock().unwrap(), Some((0, _))) {
             Duration::from_millis(500)
         } else {
             Duration::from_secs(30)
@@ -43,7 +47,16 @@ impl Images for Disk {
         self.images.save(exposure)
     }
     fn save_tracked(&self, exposure: &Exposure, stage: &mut Stage<'_>) -> Result<Saved, String> {
-        let blocked = self.latch.lock().unwrap().take();
+        let blocked = {
+            let mut latch = self.latch.lock().unwrap();
+            match latch.as_mut() {
+                Some((skip, _)) if *skip > 0 => {
+                    *skip -= 1;
+                    None
+                }
+                _ => latch.take().map(|(_, rx)| rx),
+            }
+        };
         self.images.save_tracked(exposure, &mut |path, saved| {
             stage(path, saved)?;
             if let Some(rx) = &blocked
