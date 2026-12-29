@@ -309,11 +309,16 @@ The console is a React app in `console/`. It works on phones and desktops.
 - **Run** opens on the active camera. **Sequence** sets the steps and
   rounds. **Start run** saves each frame. **Now** and **Next** show what
   the rig is doing and which frame is coming up. Before starting, **Test frame**
-  takes a two-second unsaved light through the current filter.
+  takes a two-second unsaved light through the current filter. Use **Stars**
+  to mark detected stars on a live or saved frame.
 - **Pause** finishes the current frame and opens **Manual**. Adjust
   **Equipment**, take a **Test frame** or use **Focus now** on the current
   filter. Test frames default to unsaved. **Resume** continues the sequence
   without counting any manual frames.
+- **Step** takes one sequence frame and pauses again. It runs queued work
+  before a light. Only a saved frame counts. On the last frame, the run
+  finishes. The dither interval survives pauses and restarts. Step applies
+  to local sequences. Guard chooses its own next light.
 - Enable **Cloud hold** under **Centre target** or in **Plan**. If stars
   disappear, the rig finishes the light, stops guiding and parks. **Run**
   shows the reason, next retry and time left. Every five minutes the rig

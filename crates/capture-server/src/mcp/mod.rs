@@ -1109,6 +1109,17 @@ impl Mcp {
         self.run(&context, &args.camera, "resume").await
     }
 
+    /// From pause, run queued work and save one sequence frame.
+    /// Returns to pause unless the run ends.
+    #[tool(annotations(destructive_hint = false))]
+    async fn step_exposure_run(
+        &self,
+        Parameters(args): Parameters<CameraArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.run(&context, &args.camera, "step").await
+    }
+
     /// Ends a run for good, after the frame under way.
     #[tool(annotations(destructive_hint = true))]
     async fn end_exposure_run(

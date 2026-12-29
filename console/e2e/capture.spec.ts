@@ -21,13 +21,19 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await button('Test frame').click();
   await expect(image).toBeVisible();
   await expect(image).toHaveJSProperty('naturalWidth', 800);
+  const stars = button('Stars');
+  await expect(stars).toHaveAttribute('aria-pressed', 'false');
+  await stars.click();
+  await expect(page.getByTestId('frame-stars').locator('circle').first()).toBeVisible();
+  await stars.click();
+  await expect(page.getByTestId('frame-stars')).toHaveCount(0);
   await button('100%').click();
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
   await button('Fit').click();
 
   const step = page.getByRole('listitem', { name: 'Step 1' });
   await step.getByLabel('Seconds').fill('5');
-  await step.getByLabel('Frames').fill('2');
+  await step.getByLabel('Frames').fill('3');
   await button('Start run').click();
   await expect(current).toContainText('Exposing');
   await expect(progress).toHaveJSProperty('value', 0);
@@ -41,6 +47,7 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await expect(current).toContainText('Paused');
   await expect(progress).toHaveJSProperty('value', 1);
   await expect(page.getByText('AF queued')).toBeVisible();
+  await expect(page.locator('.run-focus summary')).toContainText('0.25 s');
   await noOverflow();
 
   await page.getByLabel(/^Gain /).fill('42');
@@ -50,6 +57,7 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await page.getByLabel('Seconds', { exact: true }).fill('1');
   await button('Test frame').click();
   await expect(button('Resume')).toBeDisabled();
+  await expect(button('Step')).toBeDisabled();
   await expect(button('Resume')).toBeEnabled();
   await expect(progress).toHaveJSProperty('value', 1);
   await button('Frame history').click();
@@ -66,15 +74,25 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await expect(button('Resume')).toBeEnabled();
   await expect(progress).toHaveJSProperty('value', 1);
   await expect(page.getByText('AF queued')).toBeVisible();
-  await button('Resume').click();
+  await expect(page.locator('.run-focus summary')).toContainText('0.25 s');
+  await expect(button('Step')).toBeInViewport({ ratio: 1 });
+  await button('Step').click();
   await expect(current).toContainText('Autofocus');
   await expect(current).toContainText('Exposing', { timeout: 60_000 });
   await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await expect(next).toHaveText('Manual');
   await button('Live').click();
+  await expect(current).toHaveText('Paused');
+  await expect(progress).toHaveJSProperty('value', 2);
+  await expect(page.getByText('AF queued')).toHaveCount(0);
+  await expect(next).toContainText('#3');
+  await expect(button('Resume')).toBeInViewport({ ratio: 1 });
+  await noOverflow();
+  await button('Resume').click();
   await expect(current).toHaveText('Run complete');
   await expect(image).toBeVisible();
-  await expect(progress).toHaveJSProperty('value', 2);
-  await expect(next).toHaveText('2 frames');
+  await expect(progress).toHaveJSProperty('value', 3);
+  await expect(next).toHaveText('3 frames');
   await expect(page.locator('.run-next span')).toHaveText('Saved');
   await noOverflow();
   expect(errors).toEqual([]);

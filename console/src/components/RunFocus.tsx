@@ -19,14 +19,14 @@ export default function RunFocus({ camera, run, plan, busy }: {
 }) {
   const { autofocus, devices, link } = useRig();
   const mayOperate = useMayOperate();
-  const settings = useFocusSettings(camera.id);
+  const work = plan ?? run;
+  const queued = work?.focus_next;
+  const settings = useFocusSettings(camera.id, queued);
   const { request, problem } = settings;
   const { error, send, sending } = useSend();
   const linked = devices.some((d) => d.class === 'focuser' && camera.looks_through.includes(d.id));
   const focus = autofocus?.request.camera === camera.id ? autofocus : null;
   const sweeping = focus && !focusEnded(focus.stage);
-  const work = plan ?? run;
-  const queued = work?.focus_next;
   const now = linked && (!work || work.stage.stage === 'paused');
   const next = linked && (plan ? !['finishing', 'stopping'].includes(plan.stage.stage) : run && hasNextLight(run, camera));
   const result = focus && work && focus.started_at_ms >= work.started_at_ms && focusStage(focus.stage);

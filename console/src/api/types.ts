@@ -1106,7 +1106,15 @@ export type RunAction = "recenter" | "dither" | "flip";
  * An exposure run, as far as it has come. A queued `focus_next` runs
  * once before the next light, after selecting its filter.
  */
-export type ExposureRun = { cloud?: CloudHold, request: ExposureRequest,
+export type ExposureRun = {
+/**
+ * Return to manual control after the next saved frame.
+ */
+single?: boolean,
+/**
+ * Saved lights since settling the last dither, across pauses.
+ */
+lights_since_dither?: number, cloud?: CloudHold, request: ExposureRequest,
 /**
  * In milliseconds since the Unix epoch.
  */

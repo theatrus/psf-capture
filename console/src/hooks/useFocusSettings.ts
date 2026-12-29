@@ -1,13 +1,15 @@
 import { useState } from 'react';
+import type { AutofocusRequest } from '../api/types';
 import { useRig } from './useRig';
 
 type Settings = { seconds: string; step: string; side: string; save: boolean };
 
-/** Use the camera's last sweep or configured trigger settings. Edits here
+/** Start from the queued sweep, last sweep or configured trigger settings. Edits here
  * don't change automatic triggers. */
-export function useFocusSettings(camera: string) {
+export function useFocusSettings(camera: string, queued?: AutofocusRequest) {
   const { autofocus, triggers, devices } = useRig();
-  const last = autofocus?.request.camera === camera ? autofocus.request
+  const last = queued?.camera === camera ? queued
+    : autofocus?.request.camera === camera ? autofocus.request
     : triggers.find((t) => t.request.camera === camera)?.request;
   const path = devices.find((d) => d.id === camera)?.looks_through;
   const focuser = devices.find((d) => d.class === 'focuser' && path?.includes(d.id))?.state;

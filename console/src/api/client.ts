@@ -263,7 +263,7 @@ export const queueAutofocus = (wanted: AutofocusRequest) =>
 export const removeQueuedAutofocus = (camera: DeviceId) =>
   request<ExposureRun>(focusQueue(camera), { method: 'DELETE' });
 
-const exposures = (camera: DeviceId, what: 'pause' | 'resume' | 'end') =>
+const exposures = (camera: DeviceId, what: 'pause' | 'resume' | 'step' | 'end') =>
   request<ExposureRun>(`/exposures/${encodeURIComponent(camera)}/${what}`, { method: 'POST' });
 
 /** Pauses a camera's run once the frame under way is done. */
@@ -271,6 +271,9 @@ export const pauseExposures = (camera: DeviceId) => exposures(camera, 'pause');
 
 /** Goes on with a run, or takes back a pause or an end that has yet to come. */
 export const resumeExposures = (camera: DeviceId) => exposures(camera, 'resume');
+
+/** Take one scheduled frame and return to pause. */
+export const stepExposure = (camera: DeviceId) => exposures(camera, 'step');
 
 /** Ends a camera's run once the frame under way is done. */
 export const endExposures = (camera: DeviceId) => exposures(camera, 'end');

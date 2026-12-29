@@ -293,6 +293,12 @@ impl ExposureRuns {
             started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
         });
         let run = ExposureRun {
+            single: false,
+            lights_since_dither: request
+                .guide
+                .as_ref()
+                .and_then(|g| g.dither.as_ref())
+                .map(|_| 0),
             cloud: None,
             started_at_ms,
             deadline,
@@ -493,8 +499,21 @@ impl ExposureRuns {
     /// Goes on with a run that is paused, or is about to be. One that waits
     /// to try again does so now.
     pub fn resume(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
+        self.continue_run(camera, false)
+    }
+
+    /// From pause, take one scheduled frame with all its preparation. A
+    /// failed attempt, autofocus image or flat probe never spends the step.
+    pub fn step(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
+        self.continue_run(camera, true)
+    }
+
+    fn continue_run(&self, camera: &DeviceId, single: bool) -> Result<ExposureRun, DeviceError> {
         self.change(camera, |kept| {
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
+            if single && !paused {
+                return Err(rejected("Pause the run before stepping"));
+            }
             if paused {
                 self.not_lent(camera)?;
                 // the equipment may have changed since
@@ -512,6 +531,7 @@ impl ExposureRuns {
             kept.run.stage = ExposureStage::Running {};
             kept.wanted.send_replace(Wanted::Frames);
             if paused {
+                kept.run.single = single;
                 self.go_on(kept);
             }
             Ok(paused)
@@ -583,7 +603,6 @@ impl ExposureRuns {
             },
             alarm: kept.wanted.clone(),
             ops,
-            undithered: 0,
             tuning: None,
             rig: self.rig.clone(),
             runs: self.runs.clone(),
@@ -599,6 +618,7 @@ impl ExposureRuns {
                 tracing::error!(error = %e, "an exposure run crashed");
                 if let Some(kept) = lock(&runs).get_mut(&camera) {
                     kept.light_started = false;
+                    kept.run.single = false;
                     kept.run.stage = paused("The run crashed");
                     record(&rig, &kept.run);
                     publish(&rig, &kept.run);
@@ -789,6 +809,16 @@ fn count(run: &ExposureRun) -> u64 {
     run.taken.iter().map(|&n| u64::from(n)).sum()
 }
 
+/// Count only a persisted sequence frame, including a late receipt.
+fn saved(run: &mut ExposureRun, index: usize) {
+    run.taken[index] += 1;
+    if run.request.steps[index].image_type == ImageType::Light
+        && let Some(n) = &mut run.lights_since_dither
+    {
+        *n = n.saturating_add(1);
+    }
+}
+
 /// A frame can finish before the run's next checkpoint or after its
 /// timeout. Only advance over contiguous receipts from this run.
 fn reconcile(rig: &Rig, run: &mut ExposureRun) -> Result<(), StoreError> {
@@ -801,7 +831,7 @@ fn reconcile(rig: &Rig, run: &mut ExposureRun) -> Result<(), StoreError> {
             break;
         }
         let Some(index) = run.next_step() else { break };
-        run.taken[index] += 1;
+        saved(run, index);
         total = position;
     }
     Ok(())
@@ -818,6 +848,16 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
             continue;
         }
         let mut run = *run;
+        run.single = false;
+        if run.lights_since_dither.is_none()
+            && run
+                .request
+                .guide
+                .as_ref()
+                .is_some_and(|g| g.dither.is_some())
+        {
+            run.lights_since_dither = Some(0);
+        }
         reconcile(rig, &mut run)?;
         if !run.stage.ended() && !matches!(run.stage, ExposureStage::Paused { .. }) {
             run.stage = paused("The daemon stopped during the run");
@@ -878,8 +918,6 @@ struct Worker {
     waits: Arc<[Duration]>,
     closing: watch::Receiver<bool>,
     camera: DeviceId,
-    /// The lights taken since the last dither.
-    undithered: u32,
     tuning: Option<flats::Tuning>,
 }
 
@@ -949,6 +987,7 @@ impl Worker {
                 Ok(cloud::Status::Exhausted) => {
                     self.update(|kept| {
                         kept.light_started = false;
+                        kept.run.single = false;
                         kept.run.stage = ExposureStage::Limited {
                             reason: "Cloud budget spent".into(),
                         };
@@ -961,7 +1000,7 @@ impl Worker {
                 Ok(cloud::Status::Waiting) => {
                     failures = 0;
                     self.drift.centered();
-                    self.undithered = 0;
+                    self.reset_dither();
                     if self.ops.wanted() == Wanted::Frames && self.cutoff.reached(0.001).is_none() {
                         continue;
                     }
@@ -1033,6 +1072,7 @@ impl Worker {
         tracing::warn!(camera = %self.camera, reason, "the exposure run paused");
         self.update(|kept| {
             kept.light_started = false;
+            kept.run.single = false;
             if let Err(e) = reconcile(&self.rig, &mut kept.run) {
                 tracing::error!(error=%e,"checking delayed frame");
             }
@@ -1078,7 +1118,17 @@ impl Worker {
     fn taken(&self, index: usize) {
         self.update(|kept| {
             kept.light_started = false;
-            kept.run.taken[index] += 1;
+            saved(&mut kept.run, index);
+            if kept.run.single && kept.run.next_step().is_some() {
+                // Don't undo an operator's End or a deadline alarm.
+                kept.wanted.send_if_modified(|wanted| {
+                    if *wanted != Wanted::Frames {
+                        return false;
+                    }
+                    *wanted = Wanted::Pause;
+                    true
+                });
+            }
             true
         });
     }
@@ -1118,6 +1168,7 @@ impl Worker {
             kept.run.focus_next = None;
             kept.run.action_next = None;
         }
+        kept.run.single = false;
         kept.run.stage = stage;
         record(&self.rig, &kept.run);
         publish(&self.rig, &kept.run);
@@ -1136,6 +1187,15 @@ impl Worker {
             false
         });
         self.ops.wait(wait).await
+    }
+
+    fn reset_dither(&self) {
+        let mut runs = lock(&self.runs);
+        let kept = runs.get_mut(&self.camera).expect("a run is never removed");
+        if kept.run.lights_since_dither.is_some_and(|n| n != 0) {
+            kept.run.lights_since_dither = Some(0);
+            record(&self.rig, &kept.run);
+        }
     }
 
     fn action(&self) -> Option<RunAction> {
@@ -1255,10 +1315,13 @@ impl Worker {
                 self.safe()?;
                 let manual = self.consume(RunAction::Dither);
                 if manual
-                    || guide
-                        .dither
-                        .as_ref()
-                        .is_some_and(|d| self.undithered >= d.every)
+                    || guide.dither.as_ref().is_some_and(|d| {
+                        lock(&self.runs)[&self.camera]
+                            .run
+                            .lights_since_dither
+                            .unwrap_or(0)
+                            >= d.every
+                    })
                 {
                     let pixels = guide.dither.as_ref().map_or(5.0, |d| d.pixels);
                     let result = self.ops.dither(pixels).await;
@@ -1266,10 +1329,10 @@ impl Worker {
                         return Err(Miss::Pause(e.to_string()));
                     }
                     let settled = result?;
-                    self.undithered = 0;
                     if !settled {
                         return Ok(false);
                     }
+                    self.reset_dither();
                 }
             }
             if let Some(filter) = &step.filter {
@@ -1408,7 +1471,6 @@ impl Worker {
                 self.clouds.saved(&self.ops, on, &frame, listener).await;
             }
             self.drift.captured(&frame);
-            self.undithered += 1;
         }
         Ok(true)
     }

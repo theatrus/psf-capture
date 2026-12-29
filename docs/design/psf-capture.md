@@ -1300,6 +1300,12 @@ operations.
   until it is done. They end a wait at once. **Stop**, or an abort of any
   device the run is using, loses the frame and pauses the run, since
   whoever sent it wants the equipment still.
+- **[Step](https://github.com/theatrus/psf-capture/issues/41).** From pause,
+  `POST /api/v1/exposures/{camera}/step` applies the Resume checks and
+  takes one scheduled frame. It handles cooling, focus, centring, guiding,
+  flat trials, retries and run limits as usual. A successful save returns
+  control or ends the run on the final frame. Only saved lights advance
+  the dither count, which survives pause and restart.
 - **[Manual control and focus](https://github.com/theatrus/psf-capture/issues/3).** Pause opens the
   equipment controls. A test frame or **Focus now** leaves the counts
   unchanged. **Focus next** queues one sweep on the next light's filter.

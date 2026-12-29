@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Pause, Play } from 'lucide-react';
-import { endExposures, pauseExposures, resumeExposures } from '../api/client';
+import { Pause, Play, StepForward } from 'lucide-react';
+import { endExposures, pauseExposures, resumeExposures, stepExposure } from '../api/client';
 import type { ExposureRun } from '../api/types';
 import { duration, runEnded, runLeft, runStage, runTaken } from '../format';
 import { useSend } from '../hooks/useSend';
@@ -16,7 +16,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
     ending: 'Cancel end',
   };
   const resume = actions[stage];
-  const works = ['running', 'cooling', 'retrying', 'awaiting_flip'].includes(stage);
+  const works = ['running', 'cooling', 'retrying', 'awaiting_flip', 'finding_flat'].includes(stage);
   return (
     <div className="controls run-actions">
       <div className="row">
@@ -28,6 +28,16 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
             onClick={() => void send(() => resumeExposures(camera))}
           >
             {stage === 'paused' && <Play size={16} aria-hidden="true" />}{resume}
+          </button>
+        )}
+        {stage === 'paused' && (
+          <button
+            type="button"
+            title="Take one frame and pause"
+            disabled={sending || busy}
+            onClick={() => void send(() => stepExposure(camera))}
+          >
+            <StepForward size={16} aria-hidden="true" /> Step
           </button>
         )}
         {works && (

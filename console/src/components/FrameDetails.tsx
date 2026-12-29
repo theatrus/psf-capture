@@ -40,8 +40,9 @@ function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | n
   );
 }
 
-export default function FrameDetails({ frame, analysis, solve, review = false }: {
+export default function FrameDetails({ frame, analysis, solve, showStars, review = false }: {
   review?: boolean;
+  showStars: boolean;
   frame: FrameSummary;
   analysis: FrameAnalysis | null;
   solve: FrameSolve | null;
@@ -95,7 +96,7 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
           <Fact name="Stars">
             {stats.star_count}
             {stats.saturated_count > 0 && `, ${stats.saturated_count} saturated`}
-            {stats.star_count > stats.stars.length && `, brightest ${stats.stars.length} marked`}
+            {showStars && stats.star_count > stats.stars.length && `, brightest ${stats.stars.length} marked`}
           </Fact>
         )}
         {stats?.hfr && (

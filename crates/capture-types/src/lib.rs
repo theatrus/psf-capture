@@ -1857,6 +1857,14 @@ pub enum RunAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExposureRun {
+    /// Return to manual control after the next saved frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub single: bool,
+    /// Saved lights since settling the last dither, across pauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lights_since_dither: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cloud: Option<Box<crate::CloudHold>>,
@@ -2222,6 +2230,8 @@ mod tests {
             count,
         };
         let mut run = ExposureRun {
+            single: false,
+            lights_since_dither: None,
             cloud: None,
             request: ExposureRequest {
                 cloud_guard: false,

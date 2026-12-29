@@ -1995,8 +1995,10 @@ impl Bench {
                     GuideStage::Stopped {} => "stopped",
                     _ => "failed",
                 }),
-                JournalRecord::ExposureRun { run } if run.taken[0] > 0 => {
-                    (run.stage == (ExposureStage::Running {})).then_some("light")
+                JournalRecord::FrameSaved {
+                    frame: Some(frame), ..
+                } if frame.run_frame.is_some() && frame.image_type == ImageType::Light => {
+                    Some("light")
                 }
                 _ => None,
             })
@@ -3178,4 +3180,177 @@ async fn clouds_on_the_final_frame_park_without_another_trial() {
     );
     assert_eq!(done.taken, [3]);
     assert_eq!(b.centerings().len(), 1);
+}
+
+impl Bench {
+    /// Called without yielding from a single-thread test. Pause before
+    /// any worker can start the first exposure.
+    async fn start_paused(&self, request: ExposureRequest) {
+        let camera = request.camera.clone();
+        self.runs.start(request).unwrap();
+        refused(self.runs.step(&camera), "Pause");
+        self.runs.pause(&camera).unwrap();
+        refused(self.runs.step(&camera), "Pause");
+        let (paused, why) = self.paused().await;
+        assert_eq!(why, None);
+        assert!(!paused.single);
+        assert!(paused.taken.iter().all(|n| *n == 0));
+    }
+
+    fn restart_runs(&mut self) {
+        self.runs.close();
+        self.runs = ExposureRuns::with_waits(
+            self.rig.clone(),
+            self.focus.clone(),
+            self.pointing.clone(),
+            self.guider.clone(),
+            self.safety.clone(),
+            &SOON,
+            LOST,
+        );
+    }
+}
+
+#[tokio::test]
+async fn stepping_runs_queued_focus_then_one_frame_and_the_last_frame_finishes() {
+    let b = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(request(
+        vec![step(Some("Ha"), 0.1, 1), step(Some("L"), 0.1, 1)],
+        1,
+    ))
+    .await;
+    b.runs.queue_focus(sweep()).unwrap();
+    let running = b.runs.step(&camera).unwrap();
+    assert!(running.single);
+    refused(b.runs.step(&camera), "Pause");
+    let (one, why) = b.paused().await;
+    assert_eq!(why, None);
+    assert_eq!(one.taken, [1, 0]);
+    assert!(!one.single);
+    assert!(one.focus_next.is_none());
+    let focused = b.focus.latest().unwrap();
+    assert_eq!(focused.filter.as_deref(), Some("Ha"));
+    assert!(matches!(focused.stage, AutofocusStage::Focused { .. }));
+    b.runs.step(&camera).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert_eq!(done.taken, [1, 1]);
+    assert!(!done.single);
+    assert_eq!(b.focus.latest(), Some(focused));
+    assert_eq!(b.files().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stepping_counts_only_saved_frames_including_after_a_retry() {
+    let b = bench(false, 4, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(request(vec![step(None, 0.2, 3)], 1)).await;
+    b.runs.step(&camera).unwrap();
+    let (paused, why) = b.paused().await;
+    assert!(why.unwrap().contains("failure 3"));
+    assert!(!paused.single);
+    assert_eq!(paused.taken, [0]);
+    b.runs.step(&camera).unwrap();
+    let (paused, why) = b.paused().await;
+    assert_eq!(why, None);
+    assert_eq!(paused.taken, [1]);
+    assert!(!paused.single);
+    assert!(!b.runs.resume(&camera).unwrap().single);
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [3]);
+    assert_eq!(b.files().len(), 3);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stepping_counts_a_flat_after_its_trials() {
+    let b = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(request(vec![auto_flat(FlatSource::Panel, "L", 20.)], 1))
+        .await;
+    b.runs.step(&camera).unwrap();
+    let (paused, why) = b.paused().await;
+    assert_eq!(why, None);
+    assert_eq!(paused.taken, [1]);
+    assert_eq!(b.files().len(), 1);
+    b.runs.end(&camera).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stepping_keeps_the_dither_interval_even_after_restart() {
+    let mut b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(guided(4, Some(2))).await;
+    for expected in 1..=3 {
+        b.runs.step(&camera).unwrap();
+        let (paused, why) = b.paused().await;
+        assert_eq!(why, None);
+        assert_eq!(paused.taken, [expected]);
+        assert_eq!(paused.lights_since_dither, Some((expected - 1) % 2 + 1));
+        b.no_guiding().await;
+        assert_eq!(
+            b.story().iter().filter(|s| **s == "dithered").count(),
+            usize::from(expected == 3)
+        );
+        if expected == 2 {
+            b.restart_runs();
+        }
+    }
+    b.runs.end(&camera).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stepping_keeps_the_stop_time_and_end_wins_during_an_exposure() {
+    let mut b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let midnight = 1_797_811_200_000;
+    let clock = Arc::new(AtomicU64::new(midnight));
+    let read = clock.clone();
+    b.runs = b.runs.with_clock(move || read.load(Ordering::SeqCst));
+    let mut lights = request(vec![step(None, 0.5, 3)], 1);
+    lights.limits = Some(RunLimits {
+        stop_at_ms: Some(midnight + 1000),
+        ..Default::default()
+    });
+    b.start_paused(lights).await;
+    clock.store(midnight + 700, Ordering::SeqCst);
+    b.runs.step(&camera).unwrap();
+    let stopped = b.until(|r| r.stage.ended()).await;
+    assert!(matches!(stopped.stage, ExposureStage::Limited { .. }));
+    assert!(!stopped.single);
+    assert_eq!(stopped.taken, [0]);
+    b.start_paused(request(vec![step(None, 0.4, 3)], 1)).await;
+    b.runs.step(&camera).unwrap();
+    let handle = b.rig.get("camera").unwrap();
+    b.until(|_| handle.snapshot().running.is_some()).await;
+    b.runs.end(&camera).unwrap();
+    let stopped = b.until(|r| r.stage.ended()).await;
+    assert_eq!(stopped.stage, ExposureStage::Ended {});
+    assert!(!stopped.single);
+    assert_eq!(stopped.taken, [1]);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn stepping_never_restarts_automatically() {
+    let mut b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(request(vec![step(None, 0.3, 3)], 1)).await;
+    b.runs.step(&camera).unwrap();
+    b.runs.close();
+    tokio::task::yield_now().await;
+    b.restart_runs();
+    let (paused, why) = b.paused().await;
+    assert!(why.unwrap().contains("daemon stopped"));
+    assert_eq!(paused.taken, [0]);
+    assert!(!paused.single);
+    b.runs.resume(&camera).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert_eq!(done.taken, [3]);
+    b.rig.shutdown(Duration::from_secs(5));
 }

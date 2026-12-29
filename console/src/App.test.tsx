@@ -2141,6 +2141,7 @@ describe('the console', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetch = stubFetch([]);
     open('/image', [camera(frame(1), 'guide', analysis(1, { stars: undefined }))]);
+    await userEvent.click(screen.getByRole('button', { name: 'Stars' }));
     expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
@@ -2151,6 +2152,7 @@ describe('the console', () => {
     expect(screen.getByText('#2, 2 s')).toBeInTheDocument();
 
     send({ type: 'device', device: camera(frame(3), 'guide', analysis(3, { stars: undefined })) });
+    await userEvent.click(screen.getByRole('button', { name: 'Stars' }));
     expect(screen.getByRole('alert')).toHaveTextContent('This page crashed');
     await userEvent.click(screen.getByRole('link', { name: 'Journal' }));
     expect(screen.queryByRole('alert')).toBeNull();
@@ -2366,6 +2368,8 @@ describe('the console', () => {
     expect(picture()).toBeNull();
     load(probe(), 640, 480);
     load(picture()!, 640, 480);
+    expect(screen.queryByTestId('frame-stars')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stars' }));
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
 
     // measured before its picture came
@@ -2395,6 +2399,7 @@ describe('the console', () => {
     expect(fact('Stars')).toBe('1');
     expect(fact('HFR')).toBe('1.75 ± 0.00 px');
     expect(fact('Background')).toBe('602 ADU, noise 8.1');
+    fireEvent.click(screen.getByRole('button', { name: 'Stars' }));
     expect(screen.getByTestId('frame-stars').querySelectorAll('circle')).toHaveLength(1);
 
     // the next frame does not take the last one's stars
@@ -2449,6 +2454,7 @@ describe('the console', () => {
     open('/image', [camera(frame(1, { width: 6400, height: 4800 }))]);
     load(probe(), 1600, 1200);
     load(picture()!, 1600, 1200);
+    fireEvent.click(screen.getByRole('button', { name: 'Stars' }));
     const stars = screen.getByTestId('frame-stars');
     expect(stars).toHaveAttribute('viewBox', '0 0 6400 4800');
     expect(stars).toHaveAttribute('width', '1600');
@@ -2497,7 +2503,11 @@ describe('the console', () => {
     expect(probe()).toHaveAttribute('src', 'api/v1/devices/main/frames/a1-4');
     load(probe(), 640, 480);
     load(picture()!, 640, 480);
-    await userEvent.click(screen.getByRole('button', { name: 'Stars' }));
+    const toggle = screen.getByRole('button', { name: 'Stars' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(toggle);
+    expect(screen.getByTestId('frame-stars')).toBeInTheDocument();
+    await userEvent.click(toggle);
     expect(screen.queryByTestId('frame-stars')).toBeNull();
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Camera' }), 'guide');

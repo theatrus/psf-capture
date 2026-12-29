@@ -96,7 +96,7 @@ function Saved({ id, showStars, onShowStars }: {
       <div className="review-caption">{name} · {new Date(frame.started_at_ms).toLocaleString()}</div>
       <FrameViewer camera={camera} name={name} capture={id} run="" frame={frame} analysis={analysis}
         showStars={showStars} onShowStars={onShowStars} />
-      <FrameDetails frame={frame} analysis={analysis} solve={solve} review />
+      <FrameDetails showStars={showStars} frame={frame} analysis={analysis} solve={solve} review />
     </>
   );
 }

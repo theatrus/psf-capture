@@ -34,7 +34,8 @@ export function followingStep(run: ExposureRun): string {
   if (i === null) return 'Finish run';
   const taken = run.taken.map((n, index) => index === i ? n + 1 : n);
   const following = nextStep({ ...run, taken });
-  return following === null ? 'Finish run' : describe(run, run.request.steps[following], runTaken(run) + 2);
+  if (following === null) return 'Finish run';
+  return run.single ? 'Manual' : describe(run, run.request.steps[following], runTaken(run) + 2);
 }
 
 /** The scheduler picks its next goal after the frame. Never predict a target. */

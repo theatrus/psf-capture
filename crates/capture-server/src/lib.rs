@@ -49,6 +49,7 @@
 //! | `DELETE /api/v1/exposures/{camera}/focus` | Remove a queued sweep |
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
 //! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
+//! | `POST /api/v1/exposures/{camera}/step` | Take one frame from pause |
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
@@ -410,6 +411,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         )
         .route("/exposures/{camera}/pause", post(pause_exposures))
         .route("/exposures/{camera}/resume", post(resume_exposures))
+        .route("/exposures/{camera}/step", post(step_exposures))
         .route("/exposures/{camera}/end", post(end_exposures))
         .route("/director", get(director))
         .route("/director/pair", post(pair_director))
@@ -1320,6 +1322,13 @@ async fn resume_exposures(
     Path(camera): Path<DeviceId>,
 ) -> ApiResult<ExposureRun> {
     Ok(ok(s.exposures.resume(&camera).map_err(ApiError::Device)?))
+}
+
+async fn step_exposures(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s.exposures.step(&camera).map_err(ApiError::Device)?))
 }
 
 async fn end_exposures(
@@ -2543,6 +2552,7 @@ mod tests {
             ("DELETE", "/exposures/guide/focus"),
             ("POST", "/exposures/guide/pause"),
             ("POST", "/exposures/guide/resume"),
+            ("POST", "/exposures/guide/step"),
             ("POST", "/exposures/guide/end"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),

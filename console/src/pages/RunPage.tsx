@@ -183,7 +183,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const { devices, run: session, loaded, exposureRuns, director } = rig;
   const mayConfigure = useMayConfigure();
   const { camera: chosen } = useParams();
-  const [showStars, setShowStars] = useState(true);
+  const [showStars, setShowStars] = useState(false);
   const [panel, setPanel] = useState<Panel>(initial);
   const cameras = devices.filter((d) => d.class === 'camera');
   const planned = director?.run && !planEnded(director.run.stage) ? director.camera : null;
@@ -240,7 +240,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
               showStars={showStars}
               onShowStars={setShowStars}
             />
-            <FrameDetails frame={frame} analysis={state.last_analysis} solve={state.last_solve} />
+            <FrameDetails showStars={showStars} frame={frame} analysis={state.last_analysis} solve={state.last_solve} />
           </>
         ) : (
           <div className="empty empty-frame viewfinder">
