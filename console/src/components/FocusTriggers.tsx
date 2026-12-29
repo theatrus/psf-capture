@@ -57,6 +57,7 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
   const [filter, setFilter] = useState(saved?.filter ?? false);
   const [degrees, setDegrees] = useState(limit(saved?.degrees, 2));
   const [minutes, setMinutes] = useState(limit(saved?.minutes, 60));
+  const [ceiling, setCeiling] = useState(limit(saved?.hfr_limit_px, 4));
   const [growth, setGrowth] = useState(limit(saved?.hfr_percent, 15));
   const { sending, error, send } = useSend();
 
@@ -72,18 +73,20 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
     degrees: valueOf(degrees),
     minutes: valueOf(minutes),
     hfr_percent: valueOf(growth),
+    hfr_limit_px: valueOf(ceiling) ?? undefined,
   };
-  const limits = [wanted.degrees, wanted.minutes, wanted.hfr_percent];
+  const limits = [wanted.degrees, wanted.minutes, wanted.hfr_percent, wanted.hfr_limit_px ?? null];
   const whole = wanted.minutes === null || Number.isInteger(wanted.minutes);
-  const valid = complete && whole && limits.every((value) => value === null || value > 0);
+  const valid = complete && whole && (wanted.hfr_limit_px ?? 0) <= 1000 && limits.every((value) => value === null || value > 0);
   const any = filter || limits.some((value) => value !== null);
   const wasOn =
-    !!saved && (saved.filter || saved.degrees !== null || saved.minutes !== null || saved.hfr_percent !== null);
+    !!saved && (saved.filter || saved.degrees !== null || saved.minutes !== null || saved.hfr_percent !== null || saved.hfr_limit_px != null);
   const moved =
     filter !== (saved?.filter ?? false) ||
     wanted.degrees !== (saved?.degrees ?? null) ||
     wanted.minutes !== (saved?.minutes ?? null) ||
-    wanted.hfr_percent !== (saved?.hfr_percent ?? null);
+    wanted.hfr_percent !== (saved?.hfr_percent ?? null) ||
+    wanted.hfr_limit_px !== saved?.hfr_limit_px;
   const changed = moved || (any && !!saved && !same(request, saved.request));
   return (
     <form
@@ -109,6 +112,8 @@ function Form({ request, complete, saved }: { request: AutofocusRequest; complet
         <p className="command-error">No temperature data. Trigger inactive.</p>
       )}
       <LimitRow name="Percent" before="HFR increase" after="%" value={growth} onChange={setGrowth} />
+      <LimitRow name="Max HFR" before="HFR limit" after="px" value={ceiling} onChange={setCeiling} />
+      {ceiling.on && <p className="muted">Native pixels. AF once, then pause if over.</p>}
       <LimitRow name="Minutes" before="Interval" after="min" value={minutes} onChange={setMinutes} />
       <div className="row">
         <button type="submit" className="primary" disabled={sending || !valid || !changed}>

@@ -777,6 +777,7 @@ fn triggers() -> AutofocusTriggers {
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        hfr_limit_px: None,
     }
 }
 
@@ -1216,4 +1217,110 @@ async fn backlash_returns_early_on_weak_stars() {
     assert_eq!(report.sweeps.len(), 1);
     assert!(report.restored && report.estimate.is_none());
     b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn absolute_hfr_checks_the_exact_previous_light_once_without_waiting_for_manual_frames() {
+    let (b, _dir) = saving_bench(false).await;
+    b.focus
+        .set_triggers(AutofocusTriggers {
+            hfr_limit_px: Some(2.5),
+            ..triggers()
+        })
+        .unwrap();
+    assert!(matches!(
+        b.light().await,
+        Some(AutofocusReason::HfrLimit {
+            measured_px: None,
+            ..
+        })
+    ));
+    let first = b.focus.latest().unwrap();
+    b.command("camera", DeviceCommand::look(0.01))
+        .await
+        .unwrap();
+    assert_eq!(b.light().await, None);
+    b.command(
+        "focuser",
+        DeviceCommand::MoveFocuser {
+            position: BEST + 300,
+        },
+    )
+    .await
+    .unwrap();
+    b.command("camera", light(5.)).await.unwrap();
+    // No test-side wait for the analysis. The policy must await its own receipt.
+    assert_eq!(b.focus.latest().unwrap().started_at_ms, first.started_at_ms);
+    assert!(
+        matches!(b.light().await,Some(AutofocusReason::HfrLimit {measured_px:Some(px),..}) if px>2.5)
+    );
+    assert_eq!(b.light().await, None);
+    assert_eq!(
+        b.rig
+            .journal()
+            .recent_of("autofocus_finished", 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn absolute_hfr_holds_a_poor_or_failed_sweep_across_restart_until_manual_recovery() {
+    for blind in [false, true] {
+        let (b, _dir) = saving_bench(false).await;
+        let on = AutofocusTriggers {
+            hfr_limit_px: Some(if blind { 4. } else { 0.1 }),
+            request: request(if blind { 0.0001 } else { 5. }, 100),
+            ..triggers()
+        };
+        b.focus.set_triggers(on.clone()).unwrap();
+        let id = id("camera");
+        let first = b.command("camera", light(5.)).await.unwrap_err();
+        assert!(matches!(first, DeviceError::FocusHold(_)), "{first:?}");
+        let before = b.focus.latest().unwrap();
+        assert_eq!(matches!(before.stage, AutofocusStage::Failed { .. }), blind);
+        let again = Autofocus::new(b.rig.clone());
+        for focus in [b.focus.as_ref(), &again] {
+            assert!(matches!(
+                focus.command(&id, light(5.)).await,
+                Err(DeviceError::FocusHold(_))
+            ));
+            assert_eq!(focus.latest().unwrap().started_at_ms, before.started_at_ms);
+        }
+        assert!(
+            b.rig
+                .journal()
+                .recent_of("frame_saved", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            b.rig
+                .journal()
+                .recent_of("autofocus_finished", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(b.free());
+        b.command("camera", DeviceCommand::look(1.)).await.unwrap();
+        if blind {
+            b.focus.start(request(5., 100)).unwrap();
+            assert!(matches!(
+                b.ended().await.stage,
+                AutofocusStage::Focused { .. }
+            ));
+        } else {
+            b.focus
+                .set_triggers(AutofocusTriggers {
+                    hfr_limit_px: Some(4.),
+                    ..on
+                })
+                .unwrap();
+        }
+        assert_eq!(b.light().await, None);
+        b.rig.shutdown(Duration::from_secs(5));
+    }
 }

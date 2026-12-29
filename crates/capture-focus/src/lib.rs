@@ -25,6 +25,7 @@
 mod advice;
 mod backlash;
 mod offsets;
+mod quality;
 pub mod replay;
 mod report;
 mod triggers;
@@ -42,6 +43,7 @@ use capture_types::{
     JournalRecord, LeftOut,
 };
 use focus_curve::{Curve, GiveUp, Next, Point, Rules, Walk, WalkConfig, best_focus};
+use quality::Quality;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -190,6 +192,9 @@ impl Autofocus {
         if !within(triggers.hfr_percent, 1000.0) {
             return rejected("The stars' growth must be more than 0%, and at most 1000");
         }
+        if !within(triggers.hfr_limit_px, 1000.) {
+            return rejected("Use an HFR limit above 0 and up to 1000 px");
+        }
         if triggers.minutes == Some(0) {
             return rejected("The time between runs must be at least a minute");
         }
@@ -219,9 +224,8 @@ impl Autofocus {
     /// camera focused first, if that is due; everything else goes straight
     /// to the device.
     ///
-    /// The light is taken however the run ends, even cancelled, since a
-    /// light out of focus is worth more than none. Only an abort, which
-    /// ends the run at once, refuses the light too.
+    /// Optional triggers are best effort. An abort, loss of guiding, an
+    /// unresolved filter offset or a failed absolute limit holds the light.
     pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
         let stops = self.rig.get(&id.0).map_or(0, DeviceHandle::stops);
         self.command_unless_stopped(id, command, stops).await
@@ -344,6 +348,7 @@ impl Autofocus {
             let mut latest = lock(&self.latest);
             let watch = latest.watches.entry(id.clone()).or_default();
             watch.took(frame.sequence, filter, seconds);
+            watch.quality.took(frame);
         }
         Ok(receipt)
     }
@@ -370,6 +375,12 @@ impl Autofocus {
             if let Some(device) = self.rig.behind(id, class) {
                 device.idle().await;
             }
+        }
+        if self
+            .triggers_of(id)
+            .is_some_and(|t| t.hfr_limit_px.is_some())
+        {
+            self.await_quality(camera, measured, stops).await?;
         }
         // nothing can be exposed now, so the camera itself may say why
         let now = camera.snapshot();
@@ -418,7 +429,10 @@ impl Autofocus {
                     Err(_) => break,
                 }
             }
-            watch.due(&triggers, &conditions)
+            watch
+                .quality
+                .required(triggers.hfr_limit_px, all || Hfr.paused(holds, at))?
+                .or_else(|| watch.due(&triggers, &conditions))
         };
         let offsets = self.active_offsets(id).is_some();
         let need_base = offsets && !lock(&self.latest).anchors.contains_key(id);
@@ -426,10 +440,14 @@ impl Autofocus {
             return self.shift(id, stops).await;
         };
         tracing::info!(camera = %id, ?reason, "autofocus is due");
+        let limit = triggers.hfr_limit_px;
         let run = match self.begin(triggers.request, Some(reason.clone()), Some(stops)) {
             Ok((_, run)) => run,
-            // the rig's lights go on, and the next one tries again
+            // Optional triggers are best effort. A hard limit needs evidence.
             Err(e) => {
+                if limit.is_some() {
+                    return Err(DeviceError::FocusHold(format!("Check focus. {e}")));
+                }
                 if offsets {
                     return Err(e);
                 }
@@ -455,9 +473,20 @@ impl Autofocus {
                 ..
             })) => Err(stopped()),
             Ok(Some(AutofocusRun {
-                stage: AutofocusStage::Focused { .. },
+                stage: AutofocusStage::Focused { hfr, .. },
                 ..
-            })) => Ok(()),
+            })) => Quality::Verified {
+                px: hfr,
+                live: true,
+                exceeded: true,
+            }
+            .required(limit, false)
+            .map(|_| ()),
+            Ok(Some(AutofocusRun {
+                stage: AutofocusStage::Failed { reason, .. },
+                ..
+            })) if limit.is_some() => Err(DeviceError::FocusHold(format!("Check focus. {reason}"))),
+            _ if limit.is_some() => Err(DeviceError::FocusHold("Focus unverified. Run AF".into())),
             Ok(Some(AutofocusRun {
                 stage: AutofocusStage::Failed { reason, .. },
                 ..
@@ -618,6 +647,9 @@ impl Autofocus {
         };
         let (offset_plan, offset) = offsets.unzip();
         let run = AutofocusRun {
+            hfr_limit_px: self
+                .triggers_of(&request.camera)
+                .and_then(|t| t.hfr_limit_px),
             backlash,
             offset,
             guide_error: None,
@@ -730,6 +762,7 @@ fn past_runs(
         if unfinished.is_none() && !watches.contains_key(camera) {
             let mut watch = Watch::default();
             watch.ran(conditions(&run, entry.at_ms));
+            watch.quality = Quality::after(&run, false);
             watches.insert(camera.clone(), watch);
         }
     }
@@ -784,6 +817,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(None);
     };
     Ok(Some(AutofocusRun {
+        hfr_limit_px: None,
         backlash,
         offset: None,
         guide_error: None,
@@ -824,7 +858,9 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
         if !backlash::restored(&run) {
             offsets::finished(&mut latest, &run);
             let watch = latest.watches.entry(run.request.camera.clone());
-            watch.or_default().ran(conditions(&run, now_ms()));
+            let watch = watch.or_default();
+            watch.ran(conditions(&run, now_ms()));
+            watch.quality = Quality::after(&run, true);
         }
     }
     rig.bus()

@@ -112,6 +112,8 @@ function Report({ run }: { run: AutofocusRun }) {
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {stage.stage === 'focused' && run.hfr_limit_px != null && stage.hfr > run.hfr_limit_px &&
+        <p className="notice notice-warning">HFR {stage.hfr.toFixed(2)} px · Limit {run.hfr_limit_px} px</p>}
       {run.backlash && <BacklashResults key={run.started_at_ms} run={run} />}
       {offset?.mode === 'measure' && (
         <p className="muted">

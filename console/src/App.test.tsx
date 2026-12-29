@@ -295,12 +295,16 @@ describe('the console', () => {
     await userEvent.clear(form.getByLabelText('Minutes'));
     expect(save).toBeDisabled();
     await userEvent.type(form.getByLabelText('Minutes'), '45');
+    await userEvent.click(form.getByLabelText('HFR limit'));
+    await userEvent.clear(form.getByLabelText('Max HFR'));
+    expect(save).toBeDisabled();
+    await userEvent.type(form.getByLabelText('Max HFR'), '3.8');
     await userEvent.click(form.getByLabelText('Temperature change'));
     expect(form.getByText(/No temperature data/)).toBeInTheDocument();
     await userEvent.click(form.getByLabelText('Temperature change'));
     await userEvent.click(save);
     const request = { camera: 'main', seconds: 3, step: 50, side: 4, save: true };
-    const wanted = { request, filter: false, degrees: null, minutes: 45, hfr_percent: null };
+    const wanted = { request, filter: false, degrees: null, minutes: 45, hfr_percent: null, hfr_limit_px: 3.8 };
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/autofocus/triggers',
       expect.objectContaining({ method: 'PUT', body: JSON.stringify(wanted) }),
@@ -311,6 +315,7 @@ describe('the console', () => {
     const now = within(screen.getByRole('form', { name: 'Refocus triggers' }));
     expect(now.getByLabelText('HFR increase')).toBeChecked();
     expect(now.getByLabelText('Percent')).toHaveValue(20);
+    expect(now.getByLabelText('Max HFR')).toHaveValue(3.8);
     expect(now.getByText(/^Saved · 3 s, step 80, 4 points\/side/)).toBeInTheDocument();
     expect(now.getByRole('button', { name: 'Save' })).toBeEnabled();
 

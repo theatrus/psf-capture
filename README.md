@@ -723,8 +723,14 @@ curl -X PUT -H 'content-type: application/json' \
 - Any one is enough: another filter than at the last run, a focuser this
   much warmer or colder, stars this much larger than just after the last
   run, or this long since. Leave one out to turn it off.
-- When the run fails or is cancelled, the light is taken all the same, at
-  the old focus. **Stop** ends the run and refuses the light.
+- **HFR limit** sets an optional ceiling in native pixels. Capture runs AF
+  to establish focus, then checks the previous saved light before the next
+  one. A 2×2 light at 2 px counts as 4 px. An over-limit light gets one
+  AF attempt. A poor verification or missing star measurement holds the
+  run. Check the field and use **Run AF** before resuming. Pausing the HFR
+  trigger suspends automatic sweeps and leaves the limit in force.
+- Without the limit, optional triggers can fail or be cancelled and the
+  light can still go ahead at the old focus. **Stop** refuses the light.
 - The settings are kept across restarts.
 
 To measure focuser backlash, pause the run and use **Setup → Focus**.

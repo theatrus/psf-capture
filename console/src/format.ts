@@ -146,18 +146,21 @@ export function focusReason(why: AutofocusReason): string {
       return `Temperature ${why.from.toFixed(1)} → ${why.to.toFixed(1)} °C`;
     case 'time':
       return `${why.minutes} min elapsed`;
+    case 'hfr_limit':
+      return why.measured_px == null ? `Check HFR · ${why.limit_px} px` : `HFR ${why.measured_px.toFixed(2)} > ${why.limit_px} px`;
     case 'hfr':
       return `HFR ${why.from.toFixed(2)} → ${why.to.toFixed(2)} px`;
   }
 }
 
 /** What starts a run by itself, as a list. Empty if nothing does. */
-export function triggerList({ filter, degrees, minutes, hfr_percent }: AutofocusTriggers): string {
+export function triggerList({ filter, degrees, minutes, hfr_percent, hfr_limit_px }: AutofocusTriggers): string {
   return [
     filter && 'Filter change',
     degrees !== null && `${degrees} °C`,
     minutes !== null && `${minutes} min`,
     hfr_percent !== null && `HFR +${hfr_percent}%`,
+    hfr_limit_px != null && `HFR limit ${hfr_limit_px} px`,
   ]
     .filter(Boolean)
     .join(', ');

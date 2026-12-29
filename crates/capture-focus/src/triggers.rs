@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 const LIGHTS: usize = 3;
 /// The fewest stars a light's size may come from. Fewer say more about
 /// themselves than about focus.
-const FEWEST_STARS: u32 = 5;
+pub(super) const FEWEST_STARS: u32 = 5;
 
 /// What the triggers look at.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -66,6 +66,7 @@ impl Sizes {
 /// One camera's focus since its last run.
 #[derive(Debug, Default)]
 pub(crate) struct Watch {
+    pub(super) quality: super::quality::Quality,
     /// As the last run began, but for the time, which is when it ended.
     last: Option<Conditions>,
     /// The lights that have not been measured yet, by sequence.
@@ -89,6 +90,7 @@ impl Watch {
     }
 
     pub fn measured(&mut self, analysis: &FrameAnalysis) {
+        self.quality.measured(analysis);
         let (FrameAnalysis::Done { sequence, .. } | FrameAnalysis::Failed { sequence, .. }) =
             analysis;
         let kind = self.taken.remove(sequence);
@@ -161,6 +163,7 @@ mod tests {
             degrees: None,
             minutes: None,
             hfr_percent: None,
+            hfr_limit_px: None,
         }
     }
 

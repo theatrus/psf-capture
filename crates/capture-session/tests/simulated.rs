@@ -1468,6 +1468,7 @@ async fn queued_focus_runs_once_on_the_next_lights_filter() {
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            hfr_limit_px: None,
         })
         .unwrap();
     bench.runs.resume(&camera).unwrap();
@@ -1706,6 +1707,7 @@ async fn its_lights_are_focused_first_when_that_is_due() {
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        hfr_limit_px: None,
     };
     bench.focus.set_triggers(triggers).unwrap();
     let steps = vec![step(Some("L"), 5.0, 2), step(Some("Ha"), 5.0, 2)];
@@ -2360,6 +2362,7 @@ async fn off_axis_focus_keeps_a_borrowed_guider_and_settles_before_the_light() {
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            hfr_limit_px: None,
         })
         .unwrap();
     bench.runs.start(request).unwrap();
@@ -2725,6 +2728,7 @@ async fn rehearsal_previews_then_recovers_guiding_and_focus_without_saving_a_lig
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            hfr_limit_px: None,
         })
         .unwrap();
     bench
@@ -4200,6 +4204,7 @@ async fn policy_pause_suppresses_both_focus_checks_but_keeps_manual_work_and_the
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        hfr_limit_px: None,
     };
     b.focus.set_triggers(triggers.clone()).unwrap();
     b.start_paused(request(
@@ -4912,6 +4917,7 @@ async fn routine_duplicate_duties_are_checked_on_both_sides() {
         minutes: None,
         degrees: None,
         hfr_percent: None,
+        hfr_limit_px: None,
     };
     b.runs.set_routine_safe_triggers(triggers.clone()).unwrap();
     refused(
@@ -5094,5 +5100,46 @@ async fn routine_cancel_before_focus_admission_never_moves_equipment() {
             .iter()
             .all(|e| !matches!(e.record, JournalRecord::CommandIssued { .. }))
     );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn absolute_hfr_holds_a_run_without_saving_or_repeating_the_sweep() {
+    let b = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    let settings = AutofocusTriggers {
+        request: sweep(),
+        filter: false,
+        degrees: None,
+        minutes: None,
+        hfr_percent: None,
+        hfr_limit_px: Some(0.1),
+    };
+    b.focus.set_triggers(settings.clone()).unwrap();
+    b.runs
+        .start(request(vec![step(Some("L"), 5., 2)], 1))
+        .unwrap();
+    let (held, why) = b.paused().await;
+    assert!(why.as_deref().unwrap().contains("HFR"), "{why:?}");
+    assert_eq!(held.taken, [0]);
+    let first = b.focus.latest().unwrap().started_at_ms;
+    b.runs.resume(&camera).unwrap();
+    let (held, why) = b.paused().await;
+    assert!(why.as_deref().unwrap().contains("HFR"), "{why:?}");
+    assert_eq!(held.taken, [0]);
+    assert_eq!(first, b.focus.latest().unwrap().started_at_ms);
+    assert!(b.files().is_empty());
+    b.focus
+        .set_triggers(AutofocusTriggers {
+            hfr_limit_px: Some(4.),
+            ..settings
+        })
+        .unwrap();
+    b.runs.resume(&camera).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [2]);
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert_eq!(b.files().len(), 2);
+    assert_eq!(first, b.focus.latest().unwrap().started_at_ms);
     b.rig.shutdown(Duration::from_secs(5));
 }

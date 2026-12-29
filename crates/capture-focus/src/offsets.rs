@@ -459,6 +459,7 @@ impl Autofocus {
             request: p.request.clone(),
             filter: false,
             hfr_percent: None,
+            hfr_limit_px: None,
             degrees: None,
             minutes: None,
         })

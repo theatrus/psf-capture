@@ -1224,6 +1224,11 @@ pub struct AutofocusTriggers {
     /// compared with ones of the same filter and exposure.
     #[serde(default)]
     pub hfr_percent: Option<f64>,
+    /// Absolute half-flux radius in native pixels. A failed check holds
+    /// the next saved light until the operator restores focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub hfr_limit_px: Option<f64>,
 }
 
 impl AutofocusTriggers {
@@ -1233,6 +1238,7 @@ impl AutofocusTriggers {
             || self.degrees.is_some()
             || self.minutes.is_some()
             || self.hfr_percent.is_some()
+            || self.hfr_limit_px.is_some()
     }
 }
 
@@ -1254,6 +1260,11 @@ pub enum AutofocusReason {
     Time { minutes: u32 },
     /// The stars' half-flux radius grew, in pixels.
     Hfr { from: f64, to: f64 },
+    /// One check before a saved light, including the initial verification.
+    HfrLimit {
+        measured_px: Option<f64>,
+        limit_px: f64,
+    },
 }
 
 /// An autofocus run, as far as it has come. Once it has ended, this is its
@@ -1261,6 +1272,10 @@ pub enum AutofocusReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AutofocusRun {
+    /// Absolute limit in effect during this sweep, in native pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub hfr_limit_px: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub backlash: Option<Box<BacklashReport>>,

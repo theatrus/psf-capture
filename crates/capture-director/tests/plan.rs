@@ -2169,3 +2169,52 @@ async fn recipe_rotator_reconnect_updates_unchanged_plan() {
     }
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn absolute_hfr_holds_a_managed_plan_without_retrying_the_same_bad_focus() {
+    let mut targets = goals();
+    targets.truncate(1);
+    let mut b = Bench::session(bench::MOUNT, all_night(), targets, true).await;
+    capture_focus::Autofocus::new(b.rig.clone())
+        .set_triggers(AutofocusTriggers {
+            request: AutofocusRequest {
+                camera: id("camera"),
+                seconds: 0.1,
+                step: 100,
+                side: 4,
+                save: false,
+            },
+            filter: false,
+            degrees: None,
+            minutes: None,
+            hfr_percent: None,
+            hfr_limit_px: Some(0.1),
+        })
+        .unwrap();
+    b.restart(all_night()).await;
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    for resume in [false, true] {
+        if resume {
+            b.director.resume().unwrap();
+        }
+        let held = b
+            .until(|r| paused(r) || r.stage.ended() || r.taken > 0)
+            .await;
+        assert!(paused(&held), "{held:?}");
+        assert!(format!("{:?}", held.stage).contains("HFR"), "{held:?}");
+        assert_eq!(held.taken, 0);
+        assert_eq!(
+            b.rig
+                .journal()
+                .recent_of("autofocus_finished", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(b.guard.said().images.is_empty());
+    }
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}

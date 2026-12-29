@@ -698,7 +698,7 @@ fn summarize(
 pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Done,
-        Err(DeviceError::Rejected(reason)) => Outcome::Rejected {
+        Err(DeviceError::Rejected(reason) | DeviceError::FocusHold(reason)) => Outcome::Rejected {
             reason: reason.clone(),
         },
         Err(DeviceError::Failed(reason)) => Outcome::Failed {

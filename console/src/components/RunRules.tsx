@@ -20,7 +20,7 @@ export default function RunRules({ camera, run, settings }: {
   if (focus?.filter) list.push('filter');
   if (focus?.degrees != null) list.push('temperature');
   if (focus?.minutes != null) list.push('elapsed');
-  if (focus?.hfr_percent != null) list.push('hfr');
+  if (focus?.hfr_percent != null || focus?.hfr_limit_px != null) list.push('hfr');
   if (list.length) list.unshift('autofocus');
   if (settings.guide?.dither || settings.mount_dither) list.push('dither');
   if (!('steps' in settings) || settings.center_on) list.push('drift');

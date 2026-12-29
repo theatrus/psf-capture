@@ -624,18 +624,27 @@ minutes: number | null,
  * the first three after the run, by this many percent. Lights are
  * compared with ones of the same filter and exposure.
  */
-hfr_percent: number | null, };
+hfr_percent: number | null,
+/**
+ * Absolute half-flux radius in native pixels. A failed check holds
+ * the next saved light until the operator restores focus.
+ */
+hfr_limit_px?: number, };
 
 /**
  * Why autofocus ran before a light.
  */
-export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, };
+export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run", } | { "reason": "filter", from: string | null, to: string, } | { "reason": "temperature", from: number, to: number, } | { "reason": "time", minutes: number, } | { "reason": "hfr", from: number, to: number, } | { "reason": "hfr_limit", measured_px: number | null, limit_px: number, };
 
 /**
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = { backlash?: BacklashReport, offset?: OffsetWork,
+export type AutofocusRun = {
+/**
+ * Absolute limit in effect during this sweep, in native pixels.
+ */
+hfr_limit_px?: number, backlash?: BacklashReport, offset?: OffsetWork,
 /**
  * A guide failure always holds the next light, even on a routine sweep.
  */

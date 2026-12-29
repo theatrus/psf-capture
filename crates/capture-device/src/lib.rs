@@ -43,6 +43,9 @@ use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
 /// confirmed it ("Done").
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DeviceError {
+    /// A saved light requires focus intervention. Do not retry the sweep.
+    #[error("{0}")]
+    FocusHold(String),
     /// Pause the run. Never retry an exposure before its write is resolved.
     #[error("{0}")]
     Storage(String),
@@ -69,6 +72,7 @@ impl DeviceError {
     /// The kind, as the API names it.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::FocusHold(_) => "focus_hold",
             Self::Storage(_) => "storage",
             Self::Rejected(_) => "rejected",
             Self::Failed(_) => "failed",

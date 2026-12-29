@@ -397,7 +397,9 @@ impl IntoResponse for ApiError {
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", m),
             Self::Device(e) => {
                 let status = match e {
-                    DeviceError::Rejected(_) | DeviceError::Aborted(_) => StatusCode::CONFLICT,
+                    DeviceError::Rejected(_)
+                    | DeviceError::FocusHold(_)
+                    | DeviceError::Aborted(_) => StatusCode::CONFLICT,
                     DeviceError::Failed(_) => StatusCode::BAD_GATEWAY,
                     DeviceError::Lost(_) => StatusCode::SERVICE_UNAVAILABLE,
                     DeviceError::Uncertain(_) => StatusCode::GATEWAY_TIMEOUT,
