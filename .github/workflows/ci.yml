@@ -167,7 +167,8 @@ jobs:
     name: Chromium and WebKit
     # Use a disposable runner for Playwright's system packages.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Package mirrors can be slow. The suite includes real-time guide pulses.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -186,7 +187,7 @@ jobs:
       - run: cargo build -p psf-capture --locked
       - run: npx playwright install --with-deps chromium webkit
         working-directory: console
-      - run: npm run test:browser
+      - run: npm run test:browser -- --workers=2
         working-directory: console
       - uses: actions/upload-artifact@v4
         if: failure()
