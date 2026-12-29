@@ -460,6 +460,12 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
 - `run.json` beside them has the run's settings, its curve and result, and
   for each frame its file, the focuser's position and what was measured.
   To have someone look into a run, send them the folder.
+- A saved run replays without moving a focuser:
+  `cargo run -p capture-focus --bin replay_autofocus -- <folder>`
+  re-measures its frames, refits the curve and compares best position,
+  HFR and rejected points with the recorded result. The reproducible
+  corpus in `crates/capture-focus/tests/corpus` runs in CI; its README
+  lists the cases and tolerances.
 - A run takes 10 frames or more. From a 26-megapixel camera, that is
   0.5 GB. Delete the folders you do not need; the daemon keeps them all.
 - If the disk is full or fails, the run goes on without saving, and says

@@ -1,0 +1,748 @@
+{
+  "version": 1,
+  "software": "PSF Capture corpus (simulated)",
+  "run": {
+    "request": {
+      "camera": "camera",
+      "seconds": 5.0,
+      "step": 100,
+      "side": 4,
+      "save": false
+    },
+    "focuser": "focuser",
+    "started_at_ms": 1766963755000,
+    "stage": {
+      "stage": "focused",
+      "position": 5200,
+      "hfr": 1.8
+    },
+    "start_position": 4800,
+    "start_hfr": 6.26418390534633,
+    "temperature_c": 12.0,
+    "filter": "L",
+    "points": [
+      {
+        "position": 4600,
+        "hfr": {
+          "median": 9.178235124467012,
+          "spread": 0.21999999999999997,
+          "stars": 80
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4700,
+        "hfr": {
+          "median": 7.712976079309465,
+          "spread": 0.185,
+          "stars": 85
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4800,
+        "hfr": {
+          "median": 6.26418390534633,
+          "spread": 0.15,
+          "stars": 90
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4900,
+        "hfr": {
+          "median": 4.846648326421054,
+          "spread": 0.11499999999999999,
+          "stars": 95
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5000,
+        "hfr": {
+          "median": 3.498571136907181,
+          "spread": 0.08,
+          "stars": 100
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5100,
+        "hfr": {
+          "median": 2.343074902771997,
+          "spread": 0.11499999999999999,
+          "stars": 105
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5200,
+        "hfr": {
+          "median": 1.8,
+          "spread": 0.15,
+          "stars": 110
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5300,
+        "hfr": {
+          "median": 1.962772623232349,
+          "spread": 0.185,
+          "stars": 105
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5400,
+        "hfr": {
+          "median": 2.3853522762983226,
+          "spread": 0.21999999999999997,
+          "stars": 100
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5500,
+        "hfr": {
+          "median": 2.958426496398647,
+          "spread": 0.255,
+          "stars": 95
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5600,
+        "hfr": {
+          "median": 3.6110416680185726,
+          "spread": 0.29,
+          "stars": 90
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5700,
+        "hfr": {
+          "median": 4.307192735734022,
+          "spread": 0.325,
+          "stars": 85
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 5800,
+        "hfr": {
+          "median": 5.028831806530647,
+          "spread": 0.36,
+          "stars": 80
+        },
+        "problem": null,
+        "left_out": "far"
+      }
+    ],
+    "curve": {
+      "position": 5200.0,
+      "hfr": 1.8000000000000003,
+      "position_error": 9.04873802833321e-14,
+      "r_squared": 1.0,
+      "stability": 0.0,
+      "line": [
+        [
+          4800.0,
+          6.26418390534633
+        ],
+        [
+          4813.333333333333,
+          6.072890580275595
+        ],
+        [
+          4826.666666666667,
+          5.882176467941092
+        ],
+        [
+          4840.0,
+          5.692099788303083
+        ],
+        [
+          4853.333333333333,
+          5.502726596879046
+        ],
+        [
+          4866.666666666667,
+          5.314132102234565
+        ],
+        [
+          4880.0,
+          5.126402247190519
+        ],
+        [
+          4893.333333333333,
+          4.939635614091392
+        ],
+        [
+          4906.666666666667,
+          4.753945729601882
+        ],
+        [
+          4920.0,
+          4.5694638635183455
+        ],
+        [
+          4933.333333333333,
+          4.386342439892267
+        ],
+        [
+          4946.666666666667,
+          4.204759208325724
+        ],
+        [
+          4960.0,
+          4.024922359499621
+        ],
+        [
+          4973.333333333333,
+          3.8470768123342727
+        ],
+        [
+          4986.666666666667,
+          3.67151195013716
+        ],
+        [
+          5000.0,
+          3.4985711369071804
+        ],
+        [
+          5013.333333333333,
+          3.3286633954186517
+        ],
+        [
+          5026.666666666667,
+          3.162277660168376
+        ],
+        [
+          5040.0,
+          3.0
+        ],
+        [
+          5053.333333333333,
+          2.842534080710383
+        ],
+        [
+          5066.666666666667,
+          2.6907248094147387
+        ],
+        [
+          5080.0,
+          2.545584412271571
+        ],
+        [
+          5093.333333333333,
+          2.4083189157584624
+        ],
+        [
+          5106.666666666667,
+          2.257831384992925
+        ],
+        [
+          5120.0,
+          2.111819954681753
+        ],
+        [
+          5133.333333333333,
+          1.9974472091401296
+        ],
+        [
+          5146.666666666667,
+          1.9128326406698681
+        ],
+        [
+          5160.0,
+          1.8551576760337203
+        ],
+        [
+          5173.333333333333,
+          1.8205515062783564
+        ],
+        [
+          5186.666666666667,
+          1.8040960364476564
+        ],
+        [
+          5200.0,
+          1.8000000000000003
+        ],
+        [
+          5213.333333333333,
+          1.803022037804606
+        ],
+        [
+          5226.666666666667,
+          1.8120579116673663
+        ],
+        [
+          5240.0,
+          1.8270183959888484
+        ],
+        [
+          5253.333333333333,
+          1.8477595895963248
+        ],
+        [
+          5266.666666666667,
+          1.874089571025581
+        ],
+        [
+          5280.0,
+          1.9057767122951879
+        ],
+        [
+          5293.333333333333,
+          1.9425588721180653
+        ],
+        [
+          5306.666666666667,
+          1.9841527168493667
+        ],
+        [
+          5320.0,
+          2.030262538080968
+        ],
+        [
+          5333.333333333333,
+          2.0805881093833465
+        ],
+        [
+          5346.666666666667,
+          2.1348313108763244
+        ],
+        [
+          5360.0,
+          2.192701418001689
+        ],
+        [
+          5373.333333333333,
+          2.2539190821175135
+        ],
+        [
+          5386.666666666667,
+          2.3182191196214514
+        ],
+        [
+          5400.0,
+          2.3853522762983226
+        ],
+        [
+          5413.333333333333,
+          2.4550861522811913
+        ],
+        [
+          5426.666666666667,
+          2.5272054696487016
+        ],
+        [
+          5440.0,
+          2.601511847780034
+        ],
+        [
+          5453.333333333333,
+          2.6778232279363787
+        ],
+        [
+          5466.666666666667,
+          2.7559730629361203
+        ],
+        [
+          5480.0,
+          2.8358093632685386
+        ],
+        [
+          5493.333333333333,
+          2.917193669195049
+        ],
+        [
+          5506.666666666667,
+          3.000000000000002
+        ],
+        [
+          5520.0,
+          3.084113816645953
+        ],
+        [
+          5533.333333333333,
+          3.1694310223873097
+        ],
+        [
+          5546.666666666667,
+          3.255857016967092
+        ],
+        [
+          5560.0,
+          3.343305813385121
+        ],
+        [
+          5573.333333333333,
+          3.431699221422791
+        ],
+        [
+          5586.666666666667,
+          3.5209660987335587
+        ],
+        [
+          5600.0,
+          3.611041668018572
+        ]
+      ]
+    },
+    "folder": null,
+    "not_saved": null,
+    "reason": null
+  },
+  "max_position": 10000,
+  "approach": "outward",
+  "overshoot": 100,
+  "frames": [
+    {
+      "sequence": 1,
+      "file": null,
+      "purpose": "start",
+      "position": 4800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40800,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 80,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 6.26418390534633,
+          "spread": 0.21999999999999997,
+          "stars": 80
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 2,
+      "file": null,
+      "purpose": "point",
+      "position": 4600,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40800,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 80,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.178235124467012,
+          "spread": 0.21999999999999997,
+          "stars": 80
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 3,
+      "file": null,
+      "purpose": "point",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40850,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 85,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 7.712976079309465,
+          "spread": 0.185,
+          "stars": 85
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 4,
+      "file": null,
+      "purpose": "point",
+      "position": 4800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40900,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 90,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 6.26418390534633,
+          "spread": 0.15,
+          "stars": 90
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 5,
+      "file": null,
+      "purpose": "point",
+      "position": 4900,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40950,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 95,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 4.846648326421054,
+          "spread": 0.11499999999999999,
+          "stars": 95
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 6,
+      "file": null,
+      "purpose": "point",
+      "position": 5000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 100,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.498571136907181,
+          "spread": 0.08,
+          "stars": 100
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 7,
+      "file": null,
+      "purpose": "point",
+      "position": 5100,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41050,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 105,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.343074902771997,
+          "spread": 0.11499999999999999,
+          "stars": 105
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 8,
+      "file": null,
+      "purpose": "point",
+      "position": 5200,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41100,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 110,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 1.8,
+          "spread": 0.15,
+          "stars": 110
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 9,
+      "file": null,
+      "purpose": "point",
+      "position": 5300,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41050,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 105,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 1.962772623232349,
+          "spread": 0.185,
+          "stars": 105
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 10,
+      "file": null,
+      "purpose": "point",
+      "position": 5400,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 100,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.3853522762983226,
+          "spread": 0.21999999999999997,
+          "stars": 100
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 11,
+      "file": null,
+      "purpose": "point",
+      "position": 5500,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40950,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 95,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.958426496398647,
+          "spread": 0.255,
+          "stars": 95
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 12,
+      "file": null,
+      "purpose": "point",
+      "position": 5600,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40900,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 90,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.6110416680185726,
+          "spread": 0.29,
+          "stars": 90
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 13,
+      "file": null,
+      "purpose": "point",
+      "position": 5700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40850,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 85,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 4.307192735734022,
+          "spread": 0.325,
+          "stars": 85
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 14,
+      "file": null,
+      "purpose": "point",
+      "position": 5800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40800,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 80,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 5.028831806530647,
+          "spread": 0.36,
+          "stars": 80
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 15,
+      "file": null,
+      "purpose": "check",
+      "position": 5200,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40950,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 95,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 1.8,
+          "spread": 0.08,
+          "stars": 95
+        },
+        "stars": []
+      },
+      "problem": null
+    }
+  ],
+  "skipped": []
+}

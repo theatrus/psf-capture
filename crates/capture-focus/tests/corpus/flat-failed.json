@@ -1,0 +1,346 @@
+{
+  "version": 1,
+  "software": "PSF Capture corpus (simulated)",
+  "run": {
+    "request": {
+      "camera": "camera",
+      "seconds": 5.0,
+      "step": 100,
+      "side": 4,
+      "save": false
+    },
+    "focuser": "focuser",
+    "started_at_ms": 1766964055000,
+    "stage": {
+      "stage": "failed",
+      "reason": "The stars got no smaller either way. The step may be too small, or focus is far from here",
+      "position": 4700
+    },
+    "start_position": 4700,
+    "start_hfr": 3.0,
+    "temperature_c": 12.0,
+    "filter": "L",
+    "points": [
+      {
+        "position": 4600,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.21999999999999997,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4700,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.185,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4800,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.15,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4900,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.11499999999999999,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5000,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.08,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5100,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.11499999999999999,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5200,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.15,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5300,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.185,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5400,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.21999999999999997,
+          "stars": 40
+        },
+        "problem": null,
+        "left_out": null
+      }
+    ],
+    "curve": null,
+    "folder": null,
+    "not_saved": null,
+    "reason": null
+  },
+  "max_position": 10000,
+  "approach": "outward",
+  "overshoot": 100,
+  "frames": [
+    {
+      "sequence": 1,
+      "file": null,
+      "purpose": "start",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.1,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 2,
+      "file": null,
+      "purpose": "point",
+      "position": 4600,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.21999999999999997,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 3,
+      "file": null,
+      "purpose": "point",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.185,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 4,
+      "file": null,
+      "purpose": "point",
+      "position": 4800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.15,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 5,
+      "file": null,
+      "purpose": "point",
+      "position": 4900,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.11499999999999999,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 6,
+      "file": null,
+      "purpose": "point",
+      "position": 5000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.08,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 7,
+      "file": null,
+      "purpose": "point",
+      "position": 5100,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.11499999999999999,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 8,
+      "file": null,
+      "purpose": "point",
+      "position": 5200,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.15,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 9,
+      "file": null,
+      "purpose": "point",
+      "position": 5300,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.185,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 10,
+      "file": null,
+      "purpose": "point",
+      "position": 5400,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40400,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 40,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.0,
+          "spread": 0.21999999999999997,
+          "stars": 40
+        },
+        "stars": []
+      },
+      "problem": null
+    }
+  ],
+  "skipped": []
+}

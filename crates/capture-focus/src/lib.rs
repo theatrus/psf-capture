@@ -17,12 +17,15 @@
 //! Its frames are saved in a folder of the run's own, with a [`Report`], so
 //! that the run can be gone through again without the telescope. Focus
 //! matters more than the files: a run goes on when they cannot be written.
+//! A saved run replays that way too: [`replay`] re-measures its frames
+//! and refits its curve against the recorded result.
 //!
 //! A run can also start by itself, before a light that is to be saved, if
 //! the camera's [`AutofocusTriggers`] say it is due. The light waits for it
 //! in [`Autofocus::command`].
 
 mod offsets;
+pub mod replay;
 mod report;
 mod triggers;
 

@@ -2105,8 +2105,22 @@ Focus page or the API.
   original wheel, slots, focuser and final position before every light.
   A restart discards the live reference position and keeps the measurements.
   Off-axis guiding holds for focus and settles before the next light.
-- **Still to do** are the replay corpus and the replay tool (step 1),
-  deleting old runs' frames, turning the focuser's own temperature
+- **Replay** (step 1). A saved run replays without moving a focuser:
+  the `replay_autofocus` tool in `capture-focus` re-measures the frame
+  files (defocused-star settings, Bayer from the header, `FOCPOS`
+  checked), refits the points with the sweep's own rules and compares
+  best position, HFR, R², left-out points and the outcome gates
+  (R² ≥ 0.7, vertex among the measured points, check frame against
+  the start, half a step for where the focuser stopped) with the
+  recorded stage. Filter-offset runs replay their last sweep, the
+  one `run.points` holds. The committed corpus
+  (`crates/capture-focus/tests/corpus`) is simulated and runs in CI:
+  focused, leaning, far points left out, sparse, one bad point, a
+  poor curve, a flat sweep and a starless walk. No real rig run is
+  in it yet; one joins by dropping in an approved run folder (its
+  README says how, and lists tolerances). The curve's drawn line is
+  not compared: it follows from the curve and the used points.
+- **Still to do** are deleting old runs' frames, turning the focuser's own temperature
   compensation off, the rest of step 6 (the HFR ceiling, temperature compensation
   and the saved reference), and step 7.
 

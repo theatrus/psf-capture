@@ -478,6 +478,19 @@ async fn a_saved_run_can_be_gone_through_again() {
         (curve.fit.position, curve.fit.hfr),
         (found.position, found.hfr)
     );
+
+    // the replay tool agrees, frames and all: every file re-measures
+    // to its recorded stats and the refit gives the recorded outcome
+    let outcome =
+        capture_focus::replay::replay_case(&folder, capture_focus::replay::Tolerances::default())
+            .unwrap();
+    assert_eq!(outcome.measurement.remeasured, report.frames.len());
+    assert!(
+        outcome.passed(),
+        "{}",
+        capture_focus::replay::format_outcome(&outcome)
+    );
+    assert_eq!(outcome.fit.stage_matches, Some(true));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -492,6 +505,16 @@ async fn a_run_that_fails_leaves_its_frames_too() {
     for noted in &report.frames {
         assert!(folder.join(noted.file.as_ref().unwrap()).exists());
     }
+
+    // and the failed run replays as failed, frames and all
+    let outcome =
+        capture_focus::replay::replay_case(&folder, capture_focus::replay::Tolerances::default())
+            .unwrap();
+    assert!(
+        outcome.passed(),
+        "{}",
+        capture_focus::replay::format_outcome(&outcome)
+    );
 }
 
 /// An image folder whose disk fails at one frame.

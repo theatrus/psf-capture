@@ -1,0 +1,908 @@
+{
+  "version": 1,
+  "software": "PSF Capture corpus (simulated)",
+  "run": {
+    "request": {
+      "camera": "camera",
+      "seconds": 5.0,
+      "step": 100,
+      "side": 4,
+      "save": false
+    },
+    "focuser": "focuser",
+    "started_at_ms": 1766963815000,
+    "stage": {
+      "stage": "focused",
+      "position": 5000,
+      "hfr": 2.0
+    },
+    "start_position": 4600,
+    "start_hfr": 5.696002496878354,
+    "temperature_c": 12.0,
+    "filter": "L",
+    "points": [
+      {
+        "position": 3700,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.535,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 3800,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.5,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 3900,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.465,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4000,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.43,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4100,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.395,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4200,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.36,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4300,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.325,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4400,
+        "hfr": {
+          "median": 8.246211251235321,
+          "spread": 0.29,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4500,
+        "hfr": {
+          "median": 6.960204339273701,
+          "spread": 0.255,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": "far"
+      },
+      {
+        "position": 4600,
+        "hfr": {
+          "median": 5.696002496878354,
+          "spread": 0.21999999999999997,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4700,
+        "hfr": {
+          "median": 4.47213595499958,
+          "spread": 0.185,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4800,
+        "hfr": {
+          "median": 3.3333333333333335,
+          "spread": 0.15,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 4900,
+        "hfr": {
+          "median": 2.4037008503093262,
+          "spread": 0.11499999999999999,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5000,
+        "hfr": {
+          "median": 2.0,
+          "spread": 0.08,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5100,
+        "hfr": {
+          "median": 2.4037008503093262,
+          "spread": 0.11499999999999999,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5200,
+        "hfr": {
+          "median": 3.3333333333333335,
+          "spread": 0.15,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5300,
+        "hfr": {
+          "median": 4.47213595499958,
+          "spread": 0.185,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      },
+      {
+        "position": 5400,
+        "hfr": {
+          "median": 5.696002496878354,
+          "spread": 0.21999999999999997,
+          "stars": 60
+        },
+        "problem": null,
+        "left_out": null
+      }
+    ],
+    "curve": {
+      "position": 5000.0,
+      "hfr": 2.0,
+      "position_error": null,
+      "r_squared": 1.0,
+      "stability": 0.0,
+      "line": [
+        [
+          4600.0,
+          5.696002496878354
+        ],
+        [
+          4613.333333333333,
+          5.529896299788975
+        ],
+        [
+          4626.666666666667,
+          5.364538340336308
+        ],
+        [
+          4640.0,
+          5.199999999999999
+        ],
+        [
+          4653.333333333333,
+          5.036361610488764
+        ],
+        [
+          4666.666666666667,
+          4.873713822102509
+        ],
+        [
+          4680.0,
+          4.712159212552611
+        ],
+        [
+          4693.333333333333,
+          4.5518141818047715
+        ],
+        [
+          4706.666666666667,
+          4.392811186866192
+        ],
+        [
+          4720.0,
+          4.235301379804957
+        ],
+        [
+          4733.333333333333,
+          4.07945772237463
+        ],
+        [
+          4746.666666666667,
+          3.925478660755826
+        ],
+        [
+          4760.0,
+          3.7735924528226414
+        ],
+        [
+          4773.333333333333,
+          3.624062245670437
+        ],
+        [
+          4786.666666666667,
+          3.477191998945534
+        ],
+        [
+          4800.0,
+          3.3333333333333335
+        ],
+        [
+          4813.333333333333,
+          3.1928933432287696
+        ],
+        [
+          4826.666666666667,
+          3.0563433327918537
+        ],
+        [
+          4840.0,
+          2.924228293261508
+        ],
+        [
+          4853.333333333333,
+          2.7971767071217033
+        ],
+        [
+          4866.666666666667,
+          2.6759099063982856
+        ],
+        [
+          4880.0,
+          2.5612496949731396
+        ],
+        [
+          4893.333333333333,
+          2.4541222564050735
+        ],
+        [
+          4906.666666666667,
+          2.355555555555554
+        ],
+        [
+          4920.0,
+          2.266666666666667
+        ],
+        [
+          4933.333333333333,
+          2.1886350670658032
+        ],
+        [
+          4946.666666666667,
+          2.122658477557253
+        ],
+        [
+          4960.0,
+          2.069889959501337
+        ],
+        [
+          4973.333333333333,
+          2.031359090138035
+        ],
+        [
+          4986.666666666667,
+          2.0078856885469363
+        ],
+        [
+          5000.0,
+          2.0
+        ],
+        [
+          5013.333333333333,
+          2.0078856885469363
+        ],
+        [
+          5026.666666666667,
+          2.031359090138035
+        ],
+        [
+          5040.0,
+          2.069889959501337
+        ],
+        [
+          5053.333333333333,
+          2.122658477557253
+        ],
+        [
+          5066.666666666667,
+          2.1886350670658032
+        ],
+        [
+          5080.0,
+          2.266666666666667
+        ],
+        [
+          5093.333333333333,
+          2.355555555555554
+        ],
+        [
+          5106.666666666667,
+          2.4541222564050735
+        ],
+        [
+          5120.0,
+          2.5612496949731396
+        ],
+        [
+          5133.333333333333,
+          2.6759099063982856
+        ],
+        [
+          5146.666666666667,
+          2.7971767071217033
+        ],
+        [
+          5160.0,
+          2.924228293261508
+        ],
+        [
+          5173.333333333333,
+          3.0563433327918537
+        ],
+        [
+          5186.666666666667,
+          3.1928933432287696
+        ],
+        [
+          5200.0,
+          3.3333333333333335
+        ],
+        [
+          5213.333333333333,
+          3.477191998945534
+        ],
+        [
+          5226.666666666667,
+          3.624062245670437
+        ],
+        [
+          5240.0,
+          3.7735924528226414
+        ],
+        [
+          5253.333333333333,
+          3.925478660755826
+        ],
+        [
+          5266.666666666667,
+          4.07945772237463
+        ],
+        [
+          5280.0,
+          4.235301379804957
+        ],
+        [
+          5293.333333333333,
+          4.392811186866192
+        ],
+        [
+          5306.666666666667,
+          4.5518141818047715
+        ],
+        [
+          5320.0,
+          4.712159212552611
+        ],
+        [
+          5333.333333333333,
+          4.873713822102509
+        ],
+        [
+          5346.666666666667,
+          5.036361610488764
+        ],
+        [
+          5360.0,
+          5.199999999999999
+        ],
+        [
+          5373.333333333333,
+          5.364538340336308
+        ],
+        [
+          5386.666666666667,
+          5.529896299788975
+        ],
+        [
+          5400.0,
+          5.696002496878354
+        ]
+      ]
+    },
+    "folder": null,
+    "not_saved": null,
+    "reason": null
+  },
+  "max_position": 10000,
+  "approach": "outward",
+  "overshoot": 100,
+  "frames": [
+    {
+      "sequence": 1,
+      "file": null,
+      "purpose": "start",
+      "position": 4600,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40550,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 55,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 5.696002496878354,
+          "spread": 0.21999999999999997,
+          "stars": 55
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 2,
+      "file": null,
+      "purpose": "point",
+      "position": 3700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.535,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 3,
+      "file": null,
+      "purpose": "point",
+      "position": 3800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.5,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 4,
+      "file": null,
+      "purpose": "point",
+      "position": 3900,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.465,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 5,
+      "file": null,
+      "purpose": "point",
+      "position": 4000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.43,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 6,
+      "file": null,
+      "purpose": "point",
+      "position": 4100,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.395,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 7,
+      "file": null,
+      "purpose": "point",
+      "position": 4200,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.36,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 8,
+      "file": null,
+      "purpose": "point",
+      "position": 4300,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 9.0,
+          "spread": 0.325,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 9,
+      "file": null,
+      "purpose": "point",
+      "position": 4400,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 8.246211251235321,
+          "spread": 0.29,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 10,
+      "file": null,
+      "purpose": "point",
+      "position": 4500,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 6.960204339273701,
+          "spread": 0.255,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 11,
+      "file": null,
+      "purpose": "point",
+      "position": 4600,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 5.696002496878354,
+          "spread": 0.21999999999999997,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 12,
+      "file": null,
+      "purpose": "point",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 4.47213595499958,
+          "spread": 0.185,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 13,
+      "file": null,
+      "purpose": "point",
+      "position": 4800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.3333333333333335,
+          "spread": 0.15,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 14,
+      "file": null,
+      "purpose": "point",
+      "position": 4900,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.4037008503093262,
+          "spread": 0.11499999999999999,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 15,
+      "file": null,
+      "purpose": "point",
+      "position": 5000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.0,
+          "spread": 0.08,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 16,
+      "file": null,
+      "purpose": "point",
+      "position": 5100,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.4037008503093262,
+          "spread": 0.11499999999999999,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 17,
+      "file": null,
+      "purpose": "point",
+      "position": 5200,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 3.3333333333333335,
+          "spread": 0.15,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 18,
+      "file": null,
+      "purpose": "point",
+      "position": 5300,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 4.47213595499958,
+          "spread": 0.185,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 19,
+      "file": null,
+      "purpose": "point",
+      "position": 5400,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40600,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 60,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 5.696002496878354,
+          "spread": 0.21999999999999997,
+          "stars": 60
+        },
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 20,
+      "file": null,
+      "purpose": "check",
+      "position": 5000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 41100,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 110,
+        "saturated_count": 0,
+        "hfr": {
+          "median": 2.0,
+          "spread": 0.08,
+          "stars": 110
+        },
+        "stars": []
+      },
+      "problem": null
+    }
+  ],
+  "skipped": []
+}

@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "software": "PSF Capture corpus (simulated)",
+  "run": {
+    "request": {
+      "camera": "camera",
+      "seconds": 5.0,
+      "step": 100,
+      "side": 4,
+      "save": false
+    },
+    "focuser": "focuser",
+    "started_at_ms": 1766964115000,
+    "stage": {
+      "stage": "failed",
+      "reason": "Too few stars were found. A longer exposure may show more",
+      "position": 4700
+    },
+    "start_position": 4700,
+    "start_hfr": null,
+    "temperature_c": 12.0,
+    "filter": "L",
+    "points": [
+      {
+        "position": 4700,
+        "hfr": null,
+        "problem": "There were no stars",
+        "left_out": null
+      },
+      {
+        "position": 4800,
+        "hfr": null,
+        "problem": "There were no stars",
+        "left_out": null
+      },
+      {
+        "position": 4900,
+        "hfr": null,
+        "problem": "There were no stars",
+        "left_out": null
+      },
+      {
+        "position": 5000,
+        "hfr": null,
+        "problem": "There were no stars",
+        "left_out": null
+      }
+    ],
+    "curve": null,
+    "folder": null,
+    "not_saved": null,
+    "reason": null
+  },
+  "max_position": 10000,
+  "approach": "outward",
+  "overshoot": 100,
+  "frames": [
+    {
+      "sequence": 1,
+      "file": null,
+      "purpose": "start",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 0,
+        "saturated_count": 0,
+        "hfr": null,
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 2,
+      "file": null,
+      "purpose": "point",
+      "position": 4700,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 0,
+        "saturated_count": 0,
+        "hfr": null,
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 3,
+      "file": null,
+      "purpose": "point",
+      "position": 4800,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 0,
+        "saturated_count": 0,
+        "hfr": null,
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 4,
+      "file": null,
+      "purpose": "point",
+      "position": 4900,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 0,
+        "saturated_count": 0,
+        "hfr": null,
+        "stars": []
+      },
+      "problem": null
+    },
+    {
+      "sequence": 5,
+      "file": null,
+      "purpose": "point",
+      "position": 5000,
+      "temperature_c": 12.0,
+      "stats": {
+        "mean_adu": 1200.0,
+        "max_adu": 40000,
+        "background_adu": 800.0,
+        "noise_adu": 25.0,
+        "star_count": 0,
+        "saturated_count": 0,
+        "hfr": null,
+        "stars": []
+      },
+      "problem": null
+    }
+  ],
+  "skipped": []
+}
