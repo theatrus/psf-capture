@@ -77,3 +77,46 @@ pub enum Severity {
     Warning,
     Blocked,
 }
+
+/// A fresh disk check, independent of the live or saved preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CaptureCheck {
+    pub id: u64,
+    pub camera: DeviceId,
+    /// Only the backend on the original receipt. Older runs have none.
+    pub backend: Option<Backend>,
+    pub checked_at_ms: u64,
+    pub format: Option<super::ImageFormat>,
+    pub receipt_bytes: u64,
+    pub receipt_sha256: String,
+    pub result: FileCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FileCheck {
+    Verified {
+        image_type: super::ImageType,
+        width: u32,
+        height: u32,
+        exposure_seconds: f64,
+        started_at_ms: u64,
+        plan_capture_id: Option<String>,
+    },
+    Failed {
+        reason: FileProblem,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FileProblem {
+    Missing,
+    Changed,
+    Unavailable,
+    Invalid,
+    Mismatch,
+}

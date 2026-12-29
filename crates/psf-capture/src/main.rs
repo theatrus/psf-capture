@@ -149,6 +149,8 @@ enum Command {
     Status(inspect::Query),
     /// Check the running rig without touching hardware.
     Doctor(inspect::Query),
+    /// Check saved files and report rig details without operating equipment.
+    Bench(inspect::Bench),
     /// Lists the serial ports, to find a mount's.
     Ports,
     /// Discover local devices, or read the daemon with --running.
@@ -968,6 +970,7 @@ fn main() -> Result<()> {
         | Command::ReplayGuide { .. }
         | Command::ReplayFocus { .. }
         | Command::Op(_)
+        | Command::Bench(_)
         | Command::Doctor(_)
         | Command::Status(_)
         | Command::Devices { .. } => subscriber
@@ -1092,6 +1095,7 @@ fn main() -> Result<()> {
         Command::Op(ops) => ops.execute(),
         Command::Status(query) => query.show(inspect::View::Status),
         Command::Doctor(query) => query.show(inspect::View::Doctor),
+        Command::Bench(bench) => bench.show(),
         Command::Ports => {
             let ports = capture_driver_regain::serial_ports()?;
             if ports.is_empty() {

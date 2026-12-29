@@ -332,7 +332,11 @@ min_c: number, max_c: number, };
 /**
  * A frame a camera took.
  */
-export type FrameSummary = { flat?: FlatReading,
+export type FrameSummary = {
+/**
+ * Connection used at save time, including after the camera is removed.
+ */
+backend?: Backend, flat?: FlatReading,
 /**
  * What the driver actually delivered, including gain and offset where known.
  */
@@ -389,6 +393,19 @@ file: string | null, };
  * journal ID across daemon restarts.
  */
 export type SavedCapture = { camera: DeviceId, frame: FrameSummary, analysis: FrameAnalysis | null, solve: FrameSolve | null, };
+
+/**
+ * A fresh disk check, independent of the live or saved preview.
+ */
+export type CaptureCheck = { id: number, camera: DeviceId,
+/**
+ * Only the backend on the original receipt. Older runs have none.
+ */
+backend: Backend | null, checked_at_ms: number, format: ImageFormat | null, receipt_bytes: number, receipt_sha256: string, result: FileCheck, };
+
+export type FileCheck = { "status": "verified", image_type: ImageType, width: number, height: number, exposure_seconds: number, started_at_ms: number, plan_capture_id: string | null, } | { "status": "failed", reason: FileProblem, };
+
+export type FileProblem = "missing" | "changed" | "unavailable" | "invalid" | "mismatch";
 
 /**
  * How measuring a frame ended.

@@ -115,6 +115,7 @@
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing, and stop a roof that is being closed |
 //! | `GET /api/v1/captures?camera=&before=&limit=` | Saved frames, newest first |
 //! | `GET /api/v1/captures/{id}` | A saved frame and its measurements by exposure command ID |
+//! | `GET /api/v1/captures/{id}/check` | Check the file against its receipt and metadata |
 //! | `GET /api/v1/captures/{id}/preview` | Verified preview of that file |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
@@ -441,6 +442,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/timings", get(timings))
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
+        .route("/captures/{id}/check", get(captures::check))
         .route("/captures/{id}/preview", get(captures::image))
         .route("/devices", get(devices))
         .route("/devices/{id}", get(device))

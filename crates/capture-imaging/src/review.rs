@@ -2,8 +2,8 @@
 
 use super::{Digest, Saved, Sha256, hex};
 use capture_device::{Frame, Sensor, Shot};
-use capture_types::{ImageFormat, ImageType};
-use seiza_fits::Pixels;
+use capture_types::{DeviceId, FileProblem, FrameSummary, ImageFormat, ImageType};
+use seiza_fits::{FitsImage, Pixels};
 use std::path::{Component, Path};
 
 pub(super) fn load(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
@@ -73,37 +73,86 @@ pub(super) fn recover(
 }
 
 fn read(root: &Path, saved: &Saved, issued: u64, format: ImageFormat) -> Result<Frame, String> {
+    let fits = checked(root, saved, format).map_err(|issue| match issue {
+        FileProblem::Missing => "Capture file missing",
+        FileProblem::Unavailable => "Capture file unavailable",
+        FileProblem::Changed => "Capture file changed",
+        _ => "Invalid capture file",
+    })?;
+    frame(fits, saved, issued)
+}
+
+fn checked(root: &Path, saved: &Saved, format: ImageFormat) -> Result<FitsImage, FileProblem> {
+    use FileProblem::*;
+    use std::io::Read;
     let file = Path::new(&saved.file);
     if !file
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err("Invalid capture file".into());
+        return Err(Invalid);
     }
-    let root = root
-        .canonicalize()
-        .map_err(|_| "Image folder unavailable")?;
-    let path = root
-        .join(file)
-        .canonicalize()
-        .map_err(|_| "Capture file missing")?;
+    let root = root.canonicalize().map_err(|_| Unavailable)?;
+    let error = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Missing
+        } else {
+            Unavailable
+        }
+    };
+    let path = root.join(file).canonicalize().map_err(error)?;
     if !path.starts_with(&root) || !path.is_file() {
-        return Err("Capture file unavailable".into());
+        return Err(Unavailable);
     }
-    if path
-        .metadata()
-        .map_err(|_| "Capture file unavailable")?
-        .len()
-        != saved.bytes
+    let file = std::fs::File::open(path).map_err(error)?;
+    if file.metadata().map_err(error)?.len() != saved.bytes {
+        return Err(Changed);
+    }
+    // Bound a concurrent replacement or growing file by the receipt.
+    let mut bytes = Vec::new();
+    file.take(saved.bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    if bytes.len() as u64 != saved.bytes || hex(&Sha256::digest(&bytes)) != saved.sha256 {
+        return Err(Changed);
+    }
+    super::decode(&bytes, format).map_err(|_| Invalid)
+}
+
+pub(super) fn verify(
+    root: &Path,
+    saved: &Saved,
+    issued: u64,
+    camera: &DeviceId,
+    expected: Option<&FrameSummary>,
+) -> Result<FrameSummary, FileProblem> {
+    let format = ImageFormat::of_capture(&saved.file).ok_or(FileProblem::Invalid)?;
+    let fits = checked(root, saved, format)?;
+    if fits
+        .header_str("CAMERAID")
+        .is_some_and(|s| s.trim_end() != super::header::text(&camera.0).trim_end())
     {
-        return Err("Capture file changed".into());
+        return Err(FileProblem::Mismatch);
     }
-    let bytes = std::fs::read(path).map_err(|_| "Capture file unavailable")?;
-    if hex(&Sha256::digest(&bytes)) != saved.sha256 {
-        return Err("Capture file changed".into());
+    let actual = frame(fits, saved, issued)
+        .map_err(|_| FileProblem::Invalid)?
+        .summary;
+    if let Some(want) = expected
+        && (want.width != actual.width
+            || want.height != actual.height
+            || want.image_type != actual.image_type
+            || (want.exposure_seconds - actual.exposure_seconds).abs() > 1e-6
+            || want.started_at_ms != actual.started_at_ms
+            || want.plan_capture_id != actual.plan_capture_id
+            || want.capture_id.is_some_and(|id| id != issued)
+            || want.file.as_ref().is_some_and(|file| file != &saved.file))
+    {
+        return Err(FileProblem::Mismatch);
     }
-    let fits = super::decode(&bytes, format).map_err(|_| "Invalid capture file")?;
-    drop(bytes);
+    Ok(actual)
+}
+
+fn frame(fits: FitsImage, saved: &Saved, issued: u64) -> Result<Frame, String> {
     let text = |key| fits.header_str(key).map(str::trim_end);
     let image_type = match text("IMAGETYP") {
         Some("LIGHT") => ImageType::Light,

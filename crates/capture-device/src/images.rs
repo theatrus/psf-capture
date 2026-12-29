@@ -60,6 +60,18 @@ pub trait Images: Send + Sync {
         Err("The image folder cannot read saved captures".into())
     }
 
+    /// Reread and compare a receipt without returning image paths or
+    /// free-form I/O errors to a shareable report.
+    fn verify(
+        &self,
+        _saved: &Saved,
+        _issued: u64,
+        _camera: &DeviceId,
+        _expected: Option<&capture_types::FrameSummary>,
+    ) -> Result<capture_types::FrameSummary, capture_types::FileProblem> {
+        Err(capture_types::FileProblem::Unavailable)
+    }
+
     /// Where a saved file is. None if it is not in a folder of this
     /// computer.
     fn path(&self, file: &str) -> Option<PathBuf> {

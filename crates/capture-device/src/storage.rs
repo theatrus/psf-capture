@@ -75,6 +75,11 @@ impl Shared {
         mut job: Job,
         issued: u64,
     ) -> Result<FrameSummary, DeviceError> {
+        job.frame.summary.backend = self
+            .views()
+            .devices
+            .get(&job.camera)
+            .map(|(info, _)| info.backend);
         let receipt = |saved: &Saved| {
             let mut frame = job.frame.summary.clone();
             frame.capture_id = Some(issued);

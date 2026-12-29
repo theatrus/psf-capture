@@ -26,6 +26,7 @@ import type {
   TimingReport,
   SavedSequence,
   SavedCapture,
+  CaptureCheck,
   ExposureRun,
   VerifyAngle,
   FlipCommand,
@@ -115,6 +116,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
 
+export const checkCapture = (id: number) => request<CaptureCheck>(`/captures/${id}/check`, { cache: 'no-store' });
 export const getCapture = (id: number) => request<SavedCapture>(`/captures/${id}`);
 export const captureUrl = (id: number) => `${API}/captures/${id}/preview`;
 

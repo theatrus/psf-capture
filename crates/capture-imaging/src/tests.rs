@@ -425,6 +425,84 @@ fn a_full_or_missing_disk_is_refused_before_the_exposure() {
 }
 
 #[test]
+fn file_check_compares_receipts_and_journal_identifiers() {
+    use capture_types::FileProblem;
+    for format in [ImageFormat::Fits, ImageFormat::Xisf] {
+        let mut folder = folder();
+        folder.images = folder.images.with_format(format);
+        let mut frame = frame(ImageType::Light);
+        let camera = DeviceId::new("main-camera");
+        let plan = Some("b6991e48-d554-431c-ab76-adfec74293c0".to_owned());
+        frame.metadata.plan_capture_id = plan.clone();
+        let saved = folder.save(&frame, &rig(), &rig());
+        let mut want = frame.summary.clone();
+        want.plan_capture_id = plan;
+        want.capture_id = Some(28);
+        want.file = Some(saved.file.clone());
+        let check = |expected| folder.images.verify(&saved, 28, &camera, expected);
+        assert_eq!(
+            check(Some(&want)).unwrap().plan_capture_id,
+            want.plan_capture_id
+        );
+        assert_eq!(check(None).unwrap().started_at_ms, STARTED);
+        assert_eq!(
+            folder
+                .images
+                .verify(&saved, 28, &DeviceId::new("other"), None)
+                .unwrap_err(),
+            FileProblem::Mismatch
+        );
+        for changed in [
+            capture_types::FrameSummary {
+                width: want.width + 1,
+                ..want.clone()
+            },
+            capture_types::FrameSummary {
+                capture_id: Some(29),
+                ..want.clone()
+            },
+            capture_types::FrameSummary {
+                plan_capture_id: None,
+                ..want.clone()
+            },
+            capture_types::FrameSummary {
+                exposure_seconds: want.exposure_seconds + 1.,
+                ..want.clone()
+            },
+        ] {
+            assert_eq!(
+                folder
+                    .images
+                    .verify(&saved, 28, &camera, Some(&changed))
+                    .unwrap_err(),
+                FileProblem::Mismatch
+            );
+        }
+        let path = folder.path(&saved);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(check(None).unwrap_err(), FileProblem::Changed);
+        std::fs::write(&path, []).unwrap();
+        assert_eq!(check(None).unwrap_err(), FileProblem::Changed);
+        let invalid = Saved {
+            bytes: 0,
+            sha256: hex(&Sha256::digest([])),
+            file: saved.file.clone(),
+        };
+        assert_eq!(
+            folder
+                .images
+                .verify(&invalid, 28, &camera, None)
+                .unwrap_err(),
+            FileProblem::Invalid
+        );
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(check(None).unwrap_err(), FileProblem::Missing);
+    }
+}
+
+#[test]
 fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
     let mut folder = folder();
     let mut light = frame(ImageType::Light);

@@ -273,6 +273,16 @@ impl Images for ImageFolder {
         review::load(&self.folder, saved, issued)
     }
 
+    fn verify(
+        &self,
+        saved: &Saved,
+        issued: u64,
+        camera: &DeviceId,
+        expected: Option<&capture_types::FrameSummary>,
+    ) -> Result<capture_types::FrameSummary, capture_types::FileProblem> {
+        review::verify(&self.folder, saved, issued, camera, expected)
+    }
+
     fn path(&self, file: &str) -> Option<PathBuf> {
         Some(self.folder.join(file))
     }

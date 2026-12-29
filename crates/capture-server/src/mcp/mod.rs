@@ -195,6 +195,13 @@ struct FrameArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SavedArgs {
+    /// The saved exposure command ID from list_captures.
+    id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CaptureArgs {
     /// The saved exposure command ID from list_captures.
     id: u64,
@@ -544,6 +551,17 @@ impl Mcp {
             path.push_str(&format!("&before={before}"));
         }
         self.get(&context, &path).await
+    }
+
+    /// Read a saved capture from disk and check its bytes and header against the journal.
+    #[tool(annotations(read_only_hint = true))]
+    async fn check_capture(
+        &self,
+        Parameters(args): Parameters<SavedArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.get(&context, &format!("/captures/{}/check", args.id))
+            .await
     }
 
     /// Show a stored capture, with its metadata and available measurements.

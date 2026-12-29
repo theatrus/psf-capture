@@ -1030,7 +1030,20 @@ button.run-access {
   gap: .5rem;
   flex-wrap: wrap;
 }
-.review-tools strong { margin-right: auto; color: var(--color-primary); }
+.review-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-right: auto;
+}
+.review-file strong { color: var(--color-primary); overflow-wrap: anywhere; }
+.review-file .verified { color: var(--color-status-good); }
+.review-file .failed { color: var(--color-status-bad); }
+@container (max-width: 39rem) {
+  .review-file { flex-basis: 100%; justify-content: space-between; }
+  .reviewing .review-tools { justify-content: space-between; }
+}
 .review-tools button { font-size: .85rem; }
 .hold-active { border-color: var(--color-primary); color: var(--color-primary); }
 .hold-title { align-items: center; }

@@ -193,11 +193,8 @@ pub(super) async fn inspect(State(s): State<AppState>) -> ApiResponse<RigReport>
             action_next: run.action_next.map(Into::into),
         });
     }
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
     ok(RigReport {
-        at_ms: u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+        at_ms: now_ms(),
         version: health.version,
         uptime_seconds: health.uptime_seconds,
         os: std::env::consts::OS.into(),
@@ -211,6 +208,13 @@ pub(super) async fn inspect(State(s): State<AppState>) -> ApiResponse<RigReport>
         guard: guard.into(),
         uploads_waiting: director.uploads.waiting,
     })
+}
+
+pub(super) fn now_ms() -> u64 {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

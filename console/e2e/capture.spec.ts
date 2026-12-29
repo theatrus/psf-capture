@@ -1,7 +1,8 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { expect } from '@playwright/test';
-import { test } from './simulator';
+import { spawnSync } from 'node:child_process';
+import { captureExecutable, test } from './simulator';
 
 test('intervene between lights and recover the paused run after a restart', async ({ page, simulator }) => {
   const errors: string[] = [];
@@ -1481,22 +1482,54 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
   await fits();
 
+  await button('Check file').click();
+  await expect(button('Verified')).toBeVisible();
+  await fits();
+  const bench = (status: number, ...args: string[]) => {
+    const result = spawnSync(captureExecutable(), ['bench', '--url', simulator.url, '--json', ...args], {
+      encoding: 'utf8', windowsHide: true, timeout: 15_000, env: { ...process.env, PSF_CAPTURE_TOKEN: '' },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout).not.toContain(latest.file);
+    expect(result.stdout).not.toMatch(/"(file|path|object|target|token|error|address)":/);
+    const { checks, rig } = JSON.parse(result.stdout);
+    expect(rig.os).toBeTruthy();
+    return checks;
+  };
+  const both = bench(0, '--last', '2', '--camera', (await captures())[0].device);
+  expect(both).toMatchObject([
+    { id: latest.issued, format: 'fits', backend: 'simulator', receipt_sha256: latest.sha256,
+      result: { status: 'verified', width: 800, height: 600 } },
+    { format: 'xisf', backend: 'simulator', result: { status: 'verified' } },
+  ]);
+  await button('Frame history').click();
+  await dialog.getByRole('button', { name: / · FITS/ }).click();
+  await expect(page.locator('.review-caption')).toContainText('FITS');
+  await expect(button('Verified')).toHaveCount(0);
+  await button('Check file').click();
+  await expect(button('Verified')).toHaveAttribute('title', new RegExp(latest.sha256));
+
   // The same journal and URL must never give a stale preview after a file changes.
   const root = resolve(simulator.directory, 'images');
   const path = resolve(root, latest.file);
   expect(path.startsWith(root + sep)).toBe(true);
   const preview = await request.get(simulator.url + '/api/v1/captures/' + latest.issued + '/preview');
   expect(preview.headers()['cache-control']).toContain('no-store');
-  await simulator.stop();
   const bytes = await readFile(path);
   const original = Buffer.from(bytes);
   bytes[bytes.length - 1] ^= 1;
   await writeFile(path, bytes);
+  await button('Verified').click();
+  await expect(button('File changed')).toBeVisible();
+  expect(bench(1, String(latest.issued))).toMatchObject([{ result: { status: 'failed', reason: 'changed' } }]);
+  await fits();
+  await simulator.stop();
   await simulator.start('saved');
   await page.goto(simulator.url);
   await expect(page.getByText('File unavailable')).toBeVisible();
   await expect(image).toHaveCount(0);
   await rename(path, path + '.missing');
+  expect(bench(1)).toMatchObject([{ result: { status: 'failed', reason: 'missing' } }]);
   await page.reload();
   await expect(page.getByText('File unavailable')).toBeVisible();
   await expect(image).toHaveCount(0);
@@ -1507,6 +1540,7 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await button('Retry').click();
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   await expect(button('Zoom in')).toBeEnabled();
+  expect(bench(0)[0].receipt_sha256).toBe(latest.sha256);
 });
 
 test('retry a failed XISF save while paused and resume with one receipt', async ({ page, simulator, request }) => {

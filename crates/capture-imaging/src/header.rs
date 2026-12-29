@@ -69,7 +69,7 @@ pub fn filter<'a>(exposure: &Exposure<'a>) -> Option<(&'a str, &'a str)> {
 }
 
 /// Text as FITS allows it: printable ASCII, and short enough for a card.
-fn text(value: &str) -> String {
+pub(super) fn text(value: &str) -> String {
     let ascii = value.chars().map(|c| match c {
         'α' => 'a',
         'β' => 'b',

@@ -192,6 +192,7 @@ impl Frame {
             pixels,
             metadata: Metadata::default(),
             summary: FrameSummary {
+                backend: None,
                 flat: None,
                 settings: shot
                     .sensor

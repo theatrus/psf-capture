@@ -3,7 +3,10 @@
 
 use super::{ApiError, ApiResult, AppState, JOURNAL_PAGE_MAX, ok, preview_response};
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
-use axum::response::Response;
+use axum::{
+    http::header,
+    response::{IntoResponse, Response},
+};
 use capture_device::{Frame, images::Saved};
 use capture_types::{DeviceId, FrameSummary, JournalEntry, JournalRecord, SavedCapture};
 use serde::Deserialize;
@@ -82,6 +85,53 @@ impl Capture {
             .map_err(|e| ApiError::Internal(e.to_string()))?
             .map_err(ApiError::NotFound)
     }
+}
+
+/// Always read from storage. The check must work after a preview has
+/// been cached, even when the device has since been removed.
+pub(super) async fn check(
+    State(s): State<AppState>,
+    Path(id): Path<u64>,
+) -> Result<Response, ApiError> {
+    use capture_types::{CaptureCheck, FileCheck, FileProblem, ImageFormat};
+    let Capture {
+        camera,
+        frame,
+        saved,
+        ..
+    } = Capture::find(&s, id)?;
+    let images = s.rig.images().cloned();
+    let permit = s.previews.acquire().await;
+    let check = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let verified = images
+            .ok_or(FileProblem::Unavailable)
+            .and_then(|store| store.verify(&saved, id, &camera, frame.as_deref()));
+        let result = match verified {
+            Ok(frame) => FileCheck::Verified {
+                image_type: frame.image_type,
+                width: frame.width,
+                height: frame.height,
+                exposure_seconds: frame.exposure_seconds,
+                started_at_ms: frame.started_at_ms,
+                plan_capture_id: frame.plan_capture_id,
+            },
+            Err(reason) => FileCheck::Failed { reason },
+        };
+        CaptureCheck {
+            id,
+            camera,
+            backend: frame.as_ref().and_then(|summary| summary.backend),
+            checked_at_ms: super::report::now_ms(),
+            format: ImageFormat::of_capture(&saved.file),
+            receipt_bytes: saved.bytes,
+            receipt_sha256: saved.sha256,
+            result,
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ok(check)).into_response())
 }
 
 pub(super) async fn details(

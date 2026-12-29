@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import EquipmentHold from './EquipmentHold';
-import { History, Radio, X } from 'lucide-react';
-import { getCapture, listCaptures } from '../api/client';
-import type { JournalEntry, SavedCapture } from '../api/types';
+import { FileCheck, FileWarning, History, Radio, RotateCw, X } from 'lucide-react';
+import { checkCapture, getCapture, listCaptures } from '../api/client';
+import type { CaptureCheck, FileProblem, JournalEntry, SavedCapture } from '../api/types';
 import { exposureTime, words } from '../format';
 import { useRig } from '../hooks/useRig';
 import FrameDetails from './FrameDetails';
@@ -138,6 +138,46 @@ function Saved({ id, latestFor, showStars, onShowStars }: StarControls & { id: n
   );
 }
 
+const problemLabels: Record<FileProblem, string> = {
+  missing: 'File missing', changed: 'File changed', invalid: 'Invalid file', mismatch: 'Wrong frame', unavailable: 'Unavailable',
+};
+
+function FileStatus({ id }: { id: number }) {
+  const [checking, setChecking] = useState(false);
+  const [check, setCheck] = useState<CaptureCheck>();
+  const [failed, setFailed] = useState(false);
+  const read = async () => {
+    setChecking(true);
+    setFailed(false);
+    setCheck(undefined);
+    try {
+      const reply = await checkCapture(id);
+      if (reply.id === id) setCheck(reply);
+      else setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  };
+  const result = check?.result;
+  const verified = result?.status === 'verified';
+  const issue = result?.status === 'failed' ? problemLabels[result.reason] : failed && 'Check failed';
+  const Icon = checking ? RotateCw : issue ? FileWarning : FileCheck;
+  const label = checking ? 'Checking…' : issue || (verified ? 'Verified' : 'Check file');
+  return (
+    <div className="review-file">
+      <strong>Saved #{id}</strong>
+      <button type="button" className={verified ? 'verified' : issue ? 'failed' : undefined}
+        aria-live="polite" disabled={checking} onClick={() => void read()}
+        title={check ? `Check again · ${new Date(check.checked_at_ms).toLocaleTimeString()} · SHA-256 ${check.receipt_sha256}` : 'Check saved file'}>
+        <Icon size={15} aria-hidden="true" />
+        {label}
+      </button>
+    </div>
+  );
+}
+
 export default function FrameReview({ camera, children, showStars, onShowStars }: StarControls & {
   camera?: string;
   children: ReactNode;
@@ -162,8 +202,8 @@ export default function FrameReview({ camera, children, showStars, onShowStars }
   return (
     <div className={reviewing ? 'run-preview reviewing' : 'run-preview'}>
       <div className="review-tools">
+        {reviewing && <FileStatus key={selected} id={selected} />}
         <EquipmentHold />
-        {reviewing && <strong>Saved #{selected}</strong>}
         {reviewing && <button type="button" className="primary" onClick={() => choose()}><Radio size={15} /> Live</button>}
         <button type="button" aria-label="Frame history" onClick={() => openHistory(true)}><History size={15} /> History</button>
       </div>

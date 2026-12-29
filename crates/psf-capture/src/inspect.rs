@@ -1,4 +1,4 @@
-//! A client for the running daemon and three read-only rig reports.
+//! A client for the running daemon and read-only rig reports.
 use anyhow::{Context, Result, bail, ensure};
 use capture_types::{DeviceReport, NetworkLink, RigReport, Severity};
 use reqwest::{StatusCode, Url};
@@ -45,6 +45,16 @@ impl Daemon {
         path: &[&str],
         body: Option<serde_json::Value>,
     ) -> Result<T> {
+        self.send(method, path, body, &[]).await
+    }
+
+    async fn send<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &[&str],
+        body: Option<serde_json::Value>,
+        params: &[(&str, &str)],
+    ) -> Result<T> {
         let mut address = self.base.clone();
         ensure!(
             path.iter().all(|s| !matches!(*s, "" | "." | "..")),
@@ -55,8 +65,15 @@ impl Daemon {
             .map_err(|_| anyhow::anyhow!("Check the daemon URL"))?
             .pop_if_empty()
             .extend(path);
+        if !params.is_empty() {
+            address.query_pairs_mut().extend_pairs(params);
+        }
         let change = !method.is_safe() && path != ["exposures", "check"];
         let mut request = self.client.request(method, address);
+        if matches!(path, ["captures", _, "check"]) {
+            // Full frame reads may take longer than status on a slow share.
+            request = request.timeout(Duration::from_secs(90));
+        }
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -78,6 +95,9 @@ impl Daemon {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                 let role = if change { "Operate" } else { "View" };
                 bail!("Check PSF_CAPTURE_TOKEN or --token-file. {role} access required")
+            }
+            StatusCode::NOT_FOUND if matches!(path, ["captures", _, "check"]) => {
+                bail!("Check saved ID #{} and the daemon version", path[1])
             }
             StatusCode::NOT_FOUND => bail!("Check --url, the camera ID and the daemon version"),
             code if code.is_redirection() => bail!("Use the daemon URL directly. Redirect refused"),
@@ -202,6 +222,114 @@ impl Query {
         {
             bail!("Rig checks found a block");
         }
+        Ok(())
+    }
+}
+
+#[derive(clap::Args)]
+pub struct Bench {
+    #[command(flatten)]
+    query: Query,
+    /// Saved IDs from History. Defaults to the newest saved file.
+    #[arg(value_name="ID",value_parser=clap::value_parser!(u64).range(1..),conflicts_with_all=["camera","last"])]
+    ids: Vec<u64>,
+    /// Limit the newest files to this camera ID.
+    #[arg(long)]
+    camera: Option<String>,
+    /// Check the newest N files, up to 30.
+    #[arg(long, value_name="N",value_parser=clap::value_parser!(u8).range(1..=30))]
+    last: Option<u8>,
+}
+
+#[derive(serde::Serialize)]
+struct Evidence {
+    rig: RigReport,
+    checks: Vec<capture_types::CaptureCheck>,
+}
+
+impl Bench {
+    async fn read(&self) -> Result<Evidence> {
+        use capture_types::{JournalEntry, JournalRecord};
+        let daemon = self.query.connect()?;
+        let rig = daemon.get(&["report"]).await?;
+        let ids = if self.ids.is_empty() {
+            let count = self.last.unwrap_or(1).to_string();
+            let mut params = vec![("limit", count.as_str())];
+            if let Some(camera) = self.camera.as_deref() {
+                params.push(("camera", camera));
+            }
+            let entries: Vec<JournalEntry> = daemon
+                .send(reqwest::Method::GET, &["captures"], None, &params)
+                .await?;
+            entries
+                .into_iter()
+                .filter_map(|entry| match entry.record {
+                    JournalRecord::FrameSaved { issued, .. } => Some(issued),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            self.ids.clone()
+        };
+        let mut checks = Vec::new();
+        for id in ids {
+            let check: capture_types::CaptureCheck =
+                daemon.get(&["captures", &id.to_string(), "check"]).await?;
+            ensure!(check.id == id, "Wrong check for #{id}");
+            checks.push(check);
+        }
+        Ok(Evidence { rig, checks })
+    }
+
+    pub fn show(self) -> Result<()> {
+        use capture_types::FileCheck;
+        let evidence = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(self.read())?;
+        if self.query.json {
+            println!("{}", serde_json::to_string_pretty(&evidence)?);
+        } else {
+            print_report(View::Status, &evidence.rig);
+            for file in &evidence.checks {
+                let backend = file
+                    .backend
+                    .map(|value| format!("{value:?}"))
+                    .unwrap_or_else(|| "Unknown".to_owned());
+                let format = file
+                    .format
+                    .map(|value| format!("{value:?}").to_ascii_uppercase())
+                    .unwrap_or_else(|| "?".to_owned());
+                let outcome = match &file.result {
+                    FileCheck::Verified {
+                        width,
+                        height,
+                        image_type,
+                        exposure_seconds,
+                        ..
+                    } => {
+                        format!("Verified · {width}×{height} · {image_type:?} {exposure_seconds}s")
+                    }
+                    FileCheck::Failed { reason } => format!("Failed · {reason:?}"),
+                };
+                println!(
+                    "#{}  {}  {backend} · {format} · {outcome}",
+                    file.id, file.camera
+                );
+                println!(
+                    "  Receipt {} B · {}",
+                    file.receipt_bytes, file.receipt_sha256
+                );
+            }
+        }
+        ensure!(!evidence.checks.is_empty(), "No saved files found");
+        ensure!(
+            evidence
+                .checks
+                .iter()
+                .all(|file| matches!(file.result, FileCheck::Verified { .. })),
+            "File check failed"
+        );
         Ok(())
     }
 }

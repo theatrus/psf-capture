@@ -97,6 +97,7 @@ fn tool_for(route: &str) -> &'static str {
         "GET /session" | "GET /health" | "GET /devices" | "GET /report" => "get_rig",
         "GET /devices/{id}" => "get_device",
         "GET /captures" => "list_captures",
+        "GET /captures/{id}/check" => "check_capture",
         "GET /captures/{id}" | "GET /captures/{id}/preview" => "get_capture",
         "POST /devices/{id}/commands" => "command_device",
         "GET /devices/{id}/frames/{run}-{sequence}" => "get_frame",
@@ -319,7 +320,20 @@ async fn captured_lights_and_their_measurements_survive_a_restart() {
     assert_eq!(detail["analysis"]["result"], "done");
     assert_eq!(picture[1]["type"], "image");
     assert!(agent.content("get_capture", json!({"id":0})).await.is_err());
+    let checked = agent
+        .call("check_capture", json!({"id":issued}))
+        .await
+        .unwrap();
+    assert_eq!(checked["result"]["status"], "verified", "{checked}");
+    assert_eq!(checked["backend"], "simulator");
+    assert!(!checked.to_string().contains("M 42"));
+    assert!(!checked.to_string().contains(&file));
     std::fs::remove_file(temp.path().join("images").join(file)).unwrap();
+    let missing = agent
+        .call("check_capture", json!({"id":issued}))
+        .await
+        .unwrap();
+    assert_eq!(missing["result"]["reason"], "missing");
     assert!(
         agent
             .content("get_capture", json!({"id":issued}))

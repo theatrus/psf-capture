@@ -2992,8 +2992,9 @@ simulators while the real operations mature.
   finding, and predictive PEC's own cases.
 - **Console.** vitest, and Playwright against a simulated daemon, in
   Chromium and WebKit.
-- **Hardware.** A bench checklist per backend with evidence files, as
-  regain keeps them, and acceptance nights on the sky.
+- **Hardware.** Use the [backend checklists](../bench.md) and
+  `psf-capture bench --json` with saved IDs. Record attended results
+  and acceptance nights in [#32](https://github.com/theatrus/psf-capture/issues/32).
 - **Soak.** Accelerated nights with random faults.
 
 ## Open questions

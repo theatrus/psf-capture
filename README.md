@@ -145,6 +145,23 @@ target names and coordinates. `doctor` exits nonzero on a failed request
 or a blocking finding. Warnings alone leave the exit code at zero.
 A clear report only reflects what the daemon has observed.
 
+Use **Run → History** to select a saved frame, then **Check file**.
+Choose the result to check again. For a [bench log](docs/bench.md),
+use the same URL and View token with `bench`.
+
+```sh
+psf-capture bench
+psf-capture bench --camera main --last 3 --json > bench.json
+psf-capture bench 412 427
+```
+
+This reads each file again through Seiza and checks its receipt.
+Use the saved IDs shown in History. With no IDs, the default is the
+latest save. Missing, changed, invalid or unavailable files, mismatched
+metadata, request failures and empty selections return a nonzero exit
+code. The rig snapshot describes the current setup. Each new receipt
+records its original backend. Older receipts can show **Unknown**.
+
 ### Control a sequence
 
 Use `op` with a running daemon. `run` on its own starts the daemon.
