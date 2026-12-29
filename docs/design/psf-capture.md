@@ -195,27 +195,19 @@ Shared code:
   (`theatrus/tomoshibi`, decided): a Rust port of PHD2's guiding
   engine. It opens no device and reads no clock; frames, pulse results
   and the time are inputs. See [Guiding](#guiding).
-- **Seiza** crates at the versions PSF Guard uses, written once under
-  `[workspace.dependencies]`, with a test that compares the lockfiles
-  (still to write). `seiza` and `seiza-stars` are ahead for now: 0.73.2
-  and 0.8.0 here, 0.73.0 and 0.7.8 there. With the defocus options off,
-  both measure a frame the same.
-- **Director** crates from the PSF Guard repository:
-  `psf-guard-director-core` (pure: no I/O, clock or hardware) and
-  `psf-guard-director-ledger` (the durable execution store), plus
-  `psf-guard-api` for the response envelope and errors. They are
-  `publish = false` today. **Proposed:** a git dependency pinned to a PSF
-  Guard revision, moved to published crates once the contract settles.
-- **regain** crates from crates.io, pinned exactly, as AutoPierCam pins
-  them.
-- **Astronomy.** Seiza has WCS but no pointing-grade transforms, and PSF
-  Guard's ephemeris is documented as not for pointing. `capture-astro`
-  builds on `sofars`, which the Director core already uses, and reuses the
-  core's visibility, night and Moon code where it applies. It fetches and
-  caches Earth-orientation data itself; the plugin reads that from N.I.N.A.
-  today. regain's mount drivers need some of the same math, so
-  **(Proposed)** the shared part sits in a regain crate that both use;
-  see [Mount drivers in regain](#mount-drivers-in-regain).
+- **Seiza** dependencies are pinned in `[workspace.dependencies]`.
+  [CI checks](../../tools/check_seiza.py) the version, source and checksum
+  of every Seiza package in Capture's lockfile against the lockfile at
+  the exact PSF Guard revision used by the Director.
+- **Director** uses `psf-guard-director-core` pinned to Git and a
+  [local copy](../../integrations/director-ledger) of the corresponding
+  execution ledger with one-decision deferral.
+- **regain** drivers use a shared Git revision. Camera protocols live
+  in regain and Capture's ASCOM and INDI bridges. Seiza handles the files.
+- **Astronomy.** `capture-astro` builds on `sofars`, which the Director core
+  already uses, and reuses the core's visibility, night and Moon code where
+  it applies. Earth-orientation updates are still to come. See
+  [Mount drivers in regain](#mount-drivers-in-regain).
 
 ### Devices and drivers
 

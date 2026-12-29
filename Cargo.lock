@@ -3039,9 +3039,9 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.73.2"
+version = "0.73.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d3d828065e7616b9fc4797a28ff1cf0e2a91e227a31d1f980b06d14f725c8f3"
+checksum = "131bb39a0e0a5a018e4e2cb96b12e63a5a309ee5fcbfe9b4bbd78695b47946d0"
 dependencies = [
  "directories",
  "healpix",

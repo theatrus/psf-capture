@@ -73,6 +73,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Compare Seiza packages with PSF Guard
+        if: matrix.os == 'Linux ARM'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_check_seiza.py
+          python3 tools/check_seiza.py
       - name: Clippy with TypeScript declarations
         run: cargo clippy -p capture-types --features ts --locked -- -D warnings
       - name: Test

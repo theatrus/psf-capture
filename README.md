@@ -536,6 +536,12 @@ the console's types after changing `capture-types` with the following command.
 UPDATE_TYPES=1 cargo test -p capture-types --features ts
 ```
 
+After changing Guard or Seiza, run `cargo fetch --locked` and
+`python tools/check_seiza.py` (Python 3.11+). The check reads Guard's
+committed lockfile from Cargo's cache. Pass `--guard <path>` to use a
+local Guard repository containing the same revision. Keep the shared
+Seiza versions, sources and checksums in sync.
+
 Run `python tools/check_nights.py` for a [72-hour simulated soak](docs/fault-tests.md).
 Use `--short` for the one-day CI exercise and `--seed` to replay a fault order.
 
