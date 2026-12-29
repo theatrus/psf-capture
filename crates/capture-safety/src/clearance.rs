@@ -13,7 +13,78 @@ pub(super) struct Clearance {
     limits: MountLimits,
 }
 
+/// Parts of a requested flip as seen at the current equipment boundary.
+/// Only the first part of the wait may be spent tracking on the old side.
+pub struct FlipWindow {
+    pub from: PierSide,
+    pub wait_seconds: f64,
+    pub tracking_seconds: f64,
+    pub after_seconds: f64,
+}
+
 impl Safety {
+    /// Check the target against the local sky profile during the wait and
+    /// the estimated preparation plus next exposure. Actual mount positions
+    /// and exposures are still checked separately at dispatch.
+    pub fn flip_clearance(
+        &self,
+        mount: &MountState,
+        target: capture_astro::Place,
+        now: u64,
+        window: FlipWindow,
+    ) -> Result<(), String> {
+        let Some(limits) = self.shared.clearance.get() else {
+            return Ok(());
+        };
+        limits.trusted(mount)?;
+        let FlipWindow {
+            from,
+            wait_seconds,
+            tracking_seconds,
+            after_seconds,
+        } = window;
+        if !(0.0..=86400.).contains(&wait_seconds)
+            || !(0.0..=wait_seconds).contains(&tracking_seconds)
+            || !(0.0..=86400.).contains(&after_seconds)
+        {
+            return Err("Check flip duration".into());
+        }
+        let before = capture_astro::apparent(target, now);
+        if tracking_seconds > 0. {
+            limits
+                .path(mount, before, Some(from), now, tracking_seconds)
+                .map_err(|why| format!("Before flip · {why}"))?;
+        }
+        if tracking_seconds < wait_seconds {
+            // The telescope stands still while the sky moves. The target
+            // must clear the horizon, but is not being tracked on the pier.
+            let stopped = Clearance {
+                site: limits.site,
+                limits: MountLimits {
+                    pier: None,
+                    ..limits.limits.clone()
+                },
+            };
+            stopped
+                .path(mount, before, None, now, wait_seconds)
+                .map_err(|why| format!("Flip wait · {why}"))?;
+        }
+        let next = now.saturating_add((wait_seconds * 1000.).ceil() as u64);
+        let to = match from {
+            PierSide::East => PierSide::West,
+            PierSide::West => PierSide::East,
+        };
+        limits
+            .path(
+                mount,
+                capture_astro::apparent(target, next),
+                Some(to),
+                next,
+                after_seconds,
+            )
+            .map_err(|why| format!("After flip · {why}"))
+    }
+
     /// A cloud retry is unattended even if a person started the run.
     /// A manual override, a stale reading or a closed roof is never an
     /// invitation to unpark. Sites without an enclosure still need a monitor.

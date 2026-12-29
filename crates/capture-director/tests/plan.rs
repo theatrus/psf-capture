@@ -33,7 +33,7 @@ fn frames(story: &[JournalRecord]) -> Vec<&str> {
     of.collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_is_carried_out_told_and_sent() {
     let bench = Bench::new(all_night(), goals()).await;
     let settings = DirectorSettings {
@@ -104,7 +104,7 @@ async fn wait_for_disk(check: impl Fn() -> bool) {
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cooling_timeout_in_a_plan_keeps_the_goal_for_resume() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -139,7 +139,7 @@ async fn cooling_timeout_in_a_plan_keeps_the_goal_for_resume() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn calibration_policy_holds_guard_before_the_first_light() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -177,7 +177,7 @@ async fn calibration_policy_holds_guard_before_the_first_light() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guide_loss_pauses_the_plan_then_only_uploads_the_replacement() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -241,7 +241,7 @@ async fn guide_loss_pauses_the_plan_then_only_uploads_the_replacement() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_plan_save_is_held_and_sent_once() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -296,7 +296,7 @@ async fn a_late_plan_save_is_held_and_sent_once() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_local_save_counts_once_across_pause_and_restart() {
     let mut bench = Bench::new(all_night(), goals()).await;
     let camera = id("camera");
@@ -365,7 +365,7 @@ async fn a_late_local_save_counts_once_across_pause_and_restart() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fits_headers_follow_the_exact_exposure() {
     use sha2::{Digest, Sha256};
     let mut wanted = goals();
@@ -497,7 +497,7 @@ async fn fits_headers_follow_the_exact_exposure() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn at_dawn_the_mount_parks_and_the_work_goes_back() {
     let mut wanted = goals();
     wanted[0].requested = 1000;
@@ -520,7 +520,7 @@ async fn at_dawn_the_mount_parks_and_the_work_goes_back() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_that_cannot_be_got_ready_before_dawn_is_not_begun() {
     let mut timing = until_dawn(4_000);
     timing.longest_step = Duration::from_secs(3);
@@ -538,7 +538,7 @@ async fn a_frame_that_cannot_be_got_ready_before_dawn_is_not_begun() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_plan_goes_on_without_psf_guard() {
     let mut wanted = goals();
     wanted[0].requested = 6;
@@ -561,7 +561,7 @@ async fn the_plan_goes_on_without_psf_guard() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clouds_are_waited_out() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.clouds.store(true, Ordering::SeqCst);
@@ -580,7 +580,7 @@ async fn clouds_are_waited_out() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_the_plan_even_while_it_waits() {
     let mut timing = all_night();
     timing.waits = vec![Duration::from_secs(600)];
@@ -608,7 +608,7 @@ async fn a_stop_ends_the_plan_even_while_it_waits() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_mount_flips_when_the_target_has_crossed() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -626,6 +626,16 @@ async fn the_mount_flips_when_the_target_has_crossed() {
         ..bench::MOUNT
     };
     let bench = Bench::with(mount, all_night(), wanted).await;
+    bench
+        .safety
+        .set_clearance(
+            capture_types::MountLimits {
+                allow_assumed: true,
+                ..Default::default()
+            },
+            (35., 0.),
+        )
+        .unwrap();
     let settings = DirectorSettings {
         flip: Some(MeridianFlip {
             at_minutes: 1.0 / 60.0,
@@ -664,7 +674,7 @@ async fn the_mount_flips_when_the_target_has_crossed() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
     let mut wanted = goals();
     (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
@@ -730,7 +740,7 @@ fn paused(run: &PlanRun) -> bool {
     matches!(run.stage, PlanStage::Paused { .. })
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -835,7 +845,7 @@ async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_plan_refuses_a_disconnected_mount_and_still_ends_at_dawn() {
     let mut bench = under_way(all_night()).await;
     bench.director.pause().unwrap();
@@ -861,7 +871,7 @@ async fn a_paused_plan_refuses_a_disconnected_mount_and_still_ends_at_dawn() {
     .unwrap();
     bench
         .restart_with(all_night(), |kept| {
-            kept["running"]["tonight"][0]["dawn_ms"] = json!(now_ms() + 2_000);
+            kept["running"]["tonight"][0]["dawn_ms"] = json!(now_ms() + 5_000);
         })
         .await;
     bench.until(paused).await;
@@ -879,7 +889,7 @@ fn stopped_as(run: &PlanRun, why: &str) {
     assert!(reason.contains(why), "{reason}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_goes_on_when_the_daemon_is_back() {
     let mut bench = under_way(all_night()).await;
     let started_at_ms = bench.run().unwrap().started_at_ms;
@@ -917,7 +927,7 @@ async fn a_plan_goes_on_when_the_daemon_is_back() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_daemon_that_is_back_after_dawn_parks_the_mount() {
     let mut bench = under_way(all_night()).await;
     assert!(!bench.mount().parked);
@@ -935,7 +945,7 @@ async fn a_daemon_that_is_back_after_dawn_parks_the_mount() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_does_not_go_on_for_ever() {
     // long after its night, someone may be at the rig
     let mut bench = under_way(all_night()).await;
@@ -967,7 +977,7 @@ async fn a_plan_does_not_go_on_for_ever() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rig_without_leave_says_what_to_do() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.guard.said().allows = false;
@@ -1012,7 +1022,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frames_wait_until_psf_guard_takes_them() {
     let bench = Bench::new(all_night(), goals()).await;
     bench.guard.said().takes = false;
@@ -1041,7 +1051,7 @@ async fn frames_wait_until_psf_guard_takes_them() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cloud_hold_at_dawn_returns_the_plan_and_never_unparks() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -1254,7 +1264,7 @@ async fn lost_handoff_grant_reply_never_runs_the_old_target() {
     lost_handoff("grant").await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preview_loops_borrow_a_paused_plan_without_receipts_or_uploads() {
     let bench = under_way(all_night()).await;
     let camera = id("camera");
@@ -1303,7 +1313,7 @@ async fn preview_loops_borrow_a_paused_plan_without_receipts_or_uploads() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn equipment_hold_interrupts_a_managed_light_and_restores_before_any_decision() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -1342,7 +1352,7 @@ async fn equipment_hold_interrupts_a_managed_light_and_restores_before_any_decis
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guard_can_dither_without_opening_the_guide_camera() {
     let b = Bench::new(all_night(), goals()).await;
     let settings = DirectorSettings {
@@ -1412,7 +1422,7 @@ fn change(action: PlanAction) -> PlanChange {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skip_target_defers_one_decision_and_preserves_the_exact_plan_after_restart() {
     let mut wanted = goals();
     wanted[0].seconds = 0.6;
@@ -1467,7 +1477,7 @@ async fn skip_target_defers_one_decision_and_preserves_the_exact_plan_after_rest
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skip_target_with_no_other_work_is_one_wait_without_losing_a_light() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -1487,7 +1497,7 @@ async fn skip_target_with_no_other_work_is_one_wait_without_losing_a_light() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guard_action_shares_scheduled_dither_and_recenters_once() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -1567,7 +1577,7 @@ async fn guard_action_can_withdraw_a_flip_and_wait_for_the_configured_crossing()
         tracking: true,
         pier_side: Some(PierSide::West),
         sidereal_zero_ms: Some(capture_astro::sidereal_zero(
-            (ra - 9. / 3600.).rem_euclid(24.),
+            (ra - 12. / 3600.).rem_euclid(24.),
             now,
         )),
         ..bench::MOUNT
@@ -1757,7 +1767,7 @@ async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reservation_pauses_a_guard_plan_at_a_light_boundary_and_needs_resume() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -1836,7 +1846,7 @@ fn routine_results(bench: &Bench) -> Vec<RoutineRun> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn routine_visits_span_filters_and_scheduler_polls() {
     use RoutineHook::*;
     let mut wanted = goals();
@@ -1917,7 +1927,7 @@ async fn routine_visits_span_filters_and_scheduler_polls() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn routine_failure_needs_operator_and_cannot_be_retried_as_a_light() {
     let b = Bench::new(all_night(), goals()).await;
     attach_routine(
@@ -1950,7 +1960,7 @@ async fn routine_failure_needs_operator_and_cannot_be_retried_as_a_light() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn routine_wait_cannot_hold_up_parking_at_dawn() {
     // Allow the simulated target slew to settle even under load.
     // The 60 s routine must still be interrupted well before completion.
@@ -1976,7 +1986,7 @@ async fn routine_wait_cannot_hold_up_parking_at_dawn() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipe_rejects_unsupported_later_goals_before_unparking() {
     let b = Bench::new(all_night(), goals()).await;
     for (input, why) in [
@@ -2012,7 +2022,7 @@ async fn recipe_rejects_unsupported_later_goals_before_unparking() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipe_settings_and_solved_angle_reach_the_retried_light() {
     let mut wanted = goals();
     wanted[0].requested = 1;
@@ -2086,7 +2096,7 @@ async fn recipe_settings_and_solved_angle_reach_the_retried_light() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipe_rechecks_the_angle_and_dispatch_after_a_slow_preparation() {
     for change in [false, true] {
         let mut wanted = goals();
@@ -2144,7 +2154,7 @@ async fn recipe_rechecks_the_angle_and_dispatch_after_a_slow_preparation() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recipe_rotator_reconnect_updates_unchanged_plan() {
     let mut wanted = goals();
     wanted[0].angle = Some(60);
@@ -2170,7 +2180,7 @@ async fn recipe_rotator_reconnect_updates_unchanged_plan() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn absolute_hfr_holds_a_managed_plan_without_retrying_the_same_bad_focus() {
     let mut targets = goals();
     targets.truncate(1);

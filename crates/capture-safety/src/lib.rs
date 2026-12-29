@@ -35,6 +35,7 @@ use tokio::task::AbortHandle;
 mod act;
 mod alpaca;
 mod clearance;
+pub use clearance::FlipWindow;
 mod evidence;
 mod limits;
 mod rehearsal;

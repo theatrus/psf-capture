@@ -483,7 +483,10 @@ impl ExposureRuns {
                             .rig
                             .behind(camera, DeviceClass::Mount)
                             .and_then(mount_state);
-                        ops::requested_flip(mount.as_ref(), on, flip)?;
+                        let seconds = run.next_step().map_or(0., |i| request.steps[i].seconds);
+                        let recovery =
+                            ops::recovery_seconds(&self.rig, &self.focus, camera, on, flip);
+                        ops::check_requested(&self.safety, mount, on, flip, seconds + recovery)?;
                     }
                 }
             }

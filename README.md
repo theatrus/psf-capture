@@ -933,8 +933,12 @@ curl -X POST -H 'content-type: application/json' \
   which changes its side of the pier, and centres and guides anew.
 - A mount that may not track up to there needs a `"track_until_minutes"`
   too: `-10` has it stop ten minutes before the meridian and stand still
-  until the flip. Set the mount's own limits all the same. The run does not
-  know them, nor your pier.
+  until the flip. Keep the mount's own limits enabled.
+- Set **Mount limits** for the site. Before a flip, Capture checks the
+  target against the horizon through the wait, estimated centring,
+  optional AF and the next light. Pier limits apply while tracking and
+  on the expected destination side. A blocked run pauses with the
+  interval and limit. Check the mount and sky before **Resume**.
 - **Refocus** repeats the camera's saved AF sweep on a side change.
   **Park on failure** parks a mount that fails the side check when its
   position is known. An operator stop takes priority.

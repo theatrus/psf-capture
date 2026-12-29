@@ -16,6 +16,8 @@ use capture_imaging::ImageFolder;
 use capture_pointing::{Patience, Pointing};
 use capture_safety::Safety;
 use capture_session::ExposureRuns;
+#[path = "simulated/horizon.rs"]
+mod horizon;
 use capture_store::Journal;
 use capture_types::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -2918,6 +2920,7 @@ const AWAITS: fn(&ExposureRun) -> bool =
 #[tokio::test(flavor = "multi_thread")]
 async fn queued_flip_waits_for_the_mount_limit_and_can_be_cancelled() {
     let bench = crossing_in(6.0).await;
+    horizon::clear(&bench);
     let camera = id("camera");
     let request = ExposureRequest {
         flip: flips(1., Some(-1.)),
@@ -2978,6 +2981,7 @@ async fn it_flips_once_the_target_has_crossed_the_meridian() {
 #[tokio::test(flavor = "multi_thread")]
 async fn tracking_stops_where_it_is_told_to_until_the_flip() {
     let bench = crossing_in(3.0).await;
+    horizon::clear(&bench);
     let run = ExposureRequest {
         flip: flips(1.0, Some(-2.0)),
         ..target(vec![step(None, 0.3, 12)])

@@ -154,9 +154,107 @@ pub fn requested_flip(
 struct Standing {
     /// By how many minutes the mount is late to change sides.
     past: f64,
-    tracks: bool,
+    mount: MountState,
+    side: PierSide,
     /// The mount is not on the target.
     astray: bool,
+}
+
+impl Standing {
+    fn requested(
+        mount: Option<MountState>,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+    ) -> Result<Self, DeviceError> {
+        let past = requested_flip(mount.as_ref(), on, flip)?;
+        let mount = mount.ok_or_else(|| rejected("Connect the mount"))?;
+        let side = mount
+            .pier_side
+            .ok_or_else(|| rejected("Unknown pier side"))?;
+        Ok(Self {
+            mount,
+            side,
+            past,
+            astray: false,
+        })
+    }
+
+    fn check(
+        &self,
+        safety: &Safety,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+        after_seconds: f64,
+    ) -> Result<(), DeviceError> {
+        let wait_seconds = ((flip.at_minutes - self.past) * 60.).max(0.);
+        let tracking_seconds = if self.mount.tracking && !self.astray {
+            ((flip.track_until() - self.past) * 60.).clamp(0., wait_seconds)
+        } else {
+            0.
+        };
+        safety
+            .flip_clearance(
+                &self.mount,
+                target(on),
+                now_ms(),
+                capture_safety::FlipWindow {
+                    from: self.side,
+                    wait_seconds,
+                    tracking_seconds,
+                    after_seconds,
+                },
+            )
+            .map_err(DeviceError::Rejected)
+    }
+}
+
+/// Include the requested centring exposure, plus an AF sweep if enabled.
+/// With five observations, reserve at least the rig's measured P90.
+pub(super) fn recovery_seconds(
+    rig: &Rig,
+    focus: &Autofocus,
+    camera: &DeviceId,
+    on: &CenterOn,
+    flip: &MeridianFlip,
+) -> f64 {
+    use capture_types::TimedStep;
+    let report = rig.timings(None).ok();
+    let measured = |step| {
+        report
+            .as_ref()
+            .and_then(|r| {
+                r.times
+                    .iter()
+                    .find(|t| t.device == *camera && t.step == step && t.count >= 5)
+            })
+            .map_or(0., |t| t.p90 / 1000.)
+    };
+    let mut seconds = on.seconds.max(measured(TimedStep::Center));
+    if flip.refocus
+        && let Some(settings) = focus
+            .triggers()
+            .iter()
+            .find(|t| t.request.camera == *camera)
+    {
+        let sweep = &settings.request;
+        let exposures = 2. * f64::from(sweep.side) + 3.;
+        seconds += (exposures * sweep.seconds).max(measured(TimedStep::Autofocus));
+    }
+    seconds
+}
+
+/// Preview a requested wait before accepting it. The running session
+/// repeats this with the actual next exposure and latest timing samples.
+pub(super) fn check_requested(
+    safety: &Safety,
+    mount: Option<MountState>,
+    on: &CenterOn,
+    flip: &MeridianFlip,
+    seconds: f64,
+) -> Result<f64, DeviceError> {
+    let at = Standing::requested(mount, on, flip)?;
+    at.check(safety, on, flip, seconds)?;
+    Ok(at.past)
 }
 
 struct Rotation {
@@ -422,7 +520,8 @@ impl Operations {
         };
         Ok(Standing {
             past: meridian::past(hour_angle, side),
-            tracks: mount.tracking,
+            mount,
+            side,
             astray,
         })
     }
@@ -430,7 +529,7 @@ impl Operations {
     /// Whether the mount was on the target and tracked, and now does not
     /// track.
     fn stands_still(&self, at: &Standing) -> bool {
-        self.centered_at.is_some() && self.tracked && !at.tracks
+        self.centered_at.is_some() && self.tracked && !at.mount.tracking
     }
 
     /// Whether a light of `seconds` ends before the mount has tracked as
@@ -538,20 +637,40 @@ impl Operations {
         let mut waited = false;
         loop {
             let at = if requested {
-                let mount = self.mount_state();
-                let past = requested_flip(mount.as_ref(), on, flip)
-                    .map_err(|e| Miss::Pause(e.to_string()))?;
-                Standing {
-                    past,
-                    tracks: mount.is_some_and(|m| m.tracking),
-                    astray: false,
-                }
+                Standing::requested(self.mount_state(), on, flip)
+                    .map_err(|e| Miss::Pause(e.to_string()))?
             } else {
                 self.standing(on, flip)?
             };
             let left = flip.at_minutes - at.past;
             let due = left <= 0.0;
-            if due || (!requested && self.fits_at(&at, flip, seconds)) {
+            let fits = !requested && self.fits_at(&at, flip, seconds);
+            let after =
+                || recovery_seconds(&self.rig, &self.focus, &self.camera, on, flip) + seconds;
+            if due || !fits {
+                at.check(&self.safety, on, flip, after())
+                    .map_err(|e| Miss::Pause(e.to_string()))?;
+            } else if at.astray
+                && let Some(from) = at.mount.pier_side
+                && from != at.side
+            {
+                // A fresh goto can change sides immediately. Once the
+                // wait ends, usual_side already predicts the destination.
+                self.safety
+                    .flip_clearance(
+                        &at.mount,
+                        target(on),
+                        now_ms(),
+                        capture_safety::FlipWindow {
+                            from,
+                            wait_seconds: 0.,
+                            tracking_seconds: 0.,
+                            after_seconds: after(),
+                        },
+                    )
+                    .map_err(Miss::Pause)?;
+            }
+            if due || fits {
                 if waited {
                     tell(None);
                 }
@@ -563,7 +682,7 @@ impl Operations {
             waited = true;
             self.stop_guiding().await;
             let mut next = left;
-            if at.tracks && !at.astray && (requested || self.centered_at.is_some()) {
+            if at.mount.tracking && !at.astray && (requested || self.centered_at.is_some()) {
                 next = flip.track_until() - at.past;
                 if next <= 0.0 {
                     self.stop_tracking().await?;

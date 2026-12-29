@@ -42,9 +42,8 @@ impl ExposureRuns {
             return Err(rejected("Pause the run or end the plan first"));
         }
         self.check_flip(&request.camera, &request.flip)?;
-        let (camera, mount) = self
-            .pointing
-            .check(&centering(&request.camera, &request.on))?;
+        let center = centering(&request.camera, &request.on);
+        let (camera, mount) = self.pointing.check_target(&center)?;
         if camera.snapshot().running.is_some()
             || mount
                 .snapshot()
@@ -57,7 +56,20 @@ impl ExposureRuns {
             return Err(rejected("Wait for the current command"));
         }
         let m = mount_state(mount).ok_or_else(|| rejected("Connect the mount"))?;
-        let past = ops::requested_flip(Some(&m), &request.on, &request.flip)?;
+        let past = ops::check_requested(
+            &self.safety,
+            Some(m.clone()),
+            &request.on,
+            &request.flip,
+            ops::recovery_seconds(
+                &self.rig,
+                &self.focus,
+                &request.camera,
+                &request.on,
+                &request.flip,
+            ),
+        )?;
+        self.pointing.check(&center)?;
         if past < request.flip.at_minutes {
             return Err(rejected(format!(
                 "Flip in {:.1} min",
@@ -225,6 +237,14 @@ async fn attempt(ops: &mut Operations, report: &mut FlipReport) -> Result<(), Mi
     // failure to recover guiding or focus. Only park once.
     let mut flip = report.request.flip.clone();
     flip.park_on_failure = false;
+    ops::check_requested(
+        &ops.safety,
+        ops.mount_state(),
+        &report.request.on,
+        &flip,
+        ops::recovery_seconds(&ops.rig, &ops.focus, &ops.camera, &report.request.on, &flip),
+    )
+    .map_err(|why| Miss::Pause(why.to_string()))?;
     ops.center(&report.request.on, Some(&flip)).await?;
     verified(ops, report)?;
     report.to = ops.mount_state().and_then(|m| m.pier_side);

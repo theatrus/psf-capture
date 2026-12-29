@@ -849,12 +849,23 @@ async fn a_dome_does_not_wait_for_the_mount() {
     .await;
     bench.until_safe().await;
     bench.server.sky().safe = false;
-    bench
-        .until("closing", |s| s.step == Some(SafetyStep::Closing))
-        .await;
-    assert_eq!(bench.acted(), []);
     let shut = |s: &SafetyState| s.sources[1].reason == "It is closed";
     bench.until("shut", shut).await;
+    // A concurrent park can replace the short-lived Closing display.
+    // The dome must start before the first completed safety response,
+    // even though this simulated mount cannot park.
+    let story = bench.story();
+    let closing = story
+        .iter()
+        .position(|r| matches!(r, JournalRecord::RoofClosing { .. }))
+        .unwrap();
+    assert!(
+        !story[..closing]
+            .iter()
+            .any(|r| matches!(r, JournalRecord::SafetyActed { .. }))
+    );
+    assert_eq!(bench.server.times(CLOSE), 1);
+    assert!(!bench.mount(|_| true).await.parked);
 }
 
 #[tokio::test(flavor = "multi_thread")]

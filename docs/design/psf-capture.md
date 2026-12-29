@@ -1339,7 +1339,7 @@ Every run follows the loop above until dawn.
   within 0.5°. A later motor shift beyond tolerance triggers a fresh solve.
   `PSFREQPA` and `PSFSOLPA` distinguish requested and last solved sky
   angles. `ROTMECH` records a stationary motor reading.
-- **Still to do** includes applying horizon profiles to the flip.
+- **Flip clearance** applies the site horizon and pier limits before a wait or side change.
 
 #### Exposure runs as built
 
@@ -1461,6 +1461,16 @@ operations.
   That is the flip: a mount chooses its side when it is sent somewhere. The
   same check comes again after centring, guiding and autofocus, which take
   their time.
+- **Flip clearance** checks both endpoints and one-second samples of the
+  target path against the site horizon, altitude and declination limits.
+  Pier limits apply to the tracking side up to the stop, and the expected
+  destination through reacquisition and the first light. Centre and optional
+  AF use at least their requested exposure times. Five timed samples on
+  this camera add a measured P90 minimum for each. Local runs, Guard,
+  queued flips and rehearsal repeat the check at the equipment boundary.
+  A blocked interval pauses the run before motion. A preview or queue
+  request can be refused sooner. Dispatch still checks current telemetry.
+  The controller owns the mechanical path and its interlocks.
 - **Where the target stands** comes from its planned coordinates, never from
   the mount's. The side comes from the mount. A mount on the east side is
   due half a day later, below the pole.
