@@ -184,7 +184,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci && npm run build
         working-directory: console
-      - run: cargo build -p psf-capture --locked --bin psf-capture --example polar_sky
+      - run: cargo build -p psf-capture -p capture-driver-regain --locked --bin psf-capture --bin regain-device --example polar_sky
       # Keep the browser build in sync with console/package-lock.json.
       # A fresh apt install has sometimes taken over 25 minutes by itself.
       - name: Run desktop and phone checks
@@ -197,6 +197,7 @@ jobs:
             --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=true \
             -v "$PWD/console:/work/console" -w /work/console \
             -v "$PWD/target/debug/psf-capture:/work/target/debug/psf-capture:ro" \
+            -v "$PWD/target/debug/regain-device:/work/target/debug/regain-device:ro" \
             -v "$PWD/target/debug/examples/polar_sky:/work/polar_sky:ro" -e PSF_TEST_POLAR_SKY=/work/polar_sky \
             "$PLAYWRIGHT_IMAGE" npm run test:browser -- --workers=2
       - uses: actions/upload-artifact@v4
