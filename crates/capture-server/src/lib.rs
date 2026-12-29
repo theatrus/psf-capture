@@ -957,6 +957,15 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     // in a task of its own: a client that goes away does not take back a
     // command that is running, so it does not take back one that waits
+    let home = if matches!(command, DeviceCommand::FindHome {}) {
+        Some(
+            s.director
+                .find_home(device.id())
+                .map_err(ApiError::Device)?,
+        )
+    } else {
+        None
+    };
     let pulse = match &command {
         DeviceCommand::PulseGuide {
             direction,
@@ -976,9 +985,10 @@ async fn command(
     tokio::spawn(capture_device::operator::run(
         capture_device::operator::current(),
         async move {
-            match pulse {
-                Some(pulse) => pulse.send().await,
-                None => focus.command(&id, command).await,
+            match (home, pulse) {
+                (Some(search), _) => search.send().await,
+                (_, Some(pulse)) => pulse.send().await,
+                _ => focus.command(&id, command).await,
             }
         },
     ))

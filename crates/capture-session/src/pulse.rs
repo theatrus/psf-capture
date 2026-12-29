@@ -8,6 +8,23 @@ use capture_types::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
+/// Lock the mount and cameras together while the plan and local runs
+/// are still known to be paused. The owner verifies home before release.
+pub struct HomeSearch {
+    mount: DeviceId,
+    claim: Claim,
+    _watch: capture_safety::Enlisted,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl HomeSearch {
+    pub async fn send(self) -> Result<(), DeviceError> {
+        self.claim
+            .command(&self.mount, capture_types::DeviceCommand::FindHome {})
+            .await
+    }
+}
+
 pub struct PulseTest {
     claim: Claim,
     direction: GuideDirection,
@@ -26,6 +43,41 @@ impl PulseTest {
 }
 
 impl ExposureRuns {
+    pub fn find_home(&self, mount: &DeviceId) -> Result<HomeSearch, DeviceError> {
+        let runs = lock(&self.runs);
+        self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
+        self.check_loops()?;
+        let handle = self
+            .rig
+            .get(&mount.0)
+            .filter(|m| m.info().class == DeviceClass::Mount)
+            .ok_or_else(|| rejected("Connect a mount"))?;
+        handle.may(&capture_types::DeviceCommand::FindHome {})?;
+        self.check_pulse()?;
+        let permit = self
+            .pulse
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| rejected("Wait for equipment"))?;
+        let devices = self
+            .rig
+            .devices()
+            .iter()
+            .filter(|d| {
+                d.id() == mount
+                    || d.info().class == DeviceClass::Camera && self.rig.uses(d.id(), mount)
+            })
+            .map(|d| d.id().clone())
+            .collect();
+        let claim = Claim::take(self.rig.clone(), devices, capture_device::HOME)?;
+        Ok(HomeSearch {
+            mount: mount.clone(),
+            claim,
+            _watch: self.safety.enlist(),
+            _permit: permit,
+        })
+    }
+
     pub fn measure_backlash(
         &self,
         input: capture_types::BacklashRequest,
@@ -44,6 +96,14 @@ impl ExposureRuns {
 
     pub fn check_pulse(&self) -> Result<(), DeviceError> {
         if self.pulse.available_permits() == 0 {
+            if self
+                .rig
+                .devices()
+                .iter()
+                .any(|d| d.summary().held_by.as_deref() == Some(capture_device::HOME))
+            {
+                return Err(rejected("Wait for home"));
+            }
             if self.routines.manual_active() {
                 return Err(rejected("Finish the routine"));
             }

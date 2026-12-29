@@ -449,6 +449,25 @@ impl Journal {
         Ok(last.map(|v| v as u64))
     }
 
+    /// Read the latest recovery for this mount, regardless of newer events.
+    pub fn home_check(
+        &self,
+        mount: &DeviceId,
+        profile: &str,
+    ) -> Result<Option<capture_types::HomeCheck>, StoreError> {
+        let latest = self
+            .read(
+                "SELECT seq, at_ms, device, record FROM journal
+             WHERE kind = 'home_checked' AND device = ?1 AND json_extract(record,'$.profile') = ?2 ORDER BY seq DESC LIMIT 1",
+                params![mount.0, profile],
+            )?
+            .pop();
+        Ok(match latest.map(|entry| entry.record) {
+            Some(JournalRecord::HomeChecked { check, .. }) => check,
+            _ => None,
+        })
+    }
+
     /// A busy camera cannot push another camera's active hold out of view.
     pub fn last_cloud(&self, camera: &DeviceId) -> Result<Option<JournalEntry>, StoreError> {
         Ok(self

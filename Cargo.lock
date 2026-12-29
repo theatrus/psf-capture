@@ -352,6 +352,7 @@ dependencies = [
  "capture-types",
  "seiza-fits",
  "seiza-stars",
+ "sha2 0.11.3",
  "thiserror",
  "tokio",
  "tracing",

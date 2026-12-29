@@ -188,6 +188,12 @@ impl Shared {
 }
 
 impl Director {
+    pub fn find_home(&self, mount: &DeviceId) -> Result<capture_session::HomeSearch, DeviceError> {
+        let now = self.shared.lock();
+        now.manual(&self.shared)?;
+        self.shared.runs.find_home(mount)
+    }
+
     /// Do not give manual guide pulses a chance to move a planned light.
     pub fn pulse_test(
         &self,

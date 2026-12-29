@@ -281,6 +281,7 @@ impl Parts {
         let workers = native.then(|| self.workers()).transpose()?;
         // the mount first: the simulated cameras look where it points
         if let Some(mount) = &setup.mount {
+            rig.set_mount_profile(&serde_json::to_vec(&(&mount.make, &mount.connection))?);
             let driver: Box<dyn Driver> = match &mount.connection {
                 MountConnection::Driver { driver } => bridge_mount(driver, mount)?,
                 _ => Box::new(WorkerMount::new(

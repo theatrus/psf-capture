@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home'): Promise<void>; stop(): Promise<void> };
 
 export async function port() {
   const server = createServer();
@@ -37,12 +37,12 @@ export const test = base.extend<{ simulator: Simulator }>({
     const simulator = {
       url,
       directory: data,
-      async start(mode?: 'editable' | 'saved' | 'polar' | 'survey') {
+      async start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
         const catalogs = mode === 'polar' || mode === 'survey' ? resolve(data, 'sky') : data;
         const longitude = (180 - (Date.now() % 86_400_000) / 240_000 + 360) % 360 - 180;
-        const survey = mode === 'survey' ?
+        const survey = mode === 'survey' || mode === 'home' ?
           ['--regain-mount', 'ioptron', '--mount-simulate', '--site=40,' + longitude] : [];
         if (mode === 'polar' || mode === 'survey') {
           // Synthetic star fields. No installed catalog or real equipment.

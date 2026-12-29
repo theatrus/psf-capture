@@ -1234,6 +1234,27 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeEnabled();
   });
 
+  it('keeps Stop visible through readback and blocks motion after an interrupted home', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const check = { issued: 11, started_at_ms: Date.now() - 4000, finished_at_ms: null, position: null, reason: null };
+    const searching: DeviceSummary = { ...mount, held_by: 'Find home', running: { command: 'find_home' }, home: check };
+    open('/mount', [main, searching]);
+    expect(screen.getByText(/Finding home/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Slew & centre' })).toBeNull();
+    send({ type: 'device', device: { ...searching, state: { ...mount.state, at_home: true, tracking: false } as DeviceSummary['state'] } });
+    expect(screen.getByText(/Checking home/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop home' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands', expect.objectContaining({ body: '{"command":"abort"}' }));
+    send({ type: 'device', device: { ...mount, home: check } });
+    expect(screen.getByText(/Home interrupted/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Find home' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Park' })).toBeNull();
+    send({ type: 'device', device: { ...mount, home: { ...check, position: 'known', finished_at_ms: check.started_at_ms + 2700 } } });
+    expect(screen.getByText(/Last home · Known · 2.7 s/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Park' })).toBeEnabled();
+  });
+
   it('offers no target to a camera without a mount', () => {
     open('/runs', [camera(null)]);
     expect(screen.queryByLabelText('Centre target')).toBeNull();

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { DeviceSummary, MountState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
+import { homeBlocked } from '../home';
 import CommandError from './CommandError';
 
 type Way = 'find_home' | 'set_home' | 'confirm_position';
@@ -37,7 +38,7 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
   const ways: Way[] = [];
   if (homing === 'search' || (homing === 'go_to' && !lost)) ways.push('find_home');
   if (can_set_home && position_state !== 'known') ways.push('set_home');
-  if (lost) ways.push('confirm_position');
+  if (lost || (homeBlocked(device) && !state.controls)) ways.push('confirm_position');
   // the mount may have been found meanwhile, from here or elsewhere
   const way = asked && ways.includes(asked) ? asked : null;
   const start = (command: Way) => {

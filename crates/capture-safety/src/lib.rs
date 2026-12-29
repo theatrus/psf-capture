@@ -671,7 +671,27 @@ impl Guard for UnderRoof {
                         return Err("Wait for the exposure before rotating".into());
                     }
                 }
+                DeviceCommand::FindHome {} if class == DeviceClass::Mount => {
+                    if shared.rig.devices().iter().any(|c| {
+                        c.info().class == DeviceClass::Camera
+                            && shared.rig.uses(c.id(), id)
+                            && matches!(c.snapshot().running, Some(DeviceCommand::Expose { .. }))
+                    }) {
+                        return Err("Wait for the exposure".into());
+                    }
+                }
                 DeviceCommand::Expose { .. } if class == DeviceClass::Camera => {
+                    if let Some(mount) = shared.rig.behind(id, DeviceClass::Mount) {
+                        let inspect = matches!(
+                            command,
+                            DeviceCommand::Expose {
+                                save: false,
+                                image_type: capture_types::ImageType::Light,
+                                ..
+                            }
+                        );
+                        mount.home_clearance(inspect).map_err(|e| e.to_string())?;
+                    }
                     if let Some(r) = shared.rig.behind(id, DeviceClass::Rotator) {
                         let s = r.snapshot();
                         if matches!(s.running, Some(DeviceCommand::Rotate { .. }))

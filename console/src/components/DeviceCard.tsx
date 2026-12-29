@@ -6,6 +6,8 @@ import { commandText, dms, exposureTime, hms, meridianAt, words } from '../forma
 import DeviceAccess from './DeviceAccess';
 import { deviceName } from '../rig';
 import DeviceControls from './DeviceControls';
+import HomeEvidence from './HomeEvidence';
+import { findingHome } from '../home';
 
 const ICONS = new Map([
   ['mount', Crosshair],
@@ -96,7 +98,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
   }
 }
 
-export default function DeviceCard({ device, showSlew = true }: { device: DeviceSummary; showSlew?: boolean }) {
+export default function DeviceCard({ device, showSlew = true, showHome = true }: { device: DeviceSummary; showSlew?: boolean; showHome?: boolean }) {
   const { connection, running, held_by, state } = device;
   const Icon = ICONS.get(device.class) ?? Cpu;
   const name = deviceName(device);
@@ -113,8 +115,9 @@ export default function DeviceCard({ device, showSlew = true }: { device: Device
         {device.network === 'bridge' && <span className="attention"> · Remote bridge</span>}
         {device.network === 'direct' && ' · Network'}
       </p>
-      {held_by && <p className="running">Busy · {held_by}</p>}
-      {running && (
+      {showHome && <HomeEvidence device={device} />}
+      {held_by && !findingHome(device) && <p className="running">Busy · {held_by}</p>}
+      {running && !findingHome(device) && (
         <p className="running" role="status">
           Running · {commandText(running)}
         </p>

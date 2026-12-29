@@ -370,13 +370,26 @@ mod tests {
         assert!(matches!(refused, Err(DeviceError::Rejected(_))));
 
         // one that is stopped proves nothing
-        mount.command(DeviceCommand::FindHome {}).await.unwrap();
-        assert!(mount_state(&rig).slewing);
-        mount.command(DeviceCommand::Abort {}).await.unwrap();
+        let stop = async {
+            until(&rig, "searching", |m| m.slewing).await;
+            assert!(matches!(
+                mount.summary().running,
+                Some(DeviceCommand::FindHome {})
+            ));
+            assert!(matches!(
+                mount.command(AWAY).await,
+                Err(DeviceError::Rejected(_))
+            ));
+            mount.command(DeviceCommand::Abort {}).await.unwrap();
+        };
+        let (search, ()) = tokio::join!(mount.command(DeviceCommand::FindHome {}), stop);
+        assert!(matches!(search, Err(DeviceError::Aborted(_))), "{search:?}");
+        assert!(!mount.summary().home.unwrap().verified());
         let stopped = until(&rig, "still", |m| !m.slewing).await;
         assert_eq!(stopped.position_state, PositionState::Unknown);
 
         mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        assert!(mount.summary().home.unwrap().verified());
         let home = until(&rig, "home", |m| !m.slewing && m.at_home).await;
         assert_eq!(home.position_state, PositionState::Known);
         let changes: Vec<_> = rig
@@ -409,10 +422,13 @@ mod tests {
             mount.at_home = false;
         }
         until(&rig, "at the equator", |m| m.dec_degrees < 1.0).await;
-        mount.command(DeviceCommand::FindHome {}).await.unwrap();
-        // it jams on the way
-        until(&rig, "under way", |m| m.dec_degrees > 5.0).await;
-        sim.0.lock().unwrap().mount.abort(Instant::now());
+        let jam = async {
+            until(&rig, "under way", |m| m.dec_degrees > 5.0).await;
+            sim.0.lock().unwrap().mount.abort(Instant::now());
+        };
+        let (search, ()) = tokio::join!(mount.command(DeviceCommand::FindHome {}), jam);
+        assert!(search.is_err());
+        assert!(!mount.summary().home.unwrap().verified());
         let failed = until(&rig, "failed", |m| !m.slewing).await;
         assert_eq!(failed.position_state, PositionState::Unknown);
         let why = failed.fault.expect("a reason");
@@ -421,6 +437,7 @@ mod tests {
         assert_eq!(connection, Connection::Faulted { reason: why });
 
         mount.command(DeviceCommand::FindHome {}).await.unwrap();
+        assert!(mount.summary().home.unwrap().verified());
         let home = until(&rig, "home", |m| !m.slewing && m.at_home).await;
         assert_eq!(home.position_state, PositionState::Known);
         assert_eq!(home.fault, None);

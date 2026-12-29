@@ -684,8 +684,11 @@ page and the mount's card then offer the ways back that the mount has:
 
 - **Find home** searches with the mount's home sensors, and its position is
   known afterwards. The mount turns on its own from a place it does not
-  know, so see that it can turn freely. **Stop** ends the search. If it
-  fails, the card says why for half a minute, and the journal keeps it.
+  know. Check pier and cable clearance first. Use **Stop home** to
+  interrupt it. The mount and its cameras stay reserved until two fresh
+  readings confirm a stationary home or the search ends. Check **Last
+  home** for the time and confidence. A failed or interrupted search
+  blocks motion and Resume until you verify position or repeat the search.
 - **Set home** takes where the mount stands as home. Put it there by hand
   first: counterweight down, telescope at the pole.
 - **Confirm position** accepts what the mount reports. Take a light first,
@@ -693,8 +696,10 @@ page and the mount's card then offer the ways back that the mount has:
 
 With the API they are the mount commands `find_home`, `set_home` and
 `confirm_position`. A mount that has not lost its position goes home with
-**Find home** too, with or without sensors. Nothing is homed by itself: a
-run that was under way stays paused until you resume it.
+**Find home** too. A return to the expected position without sensors
+may leave the position **Assumed**. The verification window is five minutes.
+The journal records the result for this mount connection across restarts.
+Always check the equipment before **Resume**. Homing leaves the run paused.
 
 To notice after a restart that the position was lost, the daemon needs a
 file to remember it in. For a real mount that is one in the data folder,

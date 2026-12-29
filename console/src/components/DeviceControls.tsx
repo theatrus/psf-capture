@@ -6,6 +6,7 @@ import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
 import HomeControls from './HomeControls';
+import { homeBlocked, findingHome } from '../home';
 
 /** A field's number, or null while it holds none. */
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
@@ -19,7 +20,9 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
   const park = state.parked ? controls?.unpark !== false : controls?.park !== false;
   const track = controls?.track !== false;
   const needsTracking = controls?.track_before_slew && !state.tracking;
-  const canSlew = !busy && !state.slewing && !state.parked && !needsTracking &&
+  const needsHome = homeBlocked(device);
+  if (findingHome(device)) return <AbortControl device={device} />;
+  const canSlew = !needsHome && !busy && !state.slewing && !state.parked && !needsTracking &&
     raHours !== null && raHours >= 0 && raHours < 24 &&
     decDegrees !== null && decDegrees >= -90 && decDegrees <= 90;
   return (
@@ -27,14 +30,14 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
       {(park || track) && <div className="row">
         {park && <button
           type="button"
-          disabled={busy || state.slewing}
+          disabled={busy || needsHome || state.slewing}
           onClick={() => void send(state.parked ? { command: 'unpark' } : { command: 'park' })}
         >
           {state.parked ? 'Unpark' : 'Park'}
         </button>}
         {track && <button
           type="button"
-          disabled={busy || state.slewing || (state.parked && !state.tracking)}
+          disabled={busy || state.slewing || ((needsHome || state.parked) && !state.tracking)}
           onClick={() => void send({ command: 'tracking', enabled: !state.tracking })}
         >
           {state.tracking ? 'Stop tracking' : 'Track'}

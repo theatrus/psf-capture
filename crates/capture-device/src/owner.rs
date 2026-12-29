@@ -10,6 +10,9 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
+#[path = "home.rs"]
+mod home;
+pub use home::HOME;
 #[path = "reservation.rs"]
 mod reservation;
 pub use reservation::SetupChange;
@@ -64,6 +67,7 @@ pub struct Snapshot {
     /// The command running now.
     pub running: Option<DeviceCommand>,
     pub running_since_ms: Option<u64>,
+    pub home: Option<capture_types::HomeCheck>,
     pub state: Option<DeviceState>,
     pub read_at: Option<Instant>,
     /// An earlier motion command's outcome is uncertain; motion is refused
@@ -89,6 +93,7 @@ struct Shared {
     /// wait here for an operation to finish. Stop and safety bypass this lock.
     admissions: Mutex<bool>,
     setup_seq: OnceLock<u64>,
+    mount_profile: OnceLock<String>,
     guard: OnceLock<Arc<dyn Guard>>,
 }
 
@@ -171,6 +176,7 @@ pub(crate) enum FocusMove {
 struct Output {
     /// The caller deadline and the portion available to the camera itself.
     exposure: Option<(Instant, Duration)>,
+    home_by: Option<Instant>,
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
     recorded_pulse: bool,
@@ -182,18 +188,22 @@ struct Output {
 
 /// From admission through state publication. The device may still be
 /// checking storage before its driver reports any motion or exposure.
-struct Pending(watch::Sender<usize>);
+struct Pending {
+    count: watch::Sender<usize>,
+    home: Option<home::Lease>,
+}
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        self.0.send_modify(|n| *n -= 1);
+        drop(self.home.take());
+        self.count.send_modify(|n| *n -= 1);
     }
 }
 
 enum Message {
     Run {
         command: DeviceCommand,
-        output: Output,
+        output: Box<Output>,
         pending: Option<Pending>,
         reply: oneshot::Sender<Result<Option<FrameSummary>, DeviceError>>,
     },
@@ -217,6 +227,7 @@ pub struct DeviceHandle {
     config: OwnerConfig,
     messages: mpsc::Sender<Message>,
     pending: watch::Sender<usize>,
+    homing: home::Gate,
     snapshot: watch::Receiver<Snapshot>,
     frame: watch::Receiver<Option<Frame>>,
     interrupt: Interrupt,
@@ -613,6 +624,9 @@ impl DeviceHandle {
 
     fn deadline(&self, command: &DeviceCommand) -> Duration {
         let mut deadline = self.config.command_deadline + command.duration();
+        if matches!(command, DeviceCommand::FindHome {}) {
+            deadline += home::LIMIT;
+        }
         if matches!(command, DeviceCommand::Expose { save: true, .. })
             && let Some(images) = &self.board.shared.images
         {
@@ -635,19 +649,31 @@ impl DeviceHandle {
                 .ok_or_else(|| DeviceError::Rejected("Exposure duration out of range".into()))?;
             output.exposure = Some((end, self.config.command_deadline + command.duration()));
         }
+        // Guard even sends that bypass ordinary admission (guide pulses,
+        // operations). Keep the lease in the queued message if HTTP drops.
+        let _posting = self.homing.serialize();
+        let home = self.homing.enter(self, &command)?;
+        if home.is_some() {
+            output
+                .home_by
+                .get_or_insert_with(|| Instant::now() + home::LIMIT);
+        }
         let (reply, answer) = oneshot::channel();
         if matches!(command, DeviceCommand::Abort {}) {
             self.interrupt.raise();
         }
         let pending = (!command.routine() || output.recorded_pulse).then(|| {
             self.pending.send_modify(|n| *n += 1);
-            Pending(self.pending.clone())
+            Pending {
+                count: self.pending.clone(),
+                home,
+            }
         });
         self.messages
             .send(Message::Run {
                 pending,
                 command,
-                output,
+                output: Box::new(output),
                 reply,
             })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
@@ -707,6 +733,7 @@ fn summarize(
         connection: s.connection.clone(),
         running: s.running.clone(),
         running_since_ms: s.running_since_ms,
+        home: s.home.clone(),
         held_by: s.held_by.clone(),
         reservation: s.reservation.clone(),
         state: s.state.clone(),
@@ -836,6 +863,7 @@ struct Owner {
     interrupt: Interrupt,
     shared: Arc<Shared>,
     blocked: bool,
+    home: Option<capture_types::HomeCheck>,
     /// Enriched summary kept alongside the driver's newest frame.
     saved: Option<FrameSummary>,
     late: Option<mpsc::Receiver<Result<FrameSummary, DeviceError>>>,
@@ -855,7 +883,16 @@ fn spawn(
 ) -> std::io::Result<(DeviceHandle, JoinHandle<()>)> {
     let info = driver.info();
     let (messages, inbox) = mpsc::channel();
+    let home = if info.class == DeviceClass::Mount {
+        shared
+            .journal
+            .home_check(&id, shared.mount_profile())
+            .map_err(std::io::Error::other)?
+    } else {
+        None
+    };
     let (publish, snapshot) = watch::channel(Snapshot {
+        home: home.clone(),
         network,
         connection: Connection::Connecting,
         running: None,
@@ -899,6 +936,7 @@ fn spawn(
         interrupt: interrupt.clone(),
         shared,
         blocked: false,
+        home,
         saved: None,
         late: None,
         desk,
@@ -914,6 +952,7 @@ fn spawn(
             config,
             messages,
             pending: watch::Sender::new(0),
+            homing: home::Gate::default(),
             snapshot,
             frame,
             interrupt,
@@ -960,7 +999,7 @@ impl Owner {
                             Ok(None) => {}
                         }
                     }
-                    let result = self.execute(command, output).map(|()| {
+                    let result = self.execute(command, *output).map(|()| {
                         self.unmeasured
                             .as_ref()
                             .map(|job| job.frame.summary.clone())
@@ -1009,6 +1048,9 @@ impl Owner {
                 .map_err(DeviceError::Rejected),
             None => Ok(()),
         };
+        if self.info.class == DeviceClass::Mount {
+            home::allowed(self.home.as_ref(), &command)?;
+        }
         if command.routine() && !output.recorded_pulse {
             let result = self.interrupt.check().and_then(|()| allowed());
             let result = result.and_then(|()| self.guide(&command));
@@ -1089,6 +1131,18 @@ impl Owner {
                     _ => {
                         self.announce(&command);
                         began = Instant::now();
+                        if let Some(by) = output.home_by {
+                            return self.find_home(issued, by);
+                        }
+                        if self.info.class == DeviceClass::Mount
+                            && matches!(
+                                command,
+                                DeviceCommand::SetHome {} | DeviceCommand::ConfirmPosition {}
+                            )
+                            && self.home.is_some()
+                        {
+                            return self.verify_position(&command);
+                        }
                         if survey && let DeviceCommand::MoveFocuser { position } = &command {
                             return self.driver.survey_move(*position, &self.interrupt);
                         }
@@ -1336,6 +1390,10 @@ impl Owner {
 
     /// Reads the state, publishes it, and journals a connection change.
     fn refresh(&mut self) {
+        self.refresh_state(false);
+    }
+
+    fn refresh_state(&mut self, finding_home: bool) {
         self.check_late_save();
         let mut read = self.driver.state();
         let board = self.board.clone();
@@ -1381,10 +1439,14 @@ impl Owner {
                 }
             }
         }
-        after.motion_blocked = self.blocked;
-        after.running = None;
-        after.running_since_ms = None;
-        let changed = after.connection != before.connection
+        after.home.clone_from(&self.home);
+        after.motion_blocked = self.blocked || self.home.as_ref().is_some_and(|h| !h.verified());
+        if !finding_home {
+            after.running = None;
+            after.running_since_ms = None;
+        }
+        let changed = after.home != before.home
+            || after.connection != before.connection
             || after.state != before.state
             || after.running != before.running
             || after.motion_blocked != before.motion_blocked;
@@ -1459,6 +1521,7 @@ impl Rig {
                 views: Mutex::default(),
                 admissions: Mutex::default(),
                 setup_seq: OnceLock::new(),
+                mount_profile: OnceLock::new(),
                 guard: OnceLock::new(),
             }),
         }

@@ -484,6 +484,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`${words(connection.state)}: ${connection.reason}`, true)
         : line(words(connection.state));
     }
+    case 'home_checked': {
+      const home = record.check;
+      if (!home) return line('Position confirmed');
+      if (home.reason) return line(home.reason, true);
+      if (!home.finished_at_ms || !home.position) return line('Finding home');
+      return line(`Home · ${words(home.position)} · ${duration((home.finished_at_ms - home.started_at_ms) / 1000)}`);
+    }
     case 'position_state_changed': {
       const state = record.position_state;
       return state === 'unknown'

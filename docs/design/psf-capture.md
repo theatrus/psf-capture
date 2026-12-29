@@ -1748,9 +1748,15 @@ commands to the mount.
   sensors nor a home to set has, a ZWO for one. A frame's solution
   therefore shows how far off the mount was even when it is lost, though
   such a mount guides no solve and writes no header.
-- **They are plain commands, not an operation.** Like a slew, they are done
-  once the mount has accepted them, and the state shows the rest. An abort
-  ends a search and proves nothing about the position.
+- **Find home** requires idle or paused runs. A claim covers the mount
+  and its cameras. The owner polls the driver during the search, for up
+  to five minutes, and requires two readings at least 250 ms apart with
+  tracking off, no slew, home asserted and a credible position. A sensor
+  search requires Known. A return by coordinates can remain Assumed.
+  A lost reply, timeout, stop or interrupted restart blocks motion and
+  resumption until recovery. The journal ties each attempt to the mount
+  connection and command. **Set home** and **Confirm position** recheck
+  the driver before clearing a failed attempt.
 - **The console asks first** when the answer matters: before a lost mount
   searches, since nothing knows what is in its way, and before either of
   the others.
@@ -1762,8 +1768,8 @@ commands to the mount.
 - **Tried on the simulated rig only.** Its daemon was killed in the middle
   of a run and the mount came back lost. After a search the run was
   resumed, centred its target again and took its missing frames.
-- **Still to do:** a search that knows where the pier is, a claim that keeps
-  the mount until it is home, and confirming by solving without a person.
+- **Still to do** includes mechanical path modelling and automatic position
+  confirmation by solving. Home movement still requires attended clearance.
 
 ### Policies, hooks and routines
 

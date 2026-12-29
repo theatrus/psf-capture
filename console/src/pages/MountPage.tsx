@@ -5,6 +5,8 @@ import AbortControl from '../components/AbortControl';
 import DeviceCard from '../components/DeviceCard';
 import { FlipCheck, FlipResult } from '../components/FlipCheck';
 import HomeControls from '../components/HomeControls';
+import HomeEvidence from '../components/HomeEvidence';
+import { homeBlocked, findingHome } from '../home';
 import TargetFields from '../components/TargetFields';
 import { Survey } from '../components/PointingSurvey';
 import { PolarAlign } from '../components/PolarAlign';
@@ -161,7 +163,8 @@ export default function MountPage() {
   const surveying = surveyActive(survey);
   const aligning = polarActive(polar) || !!surveying;
   const mayOperate = useMayOperate();
-  const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
+  const lost = devices.filter((d) => d.class === 'mount' && (homeBlocked(d) || (d.state?.class === 'mount' && d.state.position_state === 'unknown')));
+  const recovery = lost.some(homeBlocked);
   const mounts = devices.filter((d) => d.class === 'mount');
   const available = [...mounts.filter((d) => !lost.includes(d)), ...devices.filter((d) => d.class === 'rotator')];
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
@@ -175,12 +178,13 @@ export default function MountPage() {
     <div className="workspace mount">
       <div className="mount-target">
         {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
-        {!surveying && (!running || aligning) && <PolarAlign cameras={slewCameras} />}
-        {(surveying || (!running && !aligning)) && <Survey cameras={slewCameras} />}
+        {available.filter((m) => m.home).map((m) => <HomeEvidence device={m} key={m.id} />)}
+        {!recovery && !surveying && (!running || aligning) && <PolarAlign cameras={slewCameras} />}
+        {!recovery && (surveying || (!running && !aligning)) && <Survey cameras={slewCameras} />}
         {!aligning && safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
-            {mount.state?.class === 'mount' && mount.state.slewing ? (
+            {homeBlocked(mount) ? <HomeEvidence device={mount} /> : mount.state?.class === 'mount' && mount.state.slewing ? (
               <p className="notice focus-stage" role="status">
                 {mount.name} · Homing
               </p>
@@ -190,11 +194,11 @@ export default function MountPage() {
               </p>
             )}
             {'reason' in mount.connection && <p className="attention">{mount.connection.reason}</p>}
-            {mayOperate && mount.state?.class === 'mount' && <HomeControls device={mount} state={mount.state} />}
+            {mayOperate && !findingHome(mount) && mount.state?.class === 'mount' && <HomeControls device={mount} state={mount.state} />}
             {mayOperate && <AbortControl device={mount} />}
           </section>
         ))}
-        {!aligning && mayOperate && !flipBusy(safety?.rehearsal) && !flipHeld(safety?.rehearsal) &&
+        {!recovery && !aligning && mayOperate && !flipBusy(safety?.rehearsal) && !flipHeld(safety?.rehearsal) &&
           (running ? (
             <Cancel />
           ) : (
@@ -206,7 +210,7 @@ export default function MountPage() {
       {available.length > 0 && (
         <div className="mount-devices">
           {available.map((mount) => (
-            <DeviceCard key={mount.id} device={mount} showSlew={!cameras.length} />
+            <DeviceCard key={mount.id} device={mount} showSlew={!cameras.length} showHome={false} />
           ))}
         </div>
       )}

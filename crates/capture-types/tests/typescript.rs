@@ -57,6 +57,7 @@ fn the_consoles_declarations_match_the_types() {
             FocusDirection,
             FocuserState,
             FilterWheelState,
+            HomeCheck,
             Homing,
             MountControls,
             PositionState,

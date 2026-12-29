@@ -5,8 +5,8 @@
 use super::{DeviceHandle, Output, Rig, Shared};
 use crate::{DeviceError, frame::now_ms, operator};
 use capture_types::{
-    CommandSource, DeviceCommand, DeviceId, DeviceReservation, DeviceState, JournalRecord,
-    ReleaseDevice, ReserveDevice,
+    CommandSource, DeviceClass, DeviceCommand, DeviceId, DeviceReservation, DeviceState,
+    JournalRecord, ReleaseDevice, ReserveDevice,
 };
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
@@ -155,6 +155,9 @@ impl Rig {
             .into_iter()
             .chain(self.light_path(camera))
         {
+            if device.info.class == DeviceClass::Mount {
+                device.home_ready()?;
+            }
             if device.snapshot.borrow().reservation.is_some() {
                 return Err(refused(format!("Release {} first", device.info.name)));
             }

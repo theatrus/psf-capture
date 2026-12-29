@@ -43,7 +43,7 @@ export type Connection = { "state": "connecting" } | { "state": "connected" } | 
 /**
  * One device as the console lists it.
  */
-export type DeviceSummary = { network?: NetworkLink, id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
+export type DeviceSummary = { home?: HomeCheck, network?: NetworkLink, id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
 /**
  * The command the device is running now. Its state is not read
  * meanwhile. Another command waits for this one to end; an abort ends
@@ -171,6 +171,12 @@ slots: Array<string>,
  * The slot in the light path; None while moving or unknown.
  */
 current: number | null, moving: boolean, };
+
+/**
+ * Evidence for the last Find Home on this mount. An unfinished
+ * entry after a restart is never proof that the search succeeded.
+ */
+export type HomeCheck = { issued: number, started_at_ms: number, finished_at_ms: number | null, position: PositionState | null, reason: string | null, };
 
 /**
  * What a mount does to find its home.
@@ -552,7 +558,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", backlash?: BacklashReport, request: AutofocusRequest, focuser: DeviceId, position: number,
+sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "home_checked", profile: string, check: HomeCheck | null, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", backlash?: BacklashReport, request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */

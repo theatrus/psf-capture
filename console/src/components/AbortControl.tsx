@@ -1,6 +1,7 @@
 import type { DeviceSummary } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
 import CommandError from './CommandError';
+import { findingHome } from '../home';
 
 /** Whether an abort would end something. A filter wheel cannot stop
  *  between two slots. */
@@ -28,7 +29,7 @@ export default function AbortControl({ device }: { device: DeviceSummary }) {
     <>
       {stoppable(device) && (
         <button type="button" className="abort-button" title={`Abort ${device.name} now`} onClick={() => void send({ command: 'abort' })}>
-          Abort
+          {findingHome(device) ? 'Stop home' : 'Abort'}
         </button>
       )}
       <CommandError failure={failure} />

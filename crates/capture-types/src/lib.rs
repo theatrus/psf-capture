@@ -155,10 +155,36 @@ pub enum Connection {
     },
 }
 
+/// Evidence for the last Find Home on this mount. An unfinished
+/// entry after a restart is never proof that the search succeeded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HomeCheck {
+    pub issued: u64,
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub position: Option<PositionState>,
+    pub reason: Option<String>,
+}
+
+impl HomeCheck {
+    pub fn verified(&self) -> bool {
+        self.finished_at_ms.is_some()
+            && self.reason.is_none()
+            && matches!(
+                self.position,
+                Some(PositionState::Known | PositionState::Assumed)
+            )
+    }
+}
+
 /// One device as the console lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub home: Option<HomeCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub network: Option<NetworkLink>,
@@ -1037,6 +1063,11 @@ pub enum JournalRecord {
     /// The device's connection changed.
     ConnectionChanged {
         connection: Connection,
+    },
+    /// None clears a previous search when an operator sets or confirms position.
+    HomeChecked {
+        profile: String,
+        check: Option<HomeCheck>,
     },
     /// How far a mount's position can be trusted changed, or it was lost
     /// as the daemon connected.
@@ -2588,6 +2619,7 @@ mod tests {
                 reason: "no reply".into(),
             },
             running: None,
+            home: None,
             running_since_ms: None,
             held_by: None,
             reservation: None,
