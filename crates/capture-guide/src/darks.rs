@@ -365,6 +365,39 @@ impl Guider {
     pub fn darks(&self) -> GuideDarks {
         self.shared.darks.state().view()
     }
+    /// Read a verified master for inspection on a blocking worker.
+    /// Keep disk reads out of the library lock so Cancel stays responsive.
+    pub fn dark_frame(&self, id: u64) -> Result<Option<Frame>, DeviceError> {
+        let library = &self.shared.darks;
+        let entry = library
+            .state()
+            .entries
+            .iter()
+            .find(|e| e.dark.id == id)
+            .cloned();
+        let Some(entry) = entry else { return Ok(None) };
+        let master = file::load(library.dir()?, &entry).map_err(reject)?;
+        let dark = entry.dark;
+        Frame::new(
+            dark.width as usize,
+            dark.height as usize,
+            master.frame().data().to_vec(),
+            capture_device::Shot {
+                sequence: id,
+                started_at_ms: id,
+                seconds: f64::from(dark.exposure_ms) / 1000.0,
+                image_type: ImageType::Dark,
+                sensor: capture_device::Sensor {
+                    model: dark.model,
+                    gain: dark.gain,
+                    offset: dark.offset,
+                    temperature_c: dark.temperature_c,
+                    ..Default::default()
+                },
+            },
+        )
+        .map(Some)
+    }
     /// Start a stack after the Director and local runs give up the camera.
     pub fn build_darks(
         &self,

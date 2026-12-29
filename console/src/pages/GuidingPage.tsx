@@ -34,7 +34,8 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
   const failure = cameraLoops.find(p => p.request.camera === draft.camera)?.stage;
   const mount = devices.find(d => d.class === 'mount' && camera?.looks_through.includes(d.id));
   const seconds = Number(draft.seconds);
-  const busy = sending || link !== 'live' || !camera || camera.connection.state !== 'connected' ||
+  const building = !!guideDarks.job?.active && guideDarks.job.camera === draft.camera;
+  const busy = building || sending || link !== 'live' || !camera || camera.connection.state !== 'connected' ||
     !!camera.running || !!camera.held_by || !!preview;
   return (
     <>
@@ -57,7 +58,9 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
               }}
             >
               <h3>Guide settings</h3>
-              <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
+              <fieldset className="guide-settings" disabled={building}>
+                <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
+              </fieldset>
               <label className="check">
                 <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
                 Recalibrate
@@ -81,7 +84,8 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
               )}
             </form>
           )}
-          {camera && !preview && <GuideDarks key={camera.id} camera={camera} seconds={seconds} busy={busy} />}
+          {camera && !preview && <GuideDarks key={camera.id} camera={camera} seconds={seconds} busy={busy}
+            onUse={value => setDraft({ ...draft, seconds: String(value) })} />}
           {mount && <PulseTest key={mount.id} mount={mount} />}
         </div>
       )}

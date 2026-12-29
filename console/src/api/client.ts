@@ -216,6 +216,7 @@ export const startGuiding = (wanted: GuideRequest) =>
     body: JSON.stringify(wanted),
   });
 
+export const guideDarkUrl = (id: number) => `${API}/guiding/darks/${id}/preview`;
 export const editGuideDarks = (action: GuideDarkAction) =>
   request<GuideDarks>('/guiding/darks', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),

@@ -1596,7 +1596,12 @@ dd {
   .star-detail { grid-template-columns: 5rem minmax(0, 1fr); }
   .star-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.guide-settings { display: contents; }
+.guide-tools:has(.building) > .guide-form { grid-row: auto; }
+.guide-tools > .guide-darks.building { grid-row: 1; }
 .guide-darks summary { cursor: pointer; font-weight: 600; }
+.guide-darks.building summary { cursor: default; }
+.guide-master img { display: block; width: 100%; height: auto; }
 .guide-darks[open] summary { margin-bottom: 1rem; }
 .guide-darks progress { width: 100%; height: .65rem; accent-color: var(--color-primary); }
 .guide-darks .row { justify-content: space-between; }

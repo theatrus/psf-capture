@@ -1,10 +1,14 @@
 import { useState } from 'react';
-import { editGuideDarks } from '../api/client';
+import { editGuideDarks, guideDarkUrl } from '../api/client';
 import type { DeviceSummary, GuideDark, GuideDarkMode } from '../api/types';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
-function Master({ item, disabled }: { item: GuideDark; disabled: boolean }) {
+type Exposure = { seconds: number; onUse: (seconds: number) => void };
+
+function Master({ item, disabled, seconds, onUse }: Exposure & { item: GuideDark; disabled: boolean }) {
+  const [preview, setPreview] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [removing, setRemoving] = useState(false);
   const { sending, error, send } = useSend();
   const { id, frames, exposure_ms, settings, temperature_c, gain, offset } = item;
@@ -18,6 +22,19 @@ function Master({ item, disabled }: { item: GuideDark; disabled: boolean }) {
       <p className="muted">{facts.join(' · ')}</p>
       <p>{item.hot} hot · {item.cold} cold · {item.median.toLocaleString()} ADU median</p>
       {item.problem && <p className="attention">{item.problem}</p>}
+      <div className="row">
+        <button type="button" aria-expanded={preview} disabled={!!item.problem}
+          onClick={() => { setFailed(false); setPreview(!preview); }}>
+          {preview ? 'Hide preview' : 'Preview'}
+        </button>
+        {Math.round(seconds * 1000) !== exposure_ms && (
+          <button type="button" disabled={disabled} onClick={() => onUse(exposure_ms / 1000)}>Use {exposure_ms / 1000} s</button>
+        )}
+      </div>
+      {preview && (failed ? <p role="alert" className="attention">Check dark file</p> : (
+        <img alt="Master dark preview" src={guideDarkUrl(id)} onError={() => setFailed(true)}
+          width={item.width} height={item.height} />
+      ))}
       {removing ? (
         <div className="row">
           <span>Delete dark?</span>
@@ -43,15 +60,17 @@ function Master({ item, disabled }: { item: GuideDark; disabled: boolean }) {
   );
 }
 
-export default function GuideDarks({ camera, seconds, busy }: {
-  camera: DeviceSummary; seconds: number; busy: boolean;
+export default function GuideDarks({ camera, seconds, busy, onUse }: Exposure & {
+  camera: DeviceSummary; busy: boolean;
 }) {
   const { guideDarks, link } = useRig();
   const { items, job, problem } = guideDarks;
   const own = job?.camera === camera.id ? job : null;
   const [open, setOpen] = useState(!!own?.active);
   const [count, setCount] = useState('8');
-  const [covered, setCovered] = useState(false);
+  const [confirmed, setConfirmed] = useState<number | null>(null);
+  const covered = confirmed === seconds;
+  if (confirmed !== null && !covered) setConfirmed(null);
   const frames = Number(count);
   const { sending, error, send } = useSend();
   const canBuild = !busy && !job?.active && !problem && covered && Number.isInteger(frames) && frames >= 2 &&
@@ -61,12 +80,12 @@ export default function GuideDarks({ camera, seconds, busy }: {
   const build = async () => {
     if (!canBuild || sending) return;
     await editGuideDarks({ action: 'build', camera: camera.id, seconds, frames, covered });
-    setCovered(false);
+    setConfirmed(null);
   };
   return (
-    <details className="panel guide-darks" open={open || !!own?.active}
+    <details className={own?.active ? 'panel guide-darks building' : 'panel guide-darks'} open={open || !!own?.active}
       onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary>Guide darks{status && ` · ${status}`}{problem && ' · Check files'}</summary>
+      <summary onClick={e => { if (own?.active) e.preventDefault(); }}>Guide darks{status && ` · ${status}`}{problem && ' · Check files'}</summary>
       <div className="controls">
         {own?.active ? (
           <>
@@ -85,7 +104,7 @@ export default function GuideDarks({ camera, seconds, busy }: {
               <button type="button" disabled={sending || !canBuild} onClick={() => void send(build)}>Build dark</button>
             </div>
             <label className="check">
-              <input type="checkbox" checked={covered} onChange={e => setCovered(e.target.checked)} />
+              <input type="checkbox" checked={covered} onChange={e => setConfirmed(e.target.checked ? seconds : null)} />
               Camera covered
             </label>
             <p className="muted">{camera.name} · {seconds} s</p>
@@ -98,7 +117,8 @@ export default function GuideDarks({ camera, seconds, busy }: {
         )}
         {(error || problem) && <p className="command-error" role="alert">{error || problem}</p>}
         {masters.length > 0 && <p className="muted">Applies on the next matching guide session.</p>}
-        {masters.map(item => <Master key={item.id} item={item} disabled={!!job?.active || link !== 'live'} />)}
+        {masters.map(item => <Master key={item.id} item={item} seconds={seconds} onUse={value => { setConfirmed(null); onUse(value); }}
+          disabled={!!job?.active || link !== 'live'} />)}
       </div>
     </details>
   );

@@ -431,6 +431,8 @@ test('build guide darks, restore a selection and discard a reviewed master', asy
   await expect(page.getByRole('progressbar', { name: 'Darks taken' })).toBeVisible();
   await page.reload();
   await expect(button('Cancel darks')).toBeEnabled();
+  await expect(button('Cancel darks')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByLabel('Guide exposure (s)')).toBeDisabled();
   await expect(button('Start guiding')).toBeDisabled();
   await button('Cancel darks').click();
   await expect(page.getByText('Cancelled · Uncover camera')).toBeVisible();
@@ -454,6 +456,19 @@ test('build guide darks, restore a selection and discard a reviewed master', asy
   await simulator.start();
   await open();
   await expect(mode).toHaveValue('defects');
+  await covered.check();
+  await button('Use 0.2 s').click();
+  await expect(page.getByLabel('Guide exposure (s)')).toHaveValue('0.2');
+  await expect(covered).not.toBeChecked();
+  await master.getByRole('button', { name: 'Preview', exact: true }).click();
+  const image = master.getByRole('img', { name: 'Master dark preview' });
+  await expect(image).toHaveJSProperty('naturalWidth', 640);
+  await fit();
+  const url = api + '/guiding/darks/' + (await library()).items[0].id + '/preview';
+  const crop = await request.get(url + '?x=1&y=1&width=32&height=32');
+  expect(crop.status()).toBe(200);
+  expect(crop.headers()['content-type']).toBe('image/png');
+  expect(crop.headers()['cache-control']).toBe('no-store');
   await mode.selectOption('dark');
   await expect.poll(async () => (await library()).items[0].mode).toBe('dark');
   await mode.selectOption('off');
@@ -463,6 +478,7 @@ test('build guide darks, restore a selection and discard a reviewed master', asy
   await fit();
   await button('Delete').click();
   await expect(master).toHaveCount(0);
+  expect((await request.get(url)).status()).toBe(404);
   expect((await library()).items).toHaveLength(0);
   expect((await (await request.get(api + '/captures')).json()).data).toHaveLength(0);
 });

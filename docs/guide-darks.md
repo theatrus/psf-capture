@@ -46,12 +46,18 @@ folder. The daemon validates size, digest, dimensions, type, exposure,
 stack count and identity before loading a file. A replaced file stays
 untouched if you discard the entry.
 
+**Preview** stretches the verified master. **Use** copies its exposure
+to the guide form. Review the gain, offset, bin and temperature before
+selecting a correction. Changing seconds resets **Camera covered**.
+
 `GET /api/v1/guiding/darks` lists masters and current progress.
+`GET /api/v1/guiding/darks/{id}/preview` returns a JPEG or a native PNG
+crop with `x`, `y`, `width` and `height` in sensor image pixels.
 `POST /api/v1/guiding/darks` accepts `build`, `cancel`, `select` or
 `discard` as its `action`. A build also needs `camera`, `seconds`,
 `frames` and `covered`. Other actions take the job or master `id`.
 Select takes `mode` of `off`, `dark` or `defects`. MCP exposes
-`guide_darks` and `edit_guide_darks` with the same access checks.
+`guide_darks`, `get_guide_dark` and `edit_guide_darks` with the same access checks.
 
 The automated checks use simulated cameras and synthetic defects.
 A real bench check should repeat the steps above, restart the daemon,

@@ -35,6 +35,7 @@
 //! | `POST /api/v1/centering/verify` | Verify a hand rotation with another plate solve |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
 //! | `GET /api/v1/guiding/darks` | Guide masters, settings and build progress |
+//! | `GET /api/v1/guiding/darks/{id}/preview` | Verified master or native crop |
 //! | `POST /api/v1/guiding/darks` | Build, cancel, select or discard a guide dark |
 //! | `GET /api/v1/guiding/star/{camera}` | One guide frame with its star and pixel profile |
 //! | `GET /api/v1/guiding` | The guiding under way, or the last one, with its newest steps |
@@ -405,6 +406,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/guiding", get(guiding).post(start_guiding))
         .route("/guiding/star/{camera}", get(guide_star))
         .route("/guiding/darks", get(guide_darks).post(edit_guide_darks))
+        .route("/guiding/darks/{id}/preview", get(guide_dark_preview))
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/sequences", get(sequences).put(save_sequence))
@@ -1052,6 +1054,27 @@ async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
 
 async fn guide_darks(State(s): State<AppState>) -> ApiResponse<capture_types::GuideDarks> {
     ok(s.guider.darks())
+}
+
+async fn guide_dark_preview(
+    State(s): State<AppState>,
+    Path(id): Path<u64>,
+    query: Result<Query<preview::View>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let permit = preview_permit(&s).await?;
+    let (frame, permit) = tokio::task::spawn_blocking(move || (s.guider.dark_frame(id), permit))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let frame = frame
+        .map_err(ApiError::Device)?
+        .ok_or_else(|| ApiError::NotFound(format!("Unknown guide dark {id}")))?;
+    let mut response = preview_response(frame, view, permit).await?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 async fn edit_guide_darks(
@@ -2696,6 +2719,7 @@ mod tests {
             ("GET", "/guiding"),
             ("GET", "/guiding/star/guide"),
             ("GET", "/guiding/darks"),
+            ("GET", "/guiding/darks/1/preview"),
             ("POST", "/guiding/darks"),
             ("POST", "/guiding"),
             ("POST", "/guiding/dither"),

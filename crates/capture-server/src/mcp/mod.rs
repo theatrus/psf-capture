@@ -203,6 +203,16 @@ struct CaptureArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct MasterArgs {
+    /// Master ID from guide_darks.
+    id: u64,
+    /// Fractional rectangle inside the master dark.
+    crop: Option<Crop>,
+    max_size: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CaptureList {
     camera: Option<DeviceId>,
     /// Journal sequence number of the oldest save on the preceding page.
@@ -1002,6 +1012,37 @@ impl Mcp {
     #[tool(annotations(read_only_hint = true))]
     async fn guide_darks(&self, context: RequestContext<RoleServer>) -> Answer {
         self.get(&context, "/guiding/darks").await
+    }
+
+    /// Show one verified master dark and its sensor settings.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_guide_dark(
+        &self,
+        Parameters(args): Parameters<MasterArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let library = match self
+            .call(&context, Method::GET, "/guiding/darks".into(), None)
+            .await
+        {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        let Some(dark) = library["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|d| d["id"].as_u64() == Some(args.id)))
+        else {
+            return Ok(failure("Unknown guide dark"));
+        };
+        self.show_frame(
+            &context,
+            &format!("/guiding/darks/{}/preview", args.id),
+            dark,
+            args.crop,
+            args.max_size,
+            false,
+        )
+        .await
     }
 
     /// Manage guide darks. Build only after the operator covers the camera. Enable a reviewed dark or defect map for the next guide session.
