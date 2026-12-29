@@ -109,7 +109,7 @@ impl Shared {
                 Some(DeviceState::FilterWheel(w)) => w.moving,
                 _ => false,
             };
-            if moving || summary.running.is_some() || summary.held_by.is_some() {
+            if moving || device.busy() || summary.held_by.is_some() {
                 return Err(rejected(format!("{} is busy", summary.name)));
             }
         }

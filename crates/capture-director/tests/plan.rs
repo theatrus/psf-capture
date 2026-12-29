@@ -598,8 +598,9 @@ async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
         object: Some("Manual".into()),
     };
     let camera = bench.rig.get("camera").unwrap();
-    let (_, _) = tokio::join!(async { camera.command(command).await.unwrap() }, async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::join!(biased; async { camera.command(command).await.unwrap() }, async {
+        // Test the window between admission and the driver's exposure.
+        assert!(camera.busy());
         refused(bench.director.resume(), "busy");
     });
     bench

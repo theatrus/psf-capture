@@ -1016,6 +1016,17 @@ impl Sweep {
             Ok(()) => {}
             // there is no room for it any more, or it was taken but could
             // not be written: neither keeps it from being measured
+            Err(DeviceError::Storage(why))
+                if self.run.folder.is_some()
+                    && self.rig.storage_clear(&self.run.request.camera).is_ok() =>
+            {
+                // With a confirmed refusal, measure in memory. A write
+                // timeout keeps its slot and must never repeat the shot.
+                if self.last_frame().map(|f| f.sequence) == before {
+                    self.take(false).await?;
+                }
+                self.not_saved(why);
+            }
             Err(DeviceError::Rejected(why)) if self.run.folder.is_some() => {
                 self.take(false).await?;
                 self.not_saved(why);

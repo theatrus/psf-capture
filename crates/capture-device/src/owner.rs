@@ -149,10 +149,21 @@ struct Output {
     guiding: Option<Arc<Window>>,
 }
 
+/// From admission through state publication. The device may still be
+/// checking storage before its driver reports any motion or exposure.
+struct Pending(watch::Sender<usize>);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 enum Message {
     Run {
         command: DeviceCommand,
         output: Output,
+        pending: Option<Pending>,
         reply: oneshot::Sender<Result<Option<FrameSummary>, DeviceError>>,
     },
     Stop,
@@ -174,6 +185,7 @@ pub struct DeviceHandle {
     info: DriverInfo,
     config: OwnerConfig,
     messages: mpsc::Sender<Message>,
+    pending: watch::Sender<usize>,
     snapshot: watch::Receiver<Snapshot>,
     frame: watch::Receiver<Option<Frame>>,
     interrupt: Interrupt,
@@ -272,7 +284,7 @@ impl DeviceHandle {
         if let Some(Hold { by, .. }) = &held.whole {
             return Err(DeviceError::Rejected(format!("{by} is using {name}")));
         }
-        if self.snapshot.borrow().running.is_some() {
+        if self.busy() {
             return Err(DeviceError::Rejected(format!("{name} is busy")));
         }
         Ok(())
@@ -393,15 +405,23 @@ impl DeviceHandle {
         self.board.solves.subscribe()
     }
 
+    pub fn busy(&self) -> bool {
+        *self.pending.borrow() != 0 || self.snapshot.borrow().running.is_some()
+    }
+
     /// Waits until the device runs no command, or until the one it runs
     /// has had its time.
     pub async fn idle(&self) {
-        let mut changes = self.snapshot.clone();
-        let running = changes.borrow().running.clone();
-        let Some(running) = running else { return };
-        let most = self.deadline(&running);
-        let idle = changes.wait_for(|s| s.running.is_none());
-        let _ = tokio::time::timeout(most, idle).await;
+        let mut pending = self.pending.subscribe();
+        let most = self
+            .snapshot
+            .borrow()
+            .running
+            .as_ref()
+            .map_or(self.config.command_deadline, |command| {
+                self.deadline(command)
+            });
+        let _ = tokio::time::timeout(most, pending.wait_for(|count| *count == 0)).await;
     }
 
     async fn command_if(
@@ -523,8 +543,13 @@ impl DeviceHandle {
         if matches!(command, DeviceCommand::Abort {}) {
             self.interrupt.raise();
         }
+        let pending = (!command.routine()).then(|| {
+            self.pending.send_modify(|n| *n += 1);
+            Pending(self.pending.clone())
+        });
         self.messages
             .send(Message::Run {
+                pending,
                 command,
                 output,
                 reply,
@@ -787,6 +812,7 @@ fn spawn(
             info,
             config,
             messages,
+            pending: watch::Sender::new(0),
             snapshot,
             frame,
             interrupt,
@@ -807,6 +833,7 @@ impl Owner {
             let wait = next_poll.saturating_duration_since(Instant::now());
             match inbox.recv_timeout(wait) {
                 Ok(Message::Run {
+                    pending,
                     command,
                     output,
                     reply,
@@ -820,10 +847,12 @@ impl Owner {
                     if let Some(position) = output.metadata.as_ref().and_then(|m| m.run_frame) {
                         match self.shared.journal.run_receipt(&self.id, position) {
                             Ok(Some(frame)) => {
+                                drop(pending);
                                 let _ = reply.send(Ok(Some(frame)));
                                 continue;
                             }
                             Err(e) => {
+                                drop(pending);
                                 let _ = reply.send(Err(DeviceError::Storage(e.to_string())));
                                 continue;
                             }
@@ -838,6 +867,7 @@ impl Owner {
                     // read back first, so the caller sees the state the
                     // command left
                     self.refresh();
+                    drop(pending);
                     let _ = reply.send(result);
                     next_poll = Instant::now() + poll_interval;
                 }
