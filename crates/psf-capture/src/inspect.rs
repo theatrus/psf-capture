@@ -1,5 +1,4 @@
-//! Read a running daemon without opening devices, probing drivers or
-//! starting operations. All three views use the same report as the console.
+//! A client for the running daemon and three read-only rig reports.
 use anyhow::{Context, Result, bail, ensure};
 use capture_types::{DeviceReport, NetworkLink, RigReport, Severity};
 use reqwest::{StatusCode, Url};
@@ -8,14 +7,14 @@ use std::{net::IpAddr, path::PathBuf, time::Duration};
 #[derive(Default, PartialEq, Eq, clap::Args)]
 pub struct Query {
     /// Daemon URL. Defaults to http://127.0.0.1:7340.
-    #[arg(long)]
+    #[arg(long, global = true)]
     url: Option<String>,
     /// Read an API token from the first line instead of PSF_CAPTURE_TOKEN.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH")]
     token_file: Option<PathBuf>,
-    /// Print JSON. For devices, this selects the running daemon.
-    #[arg(long)]
-    json: bool,
+    /// Print JSON.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,9 +25,106 @@ pub enum View {
 }
 
 #[derive(serde::Deserialize)]
-struct Reply {
+struct Reply<T> {
     success: bool,
-    data: Option<RigReport>,
+    data: Option<T>,
+    error: Option<String>,
+}
+
+pub(crate) struct Daemon {
+    client: reqwest::Client,
+    base: Url,
+    token: Option<String>,
+}
+
+impl Daemon {
+    /// Only the caller decides to issue another command after a lost reply.
+    pub async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &[&str],
+        body: Option<serde_json::Value>,
+    ) -> Result<T> {
+        let mut address = self.base.clone();
+        ensure!(
+            path.iter().all(|s| !matches!(*s, "" | "." | "..")),
+            "Use a valid camera ID"
+        );
+        address
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Check the daemon URL"))?
+            .pop_if_empty()
+            .extend(path);
+        let change = !method.is_safe() && path != ["exposures", "check"];
+        let mut request = self.client.request(method, address);
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let context = if change {
+            "No reply. Check psf-capture status before retrying"
+        } else {
+            "Check the daemon and --url"
+        };
+        let mut response = request
+            .send()
+            .await
+            .map_err(|e| e.without_url())
+            .context(context)?;
+        let status = response.status();
+        match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                let role = if change { "Operate" } else { "View" };
+                bail!("Check PSF_CAPTURE_TOKEN or --token-file. {role} access required")
+            }
+            StatusCode::NOT_FOUND => bail!("Check --url, the camera ID and the daemon version"),
+            code if code.is_redirection() => bail!("Use the daemon URL directly. Redirect refused"),
+            _ => {}
+        }
+        let max = if path == ["report"] {
+            1024 * 1024
+        } else {
+            8 * 1024 * 1024
+        };
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| e.without_url())
+            .context(context)?
+        {
+            ensure!(
+                bytes.len() + chunk.len() <= max,
+                "Unexpected daemon response size"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        let reply: Reply<T> = serde_json::from_slice(&bytes).with_context(|| {
+            if change {
+                format!("Unexpected reply ({status}). Check psf-capture status before retrying")
+            } else {
+                format!("Unexpected reply ({status}). Check the daemon version")
+            }
+        })?;
+        if !status.is_success() || !reply.success {
+            let reason = reply
+                .error
+                .filter(|e| !e.is_empty())
+                .unwrap_or_else(|| format!("Daemon returned {status}"));
+            bail!("{}", reason.escape_debug());
+        }
+        reply.data.context(if change {
+            "Missing result. Check psf-capture status before retrying"
+        } else {
+            "Missing daemon reply"
+        })
+    }
+
+    pub async fn get<T: serde::de::DeserializeOwned>(&self, path: &[&str]) -> Result<T> {
+        self.call(reqwest::Method::GET, path, None).await
+    }
 }
 
 fn endpoint(base: &str, authenticated: bool) -> Result<Url> {
@@ -55,52 +151,32 @@ fn endpoint(base: &str, authenticated: bool) -> Result<Url> {
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("Check the daemon URL"))?
         .pop_if_empty()
-        .extend(["api", "v1", "report"]);
+        .extend(["api", "v1"]);
     Ok(url)
 }
 
 impl Query {
-    async fn fetch(&self) -> Result<RigReport> {
+    pub(crate) fn connect(&self) -> Result<Daemon> {
         let token = super::bridge::token(self.token_file.as_deref())?;
-        let address = endpoint(
+        let base = endpoint(
             self.url.as_deref().unwrap_or("http://127.0.0.1:7340"),
             token.is_some(),
         )?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .no_proxy()
             .timeout(Duration::from_secs(10))
             .build()?;
-        let mut request = client.get(address);
-        if let Some(token) = token {
-            request = request.bearer_auth(token);
-        }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|e| e.without_url())
-            .context("Check the daemon and --url")?;
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                bail!("Check PSF_CAPTURE_TOKEN or --token-file. View access required")
-            }
-            StatusCode::NOT_FOUND => bail!("Check --url and update the daemon"),
-            code => bail!("Rig report failed ({code})"),
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-            ensure!(
-                bytes.len() + chunk.len() <= 1024 * 1024,
-                "Unexpected rig report size"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        let reply: Reply = serde_json::from_slice(&bytes).context("Check the daemon version")?;
-        reply
-            .data
-            .filter(|_| reply.success)
-            .context("Missing rig report")
+        Ok(Daemon {
+            client,
+            base,
+            token,
+        })
+    }
+
+    async fn fetch(&self) -> Result<RigReport> {
+        self.connect()?.get(&["report"]).await
     }
 
     pub fn show(self, view: View) -> Result<()> {
@@ -216,7 +292,7 @@ fn print_report(view: View, r: &RigReport) {
 #[test]
 fn secure_connection_and_explicit_destination_for_a_token() {
     let url = endpoint("https://example.org/rig/", true).unwrap();
-    assert_eq!(url.as_str(), "https://example.org/rig/api/v1/report");
+    assert_eq!(url.as_str(), "https://example.org/rig/api/v1");
     for allowed in ["http://127.0.0.2:7340", "http://[::1]", "http://localhost"] {
         assert!(endpoint(allowed, true).is_ok());
     }

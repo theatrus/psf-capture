@@ -121,6 +121,51 @@ target names and coordinates. `doctor` exits nonzero on a failed request
 or a blocking finding. Warnings alone leave the exit code at zero.
 A clear report only reflects what the daemon has observed.
 
+### Control a sequence
+
+Use `op` with a running daemon. `run` on its own starts the daemon.
+A View token can list, check and show runs. Changing one takes Operate.
+Use the same `--url`, `--token-file` or `PSF_CAPTURE_TOKEN` as for status.
+
+```sh
+psf-capture op list
+psf-capture op check "M 42" --json
+psf-capture op run "M 42"
+psf-capture op show main-camera
+psf-capture op pause main-camera
+```
+
+Check the camera ID with `devices --running`. Once `op show` says
+**Paused**, use **Step** to save one scheduled frame, or **Resume** to
+continue. For example, on the simulator with at least two lights left,
+
+```sh
+psf-capture op focus-next main-camera --seconds 0.25 --step 100
+psf-capture op step main-camera
+psf-capture op show main-camera
+```
+
+After the frame saves, use `op resume main-camera` or `op end main-camera`.
+Choose focus settings for the focuser in use. `op remove-focus main-camera`
+clears a queued sweep. `op queue main-camera dither` queues one dither.
+Other choices are `recenter` and `flip`. `op remove-action main-camera`
+clears that slot. These controls apply to local sequences.
+
+For a JSON request, replace the name with `--file run.json` or
+`--file -` for standard input. Both Check and Run accept a request
+like this one.
+
+```json
+{"camera":"main-camera","steps":[{"seconds":2,"count":3}]}
+```
+
+`op check` exits nonzero for blockers and still prints the report.
+`--json` returns the data for scripts. Requests that fail write the error
+to stderr. A successful control returns the daemon's current state.
+After a lost reply, check `op show` before retrying. The client never
+replays commands. Sequence and run output can include targets and device
+names. Use `doctor --json` for a shareable rig report.
+
 ### Discover local devices
 
 **Stop camera programs first.** Plain `devices` opens cameras.

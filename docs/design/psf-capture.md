@@ -1742,7 +1742,11 @@ outdoor site can operate without a roof. No retry opens one.
   [built](#agents-the-mcp-server-as-built).
 - **Command line.** `psf-capture status`, `devices --running` and `doctor`
   share `GET /api/v1/report` with the console. View access is enough.
-  [`op run`](https://github.com/theatrus/psf-capture/issues/41) remains planned.
+  [`op`](../../README.md#control-a-sequence) lists and checks saved
+  sequences, runs a name or JSON request, reports progress, and accepts
+  pause, step, resume, end, focus and one-shot queue changes. Check and
+  Show use View. Commands require Operate and are never retried
+  automatically.
 - **Reaching a rig.** On the local network, open the daemon's address.
   From elsewhere, [Guard Live](../live.md) tunnels to the rig through a
   relay beside PSF Guard and the optional Live panel link. The
@@ -1814,10 +1818,10 @@ needs to drive each part directly and see exactly what it reported.
   driver reports: connect and disconnect, each setting, each action. An
   inspector shows the raw properties, the driver and worker versions,
   recent calls with their timings, and errors as the driver gave them.
-- **Run any operation.** The Operations page lists every operation. Its
-  form comes from the operation's schema. **Dry run** shows the plan and
-  which preconditions pass. **Step mode** pauses before each step and
-  waits for the operator.
+- **Run an operation.** For local sequences, **Check** previews the
+  proposed frames, conditions, timing and equipment. **Step** takes one
+  saved frame from pause, including the work it needs. Other operations
+  have their own controls. A common schema for every operation is proposed.
 - **Automation hold.** One switch stops the session from starting anything
   new. Work in progress finishes or is stopped, as the operator chooses.
   Manual operations run while the hold is on. When it comes off, the

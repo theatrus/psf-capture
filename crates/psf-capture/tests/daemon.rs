@@ -620,3 +620,170 @@ fn inspection_accepts_only_a_valid_view_token_on_a_signed_in_rig() {
     let devices = inspected_json(inspect(&daemon, "devices").env("PSF_CAPTURE_TOKEN", token));
     assert!(!devices.as_array().unwrap().is_empty());
 }
+
+#[test]
+fn op_controls_a_named_run_and_steps_one_frame_after_queued_focus() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path(), &["--simulate", "--keep-free", "0"]);
+    daemon.until(|d| d.len() == 5 && connected(d));
+    let camera = "main-camera";
+    let sequence =
+        json!({"camera":camera,"steps":[{"count":1,"seconds":5.0},{"count":2,"seconds":0.2}]});
+    daemon.call(
+        "PUT",
+        "/sequences",
+        Some(json!({"name":"Three lights","request":sequence})),
+    );
+    let op = |args: &[&str]| inspected_json(inspect(&daemon, "op").args(args));
+    let failed = |args: &[&str], reason: &str| {
+        let response = inspect(&daemon, "op")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&response.stderr);
+        assert!(
+            !response.status.success() && error.contains(reason),
+            "{args:?} {error}"
+        );
+        response.stdout
+    };
+    let before = daemon.call("GET", "/journal", None);
+    assert_eq!(op(&["list"])[0]["name"], "Three lights");
+    assert!(failed(&["run", "No sequence"], "op list").is_empty());
+    let report = op(&["check", "Three lights"]);
+    assert_eq!(report["frames"], 3);
+    assert_eq!(report["blockers"], json!([]));
+    assert_eq!(report["request"]["camera"], camera);
+    assert_eq!(daemon.call("GET", "/journal", None), before);
+
+    let started = op(&["run", "Three lights"]);
+    assert_eq!(started["stage"]["stage"], "running");
+    daemon.until(|devices| {
+        devices
+            .iter()
+            .any(|d| d["id"] == camera && d["running"]["command"] == "expose")
+    });
+    let pause = op(&["pause", camera]);
+    assert_eq!(pause["stage"]["stage"], "pausing");
+    let stage = |name: &str| {
+        wait(name, Duration::from_secs(90), || {
+            daemon.call("GET", "/exposures", None)[0]["stage"]["stage"] == name
+        })
+    };
+    stage("paused");
+    let report: Value =
+        serde_json::from_slice(&failed(&["check", "Three lights"], "Run blocked")).unwrap();
+    assert!(
+        report["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("already has a run")
+    );
+    assert_eq!(op(&["show", camera])["taken"], json!([1, 0]));
+    let focus = || {
+        op(&[
+            "focus-next",
+            camera,
+            "--step",
+            "100",
+            "--seconds",
+            "0.25",
+            "--no-save",
+        ])
+    };
+    assert_eq!(focus()["focus_next"]["save"], false);
+    assert!(op(&["remove-focus", camera])["focus_next"].is_null());
+    assert_eq!(focus()["focus_next"]["seconds"], 0.25);
+    assert!(failed(&["queue", camera, "dither"], "guiding").is_empty());
+    let single = op(&["step", camera]);
+    assert_eq!(single["single"], true);
+    stage("paused");
+    let one = op(&["show", camera]);
+    assert_eq!(one["taken"], json!([1, 1]), "{one}");
+    assert_eq!(one["started_at_ms"], started["started_at_ms"]);
+    assert!(one["focus_next"].is_null());
+    let focus = daemon.call("GET", "/autofocus", None);
+    assert_eq!(focus["stage"]["stage"], "focused", "{focus}");
+    op(&["resume", camera]);
+    stage("done");
+    assert_eq!(op(&["show", camera])["taken"], json!([1, 2]));
+    let saved = daemon.call("GET", "/captures", None);
+    assert_eq!(saved.as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn op_reads_json_and_respects_view_and_operate_tokens() {
+    use capture_server::accounts::{Account, Accounts, FILE};
+    use capture_types::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let mut users = Accounts::default();
+    users
+        .add(Account::new("night", Role::Configure, "a good test password").unwrap())
+        .unwrap();
+    let (_, view) = users
+        .add_token("night", "view", Some(Role::View), None)
+        .unwrap();
+    let (_, operate) = users
+        .add_token("night", "operate", Some(Role::Operate), None)
+        .unwrap();
+    users.save(&dir.path().join(FILE)).unwrap();
+    let file = dir.path().join("run.json");
+    let request = json!({"camera":"main-camera","steps":[{"count":5,"seconds":0.3}]});
+    std::fs::write(&file, format!("\u{feff}{request}\n")).unwrap();
+    let daemon = Daemon::start(dir.path(), &["--simulate", "--keep-free", "0"]);
+    let cli = |token: &str, args: &[&str]| {
+        let mut c = inspect(&daemon, "op");
+        c.env("PSF_CAPTURE_TOKEN", token).args(args);
+        c
+    };
+    wait("simulator ready", Duration::from_secs(45), || {
+        let states = inspected_json(inspect(&daemon, "devices").env("PSF_CAPTURE_TOKEN", &view));
+        states
+            .as_array()
+            .is_some_and(|s| s.len() == 5 && s.iter().all(|d| d["connection"] == "connected"))
+    });
+    let checked = inspected_json(cli(&view, &["check", "--file"]).arg(&file));
+    assert_eq!(checked["frames"], 5);
+    assert_eq!(checked["blockers"], json!([]));
+    let text = cli(&view, &["check", "--file"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&text.stdout).contains("main-camera"));
+    let mut input = cli(&view, &["check", "-f", "-", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    input
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let checked = input.wait_with_output().unwrap();
+    assert!(checked.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked.stdout).unwrap()["frames"],
+        5
+    );
+    for output in [
+        cli(&view, &["run", "--file"]).arg(&file).output().unwrap(),
+        cli(&view, &["step", "main-camera"]).output().unwrap(),
+    ] {
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && output.stdout.is_empty()
+                && error.contains("Operate access required")
+        );
+        assert!(!error.contains(&view));
+    }
+    let running = inspected_json(cli(&operate, &["run", "--file"]).arg(&file));
+    assert_eq!(running["stage"]["stage"], "running");
+    inspected_json(&mut cli(&operate, &["end", "main-camera"]));
+    wait("end", Duration::from_secs(15), || {
+        inspected_json(&mut cli(&view, &["show", "main-camera"]))["stage"]["stage"] == "ended"
+    });
+}

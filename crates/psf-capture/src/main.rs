@@ -3,6 +3,7 @@
 mod bridge;
 mod equipment;
 mod inspect;
+mod op;
 mod service;
 mod watchdog;
 
@@ -100,6 +101,8 @@ enum Command {
         #[arg(long, default_value_t = 0.05)]
         hfr: f64,
     },
+    /// Check, start and control local sequences on a running daemon.
+    Op(op::Operations),
     /// Show the running daemon, active runs and saved counts.
     Status(inspect::Query),
     /// Check the running rig without touching hardware.
@@ -903,6 +906,7 @@ fn main() -> Result<()> {
         Command::Worker { .. }
         | Command::Mcp(_)
         | Command::ReplayFocus { .. }
+        | Command::Op(_)
         | Command::Doctor(_)
         | Command::Status(_)
         | Command::Devices { .. } => subscriber
@@ -973,6 +977,7 @@ fn main() -> Result<()> {
             runtime.shutdown_background();
             served
         }
+        Command::Op(ops) => ops.execute(),
         Command::Status(query) => query.show(inspect::View::Status),
         Command::Doctor(query) => query.show(inspect::View::Doctor),
         Command::Ports => {
