@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { CameraState, DeviceSummary } from '../api/types';
+import { activeLoop } from '../rig';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import DeviceControls, { CameraSettings } from './DeviceControls';
 
@@ -10,7 +11,11 @@ export default function CaptureSettings({ camera, state, locked }: {
   state: CameraState;
   locked: boolean;
 }) {
-  const { devices } = useRig();
+  const { cameraLoops, devices } = useRig();
+  const previewing = camera.held_by === 'Preview' && !!activeLoop(cameraLoops, camera.id);
+  const lockedByCamera = (part: DeviceSummary) => devices.some((d) =>
+    d.class === 'camera' && d.looks_through.includes(part.id) && (d.running || d.held_by) &&
+    !(d.id === camera.id && part.class === 'focuser' && previewing));
   const mayOperate = useMayOperate();
   const [expanded, setExpanded] = useState(!locked);
   const attached = devices.filter(
@@ -40,7 +45,7 @@ export default function CaptureSettings({ camera, state, locked }: {
           {'reason' in device.connection && <p className="attention">{device.connection.reason}</p>}
           {device.held_by && <p className="running">Busy · {device.held_by}</p>}
           {!locked && mayOperate && (
-            <fieldset disabled={!!camera.running || !!camera.held_by}>
+            <fieldset disabled={lockedByCamera(device)}>
               <DeviceControls device={device} />
             </fieldset>
           )}

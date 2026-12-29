@@ -64,6 +64,7 @@ impl ExposureRuns {
         }
         let camera = &request.camera;
         checks.collect(self.not_lent(camera));
+        checks.collect(self.check_camera_loops(request));
         if runs.get(camera).is_some_and(|k| !k.run.stage.ended()) {
             checks.errors.push(rejected(format!(
                 "{camera} already has a run. End that one first"

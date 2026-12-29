@@ -1,11 +1,16 @@
 import { runEnded } from './format';
-import type { DeviceSummary, ExposureRun } from './api/types';
+import type { CameraLoop, DeviceSummary, ExposureRun } from './api/types';
 
 /** Some drivers repeat the model and firmware in the display name. */
 export function deviceName({ name, state }: DeviceSummary) {
   const model = state && 'model' in state ? state.model : null;
   const suffix = model && ` (${model})`;
   return suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+}
+
+export function activeLoop(loops: readonly CameraLoop[], camera?: string) {
+  return loops.find(p => (!camera || p.request.camera === camera) &&
+    (p.stage.stage === 'running' || p.stage.stage === 'finishing'));
 }
 
 /** The filters before a camera. */

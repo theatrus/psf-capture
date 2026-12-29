@@ -1731,6 +1731,44 @@ pub struct RunDeadline {
     pub reason: String,
 }
 
+/// Repeated unsaved test frames on an idle or paused camera.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct LoopRequest {
+    pub camera: DeviceId,
+    pub seconds: f64,
+    #[serde(default)]
+    pub image_type: ImageType,
+}
+
+/// A live preview session. It is never restored on daemon restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CameraLoop {
+    pub request: LoopRequest,
+    pub started_at_ms: u64,
+    pub frames: u64,
+    pub stage: LoopStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum LoopStage {
+    Running {},
+    Finishing {},
+    Stopped {},
+    Failed { reason: String },
+}
+
+impl LoopStage {
+    pub fn active(&self) -> bool {
+        matches!(self, Self::Running {} | Self::Finishing {})
+    }
+}
+
 /// How a run uses each device. Claims are taken by individual operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -2036,6 +2074,8 @@ pub enum EventKind {
         polar: Option<Box<PolarAlignment>>,
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
+        #[serde(default)]
+        camera_loops: Vec<CameraLoop>,
         /// The guiding under way, or the last one.
         guiding: Option<Box<Guiding>>,
         /// What PSF Guard is to the rig, and what it plans.
@@ -2067,6 +2107,10 @@ pub enum EventKind {
     },
     PolarAlignment {
         polar: Box<PolarAlignment>,
+    },
+    /// One camera's preview loop changed.
+    CameraLoop {
+        preview: CameraLoop,
     },
     /// An exposure run came further, paused, went on or ended.
     ExposureRun {

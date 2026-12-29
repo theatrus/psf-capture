@@ -41,6 +41,9 @@
 //! | `GET /api/v1/sequences` | List saved sequences |
 //! | `PUT /api/v1/sequences` | Save or replace a named sequence |
 //! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
+//! | `GET /api/v1/loops` | Each camera's last preview loop |
+//! | `POST /api/v1/loops` | Repeat unsaved test exposures |
+//! | `DELETE /api/v1/loops/{camera}` | End a loop after its current frame |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/exposures/check` | Preview a run without issuing commands (View) |
@@ -401,6 +404,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/guiding/stop", post(stop_guiding))
         .route("/sequences", get(sequences).put(save_sequence))
         .route("/sequences/{name}", axum::routing::delete(delete_sequence))
+        .route("/loops", get(camera_loops).post(start_loop))
+        .route("/loops/{camera}", axum::routing::delete(end_loop))
         .route("/exposures", get(exposures).post(start_exposures))
         .route("/exposures/check", post(check_exposures))
         .route(
@@ -737,6 +742,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             centering: s.pointing.latest().map(Box::new),
             polar: s.pointing.polar().map(Box::new),
             exposure_runs: s.exposures.latest(),
+            camera_loops: s.exposures.camera_loops(),
             sequences: s.exposures.sequences(),
             site_configured: s.rig.site().is_some(),
             guiding: s.guider.latest().map(Box::new),
@@ -1185,6 +1191,7 @@ async fn shut_down(State(s): State<AppState>) -> ApiResult<SafetyState> {
     tracing::info!("shut down");
     let state = s.safety.shut_down().map_err(ApiError::Device)?;
     // whatever is not under way need not end
+    s.exposures.finish_loops();
     let _ = s.director.stop();
     for run in s.exposures.latest() {
         let _ = s.exposures.end(&run.request.camera);
@@ -1254,6 +1261,31 @@ async fn delete_sequence(
     Ok(ok(s
         .exposures
         .set_sequence(name, None)
+        .map_err(ApiError::Device)?))
+}
+
+async fn camera_loops(State(s): State<AppState>) -> ApiResponse<Vec<capture_types::CameraLoop>> {
+    ok(s.exposures.camera_loops())
+}
+
+async fn start_loop(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::LoopRequest>, JsonRejection>,
+) -> ApiResult<capture_types::CameraLoop> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .start_loop(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn end_loop(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<capture_types::CameraLoop> {
+    Ok(ok(s
+        .exposures
+        .end_loop(&camera)
         .map_err(ApiError::Device)?))
 }
 
@@ -1418,6 +1450,7 @@ async fn preview_response(
 /// since it cannot stop between two.
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
+    s.exposures.finish_loops();
     let _ = s.director.stop();
     s.safety.stop();
     let stoppable = s.rig.devices().iter().filter(|d| {
@@ -2562,6 +2595,9 @@ mod tests {
             ("POST", "/guiding"),
             ("POST", "/guiding/dither"),
             ("POST", "/guiding/stop"),
+            ("GET", "/loops"),
+            ("POST", "/loops"),
+            ("DELETE", "/loops/guide"),
             ("GET", "/exposures"),
             ("POST", "/exposures"),
             ("POST", "/exposures/check"),
@@ -2639,8 +2675,14 @@ mod tests {
             assert_eq!(proposed["data"]["frames"], 3, "{proposed}");
             assert_eq!(proposed["data"]["min_seconds"], 6.);
             assert_eq!(rig.journal().recent(None, 20).unwrap(), before);
+            assert_eq!(send("GET", "/loops", &cookie, None).await.0, StatusCode::OK);
             if name == "vic" {
+                assert_eq!(
+                    send("DELETE", "/loops/guide", &cookie, None).await.0,
+                    StatusCode::FORBIDDEN
+                );
                 for path in [
+                    "/loops",
                     "/exposures",
                     "/exposures/guide/step",
                     "/exposures/check/step",

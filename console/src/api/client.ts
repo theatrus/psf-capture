@@ -14,6 +14,8 @@ import type {
   ExposureRequest,
   RunAction,
   RunCheck,
+  CameraLoop,
+  LoopRequest,
   RigReport,
   SavedSequence,
   SavedCapture,
@@ -221,6 +223,16 @@ export const dither = (pixels: number) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ pixels }),
   });
+
+export const startLoop = (wanted: LoopRequest) =>
+  request<CameraLoop>('/loops', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+export const endLoop = (camera: DeviceId) =>
+  request<CameraLoop>(`/loops/${encodeURIComponent(camera)}`, { method: 'DELETE' });
 
 /** Check equipment and limits without taking a turn. */
 export const checkExposures = (wanted: ExposureRequest) =>

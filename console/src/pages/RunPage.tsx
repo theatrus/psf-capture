@@ -9,6 +9,7 @@ import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameReview from '../components/FrameReview';
 import FrameViewer from '../components/FrameViewer';
+import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
 import RunActions from '../components/RunActions';
@@ -24,7 +25,7 @@ import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
 import { FlipResult } from '../components/FlipCheck';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
-import { cameraFor } from '../rig';
+import { activeLoop, cameraFor } from '../rig';
 import { runState } from '../runState';
 import { RunPart } from './PlanPage';
 
@@ -65,7 +66,12 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
     managed ? rig.director?.settings.cooling : run?.request.cooling);
   const cloud = useCloudHold(managed ? (plan.stage.stage === 'working' || plan.stage.stage === 'waiting' ? plan.cloud : undefined)
     : run?.stage.stage === 'running' ? run.cloud : undefined);
-  const { now, next, tone } = cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
+  const preview = activeLoop(rig.cameraLoops, camera.id);
+  const { now, next, tone } = preview ? {
+    now: preview.stage.stage === 'finishing' ? 'Ending loop' : `Loop · ${preview.request.seconds} s`,
+    next: preview.stage.stage === 'finishing' ? 'Manual' : `Preview #${preview.frames + (camera.running?.command === 'expose' ? 2 : 1)} · Unsaved`,
+    tone: undefined,
+  } : cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
   const saved = next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
@@ -86,11 +92,12 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
         <strong>{saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
       </div>
       {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
-      {!aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
+      {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
+      {!preview && !aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
         <TestFrame key={camera.id} camera={camera} blocked={busy} />
       )}
-      {plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
-      {active && mayOperate && (
+      {!preview && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
+      {!preview && active && mayOperate && (
         <RunControls key={camera.id} run={run} busy={busy}>
           {!focusing && <AbortControl device={camera} />}
         </RunControls>
@@ -110,7 +117,7 @@ function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boole
   if (state?.class !== 'camera') return null;
   return (
     <div className="manual">
-      {mayOperate && <ExposeControl camera={camera} test={paused} blocked={busy} />}
+      {mayOperate && <ExposeControl camera={camera} test={paused} blocked={busy} toolbar />}
       <CaptureSettings camera={camera} state={state} locked={false} />
       {(mounted || focus) && (
         <div className="adjust-links">
@@ -184,11 +191,12 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const mayConfigure = useMayConfigure();
   const { camera: chosen } = useParams();
   const [showStars, setShowStars] = useState(false);
-  const [panel, setPanel] = useState<Panel>(initial);
+  const [choice, setPanel] = useState<Panel>();
   const cameras = devices.filter((d) => d.class === 'camera');
   const planned = director?.run && !planEnded(director.run.stage) ? director.camera : null;
   const aligning = rig.polar && polarActive(rig.polar) ? rig.polar.request.camera : null;
-  const camera = cameraFor(cameras, exposureRuns, chosen ?? aligning ?? planned ?? undefined);
+  const preview = activeLoop(rig.cameraLoops);
+  const camera = cameraFor(cameras, exposureRuns, chosen ?? aligning ?? planned ?? preview?.request.camera);
   if (!cameras.length) {
     return (
       <FrameReview showStars={showStars} onShowStars={setShowStars}>
@@ -215,6 +223,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       (d.state?.class === 'filter_wheel' && d.state.moving) ||
       (d.state?.class === 'mount' && d.state.slewing)
     ));
+  const panel = choice ?? (activeLoop(rig.cameraLoops, camera.id) ? 'manual' : initial);
   const selected = panel === 'plan' && (director?.camera !== camera.id || !director.link) ? 'sequence' : panel;
   const mode = paused ? 'paused' : active || camera.id === planned ? 'active' : 'idle';
   return (

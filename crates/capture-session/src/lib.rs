@@ -22,6 +22,9 @@
 //! then, whether or not the equipment was stopped too, and stays so until a
 //! person resumes it. Frames that need no sky go on.
 //!
+//! A manual loop holds just the preview camera until End loop or Abort.
+//! Its unsaved frames never enter the sequence or the focus queue.
+//!
 //! A run holds no device. Between two of its frames anyone may use the
 //! equipment, and the run waits until they are done. An abort pauses it,
 //! since whoever sent that wants the equipment still.
@@ -52,6 +55,7 @@ mod check;
 mod drift;
 mod flats;
 mod limits;
+mod looping;
 mod meridian;
 mod ops;
 mod rehearsal;
@@ -118,6 +122,7 @@ pub struct ExposureRuns {
     guider: Arc<Guider>,
     safety: Safety,
     runs: Arc<Mutex<Runs>>,
+    loops: looping::Loops,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
     rehearsal: Mutex<Option<watch::Sender<Wanted>>>,
     clock: limits::Clock,
@@ -180,6 +185,7 @@ impl ExposureRuns {
             Err(e) => tracing::warn!(error = %e, "cannot read saved sequences"),
         }
         Self {
+            loops: Default::default(),
             library: Mutex::new(library),
             rehearsal: Mutex::new(None),
             clock: Arc::new(now_ms),
@@ -272,6 +278,7 @@ impl ExposureRuns {
     /// Has the runs start nothing more, as the daemon stops.
     pub fn close(&self) {
         self.closing.send_replace(true);
+        self.finish_loops();
         self.stop_rehearsal();
     }
 
@@ -351,6 +358,7 @@ impl ExposureRuns {
                 "{camera} has an exposure run under way. Pause or end that first"
             )));
         }
+        self.check_loops()?;
         let loan = self.turns.lend(camera);
         let loan = loan.ok_or_else(|| rejected(format!("{camera} is busy already")))?;
         let turn = self.turns.next(camera);
@@ -510,6 +518,7 @@ impl ExposureRuns {
             }
             if paused {
                 self.not_lent(camera)?;
+                self.check_camera_loops(&kept.run.request)?;
                 // the equipment may have changed since
                 if kept.run.request.cloud_guard
                     && cloud::held(&self.rig, camera, kept.run.started_at_ms, (self.clock)())?

@@ -992,6 +992,33 @@ impl Mcp {
         self.post(&context, "/guiding/stop", None).await
     }
 
+    /// Read current and last camera preview loops.
+    #[tool(annotations(read_only_hint = true))]
+    async fn camera_loops(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/loops").await
+    }
+
+    /// Repeat unsaved previews on an idle or paused camera. Use end_camera_loop to finish.
+    #[tool(annotations(destructive_hint = false))]
+    async fn start_camera_loop(
+        &self,
+        Parameters(request): Parameters<capture_types::LoopRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/loops", Some(json_of(&request))).await
+    }
+
+    /// End a camera preview loop after the current exposure.
+    #[tool(annotations(destructive_hint = false))]
+    async fn end_camera_loop(
+        &self,
+        Parameters(args): Parameters<CameraArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/loops/{}", api::encode(&args.camera.0));
+        either(self.call(&context, Method::DELETE, path, None).await)
+    }
+
     /// Read the rig's named sequences. To start one, pass its request
     /// to start_exposure_run after checking its equipment.
     #[tool(annotations(read_only_hint = true))]

@@ -364,6 +364,11 @@ The console is a React app in `console/`. It works on phones and desktops.
   **Equipment**, take a **Test frame** or use **Focus now** on the current
   filter. Test frames default to unsaved. **Resume** continues the sequence
   without counting any manual frames.
+- **Loop** repeats unsaved previews, even with **Save** checked. Choose
+  a camera and open **Manual**. Set **Seconds** and **Type**, then start
+  **Loop**. Nudge the focuser while you watch HFR. **End loop** finishes
+  the current exposure. **Abort** interrupts it on supported cameras.
+  A loop keeps going if the browser closes. End it before resuming.
 - **Step** takes one sequence frame and pauses again. It runs queued work
   before a light. Only a saved frame counts. On the last frame, the run
   finishes. The dither interval survives pauses and restarts. Step applies

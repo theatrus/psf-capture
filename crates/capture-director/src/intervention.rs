@@ -121,6 +121,24 @@ impl Shared {
 }
 
 impl Director {
+    /// Permit unsaved previews while a plan has released its devices.
+    /// Keep the pause check and camera reservation atomic with Resume.
+    pub fn start_loop(
+        &self,
+        request: capture_types::LoopRequest,
+    ) -> Result<capture_types::CameraLoop, DeviceError> {
+        let shared = &self.shared;
+        let now = shared.lock();
+        let paused = now.runs();
+        if paused
+            && (!matches!(now.active_plan()?.stage, PlanStage::Paused { .. })
+                || *shared.wanted.borrow() != Wanted::Pause)
+        {
+            return Err(rejected("Pause the plan first"));
+        }
+        shared.runs.start_loop(request, paused)
+    }
+
     /// Finish the current frame, then release all active equipment commands.
     pub fn pause(&self) -> Result<DirectorState, DeviceError> {
         self.shared.pause_for(None)?;
@@ -143,6 +161,7 @@ impl Director {
             .running
             .as_ref()
             .ok_or_else(|| rejected("No active plan"))?;
+        shared.runs.check_loops()?;
         shared.check_resume(&camera, kept)?;
         let run = now.edit_plan(|kept| {
             kept.paused = false;

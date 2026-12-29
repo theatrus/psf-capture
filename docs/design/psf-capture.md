@@ -1306,6 +1306,13 @@ operations.
   warnings and blockers. A View account can check a draft without taking
   a turn, recording an action or issuing a device command. Start checks
   again under the run lock.
+- **[Loop](https://github.com/theatrus/psf-capture/issues/43).** During
+  manual work or pause, `POST /api/v1/loops` takes unsaved previews on
+  one available camera. The loop keeps its camera while the focuser can
+  move. `GET /api/v1/loops` lists progress. `DELETE /api/v1/loops/{camera}`
+  finishes the current frame. The daemon keeps looping across browser
+  reconnects. Restarting the daemon clears all loops. Preview frames do
+  not use the plan grant or advance the sequence, AF queue or dither.
 - **[Step](https://github.com/theatrus/psf-capture/issues/41).** From pause,
   `POST /api/v1/exposures/{camera}/step` applies the Resume checks and
   takes one scheduled frame. It handles cooling, focus, centring, guiding,
@@ -2247,7 +2254,7 @@ The issues below link back to the design. Proposals still need a decision.
 
 | Area | Work |
 |---|---|
-| [Run](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Arun) | [Plan pause](https://github.com/theatrus/psf-capture/issues/5) · [Queued actions](https://github.com/theatrus/psf-capture/issues/6) · [Saved runs](https://github.com/theatrus/psf-capture/issues/7) · [Check and step](https://github.com/theatrus/psf-capture/issues/41) · [End limits](https://github.com/theatrus/psf-capture/issues/8) · [Drift correction](https://github.com/theatrus/psf-capture/issues/9) |
+| [Run](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Arun) | [Plan pause](https://github.com/theatrus/psf-capture/issues/5) · [Queued actions](https://github.com/theatrus/psf-capture/issues/6) · [Saved runs](https://github.com/theatrus/psf-capture/issues/7) · [Loop](https://github.com/theatrus/psf-capture/issues/43) · [Check and step](https://github.com/theatrus/psf-capture/issues/41) · [End limits](https://github.com/theatrus/psf-capture/issues/8) · [Drift correction](https://github.com/theatrus/psf-capture/issues/9) |
 | [Cameras](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [INDI](https://github.com/theatrus/psf-capture/issues/1) · [Alpaca](https://github.com/theatrus/psf-capture/issues/12) · [ASCOM COM](https://github.com/theatrus/psf-capture/issues/13) · [Step settings](https://github.com/theatrus/psf-capture/issues/14) · [Cooling](https://github.com/theatrus/psf-capture/issues/15) |
 | [Mount](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [Polar alignment](https://github.com/theatrus/psf-capture/issues/16) · [Motion limits](https://github.com/theatrus/psf-capture/issues/17) · [Flip rehearsal](https://github.com/theatrus/psf-capture/issues/18) · [Rotation](https://github.com/theatrus/psf-capture/issues/19) |
 | [Focus](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Afocus) | [Off-axis guiding](https://github.com/theatrus/psf-capture/issues/20) · [Filter offsets](https://github.com/theatrus/psf-capture/issues/21) · [Sweep replay](https://github.com/theatrus/psf-capture/issues/22) |

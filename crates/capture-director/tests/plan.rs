@@ -1199,3 +1199,52 @@ async fn lost_handoff_reply_never_reopens_a_reconciled_ledger() {
 async fn lost_handoff_grant_reply_never_runs_the_old_target() {
     lost_handoff("grant").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_loops_borrow_a_paused_plan_without_receipts_or_uploads() {
+    let bench = under_way(all_night()).await;
+    let camera = id("camera");
+    let preview = capture_types::LoopRequest {
+        camera: camera.clone(),
+        seconds: 0.1,
+        image_type: ImageType::Light,
+    };
+    refused(bench.director.start_loop(preview.clone()), "Pause the plan");
+    bench.director.pause().unwrap();
+    let before = bench.until(paused).await;
+    bench.director.start_loop(preview).unwrap();
+    refused(bench.director.resume(), "End the loop");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while bench.runs.camera_loops()[0].frames < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(bench.until(paused).await.taken, before.taken);
+    bench.runs.end_loop(&camera).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while bench.runs.camera_loops()[0].stage.active() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(frames(&bench.story()).len() as u64, u64::from(before.taken));
+    bench.director.resume().unwrap();
+    bench.until(|run| run.taken > before.taken).await;
+    bench.director.stop().unwrap();
+    let done = bench.until(|r| r.stage.ended()).await;
+    let count = done.taken as usize;
+    bench.heard(|said| said.images.len() == count).await;
+    let story = bench.story();
+    assert_eq!(frames(&story).len(), count);
+    assert_eq!(
+        story
+            .iter()
+            .filter(|r| matches!(r, JournalRecord::FrameSaved { .. }))
+            .count(),
+        count
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}

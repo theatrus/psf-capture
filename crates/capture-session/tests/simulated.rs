@@ -211,6 +211,7 @@ enum CoolerFault {
     Stale,
     Hot,
     Power,
+    NoAbort,
     Lost,
 }
 
@@ -228,6 +229,7 @@ impl Driver for Chilled {
         };
         match *self.1.lock().unwrap() {
             CoolerFault::Normal => {}
+            CoolerFault::NoAbort => c.can_abort = Some(false),
             CoolerFault::Stale => c.temperature_at_ms = Some(1),
             CoolerFault::Hot => c.temperature_c = Some(39.),
             CoolerFault::Power => c.cooler.as_mut().unwrap().target_c = None,
@@ -3442,5 +3444,184 @@ async fn preview_matches_refusals_and_resolves_deadlines_and_flat_ranges() {
     b.start_paused(plan).await;
     assert_eq!(b.run("camera").unwrap().deadline, report.deadline);
     b.runs.end(&id("camera")).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+fn previews(camera: &str, seconds: f64) -> capture_types::LoopRequest {
+    capture_types::LoopRequest {
+        camera: id(camera),
+        seconds,
+        image_type: ImageType::Light,
+    }
+}
+
+impl Bench {
+    async fn loop_until(
+        &self,
+        camera: &str,
+        check: impl Fn(&capture_types::CameraLoop) -> bool,
+    ) -> capture_types::CameraLoop {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                if let Some(p) = self
+                    .runs
+                    .camera_loops()
+                    .into_iter()
+                    .find(|p| p.request.camera.0 == camera && check(p))
+                {
+                    return p;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("loop {camera} timed out: {:?}", self.runs.camera_loops()))
+    }
+}
+
+#[tokio::test]
+async fn camera_loop_finishes_a_non_abortable_exposure_and_releases_the_camera() {
+    let b = bench(true, 0, &SOON).await;
+    *b.thermal.lock().unwrap() = CoolerFault::NoAbort;
+    let owner = b.rig.get("camera").unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while !matches!(owner.snapshot().state,Some(DeviceState::Camera(c)) if c.can_abort == Some(false)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    b.runs.start_loop(previews("camera", 0.6), false).unwrap();
+    let at_end = b
+        .loop_until("camera", |_| owner.snapshot().running.is_some())
+        .await;
+    let ending = b.runs.end_loop(&id("camera")).unwrap();
+    assert_eq!(ending.stage, capture_types::LoopStage::Finishing {});
+    assert_eq!(owner.summary().held_by.as_deref(), Some("Preview"));
+    let done = b.loop_until("camera", |p| !p.stage.active()).await;
+    assert_eq!(done.frames, at_end.frames + 1);
+    assert_eq!(done.stage, capture_types::LoopStage::Stopped {});
+    assert!(owner.frame().unwrap().summary.file.is_none());
+    assert_eq!(owner.summary().held_by, None);
+    assert!(b.files().is_empty());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn camera_loop_leaves_a_paused_sequence_and_focus_queue_alone() {
+    let mut b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let lights = request(vec![step(None, 0.1, 2)], 1);
+    let req = previews("camera", 0.12);
+    b.start_paused(lights.clone()).await;
+    b.runs.queue_focus(sweep()).unwrap();
+    let before = b.run("camera").unwrap();
+    b.runs.start_loop(req.clone(), false).unwrap();
+    refused(b.runs.start_loop(req.clone(), false), "already");
+    refused(b.runs.step(&camera), "End the loop");
+    refused(b.runs.resume(&camera), "End the loop");
+    b.loop_until("camera", |p| p.frames >= 2).await;
+    let owner = b.rig.get("camera").unwrap();
+    assert_eq!(owner.summary().held_by.as_deref(), Some("Preview"));
+    let frame = owner.frame().unwrap();
+    assert!(frame.summary.run_frame.is_none() && frame.summary.file.is_none());
+    let closing = b.runs.end_loop(&camera).unwrap();
+    let finished = b.loop_until("camera", |p| !p.stage.active()).await;
+    assert_eq!(finished.stage, capture_types::LoopStage::Stopped {});
+    assert!((closing.frames..=closing.frames + 1).contains(&finished.frames));
+    assert_eq!(owner.summary().held_by, None);
+    assert!(b.files().is_empty());
+    assert_eq!(b.run("camera").unwrap(), before);
+    b.runs.end(&camera).unwrap();
+    b.restart_runs();
+    assert!(b.runs.camera_loops().is_empty());
+    b.runs.start(lights).unwrap();
+    refused(b.runs.start_loop(req, false), "Pause the run");
+    let complete = b.until(|r| r.stage.ended()).await;
+    assert_eq!(complete.taken, [2]);
+    assert_eq!(b.files().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn camera_loop_ends_on_abort_or_loss_and_blocks_guiding_only_on_its_camera() {
+    let b = bench(true, 0, &SOON).await;
+    for camera in ["camera", "guide"] {
+        b.runs.start_loop(previews(camera, 0.2), false).unwrap();
+    }
+    b.loop_until("guide", |p| p.frames >= 1).await;
+    b.unplug.store(true, Ordering::SeqCst);
+    let guide = b.loop_until("guide", |p| !p.stage.active()).await;
+    assert!(
+        matches!(guide.stage, capture_types::LoopStage::Failed { .. }),
+        "{guide:?}"
+    );
+    let main = b.loop_until("camera", |p| p.frames >= 1).await;
+    assert!(main.stage.active());
+    b.command("camera", DeviceCommand::Abort {}).await;
+    let ended = b.loop_until("camera", |p| !p.stage.active()).await;
+    assert_eq!(ended.stage, capture_types::LoopStage::Stopped {});
+    assert!(
+        b.rig
+            .devices()
+            .iter()
+            .all(|d| d.summary().held_by.is_none())
+    );
+    assert!(b.files().is_empty());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn camera_loop_checks_other_claims_settings_and_daemon_shutdown() {
+    let b = bench(true, 0, &SOON).await;
+    for bad in [0., f64::INFINITY, -0.3, 3601.] {
+        refused(b.runs.start_loop(previews("camera", bad), false), "3600");
+    }
+    refused(
+        b.runs.start_loop(previews("mount", 0.1), false),
+        "no camera",
+    );
+    for kind in [ImageType::Guide, ImageType::Focus] {
+        let mut invalid = previews("camera", 0.1);
+        invalid.image_type = kind;
+        refused(b.runs.start_loop(invalid, false), "Light");
+    }
+    b.runs.start_loop(previews("guide", 0.3), false).unwrap();
+    let plan = guided(3, None);
+    refused(b.runs.start(plan.clone()), "End the loop on guide");
+    assert!(!b.runs.preview(plan).blockers.is_empty());
+    b.runs.start(request(vec![step(None, 0.2, 1)], 1)).unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.loop_until("guide", |p| p.frames >= 1).await;
+    b.runs.close();
+    b.loop_until("guide", |p| !p.stage.active()).await;
+    refused(
+        b.runs.start_loop(previews("camera", 0.1), false),
+        "stopping",
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn camera_loop_cannot_start_or_continue_sky_frames_when_unsafe() {
+    let b = bench(true, 0, &SOON).await;
+    let server = fake::Server::start().await;
+    b.safety.begin();
+    b.safety.set(server.weather(SafetyResponse::Stop)).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while b.safety.forbids().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    b.runs.start_loop(previews("camera", 0.3), false).unwrap();
+    b.loop_until("camera", |p| p.frames >= 1).await;
+    server.sky().safe = false;
+    b.loop_until("camera", |p| !p.stage.active()).await;
+    fake::at_rest(&b.safety).await;
+    refused(
+        b.runs.start_loop(previews("camera", 0.1), false),
+        "not safe",
+    );
+    assert!(b.rig.get("camera").unwrap().summary().held_by.is_none());
     b.rig.shutdown(Duration::from_secs(5));
 }

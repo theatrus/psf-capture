@@ -993,6 +993,18 @@ guide: GuideSettings | null, };
 export type FlipCommand = { "action": "preview", request: FlipRequest, } | { "action": "start", request: FlipRequest, expected_side: PierSide, } | { "action": "stop", started_at_ms: number, } | { "action": "acknowledge", started_at_ms: number, };
 
 /**
+ * Repeated unsaved test frames on an idle or paused camera.
+ */
+export type LoopRequest = { camera: DeviceId, seconds: number, image_type: ImageType, };
+
+export type LoopStage = { "stage": "running", } | { "stage": "finishing", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+
+/**
+ * A live preview session. It is never restored on daemon restart.
+ */
+export type CameraLoop = { request: LoopRequest, started_at_ms: number, frames: number, stage: LoopStage, };
+
+/**
  * A list of frames for the daemon to take by itself.
  */
 export type ExposureRequest = {
@@ -1164,7 +1176,7 @@ centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>,
+exposure_runs: Array<ExposureRun>, camera_loops: Array<CameraLoop>,
 /**
  * The guiding under way, or the last one.
  */
@@ -1176,7 +1188,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>,
 /**
@@ -1194,7 +1206,7 @@ centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>,
+exposure_runs: Array<ExposureRun>, camera_loops: Array<CameraLoop>,
 /**
  * The guiding under way, or the last one.
  */
@@ -1206,7 +1218,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.
