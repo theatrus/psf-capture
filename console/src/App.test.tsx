@@ -1382,6 +1382,42 @@ describe('the console', () => {
   });
   const role = (role: Session['role']) => ({ accounts: false, name: null, role });
 
+  it('keeps managed plan interventions on Run and manual exposures out of progress', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    const main = { ...camera(frame(1), 'main'), looks_through: ['mount', 'focuser'] };
+    open('/runs', [main, mount, focuser]);
+    const focus = { camera: 'main', seconds: 2, step: 100, side: 4, save: false };
+    const update = (stage: PlanStage, queued = false) => send({ type: 'director', director: director({
+      run: { started_at_ms: 1, taken: 3, stage, frame: null, focus_next: queued ? focus : undefined },
+    }) });
+    update({ stage: 'working', step: 'exposing' });
+    const button = (name: string) => screen.getByRole('button', { name });
+    await user.click(await screen.findByRole('button', { name: 'Focus next' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/focus', expect.objectContaining({ method: 'POST' }));
+    update({ stage: 'working', step: 'exposing' }, true);
+    expect(screen.getByText('Autofocus → Next light')).toBeVisible();
+    await user.click(button('Pause'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/pause', { method: 'POST' });
+    update({ stage: 'pausing' }, true);
+    expect(button('Pausing')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Test frame' })).toBeNull();
+    update({ stage: 'paused', reason: null }, true);
+    expect(button('Manual')).toHaveAttribute('aria-pressed', 'true');
+    expect(button('Focus now')).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Start run' })).toBeNull();
+    await user.click(button('Test frame'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/main/commands',
+      expect.objectContaining({ body: '{"command":"expose","seconds":2,"image_type":"light","save":false}' }));
+    await user.click(button('Remove AF'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/focus', { method: 'DELETE' });
+    update({ stage: 'paused', reason: null });
+    await user.click(button('Plan'));
+    expect(screen.getByText(/^3 since/)).toBeVisible();
+    await user.click(button('Resume'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/resume', { method: 'POST' });
+  });
+
   it('pairs with a PSF Guard and shows its plan by target', async () => {
     const user = userEvent.setup();
     const fetch = stubFetch(role('configure'));

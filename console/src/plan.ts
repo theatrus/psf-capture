@@ -100,6 +100,10 @@ export function planStage(at: PlanStage): { text: string; tone?: 'good' | 'warni
       return { text: `Retry at ${time(at.at_ms)}. ${at.reason}`, tone: 'warning' };
     case 'awaiting_flip':
       return { text: `Meridian flip at ${time(at.at_ms)}` };
+    case 'pausing':
+      return { text: 'Pausing' };
+    case 'paused':
+      return { text: at.reason ? `Paused · ${at.reason}` : 'Paused', tone: 'warning' };
     case 'stopping':
       return { text: 'Stopping after this frame' };
     case 'finishing':

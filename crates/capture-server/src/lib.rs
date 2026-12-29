@@ -50,6 +50,10 @@
 //! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
 //! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
 //! | `POST /api/v1/director/start` | Carry the plan out, for one night. Unless a safety source watches the rig, `attended` has to say that someone stays with it |
+//! | `POST /api/v1/director/pause` | Pause after the active frame |
+//! | `POST /api/v1/director/resume` | Check the rig and resume the plan |
+//! | `POST /api/v1/director/focus` | Queue autofocus before the next managed light |
+//! | `DELETE /api/v1/director/focus` | Remove the queued plan focus |
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
 //! | `POST /api/v1/safety/override` | Answer for a source for some minutes, whatever it says |
@@ -372,6 +376,12 @@ pub fn router(state: AppState) -> Router {
         .route("/director/settings", put(set_director))
         .route("/director/refresh", post(refresh_director))
         .route("/director/start", post(start_plan))
+        .route("/director/pause", post(pause_plan))
+        .route("/director/resume", post(resume_plan))
+        .route(
+            "/director/focus",
+            post(queue_plan_focus).delete(remove_plan_focus),
+        )
         .route("/director/stop", post(stop_plan))
         .route("/safety", get(safety))
         .route("/safety/override", post(answer_for_source))
@@ -861,6 +871,29 @@ async fn start_plan(
     Ok(ok(started.map_err(ApiError::Device)?))
 }
 
+async fn pause_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.pause().map_err(ApiError::Device)?))
+}
+
+async fn resume_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.resume().map_err(ApiError::Device)?))
+}
+
+async fn queue_plan_focus(
+    State(s): State<AppState>,
+    body: Result<Json<AutofocusRequest>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .queue_focus(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn remove_plan_focus(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.remove_focus().map_err(ApiError::Device)?))
+}
+
 async fn stop_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
     Ok(ok(s.director.stop().map_err(ApiError::Device)?))
 }
@@ -1103,6 +1136,7 @@ async fn preview_response(
 /// since it cannot stop between two.
 async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     tracing::info!("stop");
+    let _ = s.director.stop();
     s.safety.stop();
     let stoppable = s.rig.devices().iter().filter(|d| {
         matches!(
@@ -2176,6 +2210,10 @@ mod tests {
             ("PUT", "/director/settings"),
             ("POST", "/director/refresh"),
             ("POST", "/director/start"),
+            ("POST", "/director/pause"),
+            ("POST", "/director/resume"),
+            ("POST", "/director/focus"),
+            ("DELETE", "/director/focus"),
             ("POST", "/director/stop"),
             ("GET", "/safety"),
             ("POST", "/safety/override"),

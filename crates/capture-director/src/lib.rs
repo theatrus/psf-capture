@@ -38,6 +38,7 @@ use work::{Recovered, Work};
 
 mod changed;
 mod client;
+mod intervention;
 mod kept;
 use capture_astro::night;
 mod plan;
@@ -554,9 +555,18 @@ impl Shared {
                 return;
             };
             let stopping = matches!(run.stage, PlanStage::Stopping {});
+            let pausing = matches!(run.stage, PlanStage::Pausing {});
             change(run);
             if stopping && !run.stage.ended() {
                 run.stage = PlanStage::Stopping {};
+            } else if pausing
+                && !run.stage.ended()
+                && !matches!(
+                    run.stage,
+                    PlanStage::Paused { .. } | PlanStage::Finishing {} | PlanStage::Stopping {}
+                )
+            {
+                run.stage = PlanStage::Pausing {};
             }
         }
         self.publish();
@@ -570,7 +580,7 @@ impl Shared {
         tracing::info!(reason, "the plan's run ended");
         let mut taken = 0;
         self.change_run(|run| {
-            (run.stage, run.frame) = (stage, None);
+            (run.stage, run.frame, run.focus_next) = (stage, None, None);
             taken = run.taken;
         });
         if let Err(e) = self.lock().keep(|kept| kept.running = None) {
@@ -590,10 +600,11 @@ impl Shared {
     }
 
     /// Counts a frame that is on the disk, and has it sent.
-    fn taken(&self, capture_id: &str, goal_id: &str, target: &str) {
-        let camera = report::camera(&self.rig, &self.lock().kept.settings);
-        let newest = self.saved().into_iter().find(|e| e.device == camera);
-        if let Some(JournalRecord::FrameSaved { file, sha256, .. }) = newest.map(|e| e.record) {
+    fn taken(&self, capture_id: &str, goal_id: &str, target: &str, issued: Option<u64>) {
+        // A manual exposure can finish before this task wakes up. The
+        // command receipt identifies exactly the file that belongs here.
+        let saved = issued.and_then(|id| self.rig.journal().capture(id).ok().flatten());
+        if let Some(JournalRecord::FrameSaved { file, sha256, .. }) = saved.map(|e| e.record) {
             self.have(Recovered {
                 capture_id: capture_id.into(),
                 goal_id: goal_id.into(),
@@ -660,10 +671,15 @@ impl Shared {
         if let Some(running) = running {
             self.lock().run = Some(PlanRun {
                 started_at_ms: running.since_ms,
-                stage: PlanStage::Waiting {
-                    reason: "The daemon is starting".into(),
-                    until_ms: None,
+                stage: if running.paused {
+                    PlanStage::Pausing {}
+                } else {
+                    PlanStage::Waiting {
+                        reason: "The daemon is starting".into(),
+                        until_ms: None,
+                    }
                 },
+                focus_next: running.focus_next,
                 taken: running.taken,
                 frame: None,
             });
@@ -698,13 +714,18 @@ impl Shared {
             ));
         }
         running.restarts += 1;
-        let (since_ms, attended) = (running.since_ms, running.attended);
+        let (since_ms, attended, paused) = (running.since_ms, running.attended, running.paused);
+        if paused {
+            self.wanted.send_replace(Wanted::Pause);
+        }
         let camera = report::camera(&self.rig, &settings).ok_or("The rig has no camera")?;
         let ops = self.runs.lend(&camera, self.wanted.subscribe());
         let ops = ops.map_err(|e| e.to_string())?;
         let kept = self.lock().keep(|kept| kept.running = Some(running));
         kept.map_err(|e| format!("The plan's restart could not be kept: {e}"))?;
-        self.record(JournalRecord::PlanResumed {});
+        if !paused {
+            self.record(JournalRecord::PlanResumed {});
+        }
         self.carry_out(Session::new(
             self.clone(),
             ops,
@@ -786,6 +807,8 @@ impl Shared {
                     "Trying again"
                 }
                 PlanStage::AwaitingFlip { .. } => "Waiting for the meridian flip",
+                PlanStage::Pausing {} => "Pausing",
+                PlanStage::Paused { .. } => "Paused",
                 PlanStage::Stopping {} => "Stopping",
                 _ => "Finishing",
             };
@@ -917,6 +940,9 @@ impl Director {
                 tonight: Some((night, site)),
                 restarts: 0,
                 attended: how.attended,
+                paused: false,
+                pause_reason: None,
+                focus_next: None,
             };
             now.keep(|kept| kept.running = Some(running)).map_err(|e| {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
@@ -928,6 +954,7 @@ impl Director {
                 },
                 taken: 0,
                 frame: None,
+                focus_next: None,
             });
         }
         shared.wanted.send_replace(Wanted::Frames);

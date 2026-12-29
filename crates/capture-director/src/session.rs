@@ -20,8 +20,8 @@ use capture_device::DeviceError;
 use capture_device::frame::now_ms;
 use capture_session::{Miss, Operations, Wanted};
 use capture_types::{
-    CenterOn, DeviceCommand, DirectorSettings, ImageType, PlanFrame, PlanStage, PlanStep,
-    SafetyVerdict,
+    CenterOn, DeviceCommand, DirectorSettings, ImageType, JournalRecord, PlanFrame, PlanStage,
+    PlanStep, SafetyVerdict,
 };
 use psf_guard_director_core::Decision;
 use psf_guard_director_core::preparation::{Estimates, Next, Operation};
@@ -261,8 +261,15 @@ impl Session {
 
     async fn carry_out(&mut self) -> End {
         loop {
-            if self.ops.wanted() != Wanted::Frames {
-                return End::Stopped("Someone stopped the plan".into());
+            match self.ops.wanted() {
+                Wanted::End => return End::Stopped("Someone stopped the plan".into()),
+                Wanted::Pause => {
+                    if let Some(end) = self.manual().await {
+                        return end;
+                    }
+                    continue;
+                }
+                Wanted::Frames => {}
             }
             let went = match self.turn().await {
                 Ok(Some(end)) => return end,
@@ -286,6 +293,59 @@ impl Session {
                 Err(Miss::Failed(e)) => return End::Stopped(e.to_string()),
             }
         }
+    }
+
+    /// Keep the loan and safety registration, but stop the guider and
+    /// release the individual devices. Do not leave a preparation open.
+    async fn manual(&mut self) -> Option<End> {
+        self.ops.stop_guiding().await;
+        self.undithered.clear();
+        self.resting = true;
+        self.returns = false;
+        let mut wanted = self.shared.wanted.subscribe();
+        if *wanted.borrow() != Wanted::Pause {
+            return None;
+        }
+        let kept = self.shared.lock().kept.running.clone()?;
+        let reason = kept.pause_reason;
+        self.shared.change_run(|run| {
+            run.stage = PlanStage::Paused {
+                reason: reason.clone(),
+            };
+            run.frame = None;
+        });
+        self.shared.record(JournalRecord::PlanPaused { reason });
+        loop {
+            let (now, dawn) = self.times();
+            if now >= dawn {
+                if self.ops.wanted() == Wanted::End {
+                    return None;
+                }
+                // A cancelled manual test must not block the dawn park.
+                self.ops.after_manual_work();
+                return Some(End::Done("The night is over".into()));
+            }
+            if let Some(flip) = &self.settings.flip
+                && let Err(e) = self.ops.guard_tracking(flip).await
+            {
+                tracing::error!(error = %e, "the paused mount could not be stopped");
+            }
+            tokio::select! {
+                _ = wanted.changed() => break,
+                () = tokio::time::sleep(Duration::from_millis((dawn-now).min(1000))) => {}
+            }
+        }
+        if self.ops.wanted() == Wanted::Frames {
+            self.ops.after_manual_work();
+            self.resting = false;
+            self.on = None;
+            self.back = Some(kept.since_ms);
+            self.failures = 0;
+            // A valid assignment still works offline. Recheck any change
+            // while the operator was in control before choosing a goal.
+            let _ = self.shared.look().await;
+        }
+        None
     }
 
     /// Waits before another try.
@@ -351,6 +411,9 @@ impl Session {
         let Some(work) = self.work().await? else {
             return Ok(None);
         };
+        if self.ops.wanted() != Wanted::Frames {
+            return Ok(None);
+        }
         if now < self.night.dusk_ms {
             let dusk = Some(self.night.dusk_ms);
             self.idle("It is not dark yet".into(), dusk).await?;
@@ -367,7 +430,7 @@ impl Session {
         let reason = match self.wrote(next)? {
             Decision::Acquire { goal_id, .. } => {
                 self.resting = false;
-                if !self.frame(&work, &goal_id).await? {
+                if !self.frame(&work, &goal_id).await? && self.ops.wanted() == Wanted::Frames {
                     // whatever was in the way, it is not looked at in haste
                     self.ops.wait(PAUSE).await?;
                 }
@@ -406,6 +469,9 @@ impl Session {
         reason: String,
         until_ms: Option<u64>,
     ) -> Result<(), Miss> {
+        if self.ops.wanted() != Wanted::Frames {
+            return Ok(());
+        }
         if !self.resting {
             self.rest().await?;
             self.resting = true;
@@ -607,9 +673,11 @@ impl Session {
         }
         let ready = self.get_ready(work, &id, (&target, &recipe), &on).await;
         let ready = match ready {
-            Ok(true) => self.see_to_it(&recipe, &on).await,
+            Ok(true) if self.ops.wanted() == Wanted::Frames => self.see_to_it(&recipe, &on).await,
+            Ok(true) => Ok(false),
             other => other,
         };
+        let ready = ready.map(|ready| ready && self.ops.wanted() == Wanted::Frames);
         if !matches!(ready, Ok(true)) {
             // one whose end nobody knows stays open, and ends this work
             if let Err(e) = work.close(&id) {
@@ -632,10 +700,11 @@ impl Session {
         let elapsed = began.elapsed().as_millis() as u64;
         let recorded = work.exposed(&capture, elapsed, outcome(&taken, |_| true));
         self.wrote(recorded)?;
-        taken?;
+        let saved = taken?;
         self.failures = 0;
         *self.undithered.entry(recipe.filter_id).or_default() += 1;
-        self.shared.taken(&capture, goal_id, &target.name);
+        self.shared
+            .taken(&capture, goal_id, &target.name, saved.capture_id);
         Ok(true)
     }
 
@@ -649,6 +718,9 @@ impl Session {
         on: &CenterOn,
     ) -> Result<bool, Miss> {
         loop {
+            if self.ops.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
             let times = self.times();
             let next = work.advance(id, times);
             let command = match self.wrote(next)? {
@@ -712,7 +784,6 @@ impl Session {
                 if let Some(slot) = report::slot(filter_id) {
                     self.ops.select_slot(slot).await?;
                 }
-                self.ops.focus().await?;
                 Ok(true)
             }
             // the only one there is
@@ -746,6 +817,25 @@ impl Session {
         if !self.ops.free().await? {
             return Ok(false);
         }
+        self.safe()?;
+        if let Some(request) = self.shared.take_focus()? {
+            if let Err(trouble) = self.ops.focus_once(request).await {
+                if self.ops.wanted() == Wanted::Frames
+                    && !self.ops.overruled()
+                    && let Miss::Pause(reason) = &trouble
+                {
+                    self.shared.pause_for(Some(reason.clone()))?;
+                    return Ok(false);
+                }
+                return Err(trouble);
+            }
+        } else if self.ops.wanted() == Wanted::Frames {
+            self.ops.focus().await?;
+        }
+        if self.ops.wanted() != Wanted::Frames {
+            return Ok(false);
+        }
+        self.ops.check()?;
         self.safe()?;
         if self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));

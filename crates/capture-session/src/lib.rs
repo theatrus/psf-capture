@@ -362,6 +362,11 @@ impl ExposureRuns {
         }
     }
 
+    /// Check a one-shot sweep for a managed plan on the same hardware.
+    pub fn validate_focus(&self, request: &AutofocusRequest) -> Result<(), DeviceError> {
+        self.focus.validate(request)
+    }
+
     /// Queue a single sweep before this run's next light. A test frame or a
     /// calibration must never consume the request.
     pub fn queue_focus(&self, request: AutofocusRequest) -> Result<ExposureRun, DeviceError> {

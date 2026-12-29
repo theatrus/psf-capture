@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { pairDirector, refreshDirector, setDirector, startPlan, stopPlan, unpairDirector } from '../api/client';
+import { pairDirector, refreshDirector, setDirector, startPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
@@ -9,6 +9,7 @@ import { dms, duration, hms } from '../format';
 import { guideCameras } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
+import PlanControls from '../components/PlanControls';
 import { hasWheel, planDraft, planEnded, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
 
 function Trouble({ error }: { error: string | null }) {
@@ -148,7 +149,7 @@ function LinkPart({ link }: { link: DirectorLink }) {
 const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
 
 /** The plan being carried out, or how that ended. */
-export function RunPart({ director }: { director: DirectorState }) {
+export function RunPart({ director, toolbar = false }: { director: DirectorState; toolbar?: boolean }) {
   const { devices, safety } = useRig();
   const timed = devices.some(isTimed);
   const mayOperate = useMayOperate();
@@ -189,7 +190,7 @@ export function RunPart({ director }: { director: DirectorState }) {
           Uploads · {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
         </p>
       )}
-      {mayOperate && (runs || plan) && (
+      {mayOperate && !toolbar && (runs || plan) && (
         <>
           {!runs && unwatched && (
             <>
@@ -204,13 +205,7 @@ export function RunPart({ director }: { director: DirectorState }) {
           )}
           <div className="row">
             {runs ? (
-              <button
-                type="button"
-                disabled={sending || run.stage.stage === 'stopping'}
-                onClick={() => void send(stopPlan)}
-              >
-                Stop plan
-              </button>
+              <PlanControls run={run} />
             ) : (
               <button
                 type="button"
@@ -230,7 +225,7 @@ export function RunPart({ director }: { director: DirectorState }) {
           </div>
           <p className="muted">
             {runs
-              ? 'Stop plan finishes this frame without parking. Stop aborts immediately.'
+              ? 'Stop plan leaves the mount in place.'
               : `Dusk to dawn${settings.park ? ' · Park at dawn' : ''}${unwatched ? '' : ' · Pauses if unsafe'}`}
           </p>
           {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Enable in Settings.</p>}

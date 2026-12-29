@@ -9,6 +9,7 @@ import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameReview from '../components/FrameReview';
 import FrameViewer from '../components/FrameViewer';
+import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
 import RunActions from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
@@ -45,6 +46,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const draft = useSavedDraft(camera.id, run);
   const active = run && !runEnded(run.stage);
   const paused = mode === 'paused';
+  const plan = rig.director?.camera === camera.id ? rig.director.run : null;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
   const clock = useExposureClock(camera, rig.link === 'live');
   // Keep a completed run's result until the operator starts setting up the next one.
@@ -71,6 +73,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
       {mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
         <TestFrame key={camera.id} camera={camera} blocked={busy} />
       )}
+      {plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
       {active && mayOperate && (
         <RunControls key={camera.id} run={run} busy={busy}>
           {!focusing && <AbortControl device={camera} />}
@@ -115,19 +118,19 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
   const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
   const mayOperate = useMayOperate();
   const active = run && !runEnded(run.stage);
-  const paused = run?.stage.stage === 'paused';
+  const paused = run?.stage.stage === 'paused' || (director?.camera === camera.id && director.run?.stage.stage === 'paused');
   const plan = director?.camera === camera.id && director.link ? director : null;
   const planned = plan?.run && !planEnded(plan.run.stage);
   const [pausedPanel, setPausedPanel] = useState<Panel>('manual');
   const chosen = paused ? pausedPanel : panel;
   const setChosen = paused ? setPausedPanel : onSelect;
   const locked = active && !paused;
-  const tab = planned ? 'plan' : locked || (chosen === 'plan' && !plan) ? 'sequence' : chosen;
+  const tab = planned ? (paused && chosen === 'manual' ? 'manual' : 'plan') : locked || (chosen === 'plan' && !plan) ? 'sequence' : chosen;
   return (
     <aside className="run-sidebar panel" aria-label="Run tools">
-      {!locked && !planned ? (
+      {!locked && (!planned || paused) ? (
         <div role="group" className="run-tabs" aria-label="Run tools">
-          <button type="button" aria-pressed={tab === 'sequence'} onClick={() => setChosen('sequence')}>Sequence</button>
+          {!planned && <button type="button" aria-pressed={tab === 'sequence'} onClick={() => setChosen('sequence')}>Sequence</button>}
           <button type="button" aria-pressed={tab === 'manual'} onClick={() => setChosen('manual')}>
             {mayOperate ? 'Manual' : 'Equipment'}
           </button>
@@ -138,19 +141,19 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       ) : (
         <h2>{planned ? 'Plan' : 'Sequence'}</h2>
       )}
-      {tab !== 'plan' && (active || tab === 'manual' || focusing) && (
-        <RunFocus camera={camera} run={active ? run : undefined} busy={busy} />
+      {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
+        <RunFocus camera={camera} run={active ? run : undefined} plan={planned && plan.run ? plan.run : undefined} busy={busy} />
       )}
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (
         <>
-          <RunPart director={plan} />
+          <RunPart director={plan} toolbar={!!planned} />
           <Link className="tool-link" to="/plan">View plan <ArrowRight size={16} /></Link>
         </>
       )}
-      {(locked || planned) && camera.state?.class === 'camera' && (
+      {(locked || (planned && !paused)) && camera.state?.class === 'camera' && (
         <CaptureSettings camera={camera} state={camera.state} locked />
       )}
     </aside>
@@ -182,7 +185,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   if (!camera) return <div className="panel">{picker}</div>;
   const run = exposureRuns.find((r) => r.request.camera === camera.id);
   const active = camera.id !== planned && run && !runEnded(run.stage);
-  const paused = active && run.stage.stage === 'paused';
+  const paused = camera.id === planned ? director?.run?.stage.stage === 'paused' : active && run.stage.stage === 'paused';
   const state = camera.state?.class === 'camera' ? camera.state : null;
   const frame = state?.last_frame;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
@@ -230,7 +233,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
       <RunPanel
         key={`${camera.id} ${mode}`}
         camera={camera}
-        run={run}
+        run={camera.id === planned ? undefined : run}
         busy={busy}
         panel={selected}
         onSelect={setPanel}

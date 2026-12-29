@@ -568,6 +568,31 @@ impl Operations {
         Ok(())
     }
 
+    /// The operator may have changed the pointing, parked the mount or
+    /// aborted a manual exposure. Keep the safety and camera reservation.
+    pub fn after_manual_work(&mut self) {
+        self.stops_by_people = self.camera().stops_by_people();
+        self.stops = self.camera().stops();
+        self.acts = self.safety.acts();
+        (self.centered_at, self.side, self.tracked, self.halted) = (None, None, false, false);
+    }
+
+    /// Keep the configured tracking limit active during manual work.
+    pub async fn guard_tracking(&self, flip: &MeridianFlip) -> Result<(), DeviceError> {
+        if let Some(mount) = self.mount_state()
+            && mount.tracking
+            && !mount.slewing
+            && let (Some(angle), Some(side)) = (
+                angle_from(&mount, mount.ra_hours, now_ms()),
+                mount.pier_side,
+            )
+            && meridian::past(angle, side) >= flip.track_until()
+        {
+            self.stop_tracking().await?;
+        }
+        Ok(())
+    }
+
     /// Lets others have the camera, as the work is over.
     pub fn give_back(&mut self) {
         (self.loan, self.enlisted) = (None, None);
@@ -756,7 +781,7 @@ impl Operations {
     }
 
     /// The run waits for a requested sweep, even with all triggers off.
-    pub(crate) async fn focus_once(&self, request: AutofocusRequest) -> Result<(), Miss> {
+    pub async fn focus_once(&self, request: AutofocusRequest) -> Result<(), Miss> {
         self.focus
             .requested(request, self.stops)
             .await

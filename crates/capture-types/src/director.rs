@@ -1,7 +1,7 @@
 //! PSF Guard as the rig's Director: whether the rig is paired with it, and
 //! what it plans for the rig.
 
-use crate::{DeviceId, MeridianFlip, RunGuiding};
+use crate::{AutofocusRequest, DeviceId, MeridianFlip, RunGuiding};
 use serde::{Deserialize, Serialize};
 
 /// The rig's tie to PSF Guard, and the plan that came by it.
@@ -35,6 +35,10 @@ pub struct PlanRun {
     pub taken: u32,
     /// The frame it is about to take, or takes.
     pub frame: Option<PlanFrame>,
+    /// Run only once, on the filter of the next managed light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub focus_next: Option<AutofocusRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +67,10 @@ pub enum PlanStage {
     Retrying { reason: String, at_ms: u64 },
     /// The mount has to change sides before the next frame.
     AwaitingFlip { at_ms: u64 },
+    /// Finish the light or operation already under way.
+    Pausing {},
+    /// Manual equipment work is available. Safety and dawn still apply.
+    Paused { reason: Option<String> },
     /// Someone wants it to stop. The frame under way is taken first.
     Stopping {},
     /// The night is over: the mount parks, and PSF Guard is told.

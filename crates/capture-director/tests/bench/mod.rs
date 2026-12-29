@@ -9,7 +9,7 @@ use capture_device::{
     Rig, not_for,
 };
 use capture_director::{Director, Timing};
-use capture_driver_sim::{SimCamera, SimFilterWheel};
+use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser};
 use capture_focus::Autofocus;
 use capture_guide::Guider;
 use capture_imaging::ImageFolder;
@@ -35,7 +35,7 @@ type Shift = Arc<Mutex<(f64, f64)>>;
 
 /// A mount that says it is where it was sent, at once. It takes the side of
 /// the pier the meridian asks for, if it has a sidereal time.
-struct Mount(MountState, Shift, Option<(Instant, bool)>);
+struct Mount(MountState, Shift, Option<(Instant, bool)>, Arc<AtomicBool>);
 
 /// How long it takes to park, or to unpark. It takes the command at once.
 const PARKS: Duration = Duration::from_millis(400);
@@ -67,6 +67,9 @@ impl Driver for Mount {
         }
     }
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        if self.3.load(Ordering::SeqCst) {
+            return Err(DeviceError::Lost("Unplugged".into()));
+        }
         if let Some((_, parked)) = self.2.take_if(|(at, _)| at.elapsed() >= PARKS) {
             (self.0.parked, self.0.slewing) = (parked, false);
         }
@@ -155,6 +158,7 @@ pub struct Bench {
     pub director: Director,
     /// The frames to centre with cannot be solved.
     pub clouds: Arc<AtomicBool>,
+    pub unplugged: Arc<AtomicBool>,
     /// Where the director keeps things.
     pub data: tempfile::TempDir,
     _images: tempfile::TempDir,
@@ -228,6 +232,10 @@ impl Bench {
     }
 
     pub async fn with(mount: MountState, timing: Timing, goals: Vec<Goal>) -> Self {
+        Self::session(mount, timing, goals, false).await
+    }
+
+    pub async fn session(mount: MountState, timing: Timing, goals: Vec<Goal>, focus: bool) -> Self {
         let guard = Guard::start().await;
         {
             let mut said = guard.said();
@@ -245,10 +253,27 @@ impl Bench {
                 Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
             }));
         let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
+        let unplugged = Arc::new(AtomicBool::new(false));
+        let link = FocusLink::default();
+        let camera = if focus {
+            SimCamera::new(800, 600).with_focus_field().with_defocus(
+                "Camera",
+                Defocus {
+                    link: link.clone(),
+                    best: 5_000,
+                    sigma_per_step: 0.01,
+                },
+            )
+        } else {
+            SimCamera::new(320, 240)
+        };
         let devices: [(&str, Box<dyn Driver>); 4] = [
-            ("camera", Box::new(SimCamera::new(320, 240).in_real_time())),
+            ("camera", Box::new(camera.in_real_time())),
             ("wheel", Box::new(wheel)),
-            ("mount", Box::new(Mount(mount, shift, None))),
+            (
+                "mount",
+                Box::new(Mount(mount, shift, None, unplugged.clone())),
+            ),
             ("guide", Box::new(guide)),
         ];
         let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), folder);
@@ -258,7 +283,15 @@ impl Bench {
         for (name, driver) in devices {
             rig.add(id(name), driver, OwnerConfig::default()).unwrap();
         }
-        rig.set_light_path(id("camera"), vec![id("mount"), id("wheel")]);
+        let mut path = vec![id("mount"), id("wheel")];
+        if focus {
+            let focuser =
+                SimFocuser::new(4_900, 10_000, 0, link).with_step_time(Duration::from_nanos(100));
+            rig.add(id("focuser"), Box::new(focuser), OwnerConfig::default())
+                .unwrap();
+            path.push(id("focuser"));
+        }
+        rig.set_light_path(id("camera"), path);
         rig.set_light_path(id("guide"), vec![id("mount")]);
         for device in rig.devices() {
             assert!(device.settled(Duration::from_secs(5)).await);
@@ -292,6 +325,7 @@ impl Bench {
             safety,
             director,
             clouds,
+            unplugged,
             data,
             _images: images,
         }

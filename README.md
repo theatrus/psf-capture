@@ -498,11 +498,16 @@ rig with it on the Plan page:
   to a day. What it took is told and sent afterwards.
 - What fails is tried again until dawn, since clouds pass. The mount stands
   still while it waits for a minute or more.
+- **Pause** finishes the current light and opens **Manual**. Take a test
+  frame, adjust equipment or use **Focus now**. Manual frames stay outside
+  the plan. **Focus next** queues one sweep on the next light's filter.
+  **Resume** checks the rig, safety and remaining work. Monitoring, tracking
+  limits and dawn shutdown stay active while paused.
 - **Stop plan** lets the frame under way finish, and leaves the mount
   where it is. **Stop** ends everything at once, and the plan too.
-- **After a crash or a restart** it goes on by itself, a minute after the
-  daemon is back, and the mount moves then. So stop the plan before you work
-  on the rig. If the mount lost its position meanwhile, it does not move until it is
+- **After a crash or a restart** a paused plan stays paused with its focus
+  request. An active plan continues after a minute and may move the mount.
+  Stop the plan before servicing the rig. If the mount lost its position meanwhile, it does not move until it is
   found again. **Resume after restart**, under **Settings**, turns this off.
   See [starting with the computer](#start-with-the-computer).
 - While it runs, its camera takes no other runs, and the settings stay as

@@ -43,8 +43,10 @@ function planState(run: PlanRun): RunState {
   const { text, tone } = planStage(stage);
   const name = frame && `${frame.target} · ${frame.filter} · ${frame.seconds} s`;
   const exposing = stage.stage === 'working' && stage.step === 'exposing';
-  const next = stage.stage === 'stopping' || stage.stage === 'finishing'
-    ? 'End plan' : !exposing && name ? name : 'Check plan';
+  const next = stage.stage === 'stopping' || stage.stage === 'finishing' ? 'End plan'
+    : stage.stage === 'pausing' ? 'Manual'
+    : run.focus_next ? 'Autofocus → Next light'
+    : !exposing && name ? name : 'Check plan';
   return { now: exposing && name ? `Exposing · ${name}` : text, next, tone };
 }
 
@@ -52,7 +54,14 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   const { director, centering, autofocus, guiding } = rig;
   const { running, held_by } = camera;
   const plan = director?.camera === camera.id && director.run;
-  if (plan && !planEnded(plan.stage)) return planState(plan);
+  if (plan && !planEnded(plan.stage)) {
+    const state = planState(plan);
+    if (autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage)) {
+      return { ...state, now: `Autofocus · ${focusStage(autofocus.stage).text}` };
+    }
+    if (plan.stage.stage === 'paused' && running) return { ...state, now: commandText(running) };
+    return state;
+  }
   const automatic = run && !runEnded(run.stage);
   const starting = automatic && run.stage.stage === 'running';
   const manually = !automatic || run.stage.stage === 'paused';

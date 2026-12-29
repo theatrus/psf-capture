@@ -358,7 +358,7 @@ problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -1199,7 +1199,11 @@ taken: number,
 /**
  * The frame it is about to take, or takes.
  */
-frame: PlanFrame | null, };
+frame: PlanFrame | null,
+/**
+ * Run only once, on the filter of the next managed light.
+ */
+focus_next?: AutofocusRequest, };
 
 export type PlanFrame = { goal_id: string, target: string, filter: string, seconds: number, };
 
@@ -1210,7 +1214,7 @@ export type PlanStage = { "stage": "working", step: PlanStep, } | { "stage": "wa
 /**
  * When it goes on, if that is known.
  */
-until_ms: number | null, } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "stopping", } | { "stage": "finishing", } | { "stage": "stopped", reason: string, } | { "stage": "done", reason: string, };
+until_ms: number | null, } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "pausing", } | { "stage": "paused", reason: string | null, } | { "stage": "stopping", } | { "stage": "finishing", } | { "stage": "stopped", reason: string, } | { "stage": "done", reason: string, };
 
 export type PlanStep = "asking" | "unparking" | "centering" | "guiding" | "dithering" | "preparing" | "exposing";
 

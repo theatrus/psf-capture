@@ -1179,6 +1179,14 @@ above until dawn.
   are lent, that camera takes no other run. The planner says which one is
   next, except that the flip, autofocus and a guiding that ended are seen to
   before each frame whatever it says.
+- **[Manual control](https://github.com/theatrus/psf-capture/issues/5).**
+  Pause finishes a light already under way and releases the guider. The
+  plan keeps its camera reservation, safety monitoring, tracking limits
+  and dawn deadline. A manual frame has its own command receipt. A queued
+  focus sweep waits for the next managed light's filter and pauses the
+  plan on failure. The pause and pending sweep survive a restart with
+  recovery enabled. Resume checks equipment, safety, work and available
+  time before selecting a target again.
 - **The work.** PSF Guard gives a rig one workload at a time. Its program and
   its ledger are in `plans` in the data folder, and `director.json` says how
   far PSF Guard has come with it. The request's identifier is on the disk

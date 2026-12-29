@@ -298,6 +298,140 @@ async fn under_way(timing: Timing) -> Bench {
     bench
 }
 
+fn paused(run: &PlanRun) -> bool {
+    matches!(run.stage, PlanStage::Paused { .. })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].seconds = 0.6;
+    let mut bench = Bench::session(bench::MOUNT, all_night(), wanted, true).await;
+    let focus = AutofocusRequest {
+        camera: id("camera"),
+        seconds: 0.001,
+        step: 100,
+        side: 4,
+        save: false,
+    };
+    bench.director.start(ATTENDED).unwrap();
+    bench
+        .until(|r| {
+            r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Exposing,
+                }
+        })
+        .await;
+    bench.director.queue_focus(focus.clone()).unwrap();
+    refused(bench.director.queue_focus(focus.clone()), "already");
+    let pausing = bench.director.pause().unwrap();
+    assert_eq!(pausing.run.unwrap().stage, PlanStage::Pausing {});
+    let run = bench.until(paused).await;
+    assert_eq!(run.taken, 1);
+    bench.director.remove_focus().unwrap();
+    refused(bench.director.remove_focus(), "No autofocus");
+    bench.director.queue_focus(focus.clone()).unwrap();
+    let command = DeviceCommand::Expose {
+        seconds: 0.35,
+        image_type: ImageType::Light,
+        save: true,
+        object: Some("Manual".into()),
+    };
+    let camera = bench.rig.get("camera").unwrap();
+    let (_, _) = tokio::join!(async { camera.command(command).await.unwrap() }, async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        refused(bench.director.resume(), "busy");
+    });
+    bench
+        .rig
+        .get("wheel")
+        .unwrap()
+        .command(DeviceCommand::SelectFilter { slot: 0 })
+        .await
+        .unwrap();
+    let manual = camera.frame().unwrap().summary.file.unwrap();
+    bench.restart(all_night()).await;
+    let run = bench.until(paused).await;
+    assert_eq!(run.focus_next.as_ref(), Some(&focus));
+    assert_eq!(run.taken, 1);
+    bench.director.resume().unwrap();
+    let failed = bench.until(|run| run.taken == 2 || paused(run)).await;
+    assert_eq!(failed.taken, 1);
+    assert!(
+        matches!(failed.stage, PlanStage::Paused{reason: Some(ref why)} if why.contains("Autofocus")),
+        "{failed:?}"
+    );
+    assert_eq!(failed.focus_next, None);
+    bench
+        .director
+        .queue_focus(AutofocusRequest {
+            seconds: 0.25,
+            ..focus
+        })
+        .unwrap();
+    bench.director.resume().unwrap();
+    let run = bench.until(|run| run.taken == 2 || paused(run)).await;
+    assert_eq!(run.taken, 2, "{run:?}");
+    assert_eq!(run.focus_next, None);
+    bench.heard(|said| said.images.len() == 2).await;
+    let story = bench.story();
+    assert_eq!(frames(&story), ["first", "first"]);
+    assert!(
+        !story
+            .iter()
+            .any(|r| matches!(r,JournalRecord::PlanFrame{file,..} if *file==manual))
+    );
+    assert_eq!(
+        story
+            .iter()
+            .filter(|r| matches!(r, JournalRecord::AutofocusStarted { .. }))
+            .count(),
+        2
+    );
+    bench.director.stop().unwrap();
+    bench.until(|run| run.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_plan_refuses_a_disconnected_mount_and_still_ends_at_dawn() {
+    let mut bench = under_way(all_night()).await;
+    bench.director.pause().unwrap();
+    let count = bench.until(paused).await.taken;
+    bench.unplugged.store(true, Ordering::SeqCst);
+    let mount = bench.rig.get("mount").unwrap();
+    let wait = async {
+        while mount.summary().connection == Connection::Connected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), wait)
+        .await
+        .unwrap();
+    refused(bench.director.resume(), "Connect");
+    bench.unplugged.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while mount.summary().connection != Connection::Connected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    bench
+        .restart_with(all_night(), |kept| {
+            kept["running"]["tonight"][0]["dawn_ms"] = json!(now_ms() + 2_000);
+        })
+        .await;
+    bench.until(paused).await;
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.taken, count);
+    assert!(matches!(run.stage, PlanStage::Done { .. }));
+    assert!(bench.mount().parked);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
 fn stopped_as(run: &PlanRun, why: &str) {
     let PlanStage::Stopped { reason } = &run.stage else {
         panic!("{run:?}")

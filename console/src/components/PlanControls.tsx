@@ -1,0 +1,32 @@
+import { Pause, Play } from 'lucide-react';
+import { pausePlan, resumePlan, stopPlan } from '../api/client';
+import type { PlanRun } from '../api/types';
+import { useRig } from '../hooks/useRig';
+import { useSend } from '../hooks/useSend';
+
+export default function PlanControls({ run, busy = false }: { run: PlanRun; busy?: boolean }) {
+  const { link, safety } = useRig();
+  const { sending, send, error } = useSend();
+  const { stage } = run.stage;
+  const blocked = sending || link !== 'live' || stage === 'stopping' || stage === 'finishing';
+  return (
+    <div className="controls run-actions">
+      <div className="row">
+        {stage === 'paused' ? (
+          <button type="button" className="primary" disabled={blocked || busy || safety?.acting}
+            onClick={() => void send(resumePlan)}>
+            <Play size={16} /> Resume
+          </button>
+        ) : (
+          <button type="button" className="primary" disabled={blocked || stage === 'pausing'}
+            onClick={() => void send(pausePlan)}>
+            <Pause size={16} /> {stage === 'pausing' ? 'Pausing' : 'Pause'}
+          </button>
+        )}
+        <button type="button" disabled={blocked} title="Finish this frame and leave the mount in place"
+          onClick={() => void send(stopPlan)}>Stop plan</button>
+      </div>
+      {error && <p className="command-error" role="alert">{error}</p>}
+    </div>
+  );
+}

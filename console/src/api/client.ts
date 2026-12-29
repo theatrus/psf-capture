@@ -304,6 +304,13 @@ export const drillSafety = (wanted: SafetyDrill) =>
   });
 
 /** Stops that, once the frame under way is done. */
+export const pausePlan = () => request<DirectorState>('/director/pause', { method: 'POST' });
+export const resumePlan = () => request<DirectorState>('/director/resume', { method: 'POST' });
+export const queuePlanFocus = (sweep: AutofocusRequest) =>
+  request<DirectorState>('/director/focus', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sweep),
+  });
+export const removePlanFocus = () => request<DirectorState>('/director/focus', { method: 'DELETE' });
 export const stopPlan = () => request<DirectorState>('/director/stop', { method: 'POST' });
 
 /** Sets what plans need to know of the rig. */

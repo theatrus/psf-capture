@@ -1147,6 +1147,39 @@ impl Mcp {
         self.post(&context, "/safety/test", body).await
     }
 
+    /// Finish the active light and hold the plan for manual equipment work.
+    /// Wait for paused before intervening. Safety and dawn stay active.
+    #[tool(annotations(destructive_hint = false))]
+    async fn pause_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/pause", None).await
+    }
+
+    /// Recheck equipment, safety, remaining night and plan before continuing.
+    #[tool(annotations(destructive_hint = true))]
+    async fn resume_plan(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.post(&context, "/director/resume", None).await
+    }
+
+    /// Focus once before the next managed light, on its filter.
+    #[tool(annotations(destructive_hint = false))]
+    async fn queue_plan_focus(
+        &self,
+        Parameters(request): Parameters<AutofocusRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/director/focus", Some(json_of(&request)))
+            .await
+    }
+
+    /// Withdraw a pending plan autofocus.
+    #[tool(annotations(destructive_hint = false))]
+    async fn remove_plan_focus(&self, context: RequestContext<RoleServer>) -> Answer {
+        either(
+            self.call(&context, Method::DELETE, "/director/focus".into(), None)
+                .await,
+        )
+    }
+
     /// Stops carrying the plan out, once the frame under way is done. The
     /// mount stays where it is, and may go on tracking. stop_all is the one
     /// for an emergency.

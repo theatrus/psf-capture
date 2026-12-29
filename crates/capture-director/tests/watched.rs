@@ -68,6 +68,34 @@ async fn a_plan_needs_someone_or_something_to_watch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_manual_pause_does_not_suspend_weather_protection() {
+    let bench = Bench::new(all_night(), long()).await;
+    let server = weather(&bench, SafetyResponse::Park).await;
+    bench.director.start(ALONE).unwrap();
+    bench.until(exposes).await;
+    bench.director.pause().unwrap();
+    let run = bench
+        .until(|r| matches!(r.stage, PlanStage::Paused { .. }))
+        .await;
+    assert_eq!(run.taken, 1);
+    server.sky().safe = false;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !bench.mount().parked {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(bench.director.resume().is_err());
+    assert!(matches!(
+        bench.run().unwrap().stage,
+        PlanStage::Paused { .. }
+    ));
+    bench.director.stop().unwrap();
+    bench.until(|run| run.stage.ended()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn it_waits_for_the_weather_and_goes_on() {
     let bench = Bench::new(all_night(), long()).await;
     let server = weather(&bench, SafetyResponse::Park).await;
