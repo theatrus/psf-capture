@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
+import CloudGuard from './CloudGuard';
 import CoolingFields from './CoolingFields';
 import { coolingDraft, coolingOf } from '../cooling';
 import StepFlat from './StepFlat';
@@ -63,6 +64,7 @@ function StartForm({
     draftGuide: runGuideDraft(guiders, last?.request.guide, guided),
     draftLimits: limitDraft(last?.request.limits),
     cooling: coolingDraft(last?.request.cooling),
+    clouds: last?.request.cloud_guard,
   });
   const { steps, rounds, center, draftTarget, draftFlip, draftGuide } = draft;
   const { sending, error, send } = useSend();
@@ -82,12 +84,14 @@ function StartForm({
     flip: flip ?? null,
     ...(limits && { limits }),
     ...(cooling && { cooling }),
+    ...(center && draft.clouds && { cloud_guard: true }),
   };
   const active = last && !runEnded(last.stage);
   const missing = new Set([
     ...steps.map(s => s.filter),
     center && draftTarget.filter,
   ].filter((f): f is string => !!f && !filters.includes(f)));
+  if (request.cloud_guard && !siteConfigured) missing.add('Site');
   if (center && target === undefined) missing.add('Mount');
   const train = devices.find(d => d.id === camera)?.looks_through;
   const rotator = devices.some(d => d.class === 'rotator' && train?.includes(d.id));
@@ -123,6 +127,7 @@ function StartForm({
           draftGuide: runGuideDraft(guiders, r.guide, guided),
           draftLimits: limitDraft(r.limits),
           cooling: coolingDraft(r.cooling),
+          clouds: r.cloud_guard,
         })}
       />
       <form
@@ -228,6 +233,7 @@ function StartForm({
         {(guiders.length > 0 || draftGuide.guides) && (
           <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
         )}
+        {center && <CloudGuard enabled={draft.clouds} onChange={clouds => update({ clouds })} />}
         <CoolingFields camera={sensor} draft={draft.cooling} onChange={cooling => update({ cooling })} />
         <LimitFields draft={draft.draftLimits} site={siteConfigured} center={center}
           onChange={draftLimits => update({ draftLimits })} />

@@ -170,8 +170,8 @@ impl Pointing {
             .map_err(|e| DeviceError::Failed(format!("Centring crashed: {e}")))
     }
 
-    /// Whether it could be asked for so. Returns the camera and its mount.
-    pub fn check(
+    /// Validate the target and its equipment before a parked wait.
+    pub fn check_target(
         &self,
         request: &CenteringRequest,
     ) -> Result<(&DeviceHandle, &DeviceHandle), DeviceError> {
@@ -206,6 +206,16 @@ impl Pointing {
                 rotation_state(rotator)?;
             }
         }
+        Ok((camera, mount))
+    }
+
+    /// Whether the mount can be sent to this target now.
+    pub fn check(
+        &self,
+        request: &CenteringRequest,
+    ) -> Result<(&DeviceHandle, &DeviceHandle), DeviceError> {
+        let (camera, mount) = self.check_target(request)?;
+        let on = &request.on;
         let now = mount_state(mount)?;
         if now.parked {
             return rejected("The mount is parked. Unpark it first");

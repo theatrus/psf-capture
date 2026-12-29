@@ -18,7 +18,7 @@ use crate::work::{self, Broken, Work};
 use capture_astro::separation_arcsec;
 use capture_device::DeviceError;
 use capture_device::frame::now_ms;
-use capture_session::{Miss, Operations, Wanted};
+use capture_session::{Miss, Operations, Wanted, cloud};
 use capture_types::{
     CenterOn, DeviceState, DirectorSettings, ExposureSettings, ImageType, JournalRecord, PlanFrame,
     PlanStage, PlanStep, SafetyVerdict,
@@ -85,6 +85,7 @@ enum End {
 pub(crate) struct Session {
     pub(crate) shared: Arc<Shared>,
     pub(crate) ops: Operations,
+    clouds: cloud::Watch,
     pub(crate) settings: DirectorSettings,
     pub(crate) site: Site,
     pub(crate) night: Night,
@@ -154,8 +155,16 @@ impl Session {
         attended: bool,
         back: Option<u64>,
     ) -> Self {
+        let stamp = shared
+            .lock()
+            .run
+            .as_ref()
+            .expect("plan started")
+            .started_at_ms;
         Self {
             shared,
+            clouds: cloud::Watch::new(settings.cloud_guard, stamp, now_ms)
+                .with_site(site.latitude_degrees, site.longitude_degrees),
             ops,
             settings,
             site,
@@ -275,6 +284,9 @@ impl Session {
             }
             let went = match self.turn().await {
                 Ok(Some(end)) => return end,
+                Err(Miss::Failed(_)) if !self.held && self.clouds.failed_center(&mut self.ops) => {
+                    continue;
+                }
                 Err(Miss::Failed(e)) if !self.held && !self.ops.overruled() => self.retry(e).await,
                 went => went.map(|_| ()),
             };
@@ -432,6 +444,23 @@ impl Session {
         if let Some(since_ms) = self.back {
             self.ready(since_ms)?;
             self.back = None;
+        }
+        let recovery = cloud::Recovery {
+            guide: self.settings.guide.as_ref(),
+            flip: self.settings.flip.as_ref(),
+            deadline: Some(dawn),
+        };
+        let shared = self.shared.clone();
+        let tell = move |cloud| shared.change_run(|run| run.cloud = cloud);
+        match self.clouds.service(&mut self.ops, recovery, tell).await? {
+            cloud::Status::Ready => {}
+            cloud::Status::Waiting => {
+                self.on = None;
+                self.undithered.clear();
+                self.failures = 0;
+                return Ok(None);
+            }
+            cloud::Status::Exhausted => return Ok(Some(End::Done("Cloud budget spent".into()))),
         }
         // before dusk too, so that a person learns early if there is none
         let Some(work) = self.work().await? else {
@@ -751,6 +780,7 @@ impl Session {
             self.wrote(closed)?;
             return Ok(false);
         }
+        let listener = self.clouds.listen(&self.ops);
         self.step(PlanStep::Exposing);
         let began = Instant::now();
         let name = Some(target.name.clone());
@@ -797,6 +827,7 @@ impl Session {
         *self.undithered.entry(recipe.filter_id).or_default() += 1;
         self.shared
             .taken(&capture, goal_id, &target.name, saved.capture_id);
+        self.clouds.saved(&self.ops, &on, &saved, listener).await;
         Ok(true)
     }
 

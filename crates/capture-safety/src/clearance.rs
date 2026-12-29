@@ -14,6 +14,51 @@ pub(super) struct Clearance {
 }
 
 impl Safety {
+    /// A cloud retry is unattended even if a person started the run.
+    /// A manual override, a stale reading or a closed roof is never an
+    /// invitation to unpark. Sites without an enclosure still need a monitor.
+    pub fn cloud_clearance(
+        &self,
+        site: (f64, f64),
+        target: (f64, f64),
+        now: u64,
+    ) -> Result<(), String> {
+        let state = self.state();
+        if state.acting || !matches!(state.verdict, SafetyVerdict::Safe {}) {
+            return Err("Wait for safety".into());
+        }
+        if let Some(reason) = state.blocked {
+            return Err(reason);
+        }
+        for source in &state.sources {
+            if source.kind == SafetyKind::Roof
+                && (!source.enabled || source.reading.and_then(|r| r.roof) != Some(RoofState::Open))
+            {
+                return Err(format!("Check {} is open", source.name));
+            }
+            if source.enabled
+                && (source.phase != capture_types::SafetyPhase::Safe
+                    || source.drill
+                    || !source.permits
+                    || source.overridden_until_ms.is_some()
+                    || !source.reading.is_some_and(|reading| reading.safe))
+            {
+                return Err(format!("Check {}", source.name));
+            }
+        }
+        let (ra, dec) = capture_astro::apparent(target, now);
+        let (az, alt) = capture_astro::horizontal(site, ra, dec, now);
+        let floor = self
+            .shared
+            .clearance
+            .get()
+            .map_or(20., |c| c.limits.floor(az).max(20.));
+        if !alt.is_finite() || alt <= floor {
+            return Err(format!("Target below {floor:.1}°"));
+        }
+        Ok(())
+    }
+
     pub fn set_clearance(&self, limits: MountLimits, site: (f64, f64)) -> Result<(), String> {
         limits.check()?;
         if !(-90.0..=90.).contains(&site.0) || !(-180.0..=180.).contains(&site.1) {

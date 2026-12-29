@@ -754,6 +754,34 @@ describe('the console', () => {
     expect(shown.getByRole('button', { name: 'Pause' })).toBeEnabled();
   });
 
+  it('keeps cloud recovery visible and pausable on Run', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const centering = centred({ stage: 'centered', off_arcsec: 12 });
+    open('/runs', [main, mount], null, [], [], centering);
+    send({ type: 'snapshot', devices: [main, mount], site_configured: true, autofocus: null,
+      centering, guiding: null, triggers: [], exposure_runs: [] });
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    await userEvent.click(form.getByLabelText('Centre target'));
+    await userEvent.click(form.getByLabelText('Cloud hold'));
+    await userEvent.click(form.getByRole('button', {name:'Start run'}));
+    const [, sent] = fetch.mock.calls[fetch.mock.calls.length - 1];
+    const request = JSON.parse(sent!.body as string) as ExposureRun['request'];
+    expect(request.cloud_guard).toBe(true);
+    const cloud = {reason:'No stars', retry_at_ms:Date.now()+300_000, expires_at_ms:Date.now()+3_599_000,
+      trial: null, blocked: null, reference: 100, field: {on:request.center_on, filter:'R', seconds:30, width:100,height:100,settings:null}};
+    const run = {request, cloud, stage:{stage:'running'}, started_at_ms: 1, taken:[0]};
+    send({type:'exposure_run',run});
+    expect(screen.getByText('Cloud hold · No stars')).toBeVisible();
+    expect(screen.getByText(/Retry .*60 min left/)).toBeVisible();
+    expect(screen.getByRole('button', {name:'Pause'})).toBeEnabled();
+    send({type:'exposure_run',run:{...run,cloud:{...cloud,trial:2}}});
+    expect(screen.getByText('Cloud test · 2/2')).toBeVisible();
+    send({type:'exposure_run',run:{...run,stage:{stage:'paused',reason:null}}});
+    expect(screen.queryByText(/min left/)).toBeNull();
+    expect(screen.getByRole('button', {name:'Resume'})).toBeEnabled();
+  });
+
   it('starts a run on a target, and says when the run centres it', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

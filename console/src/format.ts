@@ -391,6 +391,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line('Mount position lost', true)
         : line(`Mount position ${state}`);
     }
+    case 'cloud_changed':
+      if (!record.hold) return line(record.remaining_ms ? 'Cloud cleared' : 'Cloud budget spent');
+      return line('Cloud hold · ' + (record.hold.blocked || record.hold.reason) + ' · ' +
+        (record.hold.trial ? 'Testing' : 'Retry ' + new Date(record.hold.retry_at_ms).toLocaleTimeString()));
     case 'flat_trial':
       return line(`Test flat · ${record.filter ?? record.camera} · ${record.seconds} s · ${record.reading.median_adu} ADU · ${record.reading.clipped_percent.toFixed(2)}% clipped`);
     case 'filter_offsets_set':

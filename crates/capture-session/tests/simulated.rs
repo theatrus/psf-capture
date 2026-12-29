@@ -82,6 +82,7 @@ impl Driver for Mount {
             }
             DeviceCommand::Tracking { enabled } => self.0.tracking = enabled,
             DeviceCommand::Park {} => self.0.parked = true,
+            DeviceCommand::Unpark {} => self.0.parked = false,
             DeviceCommand::Abort {} => {}
             DeviceCommand::PulseGuide {
                 direction,
@@ -105,10 +106,24 @@ impl Driver for Mount {
 
 /// Measures frames, and says the camera points a degree from where the
 /// mount says, or fails for as long as there are clouds.
-struct Solves(Arc<AtomicBool>, Arc<AtomicUsize>);
+type StarCounts = Arc<Mutex<std::collections::VecDeque<u32>>>;
+struct Solves(Arc<AtomicBool>, Arc<AtomicUsize>, StarCounts);
 
 impl Analyst for Solves {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
+        // The drift fixture supplies a synthetic solve. Schedule it as soon
+        // as that light arrives, before analysis can be superseded on a busy runner.
+        if self.1.load(Ordering::SeqCst) != 0 && frame.summary.capture_id.is_some() {
+            return Ok(FrameStats::default());
+        }
+        if frame.summary.exposure_seconds == 0.25
+            && let Some(star_count) = self.2.lock().unwrap().pop_front()
+        {
+            return Ok(FrameStats {
+                star_count,
+                ..Default::default()
+            });
+        }
         InProcess.analyse(frame)
     }
     fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
@@ -240,6 +255,7 @@ struct Bench {
     runs: ExposureRuns,
     /// Neither the frames to centre with nor the guide camera see stars.
     clouds: Arc<AtomicBool>,
+    counts: StarCounts,
     drift: Arc<AtomicUsize>,
     /// The mount stays on its side of the pier.
     balks: Arc<AtomicBool>,
@@ -335,9 +351,11 @@ async fn bench_with(
     let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
     let sky = clouds.clone();
     let drift = Arc::new(AtomicUsize::new(0));
+    let counts = StarCounts::default();
+    let stars = counts.clone();
     let offset = drift.clone();
     rig.set_analysts(Arc::new(move || {
-        Box::new(Solves(sky.clone(), offset.clone()))
+        Box::new(Solves(sky.clone(), offset.clone(), stars.clone()))
     }));
     for (name, driver) in devices {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
@@ -372,6 +390,7 @@ async fn bench_with(
         pointing,
         guider,
         clouds,
+        counts,
         drift,
         balks,
         lose_position,
@@ -592,6 +611,7 @@ async fn automatic_flats_end_during_probe_is_final() {
 
 fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
     ExposureRequest {
+        cloud_guard: false,
         camera: id("camera"),
         steps,
         rounds,
@@ -2977,4 +2997,183 @@ async fn a_flip_that_cannot_work_is_refused() {
     let bench = self::bench(false, 0, &SOON).await;
     refused(bench.runs.start(run(flips(60.0, None))), "it has no site");
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+async fn cloudy(counts: &[u32]) -> (Bench, Arc<AtomicU64>, ExposureRequest) {
+    let mut b = bench(false, 0, &SOON).await;
+    b.counts.lock().unwrap().extend(counts);
+    let now = now_ms();
+    // Put the target on the meridian at the start of the simulation.
+    let lon =
+        (5.5881 * 15. - capture_astro::local_sidereal(0., now) + 180.).rem_euclid(360.) - 180.;
+    b.rig.set_site(35., lon);
+    let clock = Arc::new(AtomicU64::new(now));
+    let read = clock.clone();
+    b.runs = b.runs.with_clock(move || read.load(Ordering::SeqCst));
+    let mut plan = target(vec![step(Some("R"), 0.25, 7)]);
+    plan.cloud_guard = true;
+    (b, clock, plan)
+}
+
+async fn monitored(b: &Bench) -> fake::Server {
+    let server = fake::Server::start().await;
+    let weather = server.source(SafetyKind::Monitor, SafetyResponse::Stop);
+    b.safety
+        .set(fake::settings([weather, server.roof()]))
+        .unwrap();
+    b.safety.begin();
+    tokio::time::timeout(PATIENCE, async {
+        while !matches!(b.safety.verdict(), SafetyVerdict::Safe {}) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    server
+}
+
+#[tokio::test]
+async fn cloud_holds_park_and_retry_the_same_filter_without_counting_probes() {
+    let (b, clock, plan) = cloudy(&[100, 102, 99, 40, 42, 10, 79, 80, 90, 100]).await;
+    let _server = monitored(&b).await;
+    b.runs.start(plan).unwrap();
+    let held = b.until(|r| r.cloud.is_some()).await;
+    let hold = held.cloud.unwrap();
+    assert_eq!(hold.reason, "Star count down");
+    assert_eq!(hold.field.filter.as_deref(), Some("R"));
+    assert_eq!(hold.reference, Some(100.));
+    assert_eq!(held.taken, [6]);
+    assert_eq!(hold.retry_at_ms, clock.load(Ordering::SeqCst) + 300_000);
+    clock.store(hold.retry_at_ms, Ordering::SeqCst);
+    let again = b
+        .until(|r| r.cloud.as_ref().is_some_and(|h| h.blocked.is_some()))
+        .await
+        .cloud
+        .unwrap();
+    assert!(
+        again.blocked.as_ref().unwrap().contains("79 stars"),
+        "{again:?}"
+    );
+    assert_eq!(again.expires_at_ms, hold.expires_at_ms);
+    assert_eq!(b.files().len(), 6);
+    clock.store(again.retry_at_ms, Ordering::SeqCst);
+    let done = b.until(|r| r.stage.ended()).await;
+    assert!(matches!(done.stage, ExposureStage::Done {}));
+    assert!(done.cloud.is_none());
+    assert_eq!(done.taken, [7]);
+    assert!(b.counts.lock().unwrap().is_empty());
+    assert_eq!(b.files().len(), 7);
+    assert_eq!(b.centerings().len(), 3);
+}
+
+#[tokio::test]
+async fn cloud_holds_need_evidence_and_a_restart_never_resets_the_budget() {
+    let (mut b, clock, plan) = cloudy(&[0, 0, 0]).await;
+    b.runs.start(plan).unwrap();
+    let hold = b.until(|r| r.cloud.is_some()).await.cloud.unwrap();
+    assert_eq!(hold.reason, "No stars");
+    clock.store(hold.retry_at_ms, Ordering::SeqCst);
+    let held = b
+        .until(|r| r.cloud.as_ref().is_some_and(|h| h.blocked.is_some()))
+        .await;
+    assert_eq!(held.taken, [3]);
+    assert_eq!(b.centerings().len(), 1);
+    b.runs.pause(&id("camera")).unwrap();
+    b.paused().await;
+    b.runs.close();
+    let read = clock.clone();
+    b.runs = ExposureRuns::new(
+        b.rig.clone(),
+        b.focus.clone(),
+        b.pointing.clone(),
+        b.guider.clone(),
+        b.safety.clone(),
+    )
+    .with_clock(move || read.load(Ordering::SeqCst));
+    clock.store(hold.expires_at_ms, Ordering::SeqCst);
+    b.runs.resume(&id("camera")).unwrap();
+    let end = b.until(|r| r.stage.ended()).await;
+    assert!(
+        matches!(end.stage, ExposureStage::Limited {ref reason} if reason == "Cloud budget spent"),
+        "{end:?}"
+    );
+    assert_eq!(b.centerings().len(), 1);
+    assert!(
+        matches!(b.rig.get("mount").unwrap().snapshot().state, Some(DeviceState::Mount(m)) if m.parked)
+    );
+    assert_eq!(b.files().len(), 3);
+}
+
+#[tokio::test]
+async fn cloud_hold_after_two_failed_centering_solves_skips_normal_retries() {
+    let (b, _clock, plan) = cloudy(&[]).await;
+    b.clouds.store(true, Ordering::SeqCst);
+    b.runs.start(plan).unwrap();
+    let held = b.until(|run| run.cloud.is_some()).await;
+    assert_eq!(held.taken, [0]);
+    assert_eq!(held.cloud.unwrap().reason, "Two solves failed");
+    assert_eq!(b.centerings().len(), 1);
+    b.runs.end(&id("camera")).unwrap();
+    b.until(|r| r.stage.ended()).await;
+    assert!(b.files().is_empty());
+}
+
+#[tokio::test]
+async fn cloud_hold_checks_the_roof_and_horizon_before_any_unpark() {
+    let (b, clock, plan) = cloudy(&[0, 0, 0]).await;
+    let server = monitored(&b).await;
+    b.runs.start(plan).unwrap();
+    let hold = b.until(|r| r.cloud.is_some()).await.cloud.unwrap();
+    let site = b.rig.site().unwrap();
+    let now = clock.load(Ordering::SeqCst);
+    let high = (5.5881 * 15., -5.39);
+    assert!(b.safety.cloud_clearance(site, high, now).is_ok());
+    assert!(
+        b.safety
+            .cloud_clearance(site, (high.0 + 180., high.1), now)
+            .is_err()
+    );
+    server.sky().shutter = 1;
+    tokio::time::timeout(PATIENCE, async {
+        while b.safety.cloud_clearance(site, high, now).is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    clock.store(hold.retry_at_ms, Ordering::SeqCst);
+    b.until(|r| {
+        r.cloud.as_ref().is_some_and(|h| h.blocked.is_some())
+            || matches!(r.stage, ExposureStage::Paused { .. })
+    })
+    .await;
+    assert_eq!(b.centerings().len(), 1);
+    assert!(
+        !b.rig
+            .journal()
+            .recent(None, 200)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(
+                e.record,
+                JournalRecord::CommandIssued {
+                    command: DeviceCommand::Unpark {}
+                }
+            ))
+    );
+    b.runs.end(&id("camera")).unwrap();
+}
+
+#[tokio::test]
+async fn clouds_on_the_final_frame_park_without_another_trial() {
+    let (b, _clock, mut plan) = cloudy(&[0, 0, 0]).await;
+    plan.steps[0].count = 3;
+    b.runs.start(plan).unwrap();
+    let done = b.until(|run| run.stage.ended()).await;
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert!(
+        matches!(b.rig.get("mount").unwrap().snapshot().state, Some(DeviceState::Mount(m)) if m.parked)
+    );
+    assert_eq!(done.taken, [3]);
+    assert_eq!(b.centerings().len(), 1);
 }

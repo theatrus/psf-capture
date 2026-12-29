@@ -102,6 +102,8 @@ fn the_consoles_declarations_match_the_types() {
             ExposureStep,
             AutoFlat,
             FlatSource,
+            CloudField,
+            CloudHold,
             FlatReading,
             RunLimits,
             RunDeadline,

@@ -342,6 +342,19 @@ impl Journal {
         )
     }
 
+    /// A busy camera cannot push another camera's active hold out of view.
+    pub fn last_cloud(&self, camera: &DeviceId) -> Result<Option<JournalEntry>, StoreError> {
+        Ok(self
+            .read(
+                "SELECT seq, at_ms, device, record FROM journal
+             WHERE kind = 'cloud_changed' AND json_extract(record, '$.camera') = ?1
+             ORDER BY seq DESC LIMIT 1",
+                params![camera.0],
+            )?
+            .into_iter()
+            .next())
+    }
+
     /// The newest entry of one kind, by the record's tag, such as
     /// `autofocus_finished`.
     pub fn last_of(&self, kind: &str) -> Result<Option<JournalEntry>, StoreError> {

@@ -731,8 +731,10 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
   own time since update. A stale, missing or invalid sample withdraws
   permission immediately. A changed threshold needs fresh evidence.
   The Sun and disk sources cannot make an unwatched plan attended.
-- **Still to do** are opening the roof, a hold for clouds from the frames
-  themselves and notifying someone away from the console.
+- **Cloud hold** watches image quality separately in a targeted run or a
+  managed plan. It cannot grant permission to move or expose.
+- **Still to do** are opening the roof and notifying someone away from the
+  console.
 
 #### Closing the roof as built
 
@@ -1655,9 +1657,12 @@ shutdown come from a default policy, a rig setting or a routine, and
 refuses a configuration that would do one twice. A routine cannot take
 science frames outside the session's budget.
 
-The quality hold for cloud starts from nina-field-kit's cloud guard,
-whose logic is already separate from N.I.N.A. and takes its clock as an
-input:
+#### Cloud hold as built
+
+Enable `cloud_guard` for a targeted sequence or managed plan. The
+quality rules follow nina-field-kit's cloud guard. The daemon supplies
+the clock and keeps the current hold, field and budget in its journal.
+A new run cannot unpark to retry a previous run's field.
 
 - **Reference.** The median of three star counts for the same target,
   filter, exposure and camera settings. It rises slowly toward better
@@ -1675,6 +1680,17 @@ input:
   horizon. Then unpark, center on the planned coordinates, restore the
   filter and restart guiding. A failed resume parks again, and clean-up
   never unparks.
+
+The field key includes actual settings and dimensions. Only stationary
+science lights feed star counts. Two consecutive failed solves during
+centering also qualify. Missing catalogs, manually stopped guiding and
+analysis failures are separate faults. The first successful trial sets
+the comparison count if the sky vanished before a reference existed.
+Neither trial saves a file, increments progress or reserves an upload.
+The one-hour allowance applies per camera, between local solar noons.
+Recovery requires a safe verdict, fresh readings without overrides,
+and affirmative open readings for all configured roofs. A monitored
+outdoor site can operate without a roof. No retry opens one.
 
 ### API and remote access
 

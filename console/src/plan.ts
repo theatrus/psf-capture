@@ -31,6 +31,7 @@ export interface PlanDraft {
   offset: string;
   guide: RunGuideDraft;
   cooling?: CoolingDraft;
+  clouds?: boolean;
   flip: FlipDraft;
   centerSeconds: string;
   sunBelow: string;
@@ -47,6 +48,7 @@ export const planDraft = (settings: DirectorSettings, guiders: readonly DeviceSu
   offset: settings.offset === null ? '' : String(settings.offset),
   guide: runGuideDraft(guiders, settings.guide),
   cooling: coolingDraft(settings.cooling),
+  clouds: settings.cloud_guard,
   flip: flipDraft(settings.flip),
   centerSeconds: String(settings.center_seconds),
   sunBelow: String(settings.sun_below_degrees),
@@ -73,6 +75,7 @@ export function planSettings(draft: PlanDraft): DirectorSettings | null {
     offset,
     guide,
     ...(cooling && { cooling }),
+    ...(draft.clouds && { cloud_guard: true }),
     flip,
     center_seconds: seconds,
     sun_below_degrees: below,

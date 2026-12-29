@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 mod camera;
+mod cloud;
 mod director;
 mod flat;
 mod flip;
@@ -19,6 +20,7 @@ mod safety;
 mod setup;
 
 pub use camera::*;
+pub use cloud::*;
 pub use director::*;
 pub use flat::*;
 pub use flip::*;
@@ -714,6 +716,14 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    /// A quality hold was entered, retried or released. Kept per camera.
+    CloudChanged {
+        camera: DeviceId,
+        run_started_at_ms: u64,
+        night: u64,
+        remaining_ms: u64,
+        hold: Option<Box<CloudHold>>,
+    },
     /// An unsaved exposure for tuning a panel or twilight flat.
     FlatTrial {
         camera: DeviceId,
@@ -1626,6 +1636,10 @@ pub struct RunDeadline {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureRequest {
+    /// Pause and park on sustained loss of stars, guiding or plate solutions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub cloud_guard: bool,
     pub camera: DeviceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1742,6 +1756,9 @@ pub enum RunAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExposureRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cloud: Option<Box<crate::CloudHold>>,
     pub request: ExposureRequest,
     /// In milliseconds since the Unix epoch.
     pub started_at_ms: u64,
@@ -2062,7 +2079,9 @@ mod tests {
             count,
         };
         let mut run = ExposureRun {
+            cloud: None,
             request: ExposureRequest {
+                cloud_guard: false,
                 camera: DeviceId::new("c"),
                 steps: vec![step(2), step(1), step(3)],
                 rounds: 2,

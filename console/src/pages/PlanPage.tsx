@@ -6,6 +6,7 @@ import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
 import { isTimed } from '../flip';
 import { dms, duration, hms } from '../format';
+import CloudGuard from '../components/CloudGuard';
 import CoolingFields from '../components/CoolingFields';
 import { coolingOf } from '../cooling';
 import { guideCameras } from '../guide';
@@ -351,6 +352,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
         </label>
       </div>
       <p className="muted">Plan values take priority. Leave blank for camera defaults.</p>
+      <CloudGuard enabled={draft.clouds} onChange={clouds => change({ clouds })} />
       <CoolingFields camera={camera} draft={draft.cooling} onChange={cooling => change({ cooling })} />
       {(guiders.length > 0 || draft.guide.guides) && (
         <RunGuideFields draft={draft.guide} cameras={guiders} onChange={(guide) => change({ guide })} />

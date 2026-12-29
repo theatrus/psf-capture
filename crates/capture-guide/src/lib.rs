@@ -63,6 +63,7 @@ pub struct Guider {
 pub(crate) struct Shared {
     now: watch::Sender<Now>,
     live: Mutex<Option<Live>>,
+    losses: Mutex<loss::History>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +115,7 @@ impl Guider {
             shared: Arc::new(Shared {
                 now: watch::Sender::new(now),
                 live: Mutex::default(),
+                losses: Mutex::default(),
             }),
             calibrations: Arc::default(),
         }

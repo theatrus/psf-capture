@@ -583,6 +583,7 @@ impl Shared {
         let mut now = self.lock();
         let Some(run) = now.run.as_mut() else { return };
         (run.stage, run.frame, run.focus_next) = (stage, None, None);
+        run.cloud = None;
         let taken = run.taken;
         if let Err(e) = now.keep(|kept| kept.running = None) {
             tracing::error!(error = %e, "the end of the plan's run could not be kept");
@@ -690,6 +691,7 @@ impl Shared {
         }
         if let Some(running) = running {
             self.lock().run = Some(PlanRun {
+                cloud: None,
                 started_at_ms: running.since_ms,
                 stage: if running.paused {
                     PlanStage::Pausing {}
@@ -970,6 +972,7 @@ impl Director {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
             })?;
             now.run = Some(PlanRun {
+                cloud: None,
                 started_at_ms,
                 stage: PlanStage::Working {
                     step: PlanStep::Asking,

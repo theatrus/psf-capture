@@ -253,6 +253,12 @@ The console is a React app in `console/`. It works on phones and desktops.
   **Equipment**, take a **Test frame** or use **Focus now** on the current
   filter. Test frames default to unsaved. **Resume** continues the sequence
   without counting any manual frames.
+- Enable **Cloud hold** under **Centre target** or in **Plan**. If stars
+  disappear, the rig finishes the light, stops guiding and parks. **Run**
+  shows the reason, next retry and time left. Every five minutes the rig
+  checks safety, any roof and the target before trying two unsaved lights.
+  Automatic retries need a safety source. After one hour of holds that
+  night, imaging ends. A plan still runs its end-of-night routine.
 - **Flat** steps default to **Fixed**. For automatic exposure choose
   **Panel** or **Twilight**, then set the target in ADU, tolerance and
   exposure limits. Prepare the panel or point at the twilight sky first.

@@ -416,7 +416,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
@@ -914,7 +914,11 @@ export type FlipCommand = { "action": "preview", request: FlipRequest, } | { "ac
 /**
  * A list of frames for the daemon to take by itself.
  */
-export type ExposureRequest = { camera: DeviceId, cooling?: RunCooling,
+export type ExposureRequest = {
+/**
+ * Pause and park on sustained loss of stars, guiding or plate solutions.
+ */
+cloud_guard?: boolean, camera: DeviceId, cooling?: RunCooling,
 /**
  * Taken in this order.
  */
@@ -971,6 +975,22 @@ rotation?: number, };
 
 export type FlatSource = "panel" | "twilight";
 
+/**
+ * Keep the actual light's framing and readout. A probe in another band
+ * or at a different gain is not evidence that this field has cleared.
+ */
+export type CloudField = { on: CenterOn, filter: string | null, seconds: number, settings: ExposureSettings | null, width: number, height: number, };
+
+export type CloudHold = { field: CloudField, reason: string, blocked: string | null, reference: number | null, retry_at_ms: number,
+/**
+ * Absolute end of the remaining nightly allowance, including retries.
+ */
+expires_at_ms: number,
+/**
+ * None while parked. Trials are never counted as science frames.
+ */
+trial: number | null, };
+
 export type FlatReading = { source: FlatSource, target_adu: number, median_adu: number, clipped_percent: number, accepted: boolean, rotation: number | null, };
 
 /**
@@ -1005,7 +1025,7 @@ export type RunAction = "recenter" | "dither" | "flip";
  * An exposure run, as far as it has come. A queued `focus_next` runs
  * once before the next light, after selecting its filter.
  */
-export type ExposureRun = { request: ExposureRequest,
+export type ExposureRun = { cloud?: CloudHold, request: ExposureRequest,
 /**
  * In milliseconds since the Unix epoch.
  */
@@ -1379,7 +1399,7 @@ uploads: FrameUploads, };
 /**
  * The rig carrying out its plan, for one night.
  */
-export type PlanRun = {
+export type PlanRun = { cloud?: CloudHold,
 /**
  * In milliseconds since the Unix epoch.
  */
@@ -1454,7 +1474,11 @@ export type EquipmentReport = { "standing": "waiting", reason: string, } | { "st
 /**
  * What the rig needs to know to run plans, which no plan says.
  */
-export type DirectorSettings = { cooling?: RunCooling,
+export type DirectorSettings = {
+/**
+ * Pause and park on sustained loss of stars, guiding or plate solutions.
+ */
+cloud_guard?: boolean, cooling?: RunCooling,
 /**
  * The camera plans are for. None takes the one that looks through the
  * most equipment.

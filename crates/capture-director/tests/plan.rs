@@ -923,6 +923,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     refused(bench.director.set(settings), "Stop it first");
     refused(bench.director.unpair().await, "Stop it first");
     let request = ExposureRequest {
+        cloud_guard: false,
         camera: id("camera"),
         steps: vec![ExposureStep {
             auto_flat: None,
@@ -973,4 +974,48 @@ async fn frames_wait_until_psf_guard_takes_them() {
         .journaled(|story| story.iter().filter(refused).count() == 3)
         .await;
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_hold_at_dawn_returns_the_plan_and_never_unparks() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 1000;
+    let b = Bench::new(until_dawn(9_000), wanted).await;
+    b.no_stars.store(true, Ordering::SeqCst);
+    b.director
+        .set(DirectorSettings {
+            cloud_guard: true,
+            ..b.director.state().settings
+        })
+        .unwrap();
+    b.director.start(ATTENDED).unwrap();
+    let held = b
+        .until(|run| run.cloud.is_some() || run.stage.ended())
+        .await;
+    assert_eq!(held.taken, 3, "{held:?}");
+    assert_eq!(held.cloud.as_ref().unwrap().reason, "No stars");
+    let end = b.until(|run| run.stage.ended()).await;
+    assert_eq!(
+        end.stage,
+        PlanStage::Done {
+            reason: "The night is over".into()
+        }
+    );
+    assert_eq!(end.taken, 3);
+    assert!(b.mount().parked);
+    assert_eq!(b.guard.said().saved("first"), 3);
+    assert_eq!(b.guard.said().back, ["released"]);
+    let mut parked = false;
+    for record in &b.story() {
+        if let JournalRecord::CommandIssued { command, .. } = record {
+            if matches!(command, DeviceCommand::Park {}) {
+                parked = true;
+            }
+            if parked {
+                assert!(!matches!(command, DeviceCommand::Unpark {}));
+            }
+        }
+    }
+    assert!(parked);
 }

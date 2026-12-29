@@ -380,7 +380,19 @@ impl Work {
             Event::GuideStep(step) => self.step(&step, record.unix_time),
             Event::StarLost { .. } if !self.lost => {
                 self.lost = true;
-                self.guiding.lost_since_ms = Some(capture_device::frame::now_ms());
+                let at = capture_device::frame::now_ms();
+                self.guiding.lost_since_ms = Some(at);
+                if !self.focusing
+                    && !self.settling
+                    && self.dither.is_none()
+                    && matches!(self.guiding.stage, GuideStage::Guiding {})
+                {
+                    self.shared
+                        .losses
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .start(self.guiding.started_at_ms, at);
+                }
                 self.devices.history.loss("Star lost");
                 self.stand();
             }
@@ -519,6 +531,13 @@ impl Work {
     }
 
     fn stage(&mut self, stage: GuideStage) {
+        if self.settling || self.focusing || !matches!(stage, GuideStage::StarLost {}) {
+            self.shared
+                .losses
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .end(self.guiding.started_at_ms, capture_device::frame::now_ms());
+        }
         self.guiding.stage = stage;
         self.publish();
     }

@@ -120,10 +120,13 @@ impl Driver for Mount {
 }
 
 /// Finds the camera where the mount says it is, unless there are clouds.
-struct Solves(Arc<AtomicBool>);
+struct Solves(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Analyst for Solves {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
+        if self.1.load(Ordering::SeqCst) && frame.metadata.plan_capture_id.is_some() {
+            return Ok(FrameStats::default());
+        }
         InProcess.analyse(frame)
     }
     fn solve(&mut self, exposure: &Exposure) -> Result<PlateSolution, String> {
@@ -176,6 +179,7 @@ pub struct Bench {
     /// The frames to centre with cannot be solved.
     pub clouds: Arc<AtomicBool>,
     pub guide_clouds: Arc<AtomicBool>,
+    pub no_stars: Arc<AtomicBool>,
     pub unplugged: Arc<AtomicBool>,
     /// Where the director keeps things.
     pub data: tempfile::TempDir,
@@ -307,7 +311,11 @@ impl Bench {
         let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), folder);
         let clouds = Arc::new(AtomicBool::new(false));
         let sky = clouds.clone();
-        rig.set_analysts(Arc::new(move || Box::new(Solves(sky.clone()))));
+        let no_stars = Arc::new(AtomicBool::new(false));
+        let dark = no_stars.clone();
+        rig.set_analysts(Arc::new(move || {
+            Box::new(Solves(sky.clone(), dark.clone()))
+        }));
         for (name, driver) in devices {
             rig.add(id(name), driver, OwnerConfig::default()).unwrap();
         }
@@ -366,6 +374,7 @@ impl Bench {
             director,
             clouds,
             guide_clouds,
+            no_stars,
             unplugged,
             data,
             _images: images,

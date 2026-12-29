@@ -56,7 +56,7 @@ mod ops;
 mod rehearsal;
 mod turns;
 
-pub use ops::{Miss, Operations, Wanted};
+pub use ops::{Miss, Operations, Wanted, cloud};
 
 /// The longest exposure, in seconds.
 const LONGEST: f64 = 3600.0;
@@ -239,7 +239,7 @@ impl ExposureRuns {
             ));
         }
         if let Some(request) = &request {
-            self.check_settings(request)?;
+            self.check_settings(request, false)?;
         }
         let mut library = self.library.lock().unwrap_or_else(|e| e.into_inner());
         if !library.contains_key(&name) {
@@ -293,6 +293,7 @@ impl ExposureRuns {
             started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
         });
         let run = ExposureRun {
+            cloud: None,
             started_at_ms,
             deadline,
             taken: vec![0; request.steps.len()],
@@ -497,7 +498,14 @@ impl ExposureRuns {
             if paused {
                 self.not_lent(camera)?;
                 // the equipment may have changed since
-                self.check(&kept.run.request)?;
+                if kept.run.request.cloud_guard
+                    && cloud::held(&self.rig, camera, kept.run.started_at_ms, (self.clock)())?
+                {
+                    self.rig.storage_clear(camera)?;
+                    self.check_settings(&kept.run.request, true)?;
+                } else {
+                    self.check(&kept.run.request)?;
+                }
                 reconcile(&self.rig, &mut kept.run)
                     .map_err(|e| DeviceError::Storage(e.to_string()))?;
             }
@@ -561,7 +569,13 @@ impl ExposureRuns {
             kept.tracked,
         );
         ops.enlisted = needs_the_sky(&kept.run.request).then(|| self.safety.enlist());
+        let clock = self.clock.clone();
         let worker = Worker {
+            clouds: cloud::Watch::new(
+                kept.run.request.cloud_guard,
+                kept.run.started_at_ms,
+                move || clock(),
+            ),
             drift: drift::Drift::new(ops.camera().saved_solves()),
             cutoff: limits::Cutoff {
                 clock: self.clock.clone(),
@@ -593,8 +607,15 @@ impl ExposureRuns {
         });
     }
 
-    fn check_settings(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
+    fn check_settings(
+        &self,
+        request: &ExposureRequest,
+        parked_wait: bool,
+    ) -> Result<(), DeviceError> {
         limits::check(&self.rig, request)?;
+        if request.cloud_guard && (request.center_on.is_none() || self.rig.site().is_none()) {
+            return Err(rejected("Choose a target and set the site for cloud holds"));
+        }
         let ExposureRequest {
             camera,
             steps,
@@ -604,6 +625,7 @@ impl ExposureRuns {
             flip,
             cooling,
             limits: _,
+            cloud_guard: _,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -640,7 +662,11 @@ impl ExposureRuns {
             }
         }
         if let Some(on) = center_on {
-            self.pointing.check(&centering(camera, on))?;
+            if parked_wait {
+                self.pointing.check_target(&centering(camera, on))?;
+            } else {
+                self.pointing.check(&centering(camera, on))?;
+            }
             if on.angle.is_some() && self.rig.behind(camera, DeviceClass::Rotator).is_none() {
                 return Err(rejected(
                     "Use Mount for manual rotation or connect a rotator",
@@ -666,7 +692,7 @@ impl ExposureRuns {
 
     fn check(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
         self.rig.storage_clear(&request.camera)?;
-        self.check_settings(request)?;
+        self.check_settings(request, false)?;
         if needs_the_sky(request)
             && let Some(why) = self.safety.forbids()
         {
@@ -842,6 +868,7 @@ struct Plan {
 
 /// Takes one run's frames until it pauses or ends.
 struct Worker {
+    clouds: cloud::Watch,
     drift: drift::Drift,
     cutoff: limits::Cutoff,
     alarm: watch::Sender<Wanted>,
@@ -894,7 +921,58 @@ impl Worker {
 
     async fn take_all(&mut self) {
         let mut failures = 0;
-        while let Some((index, step)) = self.next() {
+        loop {
+            if lock(&self.runs)[&self.camera].run.next_step().is_none() {
+                match self.clouds.finish(&mut self.ops).await {
+                    Err(Miss::Pause(reason)) => return self.pause(reason),
+                    Err(Miss::Failed(e)) => return self.pause(e.to_string()),
+                    Ok(()) => {
+                        self.next();
+                        return;
+                    }
+                }
+            }
+            let Plan { guide, flip, .. } = self.plan();
+            let recovery = cloud::Recovery {
+                guide: guide.as_ref(),
+                flip: flip.as_ref(),
+                deadline: self.cutoff.deadline.as_ref().map(|d| d.at_ms),
+            };
+            let (runs, camera, rig) = (&self.runs, &self.camera, &self.rig);
+            let tell = |cloud| {
+                let mut runs = lock(runs);
+                let kept = runs.get_mut(camera).unwrap();
+                kept.run.cloud = cloud;
+                publish(rig, &kept.run);
+            };
+            match self.clouds.service(&mut self.ops, recovery, tell).await {
+                Ok(cloud::Status::Exhausted) => {
+                    self.update(|kept| {
+                        kept.light_started = false;
+                        kept.run.stage = ExposureStage::Limited {
+                            reason: "Cloud budget spent".into(),
+                        };
+                        kept.run.focus_next = None;
+                        kept.run.action_next = None;
+                        true
+                    });
+                    return;
+                }
+                Ok(cloud::Status::Waiting) => {
+                    failures = 0;
+                    self.drift.centered();
+                    self.undithered = 0;
+                    if self.ops.wanted() == Wanted::Frames && self.cutoff.reached(0.001).is_none() {
+                        continue;
+                    }
+                }
+                Ok(cloud::Status::Ready) => {}
+                Err(Miss::Pause(why)) => return self.pause(why),
+                Err(Miss::Failed(e)) => return self.pause(e.to_string()),
+            }
+            let Some((index, step)) = self.next() else {
+                return;
+            };
             let taken = self.take(&step).await;
             if matches!(&taken, Err(Miss::Pause(_)))
                 && self.rig.storage_clear(&self.camera).is_err()
@@ -912,6 +990,9 @@ impl Worker {
                     Err(Miss::Pause(reason)) => return self.pause(reason),
                     Err(Miss::Failed(e)) => return self.pause(e.to_string()),
                 }
+            }
+            if matches!(taken, Err(Miss::Failed(_))) && self.clouds.failed_center(&mut self.ops) {
+                continue;
             }
             match taken {
                 Ok(true) => {
@@ -1033,6 +1114,7 @@ impl Worker {
         };
         tracing::info!(camera = %self.camera, ?stage, "exposure run");
         if stage.ended() {
+            kept.run.cloud = None;
             kept.run.focus_next = None;
             kept.run.action_next = None;
         }
@@ -1309,7 +1391,8 @@ impl Worker {
                 .map(|on| (on.ra_hours * 15., on.dec_degrees)),
             ..Default::default()
         });
-        let object = target.and_then(|on| on.name);
+        let listener = self.clouds.listen(&self.ops);
+        let object = target.as_ref().and_then(|on| on.name.clone());
         let taken = self.ops.expose(
             step.seconds,
             step.image_type,
@@ -1321,6 +1404,9 @@ impl Worker {
             return Ok(false);
         };
         if light {
+            if let Some(on) = target.as_ref() {
+                self.clouds.saved(&self.ops, on, &frame, listener).await;
+            }
             self.drift.captured(&frame);
             self.undithered += 1;
         }

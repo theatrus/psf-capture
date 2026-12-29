@@ -12,7 +12,56 @@ pub enum Loss {
     Stopped,
 }
 
+/// Keep just the three latest real losses, even across reacquisitions.
+#[derive(Default)]
+pub(super) struct History(std::collections::VecDeque<(u64, u64, Option<u64>)>);
+
+impl History {
+    pub(super) fn start(&mut self, session: u64, at: u64) {
+        self.0.push_front((session, at, None));
+        self.0.truncate(3);
+    }
+
+    pub(super) fn end(&mut self, session: u64, at: u64) {
+        if let Some((id, _, end)) = self.0.front_mut()
+            && *id == session
+        {
+            end.get_or_insert(at);
+        }
+    }
+
+    fn obscured(&self, since: u64, at: u64, active: Option<u64>) -> bool {
+        let mut recent = 0;
+        for &(id, start, end) in &self.0 {
+            if start < since || start > at {
+                continue;
+            }
+            if start >= at.saturating_sub(300_000) {
+                recent += 1;
+            }
+            let until = end.or_else(|| (active == Some(id)).then_some(at));
+            if until.is_some_and(|t| t.saturating_sub(start) >= 30_000) {
+                return true;
+            }
+        }
+        recent >= 3
+    }
+}
+
 impl Guider {
+    /// Excludes acquisition, dithers, settling and off-axis focus holds.
+    pub fn obscured_since(&self, since: u64) -> bool {
+        let active = self
+            .latest()
+            .filter(|g| matches!(g.stage, GuideStage::StarLost {}))
+            .map(|g| g.started_at_ms);
+        self.shared
+            .losses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .obscured(since, now_ms(), active)
+    }
+
     /// Observe this session alone. Changes of guide frame do not reset
     /// the grace period. A good step clears it.
     pub async fn lost(&self, session: u64, grace: Duration) -> Loss {
@@ -106,4 +155,26 @@ impl Guider {
 
 fn stopped() -> DeviceError {
     DeviceError::Aborted("Guiding stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::History;
+
+    #[test]
+    fn cloud_loss_counts_distinct_occurrences_and_full_durations() {
+        let mut h = History::default();
+        h.start(1, 1000);
+        assert!(!h.obscured(0, 30_999, Some(1)));
+        assert!(!h.obscured(0, 31_000, Some(2)));
+        assert!(h.obscured(0, 31_000, Some(1)));
+        h.end(1, 1100);
+        h.start(2, 50_000);
+        h.end(2, 50_200);
+        assert!(!h.obscured(0, 300_000, None));
+        h.start(2, 300_000);
+        assert!(h.obscured(0, 301_000, None));
+        assert!(!h.obscured(0, 301_001, None));
+        assert!(!h.obscured(301_000, 401_001, Some(2)));
+    }
 }

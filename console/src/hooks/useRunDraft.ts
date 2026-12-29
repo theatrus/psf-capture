@@ -37,6 +37,7 @@ interface Draft {
   draftGuide: RunGuideDraft;
   draftLimits: LimitDraft;
   cooling?: CoolingDraft;
+  clouds?: boolean;
 }
 
 export function stepOf(step: StepDraft): ExposureStep {

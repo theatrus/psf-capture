@@ -6,6 +6,8 @@
 //! with [`Operations`], which one of them has for a camera at a time.
 
 use crate::meridian;
+#[path = "cloud.rs"]
+pub mod cloud;
 #[path = "cooling.rs"]
 mod cooling;
 #[path = "guide_loss.rs"]
@@ -190,6 +192,7 @@ pub struct Operations {
     pub(crate) guided: Option<u64>,
     protection: guide_loss::Protection,
     cooled: bool,
+    missed: Option<capture_types::CloudField>,
 }
 
 /// What [`Operations`] are made of.
@@ -244,6 +247,7 @@ impl Operations {
             guided: None,
             protection: Default::default(),
             cooled: false,
+            missed: None,
         }
     }
 
@@ -731,11 +735,23 @@ impl Operations {
 
     async fn send_to(&mut self, on: &CenterOn) -> Result<(), Miss> {
         self.centered_at = None;
+        self.missed = None;
         let request = centering(&self.camera, on);
         let ended = self.pointing.center(request, self.stops).await?;
         match ended.stage {
             CenteringStage::Centered { off_arcsec } => self.centered_off = Some(off_arcsec),
             CenteringStage::Failed { reason } => {
+                // A centre already tried two solve exposures. Do not
+                // mistake a missing catalog or a motor fault for clouds.
+                if ended.looks.len() >= 2
+                    && ended.looks.iter().rev().take(2).all(|look| {
+                        matches!(&look.result, capture_types::CenteringResult::Unsolved {reason}
+                        if cloud::sky_failure(reason))
+                    })
+                    && let Some(frame) = self.camera().frame()
+                {
+                    self.missed = Some(cloud::field_of(on, &frame.summary));
+                }
                 let why = format!("The target could not be centred: {reason}");
                 return Err(Miss::Failed(DeviceError::Failed(why)));
             }

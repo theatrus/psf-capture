@@ -16,6 +16,7 @@ import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
 import { focusEnded, runEnded, stepName } from '../format';
+import { useCloudHold } from '../hooks/useCloudHold';
 import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useExposureClock } from '../hooks/useExposureClock';
@@ -61,7 +62,9 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const managed = plan && !planEnded(plan.stage);
   const cooling = useCooling(camera, managed ? plan.stage : run?.stage,
     managed ? rig.director?.settings.cooling : run?.request.cooling);
-  const { now, next, tone } = loss ?? runState(rig, camera, showRun ? run : undefined);
+  const cloud = useCloudHold(managed ? (plan.stage.stage === 'working' || plan.stage.stage === 'waiting' ? plan.cloud : undefined)
+    : run?.stage.stage === 'running' ? run.cloud : undefined);
+  const { now, next, tone } = cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
   const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save

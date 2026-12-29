@@ -28,6 +28,9 @@ pub struct DirectorState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cloud: Option<Box<crate::CloudHold>>,
     /// In milliseconds since the Unix epoch.
     pub started_at_ms: u64,
     pub stage: PlanStage,
@@ -167,6 +170,10 @@ pub enum EquipmentReport {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct DirectorSettings {
+    /// Pause and park on sustained loss of stars, guiding or plate solutions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub cloud_guard: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cooling: Option<crate::RunCooling>,
@@ -202,6 +209,7 @@ pub struct DirectorSettings {
 impl Default for DirectorSettings {
     fn default() -> Self {
         Self {
+            cloud_guard: false,
             camera: None,
             filter: None,
             gain: None,
