@@ -7,33 +7,42 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 
-def connect_telescope(process, port):
-    # Older versions of the CCD simulator need a telescope position.
-    deadline = time.monotonic() + 10
+def wait_for_drivers(process, port):
+    # indiserver can accept TCP before its child drivers are ready. Let
+    # the Rust test connect the mount first, then the position-dependent CCD.
+    missing = {
+        "Telescope Simulator", "CCD Simulator", "Focuser Simulator", "Filter Simulator",
+    }
+    deadline = time.monotonic() + 15
     while time.monotonic() < deadline and process.poll() is None:
         try:
-            client = socket.create_connection(("127.0.0.1", port), timeout=5)
+            client = socket.create_connection(("127.0.0.1", port), timeout=1)
         except ConnectionRefusedError:
             time.sleep(0.1)
             continue
         with client:
-            client.sendall(
-                b"<getProperties version='1.7' device='Telescope Simulator'/>\n"
-                b"<newSwitchVector device='Telescope Simulator' name='CONNECTION'>"
-                b"<oneSwitch name='CONNECT'>On</oneSwitch></newSwitchVector>\n"
-            )
-            data = b""
-            while len(data) < 2**20 and time.monotonic() < deadline:
-                chunk = client.recv(8192)
+            parser = ET.XMLPullParser()
+            parser.feed(b"<indi>")
+            client.sendall(b"<getProperties version='1.7'/>\n")
+            retry_at = min(deadline, time.monotonic() + 1)
+            while time.monotonic() < retry_at:
+                try:
+                    chunk = client.recv(8192)
+                except socket.timeout:
+                    break  # Ask again, including drivers that started late.
                 if not chunk:
                     break
-                data += chunk
-                if b"EQUATORIAL_EOD_COORD" in data:
-                    return
-        break
-    raise RuntimeError("No telescope simulator")
+                parser.feed(chunk)
+                for _, element in parser.read_events():
+                    if element.tag == "defSwitchVector" and element.get("name") == "CONNECTION":
+                        missing.discard(element.get("device"))
+                        if not missing:
+                            return
+                    element.clear()
+    raise RuntimeError(f"Missing simulator controls: {sorted(missing)}")
 
 
 def main():
@@ -54,7 +63,7 @@ def main():
             env=env, cwd=home,
         ) as server:
             try:
-                connect_telescope(server, port)
+                wait_for_drivers(server, port)
                 subprocess.run(
                     [test, "--ignored", "--nocapture"],
                     check=True, env=env, timeout=120, cwd=home,
