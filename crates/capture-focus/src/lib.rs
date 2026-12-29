@@ -31,7 +31,7 @@ mod report;
 mod thermal;
 mod triggers;
 
-pub use report::{Purpose, Report, ReportFrame};
+pub use report::{Measurement, Purpose, Receipt, Report, ReportFrame};
 
 use capture_device::{
     Claim, DeviceError, DeviceHandle, EndClaim, Ending, Images, Rig, frame::now_ms,
@@ -1019,6 +1019,7 @@ impl Sweep {
         };
         let report = Report {
             version: report::VERSION,
+            measurement: Some(Measurement::of(self.step)),
             software: concat!("PSF Capture ", env!("CARGO_PKG_VERSION")).into(),
             run: self.run.clone(),
             max_position: self.at.max_position,
@@ -1356,10 +1357,19 @@ impl Sweep {
             .last_frame()
             .ok_or_else(|| Problem("The camera gave no frame".into()))?;
         // by its name alone, so the folder can be moved
-        let file = frame.file.as_deref();
+        let file = frame
+            .file
+            .as_deref()
+            .and_then(|name| name.rsplit('/').next())
+            .map(str::to_owned);
+        let receipt = Receipt::of(&self.rig, &frame);
+        let mut summary = frame.clone();
+        summary.file = file.clone();
         self.frames.push(ReportFrame {
             sequence: frame.sequence,
-            file: file.map(|f| f.rsplit('/').next().unwrap_or(f).to_owned()),
+            file,
+            frame: Some(summary),
+            receipt,
             purpose,
             position: self.at.position,
             temperature_c: self.at.temperature_c,

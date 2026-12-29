@@ -494,6 +494,26 @@ async fn a_saved_run_can_be_gone_through_again() {
     let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(result.matches(), "{result:?}");
     assert_eq!(report.run, run);
+    let settings = report.measurement.as_ref().unwrap();
+    assert!(settings.defocus && settings.detector.starts_with("seiza-stars "));
+    assert_eq!(settings.step, f64::from(run.request.step));
+    for item in &report.frames {
+        let summary = item.frame.as_ref().unwrap();
+        assert_eq!(summary.file, item.file);
+        assert_eq!(summary.sequence, item.sequence);
+        assert_eq!(summary.image_type, ImageType::Focus);
+        assert!(summary.capture_id.is_some());
+        let receipt = item.receipt.as_ref().unwrap();
+        assert_eq!(receipt.sha256.len(), 64);
+        assert_eq!(
+            receipt.bytes,
+            folder
+                .join(item.file.as_ref().unwrap())
+                .metadata()
+                .unwrap()
+                .len()
+        );
+    }
     assert_eq!(report.approach, Some(FocusDirection::Outward));
     assert_eq!((report.overshoot, report.max_position), (100, 10_000));
     let advice = run.curve.as_ref().unwrap().advice.as_ref().unwrap();
