@@ -86,6 +86,23 @@ describe('the setup’s form', () => {
     expect(setupOf(draft).clearance).toBeUndefined();
   });
 
+  it('keeps local Windows driver IDs without a network address or USB serial', () => {
+    const via = 'ascom' as const;
+    const camera = { prog_id: 'ASCOM.Simulator.Camera', bits: 32 };
+    const rotator = { prog_id: 'ASCOM.Simulator.Rotator', bits: 64 };
+    const travel = { min_degrees: 20, max_degrees: 275, reversed: true };
+    const rig = {
+      ...NOTHING,
+      main_camera: { model: 'Local camera', driver: { via, device: camera }, serial: null, direct_usb: false },
+      rotator: { travel, ascom: rotator, alpaca: null },
+    };
+    const draft = draftOf(rig);
+    expect(setupOf(draft)).toEqual(rig);
+    expect(setupOf({ ...draft, simulate: true }).rotator).toEqual({ travel, alpaca: null });
+    draft.main.driver.ascom = undefined;
+    expect(() => setupOf(draft)).toThrow('Select an ASCOM driver');
+  });
+
   it('retains exact INDI device names and requires an address', () => {
     const driver = { via: 'indi' as const, address: 'rig:7624', device: 'CCD Simulator' };
     const setup = { ...NOTHING, main_camera: { model: driver.device, driver, serial: null, direct_usb: false } };

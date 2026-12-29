@@ -13,8 +13,10 @@ if (process.platform === 'win32' && process.env.PSF_TEST_ASCOM === '1') {
     await page.getByLabel('Main camera', { exact: true }).check();
     await page.getByLabel('Main camera driver').selectOption('ascom');
     await page.getByRole('button', { name: 'Find', exact: true }).click();
-    const choice = page.getByText('ASCOM.Simulator.Camera · ' + bits + '-bit', { exact: true });
+    const filter = page.getByRole('searchbox', { name: 'Filter drivers' });
+    const choice = page.getByRole('button', { name: new RegExp(' · ASCOM\\.Simulator\\.Camera · ' + bits + '-bit$') });
     await expect(choice).toBeVisible();
+    if (await filter.isVisible()) await filter.fill('ASCOM.Simulator.Camera');
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
     await choice.click();
     await expect(page.getByRole('button', { name: 'Driver setup' })).toBeEnabled();

@@ -21,6 +21,45 @@ function description(driver: DriverChoice) {
   }
 }
 
+function Installed({ matches, onSelect }: { matches: FoundDriver[]; onSelect: (d: DriverDraft) => void }) {
+  const [filter, setFilter] = useState('');
+  const groups = new Map<string, { name: string; id: string; choices: Map<number, DriverDraft> }>();
+  for (const { driver, name } of matches) {
+    if (driver.via !== 'ascom') continue;
+    const id = driver.device.prog_id;
+    const key = id.toLowerCase();
+    const row = groups.get(key) ?? { id, name, choices: new Map<number, DriverDraft>() };
+    row.choices.set(driver.device.bits, driverDraft(driver, name));
+    groups.set(key, row);
+  }
+  const rows = [...groups.values()].filter(({ name, id }) =>
+    (name + ' ' + id).toLowerCase().includes(filter.trim().toLowerCase()));
+  return (
+    <>
+      {groups.size > 4 && (
+        <input type="search" aria-label="Filter drivers" placeholder="Filter drivers" autoComplete="off" spellCheck={false}
+          value={filter} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+          onChange={(e) => setFilter(e.target.value)} />
+      )}
+      <div className="driver-list">
+        {rows.length === 0 && <span role="status">No matches</span>}
+        {rows.map(({ name, id, choices }) => (
+          <div key={id} className="installed-driver">
+            <div><strong>{name}</strong>{id !== name && <span className="muted">{id}</span>}</div>
+            <div className="driver-bits">
+              {[...choices].map(([bits, d]) => (
+                <button key={bits} type="button" aria-label={`${name} · ${id} · ${bits}-bit`} onClick={() => onSelect(d)}>
+                  {bits}-bit
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function assigned({ setup }: SetupState, id: string) {
   const mount = setup.mount?.connection;
   return [
@@ -91,7 +130,10 @@ export default function DriverFields({ name, kind, driver, onChange, native, sta
         {driver.via === 'alpaca' && driver.name && <span className="muted">{driver.name}</span>}
         {error && <p className="command-error" role="alert">{error}</p>}
         {matches && !matches.length && <span role="status">None found</span>}
-        {matches?.map((m, i) => (
+        {com && !!matches?.length && (
+          <Installed matches={matches} onSelect={(choice) => { onChange(choice); setMatches(null); }} />
+        )}
+        {!com && matches?.map((m, i) => (
           <button className="driver-result" key={i} type="button"
             onClick={() => { onChange(driverDraft(m.driver, m.name)); setMatches(null); }}>
             <strong>{m.name}</strong>
