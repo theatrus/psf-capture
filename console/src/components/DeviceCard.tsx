@@ -1,4 +1,4 @@
-import { Camera, Cpu, Crosshair, Disc3, Focus, RotateCw, Sun } from 'lucide-react';
+import { Camera, Cpu, Crosshair, Disc3, Focus, Plug, RotateCw, Sun } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
@@ -16,6 +16,7 @@ const ICONS = new Map([
   ['filter_wheel', Disc3],
   ['rotator', RotateCw],
   ['cover_calibrator', Sun],
+  ['switch', Plug],
 ]);
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -85,6 +86,8 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
           ? [['Backlash', attention('Uncompensated')] as [string, ReactNode]]
           : []),
       ];
+    case 'switch':
+      return [];
     case 'cover_calibrator':
       return [
         ['Cover', words(state.cover)],
@@ -118,7 +121,7 @@ export default function DeviceCard({ device, showSlew = true, showHome = true }:
         <span className={`badge connection-${connection.state}`}>{words(connection.state)}</span>
       </header>
       <p className="muted">
-        {device.id} · {simulated && device.backend !== 'simulator' && 'Simulated '}{words(device.backend)}
+        {state?.class === 'switch' ? state.name : device.id} · {simulated && device.backend !== 'simulator' && 'Simulated '}{words(device.backend)}
         {device.network === 'bridge' && <span className="attention"> · Remote bridge</span>}
         {device.network === 'direct' && ' · Network'}
       </p>
@@ -130,7 +133,7 @@ export default function DeviceCard({ device, showSlew = true, showHome = true }:
         </p>
       )}
       {'reason' in connection && <p className="attention">{connection.reason}</p>}
-      {state && (
+      {state && state.class !== 'switch' && (
         <dl>
           {fields(device.id, state).map(([name, value]) => (
             <div key={name} className={name === 'Model' || name === 'Fault' ? 'wide' : undefined}>

@@ -26,6 +26,20 @@ const RIG: Setup = {
 };
 
 describe('the setup’s form', () => {
+  it('keeps power approvals with a named rig and preserves read-only switches', () => {
+    const drivers = [
+      { via: 'simulator' } as const,
+      { via: 'alpaca', device: { address: 'switch.local:11111', number: 1 } } as const,
+      { via: 'ascom', device: { prog_id: 'ASCOM.Simulator.Switch', bits: 32 } } as const,
+    ];
+    for (const driver of drivers) {
+      for (const outputs of [[], [{ device: 'Pier', id: 1, name: 'Fan' }]]) {
+        const setup = { ...NOTHING, simulate: driver.via === 'simulator', power: { driver, outputs } };
+        expect(setupOf(draftOf(setup))).toEqual(setup);
+      }
+    }
+  });
+
   it('gives back the setup it was made from', () => {
     for (const setup of [NOTHING, RIG, { ...NOTHING, simulate: true },
       { ...RIG, image_format: 'xisf' as const }, { ...NOTHING, simulate: true, image_format: 'xisf' as const }]) {

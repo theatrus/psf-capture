@@ -63,6 +63,11 @@ separate COM server or prove that physical motion stopped.
   installed, run `cargo test -p capture-driver-ascom --lib installed_camera_simulator -- --ignored --nocapture`.
   Both host sizes captured 800 × 600 pixels and aborted a 30 s exposure.
   These were two clients of the same installed simulator.
+- With the Switch simulator installed, use
+  `cargo test -p capture-driver-ascom --lib installed_power_simulator -- --ignored --nocapture`.
+  The 32-bit and 64-bit hosts both read the factory simulator, switched
+  its Generic Power switch on, verified it and restored it to off.
+  See [Power](power.md) for operator controls and limits.
 - With the CoverCalibrator simulator installed, use
   `cargo test -p capture-driver-ascom --lib installed_panel_simulator -- --ignored --nocapture`.
   Both bitnesses reported a 0–100 range, verified level 33, stopped

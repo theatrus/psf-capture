@@ -10,11 +10,13 @@ mod camera;
 pub mod com;
 mod mount;
 mod panel;
+mod power;
 mod rotator;
 pub use accessories::{FilterWheel, Focuser};
 pub use camera::Camera;
 pub use mount::Telescope;
 pub use panel::panel;
+pub use power::{SwitchConnection, power, simulated_power};
 pub use rotator::Rotator;
 
 pub type Result<T> = std::result::Result<T, DeviceError>;

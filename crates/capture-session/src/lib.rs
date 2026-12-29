@@ -64,7 +64,7 @@ mod mount_dither;
 mod ops;
 pub mod policy;
 mod pulse;
-pub use pulse::{HomeSearch, PanelWork, PulseTest};
+pub use pulse::{AccessoryWork, HomeSearch, PulseTest};
 mod rehearsal;
 mod routines;
 mod turns;

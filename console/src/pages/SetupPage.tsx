@@ -1,5 +1,6 @@
 import NamedSetups from '../components/NamedSetups';
 import { useNamedSetups } from '../hooks/useNamedSetups';
+import PowerOutputs from '../components/PowerOutputs';
 import DriverFields from '../components/DriverFields';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -228,8 +229,9 @@ function Form({ state }: { state: SetupState }) {
   const [switching, lock] = useState(false);
   const busy = switching || search.sending || save.sending;
   const known = found ?? NOTHING_FOUND;
-  const { mount, main, guide, focuser, wheel, optics, panel, rotator } = draft;
+  const { mount, main, guide, focuser, wheel, optics, power, panel, rotator } = draft;
   const change = (to: Partial<SetupDraft>) => setDraft({ ...draft, ...to });
+  const setPower = (to: Partial<typeof power>) => change({ power: { ...power, ...to } });
   const setPanel = (to: Partial<typeof panel>) => change({ panel: { ...panel, ...to } });
   const setRotator = (to: Partial<typeof rotator>) => change({ rotator: { ...rotator, ...to } });
   const setOptics = (to: Partial<typeof optics>) => change({ optics: { ...optics, ...to } });
@@ -266,7 +268,7 @@ function Form({ state }: { state: SetupState }) {
               ['real', 'Hardware'],
               ['simulated', 'Simulated'],
             ]}
-            onChange={(which) => change({ simulate: which === 'simulated' })}
+            onChange={(which) => change({ simulate: which === 'simulated', power: { ...power, outputs: [] } })}
           />
           <Select
             label="Local files"
@@ -438,6 +440,12 @@ function Form({ state }: { state: SetupState }) {
             )}
           </Part>
         )}
+        <Part name="Power" on={power.on} onSwitch={(on) => setPower({ on, outputs: [] })}>
+          {!draft.simulate && <DriverFields state={state} name="Power" kind="switch" driver={power.driver}
+            onChange={(driver) => setPower({ driver, outputs: [] })} />}
+          <PowerOutputs setup={state.setup} simulate={draft.simulate} power={power}
+            change={(outputs) => setPower({ outputs })} />
+        </Part>
         {(draft.simulate || main.on) && (
           <Part name="Optics" on={optics.on} onSwitch={(on) => setOptics({ on })}>
             <div className="row">

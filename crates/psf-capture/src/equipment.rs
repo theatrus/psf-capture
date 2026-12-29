@@ -329,6 +329,34 @@ impl Parts {
                     .and_then(|a| NetworkLink::Bridge.for_address(&a.address)),
             )?;
         }
+        if let Some(power) = &setup.power {
+            use capture_types::PowerDriver;
+            power.check(setup.simulate).map_err(anyhow::Error::msg)?;
+            let outputs = power.outputs.clone();
+            let network = match &power.driver {
+                PowerDriver::Alpaca { device } => NetworkLink::Bridge.for_address(&device.address),
+                _ => None,
+            };
+            let driver: Box<dyn Driver> = match &power.driver {
+                PowerDriver::Simulator => Box::new(ascom::simulated_power(outputs)),
+                PowerDriver::Ascom { device } => Box::new(ascom::power(
+                    Com::new(DeviceClass::Switch, device)?,
+                    outputs,
+                )),
+                PowerDriver::Alpaca { device } => {
+                    Box::new(capture_driver_alpaca::power(device, outputs)?)
+                }
+            };
+            rig.add_linked(
+                DeviceId::new("power"),
+                driver,
+                OwnerConfig {
+                    poll_interval: Duration::from_secs(2),
+                    ..config(Duration::from_secs(30))
+                },
+                network,
+            )?;
+        }
         if let Some(panel) = &setup.panel {
             panel.check(setup.simulate).map_err(anyhow::Error::msg)?;
             let driver: Box<dyn Driver> = match panel {

@@ -2961,7 +2961,7 @@ PSF Guard grades and counts.
 
 ### Phase 4: observatory and remote
 
-- Roof and dome, weather, power switches.
+- Roof and dome, weather, [attended power switches](../power.md).
 - The watchdog and emergency routine, with each mount driver's
   stand-alone stop.
 - The 10Micron pointing model run.

@@ -21,7 +21,7 @@ sealed class Host
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly int Bits = IntPtr.Size * 8;
     static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
-    static readonly string[] Kinds = { "Camera", "Focuser", "FilterWheel", "Telescope", "Rotator", "CoverCalibrator" };
+    static readonly string[] Kinds = { "Camera", "Focuser", "FilterWheel", "Telescope", "Rotator", "CoverCalibrator", "Switch" };
     static object Driver;
     static bool ConnectedHere;
 
@@ -99,6 +99,7 @@ sealed class Host
                     result = (bool)Get("Connected");
                     break;
                 case "get": result = Read(q.key); break;
+                case "indexed": result = Channel(q.key, Int16.Parse(q.args[0], Culture)); break;
                 case "put": Change(q.key, q.args); break;
                 case "image": Image(q.width, q.height); return;
                 case "close": Close(); Application.ExitThread(); break;
@@ -247,6 +248,19 @@ sealed class Host
         return Get(key);
     }
 
+    static object Channel(string key, short id)
+    {
+        switch (key)
+        {
+            case "getswitchname": case "canwrite": case "minswitchvalue": case "maxswitchvalue":
+            case "switchstep": case "getswitch": case "getswitchvalue":
+            case "canasync": case "statechangecomplete":
+                return Driver.GetType().InvokeMember(key, Flags | BindingFlags.InvokeMethod, null,
+                                                      Driver, new object[]{id}, Culture);
+            default: throw new ArgumentException("Unknown switch property");
+        }
+    }
+
     static void Change(string key,string[] args)
     {
         switch (key)
@@ -262,6 +276,7 @@ sealed class Host
             case "movemechanical": Invoke("MoveMechanical",Single.Parse(args[0],Culture)); break;
             case "slewtocoordinatesasync": Invoke("SlewToCoordinatesAsync",Double.Parse(args[0],Culture),Double.Parse(args[1],Culture)); break;
             case "pulseguide": Invoke("PulseGuide",Int32.Parse(args[0],Culture),Int32.Parse(args[1],Culture)); break;
+            case "setswitch": Invoke("SetSwitch",Int16.Parse(args[0],Culture),Boolean.Parse(args[1])); break;
             case "calibratoron": Invoke("CalibratorOn",Int32.Parse(args[0],Culture)); break;
             case "opencover": case "closecover": case "haltcover": case "calibratoroff":
             case "abortexposure": case "halt": case "abortslew": case "park": case "unpark": case "findhome":

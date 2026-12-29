@@ -26,6 +26,8 @@ pub mod interrupt;
 pub mod operator;
 pub mod owner;
 pub mod panel;
+#[cfg(test)]
+mod power_tests;
 pub mod telescope;
 
 pub use analysis::{Analyst, Analysts, InProcess};
@@ -36,7 +38,7 @@ pub use frame::{Frame, Metadata, Sensor, Shot};
 mod guide_window;
 pub use images::Images;
 pub use interrupt::Interrupt;
-pub use owner::{DeviceHandle, Guard, HOME, OwnerConfig, Rig, SetupChange};
+pub use owner::{DeviceHandle, Guard, HOME, OwnerConfig, PowerReply, Rig, SetupChange};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
 

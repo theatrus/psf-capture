@@ -2,31 +2,56 @@
 //! Serialize admission with the handoff so an exposure cannot slip in
 //! between checking the last command and making a reservation visible.
 
-use super::{DeviceHandle, Output, Rig, Shared};
+use super::{DeviceHandle, Interrupt, Output, Rig, Sent, Shared};
 use crate::{DeviceError, frame::now_ms, operator};
 use capture_types::{
     CommandSource, DeviceClass, DeviceCommand, DeviceId, DeviceReservation, DeviceState,
     JournalRecord, ReleaseDevice, ReserveDevice,
 };
 use std::sync::{Arc, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn refused(message: impl Into<String>) -> DeviceError {
     DeviceError::Rejected(message.into())
 }
 
+#[derive(Default)]
+pub(super) enum Admission {
+    #[default]
+    Open,
+    Setup,
+    Power(Interrupt, Instant),
+}
+
+/// The owner retains this through readback, even if the client leaves.
+pub(super) struct PowerChange(Arc<Shared>);
+
+impl Drop for PowerChange {
+    fn drop(&mut self) {
+        *self.0.admission() = Admission::Open;
+    }
+}
+
 impl Shared {
-    fn admission(&self) -> MutexGuard<'_, bool> {
+    fn admission(&self) -> MutexGuard<'_, Admission> {
         self.admissions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn open_gate(&self) -> Result<MutexGuard<'_, bool>, DeviceError> {
-        let gate = self.admission();
-        if *gate {
-            return Err(refused("Wait for the rig to reconnect"));
+    pub(super) fn power_interrupt(&self, base: &Interrupt) -> Result<Interrupt, DeviceError> {
+        match &*self.admission() {
+            Admission::Power(stop, deadline) => Ok(base.including(stop).until(*deadline)),
+            _ => Err(refused("Confirm the power change again")),
         }
-        Ok(gate)
+    }
+
+    fn open_gate(&self) -> Result<MutexGuard<'_, Admission>, DeviceError> {
+        let gate = self.admission();
+        match *gate {
+            Admission::Setup => Err(refused("Wait for the rig to reconnect")),
+            Admission::Power(..) => Err(refused("Wait for the power change")),
+            Admission::Open => Ok(gate),
+        }
     }
 }
 
@@ -47,7 +72,7 @@ impl SetupChange<'_> {
 impl Drop for SetupChange<'_> {
     fn drop(&mut self) {
         if !self.replaced {
-            *self.shared.admission() = false;
+            *self.shared.admission() = Admission::Open;
         }
     }
 }
@@ -55,7 +80,7 @@ impl Drop for SetupChange<'_> {
 impl DeviceHandle {
     /// A claim already in progress keeps the devices it acquired until
     /// it finishes restoring them. Only new work goes through this gate.
-    pub(super) fn access(&self, path: bool) -> Result<MutexGuard<'_, bool>, DeviceError> {
+    pub(super) fn access(&self, path: bool) -> Result<MutexGuard<'_, Admission>, DeviceError> {
         let shared = &self.board.shared;
         let gate = shared.open_gate()?;
         let check = |id: &DeviceId, r: Option<&DeviceReservation>| {
@@ -115,6 +140,10 @@ impl DeviceHandle {
             Some(DeviceState::Focuser(state)) => state.moving,
             Some(DeviceState::FilterWheel(state)) => state.moving,
             Some(DeviceState::Rotator(state)) => state.moving,
+            Some(DeviceState::CoverCalibrator(state)) => {
+                state.cover == capture_types::CoverPosition::Moving
+                    || state.lamp == capture_types::LampState::Changing
+            }
             _ => false,
         }
     }
@@ -137,9 +166,83 @@ impl DeviceHandle {
     }
 }
 
+/// The power command was queued while the run was still known to be
+/// paused. The caller can await its readback outside the run locks.
+pub struct PowerReply {
+    rig: Arc<Rig>,
+    id: DeviceId,
+    sent: Sent,
+}
+
+impl PowerReply {
+    pub async fn wait(self) -> Result<(), DeviceError> {
+        let device = self
+            .rig
+            .get(&self.id.0)
+            .ok_or_else(|| refused("Switch disconnected"))?;
+        device.answer(self.sent).await.map(drop)
+    }
+}
+
 impl Rig {
+    /// Cancel preflight without sending an on/off command. A write already
+    /// on the wire still needs to be read back.
+    pub fn cancel_power_change(&self) {
+        if let Admission::Power(stop, _) = &*self.shared.admission() {
+            stop.raise();
+        }
+    }
+
+    /// Require an idle rig without taking its devices away from their
+    /// owners. In particular, never end guiding to obtain a power change.
+    /// Stop, lamp-off and protective actions can still go through.
+    pub fn change_power(
+        self: &Arc<Self>,
+        id: &DeviceId,
+        command: DeviceCommand,
+    ) -> Result<PowerReply, DeviceError> {
+        if operator::current().source != CommandSource::Console
+            || !matches!(command, DeviceCommand::Power { .. })
+        {
+            return Err(refused("Use Power in the rig console"));
+        }
+        let device = self
+            .get(&id.0)
+            .filter(|d| d.info.class == DeviceClass::Switch)
+            .ok_or_else(|| refused("Connect a power switch"))?;
+        {
+            let mut admission = self.shared.open_gate()?;
+            for d in self.devices() {
+                if d.working() {
+                    return Err(refused(format!("Wait for {}", d.info.name)));
+                }
+                if let Some(r) = &d.snapshot.borrow().reservation
+                    && (r.actor != operator::current() || !r.ready)
+                {
+                    return Err(refused(format!("{} is reserved", d.info.name)));
+                }
+            }
+            *admission = Admission::Power(
+                Interrupt::default(),
+                Instant::now() + Duration::from_secs(10),
+            );
+        }
+        let sent = device.send(
+            command,
+            Output {
+                power: Some(PowerChange(self.shared.clone())),
+                ..Output::default()
+            },
+        )?;
+        Ok(PowerReply {
+            rig: self.clone(),
+            id: id.clone(),
+            sent,
+        })
+    }
+
     pub fn begin_setup(&self) -> Result<SetupChange<'_>, DeviceError> {
-        *self.shared.open_gate()? = true;
+        *self.shared.open_gate()? = Admission::Setup;
         Ok(SetupChange {
             shared: &self.shared,
             replaced: false,

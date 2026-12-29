@@ -182,6 +182,9 @@ pub struct Setup {
     pub panel: Option<crate::PanelSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub power: Option<crate::PowerSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub clearance: Option<crate::MountLimits>,
     /// Simulated equipment of every kind, to try things out. Nothing else
     /// may be given with it.
@@ -448,6 +451,10 @@ impl Setup {
                     .and_then(|v| v.ascom.as_ref())
                     .map(|d| (Rotator, d)),
             )
+            .chain(self.power.as_ref().and_then(|p| match &p.driver {
+                crate::PowerDriver::Ascom { device } => Some((crate::DeviceClass::Switch, device)),
+                _ => None,
+            }))
             .chain(self.panel.as_ref().and_then(|p| match p {
                 crate::PanelSetup::Ascom { device } => {
                     Some((crate::DeviceClass::CoverCalibrator, device))
@@ -462,6 +469,9 @@ impl Setup {
 
     /// Whether this can be a rig, or what is wrong with it.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(power) = &self.power {
+            power.check(self.simulate)?;
+        }
         if let Some(panel) = &self.panel {
             if !self.simulate && self.main_camera.is_none() {
                 return Err("Add a main camera before the panel".into());
@@ -504,6 +514,7 @@ impl Setup {
             clearance: self.clearance.clone(),
             rotator: self.rotator.clone(),
             panel: self.panel.clone(),
+            power: self.power.clone(),
             ..Self::default()
         };
         if self.simulate && *self != alone {

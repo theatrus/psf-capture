@@ -123,7 +123,7 @@ export type ObservedTimes = { camera: DeviceId, filter_ms: number | null, center
 
 export type TimingReport = { current: number, setup: number, earlier: number | null, through_ms: number | null, truncated: boolean, times: Array<StepSummary>, step_times: Array<ObservedTimes>, };
 
-export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState | { "class": "cover_calibrator" } & PanelState;
+export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState | { "class": "cover_calibrator" } & PanelState | { "class": "switch" } & PowerState;
 
 /**
  * The way a focuser moves: outward is toward higher positions.
@@ -561,7 +561,7 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "cover", open: boolean, } | { "command": "lamp", brightness: number, } | { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "retry_save", issued: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
+export type DeviceCommand = { "command": "power", id: number, name: string, enabled: boolean, revision: string, } | { "command": "cover", open: boolean, } | { "command": "lamp", brightness: number, } | { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "retry_save", issued: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
@@ -1846,7 +1846,7 @@ export type ImageFormat = "fits" | "xisf";
 /**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = { image_format?: ImageFormat, rotator?: RotatorSetup, panel?: PanelSetup, clearance?: MountLimits,
+export type Setup = { image_format?: ImageFormat, rotator?: RotatorSetup, panel?: PanelSetup, power?: PowerSetup, clearance?: MountLimits,
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
@@ -1923,6 +1923,25 @@ export type RotatorSetup = {
 alpaca: AlpacaAddress | null, ascom?: AscomAddress, travel: RotatorTravel, };
 
 export type RotatorState = { degrees: number, moving: boolean, travel: RotatorTravel, };
+
+export type PowerSetup = { driver: PowerDriver, outputs: Array<PowerOutput>, };
+
+export type PowerDriver = { "via": "simulator" } | { "via": "ascom", device: AscomAddress, } | { "via": "alpaca", device: AlpacaAddress, };
+
+export type PowerOutput = { device: string, id: number, name: string, };
+
+export type PowerChannel = { id: number, name: string, writable: boolean, min: number, max: number, step: number, value: number | null,
+/**
+ * Only two-state channels have an on/off reading.
+ */
+enabled: boolean | null,
+/**
+ * A single-use reference to this output's confirmed state. None for
+ * unapproved, read-only, variable or unavailable channels.
+ */
+revision: string | null, };
+
+export type PowerState = { name: string, channels: Array<PowerChannel>, };
 
 export type PanelSetup = { "driver": "simulator" } | { "driver": "ofp2", serial: string, } | { "driver": "alpaca", device: AlpacaAddress, } | { "driver": "ascom", device: AscomAddress, };
 

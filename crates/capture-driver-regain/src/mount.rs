@@ -203,6 +203,7 @@ impl Driver for RegainMount {
             | DeviceCommand::CoolerOff {}
             | DeviceCommand::MoveFocuser { .. }
             | DeviceCommand::Cover { .. }
+            | DeviceCommand::Power { .. }
             | DeviceCommand::Lamp { .. }
             | DeviceCommand::Rotate { .. }
             | DeviceCommand::SelectFilter { .. } => {

@@ -8,6 +8,14 @@ mod wire;
 use capture_device::{DeviceError, Driver};
 use capture_types::AlpacaAddress;
 
+pub fn power(
+    address: &AlpacaAddress,
+    outputs: Vec<capture_types::PowerOutput>,
+) -> Result<impl Driver + use<>, DeviceError> {
+    let api = wire::Api::new(address, "switch", 3)?;
+    Ok(capture_driver_ascom::power(api, outputs))
+}
+
 pub fn panel(address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
     let api = wire::Api::new(address, "covercalibrator", 2)?;
     Ok(capture_driver_ascom::panel(api))

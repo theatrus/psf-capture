@@ -111,8 +111,21 @@ impl Api {
         Ok(self.client.as_ref().unwrap())
     }
     pub(crate) fn get<T: DeserializeOwned>(&mut self, method: &str) -> Result<T, DeviceError> {
+        self.read(method, &[])
+    }
+    fn read<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        args: &[(&str, u16)],
+    ) -> Result<T, DeviceError> {
         let url = format!("{}/{method}", self.base);
-        let reply = self.client()?.get(url).query(&ids()).send().map_err(lost)?;
+        let reply = self
+            .client()?
+            .get(url)
+            .query(&ids())
+            .query(args)
+            .send()
+            .map_err(lost)?;
         serde_json::from_value(decode(reply, 256 * 1024)?)
             .map_err(|e| lost(format!("{method}: {e}")))
     }
@@ -183,6 +196,12 @@ impl Api {
             }
         }
         self.connected_here = false;
+    }
+}
+
+impl capture_driver_ascom::SwitchConnection for Api {
+    fn channel<T: DeserializeOwned>(&mut self, key: &str, id: u16) -> Result<T, DeviceError> {
+        self.read(key, &[("Id", id)])
     }
 }
 

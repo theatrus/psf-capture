@@ -17,7 +17,7 @@ mod panel_gate;
 pub use home::HOME;
 #[path = "reservation.rs"]
 mod reservation;
-pub use reservation::SetupChange;
+pub use reservation::{PowerReply, SetupChange};
 #[path = "storage.rs"]
 mod storage;
 #[path = "timing.rs"]
@@ -99,7 +99,7 @@ struct Shared {
     views: Mutex<Views>,
     /// Serialize new reservations with direct dispatch and new claims. Never
     /// wait here for an operation to finish. Stop and safety bypass this lock.
-    admissions: Mutex<bool>,
+    admissions: Mutex<reservation::Admission>,
     setup_seq: OnceLock<u64>,
     mount_profile: OnceLock<String>,
     guard: OnceLock<Arc<dyn Guard>>,
@@ -187,6 +187,7 @@ struct Output {
     exposure: Option<(Instant, Duration)>,
     home_by: Option<Instant>,
     panel: Option<panel_gate::Access>,
+    power: Option<reservation::PowerChange>,
     panel_brightness: Option<u32>,
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
@@ -663,6 +664,9 @@ impl DeviceHandle {
         if !command.routine() || output.recorded_pulse {
             output.actor = Some(Box::new(crate::operator::current()));
         }
+        if matches!(command, DeviceCommand::Power { .. }) && output.power.is_none() {
+            return Err(DeviceError::Rejected("Use Power in the rig console".into()));
+        }
         self.may(&command)?;
         let moves = command.moves() || output.recorded_pulse;
         // an exposure's own length comes on top of the device's deadline
@@ -1030,7 +1034,7 @@ impl Owner {
                             Ok(None) => {}
                         }
                     }
-                    let path = output.panel.take();
+                    let path = (output.panel.take(), output.power.take());
                     let result = self.execute(command, *output).map(|()| {
                         self.unmeasured
                             .as_ref()
@@ -1197,6 +1201,11 @@ impl Owner {
                         }
                         if survey && let DeviceCommand::MoveFocuser { position } = &command {
                             return self.driver.survey_move(*position, &self.interrupt);
+                        }
+                        if matches!(command, DeviceCommand::Power { .. }) {
+                            let stop = self.shared.power_interrupt(&self.interrupt)?;
+                            stop.check()?;
+                            return self.driver.command(&command, &stop);
                         }
                         return self.driver.command(&command, &self.interrupt);
                     }

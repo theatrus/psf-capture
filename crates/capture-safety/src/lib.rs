@@ -622,6 +622,18 @@ impl Guard for UnderRoof {
         command: &DeviceCommand,
     ) -> Result<(), String> {
         if let Some(shared) = self.0.upgrade() {
+            if matches!(command, DeviceCommand::Power { .. }) {
+                let state = shared.look();
+                if state.acting
+                    || state.trouble.is_some()
+                    || state.rehearsal.is_some_and(|r| r.active())
+                {
+                    return Err("Check safety before changing power".into());
+                }
+                if let Some(reason) = refuses(&state.verdict, true) {
+                    return Err(reason.reason);
+                }
+            }
             // Repeat the numeric checks at dispatch. This also covers a
             // manual test frame or focus exposure from the paused console.
             if matches!(
@@ -1086,6 +1098,7 @@ impl Safety {
     /// Stops a roof that is being closed, and gives up what else is being
     /// done, as a person stops the whole rig.
     pub fn stop(&self) {
+        self.shared.rig.cancel_power_change();
         self.shared.stops.fetch_add(1, Ordering::SeqCst);
     }
 

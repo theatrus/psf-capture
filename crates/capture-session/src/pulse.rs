@@ -43,53 +43,66 @@ impl PulseTest {
     }
 }
 
-/// An attended panel change holds the same manual slot as homing.
+enum Accessory {
+    Panel(Claim, DeviceId, DeviceCommand),
+    Power(capture_device::PowerReply),
+}
+
+/// An attended accessory change holds the same manual slot as homing.
 /// Stop and lamp-off bypass this slot and the panel claim.
-pub struct PanelWork {
-    id: DeviceId,
-    command: DeviceCommand,
-    claim: Claim,
+pub struct AccessoryWork {
+    accessory: Accessory,
     _watch: capture_safety::Enlisted,
     _permit: OwnedSemaphorePermit,
 }
 
-impl PanelWork {
+impl AccessoryWork {
     pub async fn send(self) -> Result<(), DeviceError> {
-        self.claim.command(&self.id, self.command).await
+        match self.accessory {
+            Accessory::Panel(claim, id, command) => claim.command(&id, command).await,
+            Accessory::Power(reply) => reply.wait().await,
+        }
     }
 }
 
 impl ExposureRuns {
-    pub fn panel_work(
+    pub fn accessory_work(
         &self,
         id: &DeviceId,
         command: DeviceCommand,
-    ) -> Result<PanelWork, DeviceError> {
-        if !matches!(
-            command,
-            DeviceCommand::Cover { .. } | DeviceCommand::Lamp { brightness: 1.. }
-        ) {
-            return Err(rejected("Choose a panel action"));
-        }
+    ) -> Result<AccessoryWork, DeviceError> {
+        let class = match command {
+            DeviceCommand::Cover { .. } | DeviceCommand::Lamp { brightness: 1.. } => {
+                DeviceClass::CoverCalibrator
+            }
+            DeviceCommand::Power { .. } => DeviceClass::Switch,
+            _ => return Err(rejected("Choose a manual action")),
+        };
         let runs = lock(&self.runs);
         self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
         self.check_loops()?;
         let handle = self
             .rig
             .get(&id.0)
-            .filter(|d| d.info().class == DeviceClass::CoverCalibrator)
-            .ok_or_else(|| rejected("Connect a panel"))?;
+            .filter(|d| d.info().class == class)
+            .ok_or_else(|| rejected("Check the accessory"))?;
         handle.may(&command)?;
         let permit = self
             .pulse
             .clone()
             .try_acquire_owned()
             .map_err(|_| rejected("Wait for equipment"))?;
-        let claim = Claim::take(self.rig.clone(), vec![id.clone()], "Panel")?;
-        Ok(PanelWork {
-            id: id.clone(),
-            command,
-            claim,
+        let accessory = if class == DeviceClass::Switch {
+            Accessory::Power(self.rig.change_power(id, command)?)
+        } else {
+            Accessory::Panel(
+                Claim::take(self.rig.clone(), vec![id.clone()], "Panel")?,
+                id.clone(),
+                command,
+            )
+        };
+        Ok(AccessoryWork {
+            accessory,
             _watch: self.safety.enlist(),
             _permit: permit,
         })

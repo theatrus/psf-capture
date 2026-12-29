@@ -86,6 +86,11 @@ to **ASCOM**. Use **Find** to select an installed driver. Run **Driver
 setup** on the rig before you **Save & connect**. See [local ASCOM
 hosts, sign-in and recovery](docs/ascom.md).
 
+To inspect a [power switch](docs/power.md), enable **Setup → Power**
+and choose **Save & connect**. Each output starts read-only. Approve an
+auxiliary outlet in Setup before using **Turn on** or **Turn off** in
+**Devices** or **Run → Manual → Equipment**.
+
 To **connect through INDI**, select **Hardware** in **Setup**, enable
 a camera, mount, focuser or wheel and select **INDI**. Enter the server
 as `host:port`, select **Find**, choose the device and **Save & connect**.

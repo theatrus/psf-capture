@@ -96,6 +96,8 @@ export function commandText(sent: DeviceCommand): string {
       return sent.enabled ? 'Start tracking' : 'Stop tracking';
     case 'move_focuser':
       return `Move to ${sent.position}`;
+    case 'power':
+      return `#${sent.id} ${sent.name} · ${sent.enabled ? 'On' : 'Off'}`;
     case 'cover':
       return sent.open ? 'Open cover' : 'Close cover';
     case 'lamp':

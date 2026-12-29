@@ -8,6 +8,8 @@ import type {
   MountConnection,
   MountMake,
   MountLimits,
+  PowerOutput,
+  PowerDriver,
   Setup,
   StarProfile,
 } from './api/types';
@@ -16,6 +18,7 @@ import type {
 export interface SetupDraft {
   simulate: boolean;
   imageFormat: NonNullable<Setup['image_format']>;
+  power: { on: boolean; driver: DriverDraft; outputs: PowerOutput[] };
   panel: { on: boolean; driver: DriverDraft; serial: string };
   rotator: { on: boolean; driver: DriverDraft; min: string; max: string; reversed: boolean };
   clearance: {
@@ -91,11 +94,17 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, image_format, panel, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, image_format, power, panel, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
     imageFormat: image_format ?? 'fits',
+    power: {
+      on: !!power,
+      driver: driverDraft(power?.driver && power.driver.via !== 'simulator'
+        ? power.driver : { via: 'alpaca', device: { address: '', number: 0 } }),
+      outputs: power?.outputs ?? [],
+    },
     panel: {
       on: !!panel,
       driver: driverDraft(panel?.driver === 'ascom' ? { via: 'ascom', device: panel.device }
@@ -246,6 +255,13 @@ export function limitsOf(c: SetupDraft['clearance']): MountLimits {
     home_clear: c.home, allow_assumed: c.assumed };
 }
 
+export function powerDriver(draft: SetupDraft['power'], simulate: boolean): PowerDriver {
+  if (simulate) return { via: 'simulator' };
+  const driver = driverOf(draft.driver);
+  if (driver?.via === 'alpaca' || driver?.via === 'ascom') return driver;
+  throw new Error('Select a switch');
+}
+
 function panelOf(p: SetupDraft['panel']): Pick<Setup, 'panel'> {
   if (!p.on) return {};
   const driver = driverOf(p.driver);
@@ -292,14 +308,16 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
 
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, imageFormat, panel, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, imageFormat, power, panel, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
   const format = imageFormat === 'xisf' ? { image_format: imageFormat } : {};
+  const outlets = power.on ? { power: { driver: powerDriver(power, simulate), outputs: power.outputs } } : {};
   if (simulate) {
-    return { simulate, ...format, ...rotatorOf(rotator, true), ...(panel.on && { panel: { driver: 'simulator' } }), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...format, ...outlets, ...rotatorOf(rotator, true), ...(panel.on && { panel: { driver: 'simulator' } }), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
     ...format,
+    ...outlets,
     ...(mount.on && clearance.on && { clearance: limitsOf(clearance) }),
     ...(main.on ? opticsOf(optics) : {}),
     ...(main.on ? panelOf(panel) : {}),

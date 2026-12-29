@@ -1,0 +1,41 @@
+.power-controls {
+  margin-top: 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.power-list {
+  display: grid;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.power-list > li, .power-confirm {
+  display: grid;
+  align-items: center;
+  gap: 0.45rem 0.65rem;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.power-list > li {
+  border-top: 1px solid var(--color-row-divider);
+  padding-block: 0.7rem;
+}
+.power-name {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.875rem;
+}
+.power-name .muted { font-size: 0.79rem; }
+.power-value {
+  font-variant-numeric: tabular-nums;
+  justify-self: end;
+  max-width: 9ch;
+  grid-column: -2;
+}
+.power-value:has(+ button) { grid-column: 2; }
+.power-confirm {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-column: 1 / -1;
+  padding-top: 0.35rem;
+}
+.power-controls p { margin: 0.35rem 0; }
+.power-controls button { margin: 0; }

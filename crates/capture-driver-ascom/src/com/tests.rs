@@ -256,3 +256,60 @@ fn installed_panel_simulator() {
         panel.close();
     }
 }
+
+#[test]
+#[ignore = "Requires the installed ASCOM Switch Simulator on an attended Windows desktop"]
+fn installed_power_simulator() {
+    let found = discover().unwrap();
+    for bits in [32, 64] {
+        let a = AscomAddress {
+            prog_id: "ASCOM.Simulator.Switch".into(),
+            bits,
+        };
+        assert!(found.iter().any(|d| d.class == DeviceClass::Switch
+            && d.driver == DriverChoice::Ascom { device: a.clone() }));
+        let mut power = crate::power(Com::new(DeviceClass::Switch, &a).unwrap(), vec![]);
+        let DeviceState::Switch(state) = power.state().unwrap() else {
+            panic!("Missing switch")
+        };
+        power.close();
+        eprintln!("{bits}-bit {state:?}");
+        assert!(!state.channels.is_empty());
+        assert!(state.channels.iter().all(|c| c.revision.is_none()));
+        // Only exercise the factory simulator's named synchronous switch.
+        let output = capture_types::PowerOutput {
+            device: "Alpaca Switch Simulator".into(),
+            id: 1,
+            name: "Generic Power switch".into(),
+        };
+        let mut power = crate::power(
+            Com::new(DeviceClass::Switch, &a).unwrap(),
+            vec![output.clone()],
+        );
+        let read = |power: &mut dyn Driver| {
+            let DeviceState::Switch(state) = power.state().unwrap() else {
+                panic!("Missing switch")
+            };
+            state.channels[1].clone()
+        };
+        let before = read(&mut power).enabled.unwrap();
+        for enabled in [!before, before] {
+            let c = read(&mut power);
+            assert_eq!(c.enabled, Some(!enabled));
+            power
+                .command(
+                    &DeviceCommand::Power {
+                        id: output.id,
+                        name: output.name.clone(),
+                        enabled,
+                        revision: c.revision.unwrap(),
+                    },
+                    &Interrupt::default(),
+                )
+                .unwrap();
+            assert_eq!(read(&mut power).enabled, Some(enabled));
+            eprintln!("{bits}-bit simulated output readback: {enabled}");
+        }
+        power.close();
+    }
+}

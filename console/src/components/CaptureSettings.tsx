@@ -2,11 +2,11 @@ import { useState } from 'react';
 import type { CameraState, DeviceSummary } from '../api/types';
 import { activeLoop, panelStatus } from '../rig';
 import { useMayOperate, useRig } from '../hooks/useRig';
+import Power from './Power';
 import PanelControls from './PanelControls';
 import DeviceControls, { CameraSettings } from './DeviceControls';
 
-/** Only show hardware in this camera’s optical path. The same command
- * components handle busy devices and errors here and on Devices. */
+/** Optical path and rig-wide power. Reuse the controls on Devices. */
 export default function CaptureSettings({ camera, state, locked }: {
   camera: DeviceSummary;
   state: CameraState;
@@ -22,8 +22,9 @@ export default function CaptureSettings({ camera, state, locked }: {
   const attached = devices.filter(
     (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel' || d.class === 'rotator' || d.class === 'cover_calibrator'),
   );
+  const power = devices.find(d => d.class === 'switch');
   const settings = state.gain || state.offset || state.cooler;
-  if (!settings && !attached.length && state.temperature_c === null) return null;
+  if (!power && !settings && !attached.length && state.temperature_c === null) return null;
   const current = [
     state.gain && `Gain ${state.gain.value}`,
     state.offset && `Offset ${state.offset.value}`,
@@ -53,6 +54,11 @@ export default function CaptureSettings({ camera, state, locked }: {
           )}
         </section>
       ))}
+      {power && <section aria-label={power.name}>
+        <h3>{power.name}{power.backend === 'simulator' ? ' · Simulator' : power.state?.class === 'switch' && ' · ' + power.state.name}</h3>
+        {'reason' in power.connection && <p className="attention">{power.connection.reason}</p>}
+        <Power device={power} locked={locked} />
+      </section>}
     </details>
   );
 }

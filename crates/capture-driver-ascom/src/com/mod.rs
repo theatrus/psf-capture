@@ -54,6 +54,7 @@ const CLASSES: &[(DeviceClass, &str)] = &[
     (DeviceClass::Focuser, "Focuser"),
     (DeviceClass::Rotator, "Rotator"),
     (DeviceClass::CoverCalibrator, "CoverCalibrator"),
+    (DeviceClass::Switch, "Switch"),
 ];
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
@@ -161,6 +162,18 @@ impl Com {
             self.host = None;
         }
         result
+    }
+}
+
+impl crate::SwitchConnection for Com {
+    fn channel<T: DeserializeOwned>(&mut self, method: &str, id: u16) -> Result<T> {
+        let limit = self.limit;
+        self.call(|host| {
+            decode(host.json(
+                json!({"op":"indexed","key":method,"args":[id.to_string()]}),
+                limit,
+            )?)
+        })
     }
 }
 

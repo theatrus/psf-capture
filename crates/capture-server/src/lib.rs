@@ -976,6 +976,7 @@ async fn device(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<
 async fn command(
     State(s): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Result<Json<DeviceCommand>, JsonRejection>,
 ) -> ApiResult<DeviceSummary> {
     let device = find(&s, &id)?;
@@ -983,13 +984,18 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     // in a task of its own: a client that goes away does not take back a
     // command that is running, so it does not take back one that waits
-    let panel = if matches!(
+    if matches!(command, DeviceCommand::Power { .. }) {
+        require_console(&headers)?;
+    }
+    let accessory = if matches!(
         command,
-        DeviceCommand::Cover { .. } | DeviceCommand::Lamp { brightness: 1.. }
+        DeviceCommand::Cover { .. }
+            | DeviceCommand::Lamp { brightness: 1.. }
+            | DeviceCommand::Power { .. }
     ) {
         Some(
             s.director
-                .panel_work(device.id(), command.clone())
+                .accessory_work(device.id(), command.clone())
                 .map_err(ApiError::Device)?,
         )
     } else {
@@ -1023,7 +1029,7 @@ async fn command(
     tokio::spawn(capture_device::operator::run(
         capture_device::operator::current(),
         async move {
-            if let Some(work) = panel {
+            if let Some(work) = accessory {
                 return work.send().await;
             }
             match (home, pulse) {

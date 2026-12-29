@@ -23,6 +23,7 @@ pub use backlash::*;
 mod offsets;
 mod panel;
 mod polar;
+mod power;
 mod routine;
 mod survey;
 pub use routine::*;
@@ -48,6 +49,7 @@ pub use offsets::*;
 pub use panel::*;
 pub use polar::*;
 pub use policy::*;
+pub use power::*;
 pub use profiles::*;
 pub use report::*;
 pub use reservation::*;
@@ -234,6 +236,7 @@ pub enum DeviceState {
     FilterWheel(FilterWheelState),
     Rotator(RotatorState),
     CoverCalibrator(PanelState),
+    Switch(PowerState),
 }
 
 /// The way a focuser moves: outward is toward higher positions.
@@ -662,6 +665,13 @@ pub struct StarSummary {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceCommand {
+    /// Change one explicitly approved output from the rig console.
+    Power {
+        id: u16,
+        name: String,
+        enabled: bool,
+        revision: String,
+    },
     /// Move the optical cover after checking its clearance.
     Cover {
         open: bool,
@@ -812,6 +822,7 @@ impl DeviceCommand {
         matches!(
             self,
             Self::Slew { .. }
+                | Self::Power { .. }
                 | Self::Cover { .. }
                 | Self::Lamp { brightness: 1.. }
                 | Self::Rotate { .. }

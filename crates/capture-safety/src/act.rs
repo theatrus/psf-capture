@@ -505,6 +505,7 @@ impl Shared {
     }
 
     async fn act(&self, wanted: SafetyResponse) -> (SafetyAction, Option<String>) {
+        self.rig.cancel_power_change();
         self.step(SafetyStep::Stopping);
         // before anything ends because of it
         self.acts.fetch_add(1, Ordering::SeqCst);
