@@ -339,9 +339,10 @@ mod tests {
         let report = run(plan(), f.path()).unwrap();
         assert!(report.within_margin());
         assert_eq!(report.pairs[0].phd2_block, 1);
-        assert_eq!(report.pairs[0].delta_arcsec, Some(0.5));
-        assert_eq!(report.pairs[1].delta_arcsec, Some(0.));
-        assert_eq!(report.mean_delta_arcsec, Some(0.25));
+        // RMS uses hypot, which can round differently across platforms.
+        assert!((report.pairs[0].delta_arcsec.unwrap() - 0.5).abs() < 1e-12);
+        assert!(report.pairs[1].delta_arcsec.unwrap().abs() < 1e-12);
+        assert!((report.mean_delta_arcsec.unwrap() - 0.25).abs() < 1e-12);
         let mut p = plan();
         p.margin_arcsec = 0.24;
         assert_eq!(run(p, f.path()).unwrap().within_margin, Some(false));
