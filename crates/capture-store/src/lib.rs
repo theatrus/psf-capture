@@ -75,6 +75,11 @@ impl Journal {
              );
              CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
              CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
+             CREATE INDEX IF NOT EXISTS routine_id ON journal (json_extract(record,'$.run.id'),seq)
+                 WHERE kind = 'routine_progress';
+             CREATE INDEX IF NOT EXISTS session_routine ON journal
+                 (json_extract(record,'$.run.session_ms'),json_extract(record,'$.run.camera'),json_extract(record,'$.run.hook'),seq)
+                 WHERE kind = 'routine_progress';
              CREATE INDEX IF NOT EXISTS measured_setup ON journal
                  (json_extract(record,'$.measurements.setup'), seq)
                  WHERE kind IN ('command_finished','step_measured')
@@ -332,6 +337,42 @@ impl Journal {
                 .transpose()
                 .map_err(decode)?,
         ))
+    }
+
+    /// Start and finish belong to a session, not to each Resume.
+    pub fn session_routine(
+        &self,
+        camera: &DeviceId,
+        started_at_ms: u64,
+        end: bool,
+    ) -> Result<Option<JournalEntry>, StoreError> {
+        let hook = if end { "session_end" } else { "session_start" };
+        Ok(self
+            .read(
+                "SELECT seq,at_ms,device,record FROM journal WHERE kind='routine_progress'
+             AND json_extract(record,'$.run.session_ms')=?1
+             AND json_extract(record,'$.run.camera')=?2 AND json_extract(record,'$.run.hook')=?3
+             ORDER BY seq DESC LIMIT 1",
+                params![started_at_ms as i64, camera.0, hook],
+            )?
+            .pop())
+    }
+
+    /// Return recent results and *all* unacknowledged interruptions.
+    /// A busy second camera cannot displace a crashed routine from recovery.
+    pub fn latest_routines(&self, limit: usize) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "WITH latest AS (
+                SELECT MAX(seq) AS last FROM journal WHERE kind='routine_progress'
+                GROUP BY json_extract(record,'$.run.id')
+             )
+             SELECT seq,at_ms,device,record FROM journal WHERE seq IN (SELECT last FROM latest)
+             AND (seq IN (SELECT last FROM latest ORDER BY last DESC LIMIT ?1)
+                OR (json_extract(record,'$.run.stage.stage') IN ('running','cancelling','interrupted')
+                    AND json_extract(record,'$.run.acknowledged_by') IS NULL))
+             ORDER BY seq DESC",
+            params![limit as i64],
+        )
     }
 
     /// The last change to each named sequence, including deletions.

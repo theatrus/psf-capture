@@ -52,6 +52,12 @@
 //! | `POST /api/v1/automation/policies/release` | Resume one paused rule by ID |
 //! | `POST /api/v1/automation/hold` | Hold all runs and the plan. Set interrupt to stop scheduled exposures |
 //! | `POST /api/v1/automation/release` | Release the hold identified by since_ms. Each run stays paused |
+//! | `GET /api/v1/routines` | Named routines, duty owners, active and recent results |
+//! | `PUT /api/v1/routines` | Check and replace the routine list using its current revision |
+//! | `POST /api/v1/routines/check` | Check an edit without saving it |
+//! | `POST /api/v1/routines/start` | Run a saved routine once |
+//! | `POST /api/v1/routines/cancel` | Cancel the specified invocation |
+//! | `POST /api/v1/routines/ack` | Acknowledge an interrupted routine after inspecting the equipment |
 //! | `GET /api/v1/sequences` | List saved sequences |
 //! | `PUT /api/v1/sequences` | Save or replace a named sequence |
 //! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
@@ -431,6 +437,11 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/automation/policies/release", post(release_policy))
         .route("/automation/hold", post(hold_automation))
         .route("/automation/release", post(release_automation))
+        .route("/routines", get(routines).put(save_routines))
+        .route("/routines/check", post(check_routines))
+        .route("/routines/start", post(start_routine))
+        .route("/routines/cancel", post(cancel_routine))
+        .route("/routines/ack", post(acknowledge_routine))
         .route("/sequences", get(sequences).put(save_sequence))
         .route("/sequences/{name}", axum::routing::delete(delete_sequence))
         .route("/loops", get(camera_loops).post(start_loop))
@@ -1004,8 +1015,8 @@ async fn set_triggers(
     let Json(triggers) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(?triggers, "autofocus triggers");
     Ok(ok(s
-        .focus
-        .set_triggers(triggers)
+        .exposures
+        .set_routine_safe_triggers(triggers)
         .map_err(ApiError::Device)?))
 }
 
@@ -1501,6 +1512,67 @@ async fn release_automation(
     Ok(ok(capture_types::AutomationState { hold: None }))
 }
 
+async fn routines(State(s): State<AppState>) -> ApiResult<capture_types::RoutineState> {
+    Ok(ok(s.exposures.routines().map_err(ApiError::Device)?))
+}
+
+async fn check_routines(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::RoutineBook>, JsonRejection>,
+) -> ApiResult<capture_types::RoutineState> {
+    let Json(book) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .exposures
+        .check_routines(book)
+        .map_err(ApiError::Device)?))
+}
+
+async fn save_routines(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::RoutineBook>, JsonRejection>,
+) -> ApiResult<capture_types::RoutineState> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(book) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .save_routines(book)
+        .map_err(ApiError::Device)?))
+}
+
+async fn start_routine(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::InvokeRoutine>, JsonRejection>,
+) -> ApiResult<capture_types::RoutineRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .run_routine(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn cancel_routine(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::CancelRoutine>, JsonRejection>,
+) -> ApiResult<capture_types::RoutineRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .exposures
+        .cancel_routine(&request.id)
+        .map_err(ApiError::Device)?))
+}
+
+async fn acknowledge_routine(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::CancelRoutine>, JsonRejection>,
+) -> ApiResult<capture_types::RoutineRun> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .exposures
+        .acknowledge_routine(&request.id)
+        .map_err(ApiError::Device)?))
+}
+
 async fn sequences(State(s): State<AppState>) -> ApiResponse<Vec<SavedSequence>> {
     ok(s.exposures.sequences())
 }
@@ -1850,6 +1922,51 @@ mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn routines_reject_scripts_recursion_and_light_frames() {
+        let (app, rig) = app();
+        let book = |step: Value| json!({"revision":0,"routines":[{"camera":"guide","name":"Check","hooks":[],"steps":[step]}]});
+        for step in [
+            json!({"op":"script","text":"print(1)"}),
+            json!({"op":"routine","name":"Check"}),
+            json!({"op":"expose","seconds":1}),
+            json!({"op":"note","text":"Hi","command":"expose"}),
+        ] {
+            let (status, _) = call(&app, "PUT", "/api/v1/routines", Some(book(step))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        let saved = book(json!({"op":"snapshot"}));
+        let (status, preview) =
+            call(&app, "POST", "/api/v1/routines/check", Some(saved.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{preview:?}");
+        let (_, before) = call(&app, "GET", "/api/v1/routines", None).await;
+        assert_eq!(before["data"]["book"]["routines"], json!([]));
+        let (status, after) = call(&app, "PUT", "/api/v1/routines", Some(saved)).await;
+        assert_eq!(status, StatusCode::OK, "{after:?}");
+        assert_eq!(after["data"]["book"]["revision"], 1);
+        let (status, start) = call(
+            &app,
+            "POST",
+            "/api/v1/routines/start",
+            Some(json!({"revision":1,"name":"Check"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{start:?}");
+        assert_eq!(start["data"]["stage"]["stage"], "running");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (_, next) = call(&app, "GET", "/api/v1/routines", None).await;
+                if next["data"]["recent"][0]["stage"]["stage"] == "complete" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        rig.shutdown(std::time::Duration::from_secs(1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

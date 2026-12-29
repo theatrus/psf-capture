@@ -44,6 +44,9 @@ impl ExposureRuns {
 
     pub fn check_pulse(&self) -> Result<(), DeviceError> {
         if self.pulse.available_permits() == 0 {
+            if self.routines.manual_active() {
+                return Err(rejected("Finish the routine"));
+            }
             return Err(rejected(
                 if self
                     .focus
@@ -82,7 +85,7 @@ impl ExposureRuns {
             .assistant(request, (self.safety.enlist(), permit))
     }
 
-    fn check_manual_test<'a>(
+    pub(super) fn check_manual_test<'a>(
         &self,
         mut stages: impl Iterator<Item = &'a ExposureStage>,
     ) -> Result<(), DeviceError> {

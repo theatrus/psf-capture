@@ -163,6 +163,7 @@ struct Standing {
 /// `false` or `None` when a person wants something other than frames, and
 /// with [`Miss::Pause`] when someone stops the equipment.
 pub struct Operations {
+    pub(crate) routines: crate::routines::Registry,
     pub(crate) rig: Arc<Rig>,
     pub(crate) focus: Arc<Autofocus>,
     pub(crate) pointing: Arc<Pointing>,
@@ -206,6 +207,7 @@ pub struct Operations {
 
 /// What [`Operations`] are made of.
 pub(crate) struct Tools {
+    pub(crate) routines: crate::routines::Registry,
     pub(crate) rig: Arc<Rig>,
     pub(crate) focus: Arc<Autofocus>,
     pub(crate) pointing: Arc<Pointing>,
@@ -224,6 +226,7 @@ impl Operations {
         tracked: bool,
     ) -> Self {
         let Tools {
+            routines,
             rig,
             focus,
             pointing,
@@ -233,6 +236,7 @@ impl Operations {
         } = tools;
         let device = rig.get(&camera.0);
         Self {
+            routines,
             acts: safety.acts(),
             stops_by_people: device.map_or(0, DeviceHandle::stops_by_people),
             stops: device.map_or(0, DeviceHandle::stops),

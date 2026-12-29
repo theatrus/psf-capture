@@ -879,6 +879,7 @@ impl Shared {
 
     /// Whether the rig can begin a plan's frames with `camera`.
     fn ready(&self, camera: &DeviceId, settings: &DirectorSettings) -> Result<(), DeviceError> {
+        self.runs.check_plan_routines(camera, settings)?;
         if self.lock().kept.clock_wrong {
             return Err(rejected(guard::CHECK_CLOCK));
         }

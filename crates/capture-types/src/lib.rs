@@ -20,6 +20,8 @@ mod mount_limits;
 pub use backlash::*;
 mod offsets;
 mod polar;
+mod routine;
+pub use routine::*;
 mod policy;
 mod report;
 mod reservation;
@@ -1124,6 +1126,15 @@ pub enum JournalRecord {
         east_ms: i32,
         north_ms: i32,
         settle_ms: u64,
+    },
+    /// Validated routines for this rig, with a monotone edit revision.
+    RoutinesChanged {
+        book: Box<RoutineBook>,
+        actor: CommandActor,
+    },
+    /// Durable before starting a step and after it finishes.
+    RoutineProgress {
+        run: Box<RoutineRun>,
     },
     /// Automation was held or released.
     Automation {

@@ -47,6 +47,15 @@ impl Operations {
         policy: RunCooling,
         tell: impl Fn(u64) + Send,
     ) -> Result<bool, Miss> {
+        self.cool_while(policy, tell, || false).await
+    }
+
+    pub(crate) async fn cool_while(
+        &mut self,
+        policy: RunCooling,
+        tell: impl Fn(u64) + Send,
+        cancelled: impl Fn() -> bool + Send,
+    ) -> Result<bool, Miss> {
         if self.cooled && self.temperature_ready(Some(policy)) {
             return Ok(true);
         }
@@ -59,7 +68,7 @@ impl Operations {
         let mut reported = false;
         loop {
             self.check()?;
-            if self.wanted() != Wanted::Frames {
+            if self.wanted() != Wanted::Frames || cancelled() {
                 return Ok(false);
             }
             let now = now_ms();

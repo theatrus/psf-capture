@@ -568,7 +568,7 @@ pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "
 /**
  * The actual pulse lengths, positive east and north.
  */
-east_ms: number, north_ms: number, settle_ms: number, } | { "kind": "automation", hold: AutomationHold | null, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "pointing_drift", issued: number, off_arcsec: number, tolerance_arcsec: number, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
+east_ms: number, north_ms: number, settle_ms: number, } | { "kind": "routines_changed", book: RoutineBook, actor: CommandActor, } | { "kind": "routine_progress", run: RoutineRun, } | { "kind": "automation", hold: AutomationHold | null, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "pointing_drift", issued: number, off_arcsec: number, tolerance_arcsec: number, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
 
 /**
  * A request to find best focus.
@@ -985,6 +985,48 @@ settle_seconds: number,
  * has not settled by then.
  */
 settle_within_seconds: number, };
+
+export type RoutineHook = "session_start" | "session_end" | "before_wait" | "after_wait" | "before_new_target" | "after_new_target" | "after_each_exposure" | "after_each_target" | "after_target_complete" | "unsafe" | "safe";
+
+export type RoutineStep = { "op": "snapshot", } | { "op": "note", text: string, } | { "op": "check_device", device: DeviceId, } | { "op": "check_tracking", } | { "op": "wait", seconds: number, } | { "op": "cool", policy: RunCooling, } | { "op": "autofocus", request: AutofocusRequest, } | { "op": "dither", pixels: number, };
+
+export type Routine = { name: string, camera: DeviceId,
+/**
+ * Empty means manual only. A named list can be run by hand too.
+ */
+hooks: Array<RoutineHook>, steps: Array<RoutineStep>, };
+
+export type RoutineBook = {
+/**
+ * The revision being edited. Save increments it.
+ */
+revision: number, routines: Array<Routine>, };
+
+export type InvokeRoutine = { revision: number, name: string, };
+
+export type CancelRoutine = {
+/**
+ * Unique to an invocation. An old button cannot stop a newer run.
+ */
+id: string, };
+
+export type RoutineStage = { "stage": "running", } | { "stage": "cancelling", } | { "stage": "complete", } | { "stage": "cancelled", } | { "stage": "failed", reason: string, } | { "stage": "interrupted", reason: string, };
+
+export type RoutineResult = { elapsed_ms: number, result: string, };
+
+export type RoutineRun = { id: string, name: string, camera: DeviceId, revision: number, hook: RoutineHook | null, session_ms: number | null, actor: CommandActor, acknowledged_by: CommandActor | null, started_at_ms: number, stage: RoutineStage, elapsed_ms: number,
+/**
+ * Preserves the exact recipe even after an edit.
+ */
+steps: Array<RoutineStep>,
+/**
+ * Successful steps, in order. The next index is the current step.
+ */
+results: Array<RoutineResult>, };
+
+export type RoutineDuties = { camera: DeviceId, autofocus: string, dither: string, cooling: string, flip: string, shutdown: string, };
+
+export type RoutineState = { book: RoutineBook, duties: Array<RoutineDuties>, active: Array<RoutineRun>, interrupted: Array<RoutineRun>, recent: Array<RoutineRun>, };
 
 /**
  * Only optional work can be suspended.

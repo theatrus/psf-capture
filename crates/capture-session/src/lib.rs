@@ -65,6 +65,7 @@ pub mod policy;
 mod pulse;
 pub use pulse::PulseTest;
 mod rehearsal;
+mod routines;
 mod turns;
 
 pub use ops::{Miss, Operations, Wanted, cloud, requested_flip};
@@ -132,6 +133,7 @@ pub struct ExposureRuns {
     pulse: Arc<tokio::sync::Semaphore>,
     automation: Mutex<Option<capture_types::AutomationHold>>,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
+    routines: routines::Registry,
     rehearsal: Mutex<Option<watch::Sender<Wanted>>>,
     clock: limits::Clock,
     turns: Turns,
@@ -196,6 +198,7 @@ impl ExposureRuns {
             loops: Default::default(),
             pulse: Arc::new(tokio::sync::Semaphore::new(1)),
             library: Mutex::new(library),
+            routines: routines::Registry::restore(&rig),
             automation: Mutex::new(automation::restore(&rig)),
             rehearsal: Mutex::new(None),
             clock: Arc::new(now_ms),
@@ -382,6 +385,7 @@ impl ExposureRuns {
 
     fn tools(&self) -> Tools {
         Tools {
+            routines: self.routines.clone(),
             rig: self.rig.clone(),
             focus: self.focus.clone(),
             pointing: self.pointing.clone(),
@@ -545,6 +549,7 @@ impl ExposureRuns {
             if paused {
                 self.not_lent(camera)?;
                 self.check_camera_loops(&kept.run.request)?;
+                self.local_routines(&kept.run.request)?;
                 // the equipment may have changed since
                 if kept.run.request.cloud_guard
                     && cloud::held(&self.rig, camera, kept.run.started_at_ms, (self.clock)())?
@@ -988,7 +993,17 @@ impl Worker {
         }
     }
 
+    async fn session_hook(&mut self, hook: capture_types::RoutineHook) -> Result<(), DeviceError> {
+        let stamp = lock(&self.runs)[&self.camera].run.started_at_ms;
+        let holds = self.policy_holds();
+        self.ops.hook(hook, stamp, &holds).await.map(drop)
+    }
+
     async fn take_all(&mut self) {
+        use capture_types::RoutineHook;
+        if let Err(e) = self.session_hook(RoutineHook::SessionStart).await {
+            return self.pause(e.to_string());
+        }
         let mut failures = 0;
         loop {
             if lock(&self.runs)[&self.camera].run.next_step().is_none() {
@@ -996,6 +1011,9 @@ impl Worker {
                     Err(Miss::Pause(reason)) => return self.pause(reason),
                     Err(Miss::Failed(e)) => return self.pause(e.to_string()),
                     Ok(()) => {
+                        if let Err(e) = self.session_hook(RoutineHook::SessionEnd).await {
+                            return self.pause(e.to_string());
+                        }
                         self.next();
                         return;
                     }
@@ -1069,6 +1087,13 @@ impl Worker {
                 Ok(true) => {
                     failures = 0;
                     self.taken(index);
+                    // The receipt and updated count precede optional work.
+                    // A failure here must never retry the light.
+                    if step.image_type == ImageType::Light
+                        && let Err(e) = self.session_hook(RoutineHook::AfterEachExposure).await
+                    {
+                        return self.pause(e.to_string());
+                    }
                 }
                 Ok(false) => {}
                 Err(Miss::Pause(reason)) => return self.pause(reason),

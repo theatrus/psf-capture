@@ -4605,3 +4605,350 @@ async fn backlash_holds_a_paused_run_and_does_not_consume_the_queue() {
     assert_eq!(done.taken, [3]);
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+fn routine(name: &str, hooks: Vec<RoutineHook>, steps: Vec<RoutineStep>) -> Routine {
+    Routine {
+        name: name.into(),
+        camera: id("camera"),
+        hooks,
+        steps,
+    }
+}
+fn book(routines: Vec<Routine>) -> RoutineBook {
+    RoutineBook {
+        revision: 0,
+        routines,
+    }
+}
+fn invoke(name: &str) -> InvokeRoutine {
+    InvokeRoutine {
+        revision: 1,
+        name: name.into(),
+    }
+}
+
+async fn routine_done(runs: &ExposureRuns, id: &str) -> RoutineRun {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let state = runs.routines().unwrap();
+            if let Some(done) = state
+                .recent
+                .into_iter()
+                .chain(state.interrupted)
+                .find(|r| r.id == id)
+            {
+                return done;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn routine_validation_and_manual_invocation_are_revision_checked() {
+    use RoutineStep::*;
+    let b = bench(false, 0, &SOON).await;
+    let ready = routine(
+        "Ready",
+        vec![],
+        vec![
+            CheckDevice {
+                device: id("camera"),
+            },
+            Snapshot {},
+            Note {
+                text: "Ready".into(),
+            },
+        ],
+    );
+    let saved = book(vec![ready.clone()]);
+    refused(
+        b.runs.check_routines(book(vec![ready.clone(), ready])),
+        "Duplicate",
+    );
+    let invalid = |hooks: Vec<RoutineHook>, steps: Vec<RoutineStep>| {
+        b.runs
+            .check_routines(book(vec![routine("Wrong", hooks, steps)]))
+    };
+    refused(invalid(vec![], vec![]), "1–16");
+    refused(invalid(vec![], vec![Snapshot {}; 17]), "1–16");
+    refused(invalid(vec![], vec![Wait { seconds: 200 }; 2]), "total");
+    refused(
+        invalid(vec![RoutineHook::Unsafe], vec![Wait { seconds: 3 }]),
+        "Safety",
+    );
+    refused(
+        invalid(
+            vec![RoutineHook::SessionEnd],
+            vec![Autofocus { request: sweep() }],
+        ),
+        "Focus",
+    );
+    refused(
+        invalid(
+            vec![],
+            vec![CheckDevice {
+                device: id("missing"),
+            }],
+        ),
+        "Unknown",
+    );
+    let preview = b.runs.check_routines(saved.clone()).unwrap();
+    assert_eq!(preview.book, saved);
+    assert_eq!(b.runs.routines().unwrap().book.revision, 0);
+    assert_eq!(
+        b.runs.save_routines(saved.clone()).unwrap().book.revision,
+        1
+    );
+    refused(b.runs.save_routines(saved), "changed");
+    refused(
+        b.runs.run_routine(InvokeRoutine {
+            revision: 0,
+            ..invoke("Ready")
+        }),
+        "changed",
+    );
+    let started = b.runs.run_routine(invoke("Ready")).unwrap();
+    let done = routine_done(&b.runs, &started.id).await;
+    assert_eq!(done.stage, RoutineStage::Complete {});
+    assert_eq!(done.results.len(), 3);
+    assert_eq!(done.results[2].result, "Ready");
+    assert!(b.files().is_empty());
+    let restored = ExposureRuns::new(
+        b.rig.clone(),
+        b.focus.clone(),
+        b.pointing.clone(),
+        b.guider.clone(),
+        b.safety.clone(),
+    );
+    let state = restored.routines().unwrap();
+    assert_eq!(state.recent, [done]);
+    assert_eq!(state.book.revision, 1);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_interruption_survives_restart_without_repeating_steps() {
+    use RoutineStep::*;
+    let b = bench(false, 0, &SOON).await;
+    b.runs
+        .save_routines(book(vec![routine(
+            "Delay",
+            vec![],
+            vec![Wait { seconds: 100 }, Snapshot {}],
+        )]))
+        .unwrap();
+    let first = b.runs.run_routine(invoke("Delay")).unwrap();
+    let lights = request(vec![step(None, 0.2, 1)], 1);
+    refused(b.runs.start(lights.clone()), "routine");
+    refused(b.runs.cancel_routine("stale"), "finished");
+    b.runs.cancel_routine(&first.id).unwrap();
+    let done = routine_done(&b.runs, &first.id).await;
+    assert_eq!(done.stage, RoutineStage::Cancelled {});
+    let second = b.runs.run_routine(invoke("Delay")).unwrap();
+    refused(b.runs.cancel_routine(&first.id), "finished");
+    // Simulate the last durable event left when the process is killed.
+    b.runs.cancel_routine(&second.id).unwrap();
+    routine_done(&b.runs, &second.id).await;
+    b.rig
+        .record(JournalRecord::RoutineProgress {
+            run: Box::new(second.clone()),
+        })
+        .unwrap();
+    let restored = ExposureRuns::new(
+        b.rig.clone(),
+        b.focus.clone(),
+        b.pointing.clone(),
+        b.guider.clone(),
+        b.safety.clone(),
+    );
+    let state = restored.routines().unwrap();
+    assert!(state.active.is_empty());
+    assert_eq!(state.interrupted[0].id, second.id);
+    assert!(state.interrupted[0].results.is_empty());
+    refused(restored.start(lights.clone()), "interrupted");
+    refused(restored.acknowledge_routine(&first.id), "No such");
+    restored.acknowledge_routine(&second.id).unwrap();
+    restored.start(lights).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !restored.latest()[0].stage.ended() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(b.files().len(), 1);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_cancel_returns_focus_and_skips_remaining_work() {
+    let b = bench(true, 0, &SOON).await;
+    let steps = vec![
+        RoutineStep::Autofocus { request: sweep() },
+        RoutineStep::Note {
+            text: "Finished".into(),
+        },
+    ];
+    b.runs
+        .save_routines(book(vec![routine("Focus", vec![], steps)]))
+        .unwrap();
+    let r = b.runs.run_routine(invoke("Focus")).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while b.focus.latest().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    b.runs.cancel_routine(&r.id).unwrap();
+    let done = routine_done(&b.runs, &r.id).await;
+    assert_eq!(done.stage, RoutineStage::Cancelled {});
+    assert!(done.results.is_empty());
+    assert_eq!(
+        b.focus.latest().unwrap().stage,
+        AutofocusStage::Cancelled {
+            position: Some(4900)
+        }
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_boundary_follows_the_receipt_and_resume_does_not_repeat_start() {
+    use RoutineHook::*;
+    let b = bench(false, 0, &SOON).await;
+    let hooks = vec![SessionStart, AfterEachExposure, SessionEnd];
+    b.runs
+        .save_routines(book(vec![routine(
+            "Log",
+            hooks,
+            vec![RoutineStep::Snapshot {}],
+        )]))
+        .unwrap();
+    let camera = id("camera");
+    b.start_paused(request(vec![step(None, 0.2, 3)], 1)).await;
+    b.runs.step(&camera).unwrap();
+    b.paused().await;
+    b.runs.resume(&camera).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [3]);
+    let events = b.rig.journal().recent(None, 200).unwrap();
+    let mut order = Vec::new();
+    for e in events.iter().rev() {
+        match &e.record {
+            JournalRecord::RoutineProgress { run } if run.stage == RoutineStage::Complete {} => {
+                assert_eq!(run.session_ms, Some(done.started_at_ms));
+                assert_eq!(run.results.len(), 1);
+                order.push(run.hook);
+            }
+            JournalRecord::FrameSaved { .. } => order.push(None),
+            _ => (),
+        }
+    }
+    // Step pauses before optional work, and Resume does not repeat it.
+    assert_eq!(
+        order,
+        [
+            Some(SessionStart),
+            None,
+            None,
+            Some(AfterEachExposure),
+            None,
+            Some(AfterEachExposure),
+            Some(SessionEnd)
+        ]
+    );
+    assert!(b.runs.routines().unwrap().active.is_empty());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_failure_holds_the_next_frame_and_never_retries_a_saved_light() {
+    let b = bench(false, 0, &SOON).await;
+    b.runs
+        .save_routines(book(vec![routine(
+            "Track",
+            vec![RoutineHook::AfterEachExposure],
+            vec![
+                RoutineStep::CheckTracking {},
+                RoutineStep::Note {
+                    text: "passed".into(),
+                },
+            ],
+        )]))
+        .unwrap();
+    b.command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    b.runs.start(request(vec![step(None, 0.2, 2)], 1)).unwrap();
+    let (paused, why) = b.paused().await;
+    assert_eq!(paused.taken, [1]);
+    assert!(why.unwrap().contains("tracking"));
+    let failed = &b.runs.routines().unwrap().recent[0];
+    assert!(matches!(failed.stage, RoutineStage::Failed { .. }));
+    assert!(failed.results.is_empty());
+    b.command("mount", DeviceCommand::Tracking { enabled: true })
+        .await;
+    b.runs.resume(&id("camera")).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [2]);
+    assert_eq!(b.files().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_duplicate_duties_are_checked_on_both_sides() {
+    let b = bench(false, 0, &SOON).await;
+    let focus = routine(
+        "F",
+        vec![RoutineHook::SessionStart],
+        vec![RoutineStep::Autofocus { request: sweep() }],
+    );
+    let triggers = AutofocusTriggers {
+        request: sweep(),
+        filter: true,
+        minutes: None,
+        degrees: None,
+        hfr_percent: None,
+    };
+    b.runs.set_routine_safe_triggers(triggers.clone()).unwrap();
+    refused(
+        b.runs.save_routines(book(vec![focus.clone()])),
+        "refocus triggers",
+    );
+    b.runs
+        .set_routine_safe_triggers(AutofocusTriggers {
+            filter: false,
+            ..triggers.clone()
+        })
+        .unwrap();
+    let mut again = focus.clone();
+    again.name = "Other".into();
+    refused(
+        b.runs
+            .save_routines(book(vec![focus.clone(), again.clone()])),
+        "already",
+    );
+    again.hooks = vec![RoutineHook::AfterEachExposure];
+    refused(
+        b.runs.save_routines(book(vec![focus.clone(), again])),
+        "Autofocus",
+    );
+    let saved = b.runs.save_routines(book(vec![focus])).unwrap();
+    assert_eq!(
+        saved
+            .duties
+            .iter()
+            .find(|d| d.camera == id("camera"))
+            .unwrap()
+            .autofocus,
+        "Routine · F"
+    );
+    refused(
+        b.runs.set_routine_safe_triggers(triggers),
+        "routine autofocus",
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}

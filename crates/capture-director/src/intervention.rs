@@ -200,6 +200,26 @@ impl Director {
         self.shared.runs.pulse_test(mount, direction, milliseconds)
     }
 
+    pub fn save_routines(
+        &self,
+        book: capture_types::RoutineBook,
+    ) -> Result<capture_types::RoutineState, DeviceError> {
+        let now = self.shared.lock();
+        if now.runs() {
+            return Err(rejected("End the plan before editing routines"));
+        }
+        self.shared.runs.save_routines(book)
+    }
+
+    pub fn run_routine(
+        &self,
+        request: capture_types::InvokeRoutine,
+    ) -> Result<capture_types::RoutineRun, DeviceError> {
+        let now = self.shared.lock();
+        now.manual(&self.shared)?;
+        self.shared.runs.run_routine(request)
+    }
+
     pub fn measure_backlash(
         &self,
         input: capture_types::BacklashRequest,

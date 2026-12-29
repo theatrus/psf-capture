@@ -486,12 +486,40 @@ impl Autofocus {
         request: AutofocusRequest,
         stops: u64,
     ) -> Result<(), DeviceError> {
+        let (_keep, cancel) = watch::channel(false);
+        self.requested_while(request, stops, cancel).await
+    }
+
+    /// Cancelling a routine returns its own sweep and waits for restoration.
+    pub async fn requested_while(
+        &self,
+        request: AutofocusRequest,
+        stops: u64,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<(), DeviceError> {
         let gate = self.gates.get(&request.camera).ok_or_else(|| {
             DeviceError::Rejected(format!("The rig has no camera {}", request.camera))
         })?;
-        let _guard = gate.lock().await;
-        let (_, task) = self.begin(request, Some(AutofocusReason::Requested {}), Some(stops))?;
-        match task.await.ok().flatten().map(|run| run.stage) {
+        let _guard = tokio::select! {
+            biased;
+            ()=async{let _=cancel.wait_for(|c|*c).await;}=>return Err(DeviceError::Aborted("Focus cancelled".into())),
+            lock=gate.lock()=>lock,
+        };
+        let (start, mut task) =
+            self.begin(request, Some(AutofocusReason::Requested {}), Some(stops))?;
+        let result = tokio::select! {
+            biased;
+            run=&mut task=>run,
+            ()=async{let _=cancel.wait_for(|c|*c).await;}=>{
+                {
+                    let latest=lock(&self.latest);
+                    if latest.run.as_ref().is_some_and(|r|r.started_at_ms==start.started_at_ms && r.request.camera==start.request.camera)
+                        && let Some(end)=&latest.end {end.cancel();}
+                }
+                task.await
+            }
+        };
+        match result.ok().flatten().map(|run| run.stage) {
             Some(AutofocusStage::Focused { .. }) => Ok(()),
             Some(AutofocusStage::Stopped { .. }) => Err(stopped()),
             Some(AutofocusStage::Cancelled { .. }) => {

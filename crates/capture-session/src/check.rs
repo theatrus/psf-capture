@@ -34,6 +34,7 @@ impl ExposureRuns {
         checks.collect(self.check_available(&request.camera, request.guide.as_ref()));
         checks.collect(self.rig.storage_clear(&request.camera));
         checks.collect(self.check_settings(request, false));
+        checks.collect(self.local_routines(request));
         if needs_the_sky(request) {
             let verdict = self.safety.verdict();
             if let SafetyVerdict::Unsafe { reason } = &verdict {

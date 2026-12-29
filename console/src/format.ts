@@ -566,6 +566,15 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const error = rms ? ` (RMS error ${guideDistance(rms.total, request.settings.scale_arcsec)})` : '';
       return line(`${text}${error}`, tone === 'error');
     }
+    case 'routines_changed':
+      return line(`Routines saved · ${record.book.routines.length} · ${actorName(record.actor)}`);
+    case 'routine_progress': {
+      const { name, results, steps, stage, acknowledged_by, actor } = record.run;
+      const status = acknowledged_by ? 'Reviewed' : words(stage.stage);
+      const why = 'reason' in stage ? ` · ${stage.reason}` : '';
+      return line(`Routine · ${name} · ${status} · ${results.length}/${steps.length} · ${actorName(acknowledged_by ?? actor)}${why}`,
+        !acknowledged_by && (stage.stage === 'failed' || stage.stage === 'interrupted'));
+    }
     case 'sequence_changed':
       return line(`${record.name} · ${record.request ? 'Sequence saved' : 'Sequence deleted'}`);
     case 'automation':

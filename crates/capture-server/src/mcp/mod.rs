@@ -650,6 +650,74 @@ impl Mcp {
         self.get(&context, &path).await
     }
 
+    /// Inspect routine steps, limits, duty owners and results.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_routines(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/routines").await
+    }
+
+    /// Check and replace the named lists at the specified revision. Configure access required.
+    #[tool(annotations(destructive_hint = true))]
+    async fn save_routines(
+        &self,
+        Parameters(request): Parameters<capture_types::RoutineBook>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        either(
+            self.call(
+                &context,
+                Method::PUT,
+                "/routines".into(),
+                Some(json_of(&request)),
+            )
+            .await,
+        )
+    }
+
+    /// Validate a routine list and preview duty owners without running or saving.
+    #[tool(annotations(read_only_hint = true))]
+    async fn check_routines(
+        &self,
+        Parameters(request): Parameters<capture_types::RoutineBook>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/routines/check", Some(json_of(&request)))
+            .await
+    }
+
+    /// Run one exact saved routine by name and revision. May move equipment. Pause first.
+    #[tool(annotations(destructive_hint = true))]
+    async fn run_routine(
+        &self,
+        Parameters(request): Parameters<capture_types::InvokeRoutine>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/routines/start", Some(json_of(&request)))
+            .await
+    }
+
+    /// End only the specified invocation. A focus sweep will return to its starting position.
+    #[tool(annotations(destructive_hint = true))]
+    async fn cancel_routine(
+        &self,
+        Parameters(request): Parameters<capture_types::CancelRoutine>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/routines/cancel", Some(json_of(&request)))
+            .await
+    }
+
+    /// Clear an interruption by ID only after checking equipment. Does not restart the routine.
+    #[tool(annotations(destructive_hint = true))]
+    async fn acknowledge_routine(
+        &self,
+        Parameters(request): Parameters<capture_types::CancelRoutine>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/routines/ack", Some(json_of(&request)))
+            .await
+    }
+
     /// The journal, newest first: every command with its outcome, each
     /// saved file, and how every operation went. It outlives a restart.
     #[tool(annotations(read_only_hint = true))]
