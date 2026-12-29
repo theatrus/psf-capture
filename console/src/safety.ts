@@ -30,6 +30,7 @@ export const responsesOf = (kind: SafetyKind) =>
   RESPONSES.filter(([response]) => kind === 'monitor' || response !== 'close');
 
 const STEPS: Record<SafetyStep, string> = {
+  warming: 'Warming cameras',
   stopping: 'Stopping equipment',
   parking: 'Parking mount',
   closing: 'Closing roof',

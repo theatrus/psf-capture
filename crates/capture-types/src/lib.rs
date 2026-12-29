@@ -264,6 +264,10 @@ pub struct MountState {
 pub struct CameraState {
     #[serde(default)]
     pub modes: CameraModes,
+    /// Time the sensor itself was read, independent of owner polls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub temperature_at_ms: Option<u64>,
     /// What the camera says it is, with its serial.
     #[serde(default)]
     pub model: Option<String>,
@@ -1490,6 +1494,9 @@ pub struct RunDeadline {
 #[serde(deny_unknown_fields)]
 pub struct ExposureRequest {
     pub camera: DeviceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cooling: Option<RunCooling>,
     /// Taken in this order.
     pub steps: Vec<ExposureStep>,
     /// How often to go through the steps. Once, if not given.
@@ -1629,6 +1636,9 @@ impl ExposureRun {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum ExposureStage {
+    Cooling {
+        until_ms: u64,
+    },
     /// Taking frames, or waiting for whoever is using the equipment.
     Running {},
     /// Someone paused it. The frame under way is finished first.
@@ -1637,15 +1647,24 @@ pub enum ExposureStage {
     Ending {},
     /// A frame failed. It is tried again at `at_ms`, in milliseconds since
     /// the Unix epoch.
-    Retrying { reason: String, at_ms: u64 },
+    Retrying {
+        reason: String,
+        at_ms: u64,
+    },
     /// The next light would last too long before the meridian flip. The
     /// mount is to flip at `at_ms`, in milliseconds since the Unix epoch.
-    AwaitingFlip { at_ms: u64 },
+    AwaitingFlip {
+        at_ms: u64,
+    },
     /// Taking nothing until someone resumes it. `reason` is None if
     /// someone paused it.
-    Paused { reason: Option<String> },
+    Paused {
+        reason: Option<String>,
+    },
     /// The next frame would cross the observing limit.
-    Limited { reason: String },
+    Limited {
+        reason: String,
+    },
     /// Every frame is taken.
     Done {},
     /// Someone ended it before that.
@@ -1899,6 +1918,7 @@ mod tests {
                 guide: None,
                 flip: None,
                 limits: None,
+                cooling: None,
             },
             started_at_ms: 0,
             taken: vec![0; 3],

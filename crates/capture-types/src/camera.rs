@@ -4,6 +4,53 @@
 use super::{CameraSetting, CameraState};
 use serde::{Deserialize, Serialize};
 
+/// Require a recent sensor reading within tolerance before exposing.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct RunCooling {
+    pub target_c: i32,
+    pub tolerance_c: f64,
+    pub within_seconds: u32,
+    #[serde(default)]
+    pub settle_seconds: u32,
+}
+
+impl RunCooling {
+    pub fn check(self, state: &CameraState) -> Result<(), String> {
+        let Some(cooler) = state.cooler else {
+            return Err("This camera has no cooler".into());
+        };
+        if !(cooler.min_c..=cooler.max_c).contains(&self.target_c) {
+            return Err(format!(
+                "Set a target between {} and {} °C",
+                cooler.min_c, cooler.max_c
+            ));
+        }
+        if !(0.1..=10.).contains(&self.tolerance_c) {
+            return Err("Use a tolerance of 0.1 to 10 °C".into());
+        }
+        if !(1..=7200).contains(&self.within_seconds) || self.settle_seconds >= self.within_seconds
+        {
+            return Err("Wait up to 7200 s and allow time to settle".into());
+        }
+        Ok(())
+    }
+
+    pub fn ready(self, state: &CameraState, now: u64) -> bool {
+        state
+            .cooler
+            .is_some_and(|c| c.target_c == Some(self.target_c))
+            && state
+                .temperature_at_ms
+                .is_some_and(|at| now >= at && now - at <= 15_000)
+            && state
+                .temperature_c
+                .is_some_and(|c| (c - f64::from(self.target_c)).abs() <= self.tolerance_c)
+    }
+}
+
 /// Per-exposure overrides. A missing field uses the camera's usual value.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

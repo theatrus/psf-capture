@@ -68,7 +68,8 @@ for their end, then read the result. get_events shows everything in between.
 park the mount.
 - A mount whose position_state is unknown refuses to move until it has found its home.
 - The daemon connects a device whose connection is lost by itself, as soon as it answers.
-- A camera's gain, offset and cooler are set with command_device before a run, which does not wait for the sensor to be cold.
+- command_device sets a camera's defaults. Use step settings for per-frame gain, offset, bin, \
+readout_mode and region in binned pixels. Use cooling on a run or plan to wait for a stable sensor.
 - change_setup says which equipment the rig has. It ends every connection for some seconds, so \
 do not use it to repair one. It is the user's to decide.
 - PSF Guard plans what the rig takes. get_plan shows its plan, once the rig is paired with it. \

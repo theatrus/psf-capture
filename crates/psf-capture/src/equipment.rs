@@ -334,7 +334,8 @@ impl Parts {
         };
         let main = main
             .with_defocus("Simulated main camera", defocus)
-            .with_settings();
+            .with_settings()
+            .with_cooler(4.);
         let focuser = SimFocuser::new(
             SIM_FOCUSER_START,
             SIM_FOCUSER_MAX,

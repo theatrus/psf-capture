@@ -228,6 +228,8 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
       const when = new Date(at.at_ms).toLocaleTimeString();
       return { text: `Frame failed. Retry at ${when}. ${at.reason}`, tone: 'warning' };
     }
+    case 'cooling':
+      return { text: `Cooling · timeout ${new Date(at.until_ms).toLocaleTimeString()}` };
     case 'awaiting_flip':
       return { text: `Meridian flip at ${new Date(at.at_ms).toLocaleTimeString()}` };
     case 'paused':

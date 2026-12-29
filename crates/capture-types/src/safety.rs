@@ -144,6 +144,10 @@ impl SafetySource {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct SafetySettings {
+    /// Optional gradual warm-up during an operator's normal shutdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub warm_up: Option<WarmUp>,
     /// Every one that is enabled has to be safe.
     pub sources: Vec<SafetySource>,
     /// A plan goes on once it has been safe again for so many minutes.
@@ -154,9 +158,20 @@ impl Default for SafetySettings {
     fn default() -> Self {
         Self {
             sources: Vec::new(),
+            warm_up: None,
             resume_minutes: 5.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct WarmUp {
+    /// Raise the cooler setpoint toward this temperature before turning it off.
+    pub to_c: i32,
+    pub seconds: u32,
 }
 
 const MOST_SOURCES: usize = 16;
@@ -172,6 +187,11 @@ impl SafetySettings {
     /// Whether these can be kept, or what is wrong with them. The addresses
     /// are looked at elsewhere.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(warm) = self.warm_up
+            && (!(-100..=50).contains(&warm.to_c) || !(1..=7200).contains(&warm.seconds))
+        {
+            return Err("Use −100 to 50 °C and 1 to 7200 s for warm-up".into());
+        }
         if self.sources.len() > MOST_SOURCES {
             return Err(format!("A rig has up to {MOST_SOURCES} safety sources"));
         }
@@ -386,6 +406,7 @@ pub struct SafetyState {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SafetyStep {
+    Warming,
     Stopping,
     Parking,
     Closing,

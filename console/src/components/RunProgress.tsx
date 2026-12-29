@@ -16,7 +16,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
     ending: 'Cancel end',
   };
   const resume = actions[stage];
-  const works = ['running', 'retrying', 'awaiting_flip'].includes(stage);
+  const works = ['running', 'cooling', 'retrying', 'awaiting_flip'].includes(stage);
   return (
     <div className="controls run-actions">
       <div className="row">

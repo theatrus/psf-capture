@@ -95,8 +95,20 @@ impl Shared {
                     self.job(asked.wanted, asked.cause, asked.warm).await;
                 }
             }
+            // A weather action can interrupt shutdown. Its halt also
+            // cancels pending cooler commands. Finish them after it has
+            // secured the rig, before releasing manual controls.
+            if self.lock().finish_cooling {
+                self.look();
+                if self.owed.borrow().is_none() {
+                    self.lock().finish_cooling = false;
+                    if let Some(problem) = self.coolers_off(None, self.people()).await {
+                        self.lock().trouble = Some((problem, SafetyCause::Asked));
+                    }
+                }
+            }
             let mut now = self.lock();
-            now.busy = self.asked.borrow().is_some();
+            now.busy = now.finish_cooling || self.asked.borrow().is_some();
             (now.closing, now.step) = (false, None);
             drop(now);
             // takes back what is owed, unless there is more by now
@@ -152,7 +164,12 @@ impl Shared {
                 true => self.close(&mut parks, tries, people).await,
                 false => self.act(wanted).await,
             };
-            if warm && let Some(e) = self.coolers_off().await {
+            let ramp = if warm && problem.is_none() {
+                self.lock().settings.warm_up
+            } else {
+                None
+            };
+            if warm && let Some(e) = self.coolers_off(ramp, people).await {
                 problem = Some(problem.map_or(e.clone(), |p| format!("{p}. {e}")));
             }
             if tries == 1 || problem != last {
@@ -385,23 +402,108 @@ impl Shared {
         }
     }
 
-    /// Ends the cooling of every camera that cools.
-    async fn coolers_off(&self) -> Option<String> {
+    /// A normal shutdown may ease the setpoint up. Never cool a sensor
+    /// further to start its ramp, or move the target beyond its limits.
+    async fn ramp(
+        d: &DeviceHandle,
+        policy: capture_types::WarmUp,
+        stops: u64,
+    ) -> Result<(), DeviceError> {
+        let Some(DeviceState::Camera(c)) = d.snapshot().state else {
+            return Ok(());
+        };
+        let Some(cooler) = c.cooler else {
+            return Ok(());
+        };
+        let (Some(start), Some(current)) = (cooler.target_c, c.temperature_c) else {
+            return Ok(());
+        };
+        if !current.is_finite()
+            || c.temperature_at_ms
+                .is_none_or(|at| capture_device::frame::now_ms().abs_diff(at) > 15_000)
+        {
+            return Ok(());
+        }
+        let from = start.max(current.ceil() as i32).max(-100);
+        let to = policy.to_c.min(cooler.max_c);
+        if from >= to {
+            return Ok(());
+        }
+        let began = tokio::time::Instant::now();
+        let span = Duration::from_secs(u64::from(policy.seconds));
+        let n = (to - from) as u32;
+        for index in 1..=n {
+            tokio::time::sleep_until(began + span.mul_f64(f64::from(index) / f64::from(n))).await;
+            let now = d.snapshot();
+            if now.connection != Connection::Connected {
+                return Err(DeviceError::Failed("Camera disconnected".into()));
+            }
+            let Some(DeviceState::Camera(c)) = now.state else {
+                break;
+            };
+            if c.cooler.and_then(|t| t.target_c).is_none() {
+                break;
+            }
+            let target_c = from + index as i32;
+            if c.temperature_c.is_some_and(|v| v > f64::from(target_c)) {
+                continue;
+            }
+            d.command_unless_stopped(DeviceCommand::Cool { target_c }, stops)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Ends cooling on all cameras concurrently. A new safety obligation
+    /// interrupts the ramp and never waits on the cooler command.
+    async fn coolers_off(
+        &self,
+        ramp: Option<capture_types::WarmUp>,
+        people: u64,
+    ) -> Option<String> {
         let cools = |d: &&DeviceHandle| {
             matches!(d.snapshot().state, Some(DeviceState::Camera(c))
                 if c.cooler.is_some_and(|c| c.target_c.is_some()))
         };
-        let cameras = self.rig.devices().iter().filter(cools);
-        let off = cameras.map(async |d| {
-            // a dark is no reason to go on
+        let cameras: Vec<_> = self.rig.devices().iter().filter(cools).collect();
+        if cameras.is_empty() {
+            return None;
+        }
+        if ramp.is_some() {
+            self.step(SafetyStep::Warming);
+        }
+        let off = cameras.into_iter().map(async |d| {
+            // A dark is no reason to keep cooling.
             let _ = d.halt().await;
-            (d, d.command(DeviceCommand::CoolerOff {}).await)
+            let stops = d.stops();
+            let mut problem = None;
+            if let Some(policy) = ramp {
+                tokio::select! {
+                    biased;
+                    _ = self.stopped_since(people) => {},
+                    result = Self::ramp(d, policy, stops) => if let Err(e) = result {
+                        problem = Some(format!("{} warm-up interrupted. {e}", d.info().name));
+                    },
+                }
+            }
+            if let Err(e) = d
+                .command_unless_stopped(DeviceCommand::CoolerOff {}, stops)
+                .await
+            {
+                problem = Some(format!("{} still cools: {e}", d.info().name));
+            }
+            problem
         });
-        let failed: Vec<_> = join_all(off)
-            .await
-            .into_iter()
-            .filter_map(|(d, off)| Some(format!("{} still cools: {}", d.info().name, off.err()?)))
-            .collect();
+        let mut owed = self.owed.subscribe();
+        let result = tokio::select! {
+            biased;
+            _ = async { let _ = owed.wait_for(Option::is_some).await; } => {
+                self.lock().finish_cooling = true;
+                return None;
+            }
+            result = join_all(off) => result,
+        };
+        let failed: Vec<_> = result.into_iter().flatten().collect();
         (!failed.is_empty()).then(|| failed.join(". "))
     }
 

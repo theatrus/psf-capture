@@ -75,8 +75,41 @@ fn setting(value: i32) -> CameraSetting {
     }
 }
 
+/// A simple thermal response shared by the demo rig and cooling tests.
+struct SensorTemperature {
+    degrees: f64,
+    target: Option<i32>,
+    last: Instant,
+    read_at_ms: u64,
+    rate: f64,
+}
+
+impl SensorTemperature {
+    fn sample(&mut self) -> capture_types::Cooler {
+        let target = self.target.map_or(12., f64::from);
+        let dt = self.last.elapsed().as_secs_f64();
+        if dt >= 0.25 {
+            let step = dt * self.rate;
+            self.degrees += (target - self.degrees).clamp(-step, step);
+            self.last = Instant::now();
+            self.read_at_ms = frame::now_ms();
+        }
+        capture_types::Cooler {
+            target_c: self.target,
+            min_c: -40,
+            max_c: 30,
+            power_percent: Some(match self.target {
+                None => 0,
+                Some(_) if self.degrees > target + 0.5 => 95,
+                Some(_) => 35,
+            }),
+        }
+    }
+}
+
 /// A simulated camera.
 pub struct SimCamera {
+    thermal: Option<SensorTemperature>,
     name: String,
     width: usize,
     height: usize,
@@ -119,6 +152,7 @@ impl SimCamera {
             defocus: None,
             real_time: false,
             settings: None,
+            thermal: None,
             sequence: 0,
             last: None,
         }
@@ -154,6 +188,18 @@ impl SimCamera {
     /// this they are over at once.
     pub fn in_real_time(mut self) -> Self {
         self.real_time = true;
+        self
+    }
+
+    /// Enable a cooler. A rate of zero simulates a stuck sensor.
+    pub fn with_cooler(mut self, degrees_per_second: f64) -> Self {
+        self.thermal = Some(SensorTemperature {
+            degrees: 12.,
+            target: None,
+            last: Instant::now(),
+            read_at_ms: frame::now_ms(),
+            rate: degrees_per_second.max(0.),
+        });
         self
     }
 
@@ -246,6 +292,8 @@ impl SimCamera {
                 sensor: Sensor {
                     model: self.name.clone(),
                     readout: Some(readout),
+                    temperature_c: camera.temperature_c,
+                    target_c: camera.cooler.and_then(|c| c.target_c).map(f64::from),
                     gain: gain.map(i64::from),
                     offset: offset.map(i64::from),
                     ..Sensor::default()
@@ -289,7 +337,14 @@ impl Driver for SimCamera {
     }
 
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        let cooler = self.thermal.as_mut().map(SensorTemperature::sample);
         Ok(DeviceState::Camera(CameraState {
+            cooler,
+            temperature_at_ms: self.thermal.as_ref().map(|t| t.read_at_ms),
+            temperature_c: self
+                .thermal
+                .as_ref()
+                .map(|t| (t.degrees * 10.).round() / 10.),
             modes: CameraModes {
                 bins: [1, 2, 4]
                     .into_iter()
@@ -335,6 +390,21 @@ impl Driver for SimCamera {
                 self.settings = self
                     .settings
                     .map(|(g, o)| (gain.unwrap_or(g), offset.unwrap_or(o)));
+                Ok(())
+            }
+            DeviceCommand::Cool { target_c } if self.thermal.is_some() => {
+                if !(-40..=30).contains(&target_c) {
+                    return Err(DeviceError::Rejected("Set −40 to 30 °C".into()));
+                }
+                let t = self.thermal.as_mut().unwrap();
+                t.sample();
+                t.target = Some(target_c);
+                Ok(())
+            }
+            DeviceCommand::CoolerOff {} if self.thermal.is_some() => {
+                let t = self.thermal.as_mut().unwrap();
+                t.sample();
+                t.target = None;
                 Ok(())
             }
             // it has ended any exposure by the time it runs

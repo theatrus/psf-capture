@@ -6,6 +6,8 @@ import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
 import { isTimed } from '../flip';
 import { dms, duration, hms } from '../format';
+import CoolingFields from '../components/CoolingFields';
+import { coolingOf } from '../cooling';
 import { guideCameras } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
@@ -293,7 +295,9 @@ function SettingsForm({ director }: { director: DirectorState }) {
   const guiders = guideCameras(devices);
   const [draft, setDraft] = useState(() => planDraft(director.settings, guiders));
   const { sending, error, send } = useSend();
-  const settings = planSettings(draft);
+  const sensor = devices.find(d => d.id === (draft.camera || director.camera))?.state;
+  const camera = sensor?.class === 'camera' ? sensor : undefined;
+  const settings = coolingOf(draft.cooling, camera?.cooler ?? null) === null ? null : planSettings(draft);
   const cameras = devices.filter((d) => d.class === 'camera');
   const timed = devices.some(isTimed);
   const runs = director.run !== null && !planEnded(director.run.stage);
@@ -346,6 +350,7 @@ function SettingsForm({ director }: { director: DirectorState }) {
         </label>
       </div>
       <p className="muted">Plan values take priority. Leave blank for camera defaults.</p>
+      <CoolingFields camera={camera} draft={draft.cooling} onChange={cooling => change({ cooling })} />
       {(guiders.length > 0 || draft.guide.guides) && (
         <RunGuideFields draft={draft.guide} cameras={guiders} onChange={(guide) => change({ guide })} />
       )}

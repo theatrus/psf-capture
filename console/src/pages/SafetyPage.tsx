@@ -362,7 +362,13 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
   const [drafts, setDrafts] = useState(() => settings.sources.map(sourceDraft));
   const [minutes, setMinutes] = useState(String(settings.resume_minutes));
   const { sending, error, send } = useSend();
+  const [warm, setWarm] = useState(!!settings.warm_up);
+  const [to, setTo] = useState(String(settings.warm_up?.to_c ?? 5));
+  const [duration, setDuration] = useState(String(settings.warm_up?.seconds ?? 600));
   const wanted = settingsOf(drafts, minutes);
+  const validWarm = !warm || (to !== '' && Number.isInteger(+to) && +to >= -100 && +to <= 50 &&
+    Number.isInteger(+duration) && +duration >= 1 && +duration <= 7200);
+  if (wanted && warm) wanted.warm_up = { to_c: +to, seconds: +duration };
   const add = (kind: SafetyKind) =>
     setDrafts([...drafts, newSource(kind, 1 + Math.max(-1, ...drafts.map((d) => d.key)))]);
   return (
@@ -371,7 +377,7 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
       aria-label="Safety settings"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!wanted) return;
+        if (!wanted || !validWarm) return;
         void send(async () => {
           await setSafety(wanted);
           onSaved();
@@ -407,8 +413,20 @@ function SettingsForm({ settings, onSaved }: { settings: SafetySettings; onSaved
           onChange={(e) => setMinutes(e.target.value)}
         />
       </label>
+      <label className="check">
+        <input type="checkbox" checked={warm} onChange={e => setWarm(e.target.checked)} />
+        Warm on shutdown
+      </label>
+      {warm && <div className="equal-fields">
+        <label>Warm to (°C)
+          <input type="number" min={-100} max={50} value={to} onChange={e => setTo(e.target.value)} />
+        </label>
+        <label>Duration (s)
+          <input type="number" min={1} max={7200} value={duration} onChange={e => setDuration(e.target.value)} />
+        </label>
+      </div>}
       <div className="row">
-        <button type="submit" className="primary" disabled={sending || !wanted}>
+        <button type="submit" className="primary" disabled={sending || !wanted || !validWarm}>
           Save
         </button>
       </div>

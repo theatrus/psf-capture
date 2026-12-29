@@ -247,6 +247,7 @@ struct Now {
     acted: bool,
     /// The supervisor is at it.
     busy: bool,
+    finish_cooling: bool,
     step: Option<SafetyStep>,
     /// A roof is being closed, or will be once the mount is parked. That is
     /// not safe, whatever it says of itself.
@@ -685,6 +686,7 @@ impl Safety {
                 done: None,
                 acted: false,
                 busy: false,
+                finish_cooling: false,
                 step: None,
                 closing: false,
                 still: false,

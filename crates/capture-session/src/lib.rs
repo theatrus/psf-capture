@@ -593,6 +593,7 @@ impl ExposureRuns {
             center_on,
             guide,
             flip,
+            cooling,
             limits: _,
         } = request;
         let known = self.rig.get(&camera.0);
@@ -602,6 +603,7 @@ impl ExposureRuns {
         if self.rig.images().is_none() {
             return Err(rejected("This rig has no folder to save frames in"));
         }
+        self.check_cooling(camera, *cooling)?;
         if steps.is_empty() || steps.len() > MOST_STEPS {
             return Err(rejected(format!("A run has 1 to {MOST_STEPS} steps")));
         }
@@ -1209,6 +1211,30 @@ impl Worker {
             return Ok(false);
         }
         let light = step.image_type == ImageType::Light;
+        let cooling = lock(&self.runs)[&self.camera].run.request.cooling;
+        if let Some(policy) = cooling {
+            if light {
+                self.safe()?;
+            }
+            let (runs, camera, rig) = (&self.runs, &self.camera, &self.rig);
+            let tell = |until_ms| {
+                let mut runs = lock(runs);
+                let kept = runs.get_mut(camera).unwrap();
+                if *kept.wanted.borrow() == Wanted::Frames {
+                    kept.run.stage = ExposureStage::Cooling { until_ms };
+                    publish(rig, &kept.run);
+                }
+            };
+            if !self.ops.cool(policy, tell).await? || self.cutoff.reached(step.seconds).is_some() {
+                return Ok(false);
+            }
+            let mut runs = lock(runs);
+            let kept = runs.get_mut(camera).unwrap();
+            if matches!(kept.run.stage, ExposureStage::Cooling { .. }) {
+                kept.run.stage = ExposureStage::Running {};
+                publish(rig, &kept.run);
+            }
+        }
         if light {
             self.safe()?;
             if !self.prepare(step).await? {
@@ -1220,6 +1246,9 @@ impl Worker {
             self.ops.select_filter(filter).await?;
         }
         if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
+            return Ok(false);
+        }
+        if !self.ops.temperature_ready(cooling) {
             return Ok(false);
         }
         let target = self.plan().on.filter(|_| light);

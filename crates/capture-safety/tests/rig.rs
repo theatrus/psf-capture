@@ -110,7 +110,7 @@ impl Bench {
             stuck,
         };
         let mut rig = Rig::new(Arc::new(Journal::in_memory().unwrap()));
-        let camera = SimCamera::new(320, 240).in_real_time();
+        let camera = SimCamera::new(320, 240).with_cooler(80.).in_real_time();
         let devices: [(&str, Box<dyn Driver>); 2] =
             [("mount", Box::new(mount)), ("camera", Box::new(camera))];
         for (id, driver) in devices {
@@ -829,6 +829,70 @@ async fn a_drill_does_all_of_it() {
     let state = bench.until("over", |s| !s.sources[0].drill).await;
     assert!(state.sources[0].reading.is_none_or(|r| r.safe));
     assert!(!bench.safety.emergency().at_once);
+}
+
+async fn warming(seconds: u32) -> Bench {
+    let bench = Bench::new(|s| SafetySettings {
+        warm_up: Some(WarmUp { seconds, to_c: 4 }),
+        ..s.weather(SafetyResponse::Park)
+    })
+    .await;
+    bench.until_safe().await;
+    let camera = bench.rig.get("camera").unwrap();
+    camera
+        .command(DeviceCommand::Cool { target_c: 0 })
+        .await
+        .unwrap();
+    bench.until("cold",|_|matches!(camera.snapshot().state,Some(DeviceState::Camera(c)) if c.temperature_c==Some(0.))).await;
+    bench.safety.shut_down().unwrap();
+    bench
+        .until("ramp", |s| s.step == Some(SafetyStep::Warming))
+        .await;
+    bench.mount(|m| m.parked).await;
+    bench
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn warm_up_starts_after_parking_and_finishes_with_the_cooler_off() {
+    let bench = warming(2).await;
+    bench.until("done", |s| !s.acting).await;
+    let targets: Vec<_> = bench
+        .story()
+        .into_iter()
+        .filter_map(|r| match r {
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::Cool { target_c },
+            } => Some(Some(target_c)),
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::CoolerOff {},
+            } => Some(None),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![Some(0), Some(1), Some(2), Some(3), Some(4), None]
+    );
+    assert_eq!(bench.acted(), [(SafetyAction::Parked, None)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn warm_up_yields_to_stop_and_to_a_new_weather_alarm() {
+    for emergency in [false, true] {
+        let bench = warming(60).await;
+        let _use = bench.safety.enlist();
+        if emergency {
+            bench.server.sky().safe = false;
+        } else {
+            bench.safety.stop();
+        }
+        tokio::time::timeout(Duration::from_secs(12),async{
+            if emergency {bench.until_done().await;} else {bench.until("stop",|s|!s.acting).await;}
+            let camera=bench.rig.get("camera").unwrap();
+            bench.until("cooler off",|_|matches!(camera.snapshot().state,Some(DeviceState::Camera(c)) if c.cooler.unwrap().target_c.is_none())).await;
+        }).await.unwrap();
+        assert!(!bench.story().iter().any(|r|matches!(r,JournalRecord::CommandIssued{command:DeviceCommand::Cool{target_c}} if *target_c>0)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

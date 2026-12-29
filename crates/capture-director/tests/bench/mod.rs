@@ -280,7 +280,7 @@ impl Bench {
             SimCamera::new(320, 240)
         };
         let devices: [(&str, Box<dyn Driver>); 4] = [
-            ("camera", Box::new(camera.in_real_time())),
+            ("camera", Box::new(camera.with_cooler(30.).in_real_time())),
             ("wheel", Box::new(wheel)),
             (
                 "mount",

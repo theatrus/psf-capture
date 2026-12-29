@@ -16,6 +16,7 @@ import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
 import { focusEnded, runEnded, stepName } from '../format';
+import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useExposureClock } from '../hooks/useExposureClock';
 import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
@@ -56,6 +57,9 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const guidedLight = !paused && guide && guide.settings.camera === rig.guiding?.request.settings.camera &&
     camera.running?.command === 'expose' && camera.running.image_type === 'light' && camera.running.save;
   const loss = useGuideLoss(guidedLight ? rig.guiding : null, guide);
+  const managed = plan && !planEnded(plan.stage);
+  const cooling = useCooling(camera, managed ? plan.stage : run?.stage,
+    managed ? rig.director?.settings.cooling : run?.request.cooling);
   const { now, next, tone } = loss ?? runState(rig, camera, showRun ? run : undefined);
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
@@ -69,7 +73,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
           {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
           {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
         </span>
-        <strong className={tone ?? mode} role="status">{now}</strong>
+        <strong className={tone ?? mode} role="status">{cooling ?? now}</strong>
       </div>
       <div className="run-next">
         <span>Next</span>

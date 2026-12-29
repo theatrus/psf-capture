@@ -94,10 +94,17 @@ test('save a cropped light with step overrides', async ({ page, simulator }) => 
   await expect(start).toBeDisabled();
   await step.getByLabel('Width').fill('320');
   await step.getByLabel('Height').fill('240');
+  const sequence = page.getByRole('form', { name: 'New run' });
+  await sequence.getByLabel('Cool sensor').check();
+  await sequence.getByLabel('Target (°C)').fill('2');
+  await sequence.getByLabel('Settle (s)').fill('1');
+  await sequence.getByLabel('Timeout (s)').fill('45');
   await expect(start).toBeEnabled();
   expect(await step.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await start.click();
-  await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+  await expect(page.locator('.run-now strong')).toContainText('Cooling');
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled();
+  await expect(page.locator('.run-now strong')).toHaveText('Run complete', { timeout: 45_000 });
   await page.getByRole('button', { name: 'Frame history' }).click();
   await page.getByRole('dialog').getByRole('button', { name: /#/ }).click();
   await expect(page.getByText(/^Saved #/)).toBeVisible();

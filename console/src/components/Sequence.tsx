@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
+import CoolingFields from './CoolingFields';
+import { coolingDraft, coolingOf } from '../cooling';
 import StepCamera from './StepCamera';
 import { cameraProblem } from '../cameraModes';
 import type { CameraState, CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
@@ -58,6 +60,7 @@ function StartForm({
     draftFlip: flipDraft(last?.request.flip, last?.request.center_on ? undefined : timed),
     draftGuide: runGuideDraft(guiders, last?.request.guide, guided),
     draftLimits: limitDraft(last?.request.limits),
+    cooling: coolingDraft(last?.request.cooling),
   });
   const { steps, rounds, center, draftTarget, draftFlip, draftGuide } = draft;
   const { sending, error, send } = useSend();
@@ -65,6 +68,7 @@ function StartForm({
   const flip = center ? flipOf(draftFlip) : null;
   const change = (key: number, to: Partial<StepDraft>) =>
     update({ steps: steps.map((s) => (s.key === key ? { ...s, ...to } : s)) });
+  const cooling = coolingOf(draft.cooling, sensor?.cooler ?? null);
   const limits = limitsOf(draft.draftLimits);
   const limitError = limitProblem(limits, siteConfigured, center);
   const request = {
@@ -75,6 +79,7 @@ function StartForm({
     guide: guide ?? null,
     flip: flip ?? null,
     ...(limits && { limits }),
+    ...(cooling && { cooling }),
   };
   const active = last && !runEnded(last.stage);
   const missing = new Set([
@@ -89,7 +94,7 @@ function StartForm({
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
   const badStep = steps.findIndex(s => cameraProblem(sensor, s.settings));
   const complete =
-    badStep === -1 && !limitError &&
+    badStep === -1 && cooling !== null && !limitError &&
     missing.size === 0 &&
     flip !== undefined &&
     (!center || request.center_on !== null) &&
@@ -110,6 +115,7 @@ function StartForm({
           draftFlip: flipDraft(r.flip),
           draftGuide: runGuideDraft(guiders, r.guide, guided),
           draftLimits: limitDraft(r.limits),
+          cooling: coolingDraft(r.cooling),
         })}
       />
       <form
@@ -214,6 +220,7 @@ function StartForm({
         {(guiders.length > 0 || draftGuide.guides) && (
           <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
         )}
+        <CoolingFields camera={sensor} draft={draft.cooling} onChange={cooling => update({ cooling })} />
         <LimitFields draft={draft.draftLimits} site={siteConfigured} center={center}
           onChange={draftLimits => update({ draftLimits })} />
         {limitError && <p className="command-error" role="alert">{limitError}</p>}

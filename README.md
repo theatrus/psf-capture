@@ -97,12 +97,16 @@ psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
   `--regain-camera-serial` and `--regain-guide-camera-serial`. A connected
   camera's card shows its serial.
 - **Gain, offset and cooling** are set on the camera's card, or with the
-  commands `set_camera`, `cool` and `cooler_off`. A camera that is in use by a
-  run, guiding or autofocus cannot be changed, so set it first. A run does not
-  wait for the sensor to get cold.
-- Gain and offset are kept between runs of the daemon. Stopping the daemon
-  turns the cooler off, at once and without a slow warm-up. After a crash the
-  camera is cooled again as it was.
+  commands `set_camera`, `cool` and `cooler_off`. Pause a run for manual changes.
+- Select **Cool sensor** in **Run** or **Plan** to wait for a stable temperature.
+  Set the target and tolerance in °C, and the settle time and timeout in seconds.
+  For example, add
+  `"cooling":{"target_c":-10,"tolerance_c":1,"settle_seconds":10,"within_seconds":1200}`
+  to a run request. A timeout pauses the run. Check power and the sensor
+  reading, then **Resume**. Without this option, capture starts immediately.
+- Gain and offset persist between restarts. After a crash the camera cools
+  again to its last target. Stopping the daemon directly turns cooling off
+  immediately. Use **End night** first for a gradual warm-up.
 - Any of these may be off when the daemon starts, or go away. The daemon
   connects them when they answer, and a run goes on.
 - QHY cameras go through the same options, but have been tried even less.
@@ -608,7 +612,11 @@ Stay beside the roof the first time.
   fits under the roof wherever it points, the roof does not wait.
 - **It closes** when a source asks for that, at the end of a plan's night if
   the plan parks the mount, when you press **Park & close** or **End night**, and when the daemon dies.
-- **End night** ends the plan and every run too, and the cameras' cooling.
+- **End night** ends the plan and all runs, parks, closes any configured roof
+  and turns off the coolers. Enable **Warm on shutdown** under **Safety** to
+  raise the setpoint in 1 °C increments before switching off. For example,
+  `"warm_up":{"to_c":5,"seconds":600}` spreads the changes over ten minutes.
+  Stop or an urgent safety action interrupts the warm-up.
 - **If something does not work**, every page says what. While the source still
   asks for it, it is tried again and again. A roof stays open over a mount
   that does not park, or that does not know where it points. Go and look then.

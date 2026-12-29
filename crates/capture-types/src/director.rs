@@ -55,8 +55,13 @@ pub struct PlanFrame {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum PlanStage {
+    Cooling {
+        until_ms: u64,
+    },
     /// It does something for its next frame.
-    Working { step: PlanStep },
+    Working {
+        step: PlanStep,
+    },
     /// There is nothing to take for now, and the mount rests.
     Waiting {
         reason: String,
@@ -64,21 +69,32 @@ pub enum PlanStage {
         until_ms: Option<u64>,
     },
     /// Something failed. It is tried again then.
-    Retrying { reason: String, at_ms: u64 },
+    Retrying {
+        reason: String,
+        at_ms: u64,
+    },
     /// The mount has to change sides before the next frame.
-    AwaitingFlip { at_ms: u64 },
+    AwaitingFlip {
+        at_ms: u64,
+    },
     /// Finish the light or operation already under way.
     Pausing {},
     /// Manual equipment work is available. Safety and dawn still apply.
-    Paused { reason: Option<String> },
+    Paused {
+        reason: Option<String>,
+    },
     /// Someone wants it to stop. The frame under way is taken first.
     Stopping {},
     /// The night is over: the mount parks, and PSF Guard is told.
     Finishing {},
     /// It ended before the night did.
-    Stopped { reason: String },
+    Stopped {
+        reason: String,
+    },
     /// The night is over.
-    Done { reason: String },
+    Done {
+        reason: String,
+    },
 }
 
 impl PlanStage {
@@ -151,6 +167,9 @@ pub enum EquipmentReport {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct DirectorSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cooling: Option<crate::RunCooling>,
     /// The camera plans are for. None takes the one that looks through the
     /// most equipment.
     pub camera: Option<DeviceId>,
@@ -187,6 +206,7 @@ impl Default for DirectorSettings {
             filter: None,
             gain: None,
             offset: None,
+            cooling: None,
             guide: None,
             flip: None,
             center_seconds: 5.0,

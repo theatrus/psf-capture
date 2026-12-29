@@ -658,6 +658,23 @@ impl Session {
             seconds,
         };
         self.shared.change_run(|run| run.frame = Some(frame));
+        if let Some(policy) = self.settings.cooling {
+            let shared = self.shared.clone();
+            let tell = move |until_ms| {
+                shared.change_run(|run| run.stage = PlanStage::Cooling { until_ms })
+            };
+            match self.ops.cool(policy, tell).await {
+                Ok(true) => self.safe()?,
+                Ok(false) => return Ok(false),
+                Err(Miss::Pause(reason))
+                    if self.ops.wanted() == Wanted::Frames && !self.ops.overruled() =>
+                {
+                    self.shared.pause_for(Some(reason))?;
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
+        }
         self.step(PlanStep::Preparing);
         let flip = self.settings.flip.clone();
         let mut due = false;
@@ -921,6 +938,9 @@ impl Session {
         self.safe()?;
         if self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
+        }
+        if !self.ops.temperature_ready(self.settings.cooling) {
+            return Ok(false);
         }
         let seconds = recipe.exposure_ms as f64 / 1000.0;
         match &self.settings.flip {

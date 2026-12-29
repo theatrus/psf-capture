@@ -128,6 +128,7 @@ pub fn quick() -> SafetyTiming {
 pub fn settings(sources: impl IntoIterator<Item = SafetySource>) -> SafetySettings {
     SafetySettings {
         sources: sources.into_iter().collect(),
+        warm_up: None,
         resume_minutes: 0.0,
     }
 }

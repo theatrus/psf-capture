@@ -132,6 +132,17 @@ sidereal_zero_ms: number | null,
  */
 fault: string | null, };
 
+/**
+ * Require a recent sensor reading within tolerance before exposing.
+ */
+export type RunCooling = { target_c: number, tolerance_c: number, within_seconds: number, settle_seconds: number, };
+
+export type WarmUp = {
+/**
+ * Raise the cooler setpoint toward this temperature before turning it off.
+ */
+to_c: number, seconds: number, };
+
 export type CameraModes = {
 /**
  * The first entry is the default.
@@ -164,6 +175,10 @@ export type ExposureSettings = { gain?: number, offset?: number, bin?: number, r
 region?: Region, };
 
 export type CameraState = { modes: CameraModes,
+/**
+ * Time the sensor itself was read, independent of owner polls.
+ */
+temperature_at_ms?: number,
 /**
  * What the camera says it is, with its serial.
  */
@@ -875,7 +890,7 @@ track_until_minutes: number | null, };
 /**
  * A list of frames for the daemon to take by itself.
  */
-export type ExposureRequest = { camera: DeviceId,
+export type ExposureRequest = { camera: DeviceId, cooling?: RunCooling,
 /**
  * Taken in this order.
  */
@@ -966,7 +981,7 @@ started_at_ms: number,
  */
 taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, deadline?: RunDeadline, };
 
-export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
+export type ExposureStage = { "stage": "cooling", until_ms: number, } | { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
 
 /**
  * What the event stream carries. Each event has the rig's version, which
@@ -1288,7 +1303,7 @@ export type PlanFrame = { goal_id: string, target: string, filter: string, secon
 /**
  * How far a plan's run is.
  */
-export type PlanStage = { "stage": "working", step: PlanStep, } | { "stage": "waiting", reason: string,
+export type PlanStage = { "stage": "cooling", until_ms: number, } | { "stage": "working", step: PlanStep, } | { "stage": "waiting", reason: string,
 /**
  * When it goes on, if that is known.
  */
@@ -1340,7 +1355,7 @@ export type EquipmentReport = { "standing": "waiting", reason: string, } | { "st
 /**
  * What the rig needs to know to run plans, which no plan says.
  */
-export type DirectorSettings = {
+export type DirectorSettings = { cooling?: RunCooling,
 /**
  * The camera plans are for. None takes the one that looks through the
  * most equipment.
@@ -1511,6 +1526,10 @@ timing: SafetyTiming | null, };
  */
 export type SafetySettings = {
 /**
+ * Optional gradual warm-up during an operator's normal shutdown.
+ */
+warm_up?: WarmUp,
+/**
  * Every one that is enabled has to be safe.
  */
 sources: Array<SafetySource>,
@@ -1607,7 +1626,7 @@ export type SafetyCause = "unsafe" | "asked" | "dawn" | "drill";
 /**
  * What is being done with the equipment for its safety.
  */
-export type SafetyStep = "stopping" | "parking" | "closing" | "waiting";
+export type SafetyStep = "warming" | "stopping" | "parking" | "closing" | "waiting";
 
 /**
  * Has a source count as unsafe until the rig has done what it asks for.

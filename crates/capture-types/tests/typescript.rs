@@ -44,6 +44,8 @@ fn the_consoles_declarations_match_the_types() {
             PositionState,
             PierSide,
             MountState,
+            RunCooling,
+            WarmUp,
             CameraModes,
             Region,
             RegionLimits,

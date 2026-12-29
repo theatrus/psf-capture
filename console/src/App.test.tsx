@@ -541,6 +541,31 @@ describe('the console', () => {
     expect(go).toBeEnabled();
   });
 
+  it('limits sensor settling and keeps Pause available during cooling', async () => {
+    const fetch = stubFetch([]);
+    const main = camera(null, 'main');
+    if (main.state?.class !== 'camera') throw new Error('expected camera');
+    main.state.cooler = { target_c: null, min_c: -40, max_c: 20, power_percent: 0 };
+    main.state.temperature_c = 13.4;
+    main.state.temperature_at_ms = Date.now();
+    open('/runs', [main]);
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    const start = form.getByRole('button', { name: 'Start run' });
+    await userEvent.click(form.getByLabelText(/Cool sensor/));
+    const wait = form.getByLabelText('Timeout (s)');
+    await userEvent.clear(wait);
+    await userEvent.type(wait, '9');
+    expect(start).toBeDisabled();
+    await userEvent.type(wait, '0');
+    await userEvent.click(start);
+    const request = JSON.parse(fetch.mock.calls.at(-1)![1]!.body as string);
+    expect(request.cooling).toEqual({ target_c: -10, tolerance_c: 1, settle_seconds: 10, within_seconds: 90 });
+    send({ type: 'exposure_run', run: { request, taken: [0], started_at_ms: Date.now(),
+      stage: { stage: 'cooling', until_ms: Date.now() + 90_000 } } });
+    expect(screen.getByText(/Cooling · 13.4° → -10 ± 1 °C/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeEnabled();
+  });
+
   it('sets a camera’s gain and cools it, within its limits', async () => {
     const fetch = stubFetch([]);
     const plain = camera(null, 'main');
@@ -1722,10 +1747,13 @@ describe('the console', () => {
     expect(every).toHaveValue(5);
     await user.clear(every);
     await user.type(every, '10');
+    await user.click(screen.getByLabelText('Warm on shutdown'));
+    expect(screen.getByLabelText('Duration (s)')).toHaveValue(600);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     const saved = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
     expect(saved[0]).toBe('api/v1/safety/settings');
-    const { sources, resume_minutes } = JSON.parse(saved[1]!.body as string);
+    const { sources, resume_minutes, warm_up } = JSON.parse(saved[1]!.body as string);
+    expect(warm_up).toEqual({ to_c: 5, seconds: 600 });
     expect(resume_minutes).toBe(5);
     expect(sources).toHaveLength(1);
     expect(sources[0]).toMatchObject({

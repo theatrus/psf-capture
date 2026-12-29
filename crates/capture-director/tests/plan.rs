@@ -105,6 +105,41 @@ async fn wait_for_disk(check: impl Fn() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cooling_timeout_in_a_plan_keeps_the_goal_for_resume() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 1;
+    let bench = Bench::new(all_night(), wanted).await;
+    let policy = capture_types::RunCooling {
+        target_c: -40,
+        tolerance_c: 0.1,
+        within_seconds: 1,
+        settle_seconds: 0,
+    };
+    bench
+        .director
+        .set(DirectorSettings {
+            cooling: Some(policy),
+            ..bench.director.state().settings
+        })
+        .unwrap();
+    bench.director.refresh().await.unwrap();
+    bench.director.start(ATTENDED).unwrap();
+    let run = bench.until(|r| paused(r) || r.stage.ended()).await;
+    assert!(paused(&run), "{run:?}");
+    assert_eq!(run.taken, 0);
+    assert!(bench.guard.said().images.is_empty());
+    let camera = bench.rig.get("camera").unwrap();
+    wait_for_disk(||matches!(camera.snapshot().state,Some(capture_types::DeviceState::Camera(c)) if c.temperature_c==Some(-40.))).await;
+    bench.director.resume().unwrap();
+    let done = bench.until(waits_for_judgement).await;
+    assert_eq!(done.taken, 1);
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guide_loss_pauses_the_plan_then_only_uploads_the_replacement() {
     let mut wanted = goals();
     wanted.truncate(1);
@@ -887,6 +922,7 @@ async fn a_rig_without_leave_says_what_to_do() {
         center_on: None,
         guide: None,
         flip: None,
+        cooling: None,
         limits: None,
     };
     refused(bench.runs.start(request.clone()), "plan");

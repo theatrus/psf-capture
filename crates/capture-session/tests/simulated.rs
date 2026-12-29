@@ -185,7 +185,48 @@ impl Driver for Unplug {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CoolerFault {
+    #[default]
+    Normal,
+    Stale,
+    Hot,
+    Power,
+    Lost,
+}
+
+struct Chilled(SimCamera, Arc<Mutex<CoolerFault>>);
+impl Driver for Chilled {
+    fn info(&self) -> DriverInfo {
+        self.0.info()
+    }
+    fn frame(&self) -> Option<Frame> {
+        self.0.frame()
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        let DeviceState::Camera(mut c) = self.0.state()? else {
+            unreachable!()
+        };
+        match *self.1.lock().unwrap() {
+            CoolerFault::Normal => {}
+            CoolerFault::Stale => c.temperature_at_ms = Some(1),
+            CoolerFault::Hot => c.temperature_c = Some(39.),
+            CoolerFault::Power => c.cooler.as_mut().unwrap().target_c = None,
+            CoolerFault::Lost => return Err(DeviceError::Lost("Camera unplugged".into())),
+        }
+        Ok(DeviceState::Camera(c))
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        self.0.command(command, interrupt)
+    }
+}
+
 struct Bench {
+    thermal: Arc<Mutex<CoolerFault>>,
     unplug: Arc<AtomicBool>,
     safety: Safety,
     rig: Arc<Rig>,
@@ -259,8 +300,12 @@ async fn bench_with(
             let (x, y) = *seen.lock().unwrap();
             Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
         }));
+    let thermal = Arc::new(Mutex::new(CoolerFault::Normal));
     let devices: [(&str, Box<dyn Driver>); 6] = [
-        ("camera", Box::new(camera)),
+        (
+            "camera",
+            Box::new(Chilled(camera.with_cooler(30.), thermal.clone())),
+        ),
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
         ("mount", Box::new(Mount(mount, shift, balks.clone()))),
@@ -288,6 +333,7 @@ async fn bench_with(
     let guider = Arc::new(Guider::new(rig.clone()));
     let safety = Safety::new(rig.clone());
     Bench {
+        thermal,
         unplug,
         runs: ExposureRuns::with_waits(
             rig.clone(),
@@ -397,6 +443,7 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         center_on: None,
         guide: None,
         flip: None,
+        cooling: None,
         limits: None,
     }
 }
@@ -535,6 +582,97 @@ async fn step_overrides_are_scoped_to_one_light_even_after_a_pause() {
         (Some(90), Some(24), Some(1), Some(0))
     );
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn cooled(wait: u32) -> ExposureRequest {
+    ExposureRequest {
+        cooling: Some(RunCooling {
+            target_c: 0,
+            tolerance_c: 0.5,
+            within_seconds: wait,
+            settle_seconds: 0,
+        }),
+        ..request(vec![step(None, 0.15, 1)], 1)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cooling_requires_a_cooler_and_waits_for_fresh_samples() {
+    let b = bench(true, 0, &SOON).await;
+    refused(
+        b.runs.start(ExposureRequest {
+            camera: id("other"),
+            ..cooled(5)
+        }),
+        "no cooler",
+    );
+    let mut wanted = cooled(15);
+    wanted.cooling.as_mut().unwrap().settle_seconds = 1;
+    let before = Instant::now();
+    b.runs.start(wanted).unwrap();
+    b.until(|r| matches!(r.stage, ExposureStage::Cooling { .. }))
+        .await;
+    assert!(b.files().is_empty());
+    b.complete_lights(1).await;
+    assert!(before.elapsed() >= Duration::from_secs(1));
+    let frame = b.rig.get("camera").unwrap().frame().unwrap();
+    assert_eq!(frame.sensor.temperature_c, Some(0.));
+    assert_eq!(frame.sensor.target_c, Some(0.));
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cooling_pauses_on_stale_temperature_no_power_and_failed_settle() {
+    for (kind, reason) in [
+        (CoolerFault::Stale, "fresh"),
+        (CoolerFault::Hot, "outside"),
+        (CoolerFault::Power, "power"),
+    ] {
+        let b = bench(true, 0, &SOON).await;
+        *b.thermal.lock().unwrap() = kind;
+        b.runs.start(cooled(2)).unwrap();
+        let (run, why) = b.paused().await;
+        let why = why.unwrap();
+        assert!(why.contains(reason), "{why}");
+        assert_eq!(run.taken, [0]);
+        assert!(b.files().is_empty());
+        b.rig.shutdown(Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cooling_rechecks_a_reconnected_camera_and_stop_is_prompt() {
+    let b = bench(true, 0, &SOON).await;
+    *b.thermal.lock().unwrap() = CoolerFault::Hot;
+    b.runs.start(cooled(30)).unwrap();
+    b.until(|r| matches!(r.stage, ExposureStage::Cooling { .. }))
+        .await;
+    *b.thermal.lock().unwrap() = CoolerFault::Lost;
+    let d = b.rig.get("camera").unwrap();
+    b.until(|_| d.snapshot().connection != Connection::Connected)
+        .await;
+    *b.thermal.lock().unwrap() = CoolerFault::Stale;
+    b.until(|_| d.snapshot().connection == Connection::Connected)
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(b.files().is_empty());
+    *b.thermal.lock().unwrap() = CoolerFault::Normal;
+    b.complete_lights(1).await;
+    *b.thermal.lock().unwrap() = CoolerFault::Hot;
+    b.until(
+        |_| matches!(d.snapshot().state,Some(DeviceState::Camera(c)) if c.temperature_c==Some(39.)),
+    )
+    .await;
+    let next = b.runs.start(cooled(60)).unwrap();
+    b.until(|r| matches!(r.stage, ExposureStage::Cooling { .. }))
+        .await;
+    b.runs.end(&next.request.camera).unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), b.until(|r| r.stage.ended()))
+        .await
+        .unwrap();
+    assert_eq!(ended.taken, [0]);
+    assert_eq!(b.files().len(), 1);
+    b.rig.shutdown(Duration::from_secs(5));
 }
 
 fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {

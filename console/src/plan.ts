@@ -1,4 +1,5 @@
 import type { DeviceSummary, DirectorPlan, DirectorSettings, FrameUploads, PlannedGoal, PlanStage, PlanStep } from './api/types';
+import { coolingDraft, coolingOf, type CoolingDraft } from './cooling';
 import { flipDraft, flipOf, type FlipDraft } from './flip';
 import { runGuideDraft, runGuidingOf, type RunGuideDraft } from './guide';
 
@@ -29,6 +30,7 @@ export interface PlanDraft {
   gain: string;
   offset: string;
   guide: RunGuideDraft;
+  cooling?: CoolingDraft;
   flip: FlipDraft;
   centerSeconds: string;
   sunBelow: string;
@@ -44,6 +46,7 @@ export const planDraft = (settings: DirectorSettings, guiders: readonly DeviceSu
   gain: settings.gain === null ? '' : String(settings.gain),
   offset: settings.offset === null ? '' : String(settings.offset),
   guide: runGuideDraft(guiders, settings.guide),
+  cooling: coolingDraft(settings.cooling),
   flip: flipDraft(settings.flip),
   centerSeconds: String(settings.center_seconds),
   sunBelow: String(settings.sun_below_degrees),
@@ -58,6 +61,8 @@ const whole = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : null
 export function planSettings(draft: PlanDraft): DirectorSettings | null {
   const [gain, offset] = [whole(draft.gain), whole(draft.offset)];
   if ((draft.gain.trim() && gain === null) || (draft.offset.trim() && offset === null)) return null;
+  const cooling = coolingOf(draft.cooling);
+  if (cooling === null) return null;
   const [guide, flip] = [runGuidingOf(draft.guide), flipOf(draft.flip)];
   const [seconds, below] = [Number(draft.centerSeconds), Number(draft.sunBelow || NaN)];
   if (guide === undefined || flip === undefined || !(seconds > 0) || !(below >= 0)) return null;
@@ -67,6 +72,7 @@ export function planSettings(draft: PlanDraft): DirectorSettings | null {
     gain,
     offset,
     guide,
+    ...(cooling && { cooling }),
     flip,
     center_seconds: seconds,
     sun_below_degrees: below,
@@ -98,6 +104,8 @@ export function planStage(at: PlanStage): { text: string; tone?: 'good' | 'warni
       return { text: at.until_ms === null ? at.reason : `${at.reason}. Resumes at ${time(at.until_ms)}` };
     case 'retrying':
       return { text: `Retry at ${time(at.at_ms)}. ${at.reason}`, tone: 'warning' };
+    case 'cooling':
+      return { text: `Cooling · timeout ${time(at.until_ms)}` };
     case 'awaiting_flip':
       return { text: `Meridian flip at ${time(at.at_ms)}` };
     case 'pausing':

@@ -6,6 +6,8 @@
 //! with [`Operations`], which one of them has for a camera at a time.
 
 use crate::meridian;
+#[path = "cooling.rs"]
+mod cooling;
 #[path = "guide_loss.rs"]
 mod guide_loss;
 use crate::turns::{Loan, Turn};
@@ -185,6 +187,7 @@ pub struct Operations {
     /// The guiding this work started, by when it did.
     guided: Option<u64>,
     protection: guide_loss::Protection,
+    cooled: bool,
 }
 
 /// What [`Operations`] are made of.
@@ -236,6 +239,7 @@ impl Operations {
             halted: false,
             guided: None,
             protection: Default::default(),
+            cooled: false,
         }
     }
 
@@ -577,6 +581,7 @@ impl Operations {
     /// aborted a manual exposure. Keep the safety and camera reservation.
     pub fn after_manual_work(&mut self) {
         self.protection = Default::default();
+        self.cooled = false;
         self.stops_by_people = self.camera().stops_by_people();
         self.stops = self.camera().stops();
         self.acts = self.safety.acts();

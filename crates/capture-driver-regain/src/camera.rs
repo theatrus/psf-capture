@@ -129,6 +129,7 @@ struct Open {
     failing: bool,
     /// When the temperature was read last.
     read_at: Instant,
+    temperature_at_ms: Option<u64>,
     // dropped after the session, whose worker it drives
     runtime: tokio::runtime::Runtime,
     _connected: Connected,
@@ -298,6 +299,7 @@ impl RegainCamera {
             height,
             failing: false,
             read_at: Instant::now(),
+            temperature_at_ms: Some(frame::now_ms()),
             runtime,
             _connected: connected,
         };
@@ -319,7 +321,10 @@ impl RegainCamera {
         runtime.block_on(async {
             session.connect(&token).await?;
             session.refresh(&token).await
-        })
+        })?;
+        open.read_at = Instant::now();
+        open.temperature_at_ms = Some(frame::now_ms());
+        Ok(())
     }
 
     /// The connected camera. If it is not there, and it is time to try,
@@ -633,8 +638,11 @@ impl Driver for RegainCamera {
             let read = open.session.refresh_environment(&token);
             if let Err(e) = open.runtime.block_on(read) {
                 tracing::debug!("the camera's temperature was not read: {e:#}");
+                open.temperature_at_ms = None;
                 // that ends its worker, which this look finds
                 self.look()?;
+            } else {
+                open.temperature_at_ms = Some(frame::now_ms());
             }
         }
         let name = self.camera.name.clone();
@@ -662,6 +670,7 @@ impl Driver for RegainCamera {
             gain: setting(GAIN),
             offset: setting(OFFSET),
             temperature_c: sensor(&status).temperature_c,
+            temperature_at_ms: open.temperature_at_ms,
             cooler: cooler.map(|(min_c, max_c)| Cooler {
                 target_c: value(COOLER_ON)
                     .filter(|&on| on != 0)

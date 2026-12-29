@@ -780,6 +780,7 @@ impl Shared {
         let images = self.rig.images();
         let images = images.ok_or_else(|| rejected("The rig has no folder to save images in"))?;
         images.ready().map_err(rejected)?;
+        self.runs.check_cooling(camera, settings.cooling)?;
         if let Some(guide) = &settings.guide {
             self.runs.check_guiding(camera, guide)?;
         }
