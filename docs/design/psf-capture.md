@@ -1300,6 +1300,12 @@ operations.
   until it is done. They end a wait at once. **Stop**, or an abort of any
   device the run is using, loses the frame and pauses the run, since
   whoever sent it wants the equipment still.
+- **[Check](https://github.com/theatrus/psf-capture/issues/41).**
+  `POST /api/v1/exposures/check` takes the same request as Start. It
+  returns frame order, exposure bounds, equipment use, safety, limits,
+  warnings and blockers. A View account can check a draft without taking
+  a turn, recording an action or issuing a device command. Start checks
+  again under the run lock.
 - **[Step](https://github.com/theatrus/psf-capture/issues/41).** From pause,
   `POST /api/v1/exposures/{camera}/step` applies the Resume checks and
   takes one scheduled frame. It handles cooling, focus, centring, guiding,

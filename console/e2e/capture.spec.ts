@@ -34,6 +34,17 @@ test('intervene between lights and recover the paused run after a restart', asyn
   const step = page.getByRole('listitem', { name: 'Step 1' });
   await step.getByLabel('Seconds').fill('5');
   await step.getByLabel('Frames').fill('3');
+  await button('Check').click();
+  const report = page.getByRole('dialog', { name: 'Run check' });
+  await expect(report).toContainText('3 frames · 15 s exposure');
+  await expect(report).toContainText('3 × Light, 5 s');
+  await expect(report).toContainText('Unmonitored');
+  await expect(report).toContainText('Simulated main camera');
+  await expect(report).toBeInViewport({ ratio: 1 });
+  await noOverflow();
+  await button('Close check').click();
+  await expect(progress).toHaveCount(0);
+  await expect(current).toHaveText('Ready');
   await button('Start run').click();
   await expect(current).toContainText('Exposing');
   await expect(progress).toHaveJSProperty('value', 0);

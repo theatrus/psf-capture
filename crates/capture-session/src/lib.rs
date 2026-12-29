@@ -48,6 +48,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use turns::Turns;
 
+mod check;
 mod drift;
 mod flats;
 mod limits;
@@ -277,17 +278,10 @@ impl ExposureRuns {
     /// Starts a run and returns at once; the rig's bus carries its
     /// progress. Must be called inside a Tokio runtime.
     pub fn start(&self, request: ExposureRequest) -> Result<ExposureRun, DeviceError> {
-        self.check(&request)?;
-        let started_at_ms = (self.clock)();
-        let deadline = limits::resolve(&self.rig, &request, started_at_ms)?;
         let mut runs = lock(&self.runs);
+        let started_at_ms = (self.clock)();
+        let deadline = self.start_checks(&request, &runs, started_at_ms).accept()?;
         let camera = request.camera.clone();
-        self.not_lent(&camera)?;
-        if runs.get(&camera).is_some_and(|k| !k.run.stage.ended()) {
-            return Err(rejected(format!(
-                "{camera} already has a run. End that one first"
-            )));
-        }
         // A run stamp must be unique even with a coarse observing clock.
         let started_at_ms = runs.get(&camera).map_or(started_at_ms, |previous| {
             started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
@@ -523,7 +517,7 @@ impl ExposureRuns {
                     self.rig.storage_clear(camera)?;
                     self.check_settings(&kept.run.request, true)?;
                 } else {
-                    self.check(&kept.run.request)?;
+                    self.run_checks(&kept.run.request).accept()?;
                 }
                 reconcile(&self.rig, &mut kept.run)
                     .map_err(|e| DeviceError::Storage(e.to_string()))?;
@@ -706,17 +700,6 @@ impl ExposureRuns {
         }
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
-        }
-        Ok(())
-    }
-
-    fn check(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
-        self.rig.storage_clear(&request.camera)?;
-        self.check_settings(request, false)?;
-        if needs_the_sky(request)
-            && let Some(why) = self.safety.forbids()
-        {
-            return Err(rejected(why));
         }
         Ok(())
     }

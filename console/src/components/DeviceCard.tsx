@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
 import { commandText, dms, exposureTime, hms, meridianAt, words } from '../format';
+import { deviceName } from '../rig';
 import DeviceControls from './DeviceControls';
 
 const ICONS = new Map([
@@ -97,10 +98,7 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
 export default function DeviceCard({ device, showSlew = true }: { device: DeviceSummary; showSlew?: boolean }) {
   const { connection, running, held_by, state } = device;
   const Icon = ICONS.get(device.class) ?? Cpu;
-  // The simulator includes the entire model and firmware in the name and again in the readings.
-  const model = state && 'model' in state ? state.model : null;
-  const suffix = model && ` (${model})`;
-  const name = suffix && device.name.endsWith(suffix) ? device.name.slice(0, -suffix.length) : device.name;
+  const name = deviceName(device);
   const simulated = name.startsWith('Simulated ');
   return (
     <article className={`card device-${device.class}`} aria-label={device.name}>

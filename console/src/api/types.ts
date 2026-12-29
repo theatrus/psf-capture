@@ -1026,6 +1026,23 @@ guide: RunGuiding | null,
 flip: MeridianFlip | null, limits?: RunLimits, };
 
 /**
+ * How a run uses each device. Claims are taken by individual operations.
+ */
+export type RunUse = "expose" | "path" | "filter" | "center" | "flip" | "guide" | "pulse" | "focus" | "flat";
+
+export type RunClaim = { device: DeviceId, class: DeviceClass, uses: Array<RunUse>, connected: boolean, busy: boolean, held_by?: string, };
+
+/**
+ * A read-only check of a proposed run at one instant. Starting repeats
+ * the checks. Time estimates exclude setup, trials, retries and readout.
+ */
+export type RunCheck = { checked_at_ms: number, request: ExposureRequest, frames: number, min_seconds: number, max_seconds: number, claims: Array<RunClaim>, blockers: Array<string>, warnings: Array<string>, deadline?: RunDeadline,
+/**
+ * Omitted for work that needs no sky.
+ */
+safety?: SafetyVerdict, };
+
+/**
  * Reusable exposure settings. A sequence never includes progress or
  * pending actions. Names are unique across the rig.
  */

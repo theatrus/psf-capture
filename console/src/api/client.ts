@@ -13,6 +13,7 @@ import type {
   DirectorState,
   ExposureRequest,
   RunAction,
+  RunCheck,
   RigReport,
   SavedSequence,
   SavedCapture,
@@ -219,6 +220,14 @@ export const dither = (pixels: number) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ pixels }),
+  });
+
+/** Check equipment and limits without taking a turn. */
+export const checkExposures = (wanted: ExposureRequest) =>
+  request<RunCheck>('/exposures/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
   });
 
 /** Answers once the run has started; the stream carries the rest. */

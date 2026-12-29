@@ -1,6 +1,13 @@
 import { runEnded } from './format';
 import type { DeviceSummary, ExposureRun } from './api/types';
 
+/** Some drivers repeat the model and firmware in the display name. */
+export function deviceName({ name, state }: DeviceSummary) {
+  const model = state && 'model' in state ? state.model : null;
+  const suffix = model && ` (${model})`;
+  return suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+}
+
 /** The filters before a camera. */
 export function filtersOf(devices: readonly DeviceSummary[], camera: string): string[] {
   const through = devices.find((d) => d.id === camera)?.looks_through ?? [];

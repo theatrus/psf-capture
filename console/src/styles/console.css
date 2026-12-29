@@ -992,7 +992,8 @@ dd {
 .review-tools strong { margin-right: auto; color: var(--color-primary); }
 .review-tools button { font-size: .85rem; }
 .review-caption { font-size: .85rem; color: var(--color-text-secondary); }
-.history-dialog {
+.history-dialog,
+.check-dialog {
   width: min(27rem, 94vw);
   max-height: 80dvh;
   padding: 1rem;
@@ -1001,7 +1002,8 @@ dd {
   border: 1px solid var(--color-border-secondary);
   border-radius: .7rem;
 }
-.history-dialog::backdrop { background: rgb(0 0 0 / .6); }
+.history-dialog::backdrop,
+.check-dialog::backdrop { background: rgb(0 0 0 / .6); }
 .history-dialog ol { list-style: none; margin: .8rem 0; padding: 0; }
 .history-dialog li button {
   display: grid;
@@ -1942,6 +1944,24 @@ dd {
   border-top: 1px solid var(--color-row-divider);
   padding-top: 1rem;
 }
+
+.run-start { margin-inline-start: auto; }
+.check-dialog { overscroll-behavior: contain; overflow-wrap: anywhere; }
+.check-report { margin-top: .9rem; display: grid; gap: .65rem; }
+.check-report section { border-top: 1px solid var(--color-row-divider); padding-top: .75rem; }
+.check-report :is(h3, p, ol, dl, dd) { margin: 0; }
+.check-report ol { margin-block: .3rem; padding-left: 1.4rem; }
+.check-report ol:has(> :only-child) { list-style: none; padding-left: 0; }
+.check-report dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: .55rem;
+  align-items: baseline;
+  padding-top: .55rem;
+}
+.check-report dd { text-align: right; color: var(--color-text-secondary); }
+.check-report dd span { display: block; }
+.check-caution, .check-report dd span { color: var(--color-status-caution); }
 
 .run-progress {
   display: grid;

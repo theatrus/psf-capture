@@ -3354,3 +3354,93 @@ async fn stepping_never_restarts_automatically() {
     assert_eq!(done.taken, [3]);
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn preview_of_a_guided_run_never_moves_equipment_or_consumes_a_turn() {
+    use capture_types::RunUse;
+    let b = bench(false, 0, &SOON).await;
+    let mut plan = guided(3, Some(2));
+    plan.steps.push(step(Some("R"), 1.2, 2));
+    plan.rounds = 4;
+    let before = b.rig.journal().recent(None, 100).unwrap();
+    let report = b.runs.preview(plan.clone());
+    assert_eq!(report.request, plan);
+    assert!(report.blockers.is_empty(), "{report:?}");
+    assert_eq!(report.frames, 20);
+    assert!((report.min_seconds - 12.).abs() < 1e-6);
+    assert_eq!(report.max_seconds, report.min_seconds);
+    let uses = |name| {
+        report
+            .claims
+            .iter()
+            .find(|c| c.device == id(name))
+            .unwrap()
+            .uses
+            .clone()
+    };
+    assert!(uses("camera").contains(&RunUse::Expose));
+    assert!(uses("wheel").contains(&RunUse::Filter));
+    assert!(uses("mount").contains(&RunUse::Center));
+    assert!(uses("mount").contains(&RunUse::Pulse));
+    assert!(uses("guide").contains(&RunUse::Guide));
+    assert!(uses("focuser").contains(&RunUse::Path));
+    assert!(
+        report
+            .claims
+            .iter()
+            .all(|c| c.connected && !c.busy && c.held_by.is_none())
+    );
+    assert!(!report.claims.iter().any(|c| c.device == id("other")));
+    assert!(b.runs.latest().is_empty());
+    assert!(b.files().is_empty());
+    assert_eq!(b.rig.journal().recent(None, 100).unwrap(), before);
+    b.start_paused(plan.clone()).await;
+    let paused = b.run("camera").unwrap();
+    let report = b.runs.preview(plan.clone());
+    assert_eq!(
+        report.blockers,
+        [b.runs.start(plan).unwrap_err().to_string()]
+    );
+    assert_eq!(b.run("camera").unwrap(), paused);
+    b.runs.end(&id("camera")).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn preview_matches_refusals_and_resolves_deadlines_and_flat_ranges() {
+    let mut b = bench(false, 0, &SOON).await;
+    let now = 1_797_811_200_000;
+    b.runs = b.runs.with_clock(move || now);
+    for plan in [
+        request(vec![step(Some("missing"), 1., 1)], 1),
+        request(vec![step(None, 0., 1)], 1),
+        request(vec![step(None, 1., 1)], 0),
+        request(vec![step(None, 1., u32::MAX)], u32::MAX),
+        request(vec![], 2),
+    ] {
+        let report = b.runs.preview(plan.clone());
+        assert_eq!(
+            report.blockers,
+            [b.runs.start(plan).unwrap_err().to_string()]
+        );
+    }
+    let mut plan = request(
+        vec![auto_flat(FlatSource::Panel, "R", 20.), step(None, 2., 1)],
+        2,
+    );
+    plan.limits = Some(RunLimits {
+        stop_at_ms: Some(now + 3500),
+        ..Default::default()
+    });
+    let report = b.runs.preview(plan.clone());
+    assert_eq!(report.frames, 6);
+    assert_eq!(report.checked_at_ms, now);
+    assert!((report.min_seconds - 4.04).abs() < 1e-6);
+    assert_eq!(report.max_seconds, 24.);
+    assert!(report.warnings.iter().any(|w| w.contains("Stop time")));
+    assert!(report.blockers.is_empty());
+    b.start_paused(plan).await;
+    assert_eq!(b.run("camera").unwrap().deadline, report.deadline);
+    b.runs.end(&id("camera")).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}

@@ -1,8 +1,10 @@
-import { QRCodeSVG } from 'qrcode.react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { makePairingCode } from '../api/client';
 import type { PairingCode } from '../api/types';
 import { pairingLink } from '../pairing';
+
+// The Run page never needs a QR encoder.
+const QRCodeSVG = lazy(async () => ({ default: (await import('qrcode.react')).QRCodeSVG }));
 
 /** Shows a code that signs a phone in to the account in use here. */
 export default function AddPhone({ name, onClose }: { name: string; onClose: () => void }) {
@@ -59,7 +61,9 @@ export default function AddPhone({ name, onClose }: { name: string; onClose: () 
         </p>
       ) : (
         <>
-          <QRCodeSVG value={link} size={240} level="M" marginSize={4} title="Pairing code" />
+          <Suspense fallback={<div className="muted" style={{ height: 240 }}>Generating code…</div>}>
+            <QRCodeSVG value={link} size={240} level="M" marginSize={4} title="Pairing code" />
+          </Suspense>
           <p>
             Scan to sign in as {name}. One use · {Math.round(code.seconds / 60)} min
           </p>

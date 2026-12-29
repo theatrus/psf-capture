@@ -1731,6 +1731,59 @@ pub struct RunDeadline {
     pub reason: String,
 }
 
+/// How a run uses each device. Claims are taken by individual operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunUse {
+    Expose,
+    /// Wait for other operations on the light path to finish.
+    Path,
+    Filter,
+    Center,
+    Flip,
+    Guide,
+    /// The guider only sends corrections to the mount.
+    Pulse,
+    Focus,
+    Flat,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunClaim {
+    pub device: DeviceId,
+    pub class: DeviceClass,
+    pub uses: Vec<RunUse>,
+    pub connected: bool,
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub held_by: Option<String>,
+}
+
+/// A read-only check of a proposed run at one instant. Starting repeats
+/// the checks. Time estimates exclude setup, trials, retries and readout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunCheck {
+    pub checked_at_ms: u64,
+    pub request: ExposureRequest,
+    pub frames: u64,
+    pub min_seconds: f64,
+    pub max_seconds: f64,
+    pub claims: Vec<RunClaim>,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub deadline: Option<RunDeadline>,
+    /// Omitted for work that needs no sky.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub safety: Option<SafetyVerdict>,
+}
+
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

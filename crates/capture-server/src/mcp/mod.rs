@@ -1028,6 +1028,18 @@ impl Mcp {
         either(self.call(&context, Method::DELETE, path, None).await)
     }
 
+    /// Check a proposed run and list equipment, exposure times and
+    /// blockers without starting it or reserving equipment.
+    #[tool(annotations(read_only_hint = true))]
+    async fn check_exposure_run(
+        &self,
+        Parameters(request): Parameters<ExposureRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/exposures/check", Some(json_of(&request)))
+            .await
+    }
+
     /// Takes a list of frames by itself: centred on a target, guided,
     /// dithered and flipped at the meridian if asked to. Each camera can
     /// have one run at a time.

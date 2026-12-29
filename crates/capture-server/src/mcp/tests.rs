@@ -124,6 +124,7 @@ fn tool_for(route: &str) -> &'static str {
         "PUT /sequences" => "save_sequence",
         "DELETE /sequences/{name}" => "delete_sequence",
         "POST /exposures" => "start_exposure_run",
+        "POST /exposures/check" => "check_exposure_run",
         "POST /exposures/{camera}/action" => "queue_run_action",
         "DELETE /exposures/{camera}/action" => "remove_run_action",
         "POST /exposures/{camera}/focus" => "queue_autofocus",

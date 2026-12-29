@@ -1126,6 +1126,32 @@ describe('the console', () => {
     stage,
   });
 
+  it('checks a saved sequence as a viewer without offering controls', async () => {
+    const fetch = stubDaemon({ accounts: true, name: 'vic', role: 'view' });
+    open('/run', [camera(null)]);
+    const { request } = captureRun({ stage: 'running' });
+    await screen.findByText('View only');
+    send({ type: 'sequences', sequences: [{ name: 'Sweep', request }] });
+    expect(screen.getByLabelText('Sequence')).toHaveValue('Sweep');
+    const data = {
+      request, frames: 8, checked_at_ms: Date.now(), min_seconds: 16, max_seconds: 16,
+      claims: [{ device: 'guide', class: 'camera', uses: ['expose'], connected: true, busy: false }],
+      blockers: ['Save pending'], warnings: [],
+    };
+    fetch.mockResolvedValueOnce({ json: async () => ({ success: true, data, error: null }) });
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/check', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request),
+    });
+    expect(await screen.findByText('Blocked')).toBeInTheDocument();
+    expect(screen.getByText('Save pending')).toBeInTheDocument();
+    expect(screen.getByText('8 × Light, 2 s')).toBeInTheDocument();
+    expect(screen.getByText('Capture')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start run' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Close check' }));
+    expect(screen.queryByText('Save pending')).toBeNull();
+  });
+
   it('keeps a saved frame selected while the run takes a new light and returns to Live', async () => {
     const old = frame(2, { capture_id: 82, file: 'old.fits', object: 'M 42', filter: 'Ha' });
     const fetch = stubFetch([]);

@@ -43,6 +43,7 @@
 //! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/exposures/check` | Preview a run without issuing commands (View) |
 //! | `POST /api/v1/exposures/{camera}/action` | Queue a recenter, dither or flip before the next light |
 //! | `DELETE /api/v1/exposures/{camera}/action` | Remove the queued action |
 //! | `POST /api/v1/exposures/{camera}/focus` | Queue one autofocus sweep before the next light |
@@ -401,6 +402,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/sequences", get(sequences).put(save_sequence))
         .route("/sequences/{name}", axum::routing::delete(delete_sequence))
         .route("/exposures", get(exposures).post(start_exposures))
+        .route("/exposures/check", post(check_exposures))
         .route(
             "/exposures/{camera}/action",
             post(queue_action).delete(remove_action),
@@ -476,24 +478,30 @@ struct FromMcp;
 /// Lets a request through if its sender's role allows it. A route added
 /// later is covered without asking.
 async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -> Response {
-    let needs = if request.method().is_safe() {
-        Role::View
-    } else {
-        Role::Operate
-    };
+    // The preview takes a structured request too large for a query string.
+    // Match the exact registered route, never a user-provided path prefix.
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|path| {
+            path.as_str()
+                .strip_prefix("/api/v1")
+                .unwrap_or(path.as_str())
+                .to_string()
+        });
+    let read_only = request.method().is_safe()
+        || (request.method() == axum::http::Method::POST
+            && route.as_deref() == Some("/exposures/check"));
+    let needs = if read_only { Role::View } else { Role::Operate };
     let mcp = request.extensions().get::<FromMcp>().is_some();
     let actor = match s.access.actor(request.headers(), needs, mcp) {
         Ok(actor) => actor,
         Err(e) => return e.into_response(),
     };
-    if request.method().is_safe() {
+    if read_only {
         return next.run(request).await;
     }
     let method = request.method().to_string();
-    let route = request
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map(|path| path.as_str().trim_start_matches("/api/v1").to_string());
     let answer = capture_device::operator::run(actor.clone(), next.run(request)).await;
     // Direct hardware commands already have a durable issued record. For
     // higher-level starts and controls, record only accepted actions.
@@ -1251,6 +1259,14 @@ async fn delete_sequence(
 
 async fn exposures(State(s): State<AppState>) -> ApiResponse<Vec<ExposureRun>> {
     ok(s.exposures.latest())
+}
+
+async fn check_exposures(
+    State(s): State<AppState>,
+    body: Result<Json<ExposureRequest>, JsonRejection>,
+) -> ApiResult<capture_types::RunCheck> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s.exposures.preview(request)))
 }
 
 /// Answers once the run has started.
@@ -2548,6 +2564,7 @@ mod tests {
             ("POST", "/guiding/stop"),
             ("GET", "/exposures"),
             ("POST", "/exposures"),
+            ("POST", "/exposures/check"),
             ("POST", "/exposures/guide/focus"),
             ("DELETE", "/exposures/guide/focus"),
             ("POST", "/exposures/guide/pause"),
@@ -2609,6 +2626,32 @@ mod tests {
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
             assert_eq!(status, StatusCode::OK);
             let cookie = cookie.unwrap();
+            let plan =
+                json!({"camera":"guide","steps":[{"seconds":2.0,"count":3,"image_type":"light"}]});
+            let before = rig.journal().recent(None, 20).unwrap();
+            let (status, _, reply) =
+                send("POST", "/exposures/check", &cookie, Some(plan.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{name}");
+            let bytes = axum::body::to_bytes(reply.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let proposed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(proposed["data"]["frames"], 3, "{proposed}");
+            assert_eq!(proposed["data"]["min_seconds"], 6.);
+            assert_eq!(rig.journal().recent(None, 20).unwrap(), before);
+            if name == "vic" {
+                for path in [
+                    "/exposures",
+                    "/exposures/guide/step",
+                    "/exposures/check/step",
+                ] {
+                    assert_eq!(
+                        send("POST", path, &cookie, Some(plan.clone())).await.0,
+                        StatusCode::FORBIDDEN,
+                        "{path}"
+                    );
+                }
+            }
             // No such weather source on this rig. Only a signed-in operator
             // reaches the safety check that reports the missing source.
             let (status, _, _) = send(

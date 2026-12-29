@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
+import CheckRun, { CheckSaved } from './CheckRun';
 import CloudGuard from './CloudGuard';
 import CoolingFields from './CoolingFields';
 import { coolingDraft, coolingOf } from '../cooling';
@@ -253,9 +254,10 @@ function StartForm({
               <p className="command-error">3,600 s max</p>
             ) : <p className="muted">Auto-save on</p>}
           </div>
-          {!active && <button type="submit" className="primary" disabled={sending || !complete || busy}>
-            Start run
-          </button>}
+          {!active && <div className="row run-start">
+            <CheckRun request={request} disabled={sending || !complete} />
+            <button type="submit" className="primary" disabled={sending || !complete || busy}>Start run</button>
+          </div>}
         </div>
         {error && (
           <p className="command-error" role="alert">
@@ -353,7 +355,7 @@ export default function Sequence({ camera, run, busy }: {
           />
         </DraftPanel>
       )}
-      {!run && !mayOperate && <p className="empty">No runs</p>}
+      {ended && !mayOperate && <CheckSaved camera={camera.id} />}
     </div>
   );
 }
