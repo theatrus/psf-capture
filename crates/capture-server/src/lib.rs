@@ -34,6 +34,7 @@
 //! | `POST /api/v1/flip` | Preview, start, stop or acknowledge an attended flip. Safety carries progress. |
 //! | `POST /api/v1/centering/verify` | Verify a hand rotation with another plate solve |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
+//! | `POST /api/v1/guiding/assistant` | Measure guide drift and optional Dec backlash |
 //! | `GET /api/v1/guiding/darks` | Guide masters, settings and build progress |
 //! | `GET /api/v1/guiding/darks/{id}/preview` | Verified master or native crop |
 //! | `POST /api/v1/guiding/darks` | Build, cancel, select or discard a guide dark |
@@ -405,6 +406,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/flip", post(rehearse_flip))
         .route("/guiding", get(guiding).post(start_guiding))
         .route("/guiding/star/{camera}", get(guide_star))
+        .route("/guiding/assistant", post(guide_assistant))
         .route("/guiding/darks", get(guide_darks).post(edit_guide_darks))
         .route("/guiding/darks/{id}/preview", get(guide_dark_preview))
         .route("/guiding/dither", post(dither))
@@ -1050,6 +1052,17 @@ async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
         )));
     }
     Ok(ok(()))
+}
+
+async fn guide_assistant(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::AssistantRequest>, JsonRejection>,
+) -> ApiResult<Guiding> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .guide_assistant(request)
+        .map_err(ApiError::Device)?))
 }
 
 async fn guide_darks(State(s): State<AppState>) -> ApiResponse<capture_types::GuideDarks> {
@@ -2718,6 +2731,7 @@ mod tests {
             ("POST", "/centering/cancel"),
             ("GET", "/guiding"),
             ("GET", "/guiding/star/guide"),
+            ("POST", "/guiding/assistant"),
             ("GET", "/guiding/darks"),
             ("GET", "/guiding/darks/1/preview"),
             ("POST", "/guiding/darks"),
@@ -2812,6 +2826,7 @@ mod tests {
                 );
                 for path in [
                     "/loops",
+                    "/guiding/assistant",
                     "/guiding/darks",
                     "/exposures",
                     "/exposures/guide/step",

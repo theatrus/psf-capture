@@ -780,6 +780,9 @@ impl Operations {
             }
         }
         match self.guider.latest().filter(|g| !g.stage.ended()) {
+            Some(now) if now.assistant.is_some() => {
+                return Err(Miss::Pause("Finish the guide test".into()));
+            }
             Some(now) if now.request.settings.camera == settings.camera => {}
             Some(now) => {
                 let other = now.request.settings.camera;

@@ -485,7 +485,8 @@ test('build guide darks, restore a selection and discard a reviewed master', asy
 
 test('measure guide calibration and restore it after restart', async ({ page, simulator, request }) => {
   // Full-duration pulses on the wire simulator take about a minute.
-  test.setTimeout(180_000);
+  const full = process.env.PSF_TEST_BACKLASH === '1';
+  test.setTimeout(full ? 540_000 : 210_000);
   const api = simulator.url + '/api/v1';
   const command = (data: object) => request.post(api + '/devices/mount/commands', { data });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -538,5 +539,41 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   expect((await guide()).calibration.made_at_ms).toEqual(measured.made_at_ms);
   await button('Stop guiding').click();
   await expect(button('Start guiding')).toBeEnabled();
+  await page.getByText('Guiding Assistant', { exact: true }).click();
+  await expect(page.getByLabel('Test backlash')).not.toBeChecked();
+  await page.getByLabel('Sample (s)').fill('2');
+  await expect(button('Measure drift')).toBeDisabled();
+  await page.getByLabel('Sample (s)').fill(full ? '120' : '15');
+  if (full) await page.getByLabel('Test backlash').check();
+  await button(full ? 'Start test' : 'Measure drift').click();
+  await expect(page.getByText('Measuring drift', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(button('Cancel test')).toBeInViewport({ ratio: 1 });
+  await expect(button('Dither')).toHaveCount(0);
+  await expect(page.getByText('Test complete', { exact: true })).toBeVisible({ timeout: full ? 375_000 : 35_000 });
+  const drift = page.getByRole('region', { name: 'Guide test' });
+  await expect(drift).toContainText('Fast RMS');
+  await expect(drift).toContainText('Drift/min');
+  const testResult = (await guide()).assistant;
+  expect(testResult.complete).toBe(true);
+  expect(testResult.samples).toBeGreaterThan(5);
+  if (full) {
+    await expect(drift).toContainText('Suggested settings');
+    await expect(drift).toContainText('Dec backlash');
+    await expect(drift.getByRole('img', { name: 'Dec travel by pulse' })).toBeVisible();
+    expect(testResult.pulses).toBeGreaterThan(3);
+  } else {
+    expect(testResult.pulses).toBe(0);
+    expect(testResult.recommendation).toBeNull();
+  }
+  await drift.scrollIntoViewIfNeeded();
+  await button('Start guiding').click();
+  await expect(rms).toBeVisible();
+  await button('Stop guiding').click();
+  await expect(button('Start guiding')).toBeEnabled();
+  await page.getByRole('link', { name: 'Journal', exact: true }).click();
+  await page.getByRole('button', { name: /Guide test.*px\/min/ }).click();
+  await expect(drift).toContainText('Fast RMS');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   expect((await (await request.get(api + '/captures')).json()).data).toHaveLength(0);
 });

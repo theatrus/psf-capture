@@ -786,6 +786,41 @@ export type CenteringResult = { "result": "solved", off_arcsec: number, solution
 
 export type CenteringStage = { "stage": "rotating", measured: number, by: number, manual: boolean, } | { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
 
+export type AssistantRequest = {
+/**
+ * Guide camera and exposure. Requires a good, matching calibration.
+ */
+settings: GuideSettings,
+/**
+ * Sample for 15 to 1800 seconds. Recommendations require 120 s.
+ */
+duration_seconds: number,
+/**
+ * Opt in to an additional north/south pulse test after sampling.
+ */
+backlash: boolean, };
+
+export type GuideAssistant = { duration_seconds: number, backlash: boolean, elapsed_seconds: number, samples: number, drift: GuideDrift | null, pulses: number, pulse_ms: number, direction: GuideDirection | null, result: DecBacklash | null, recommendation: GuideAdvice | null, complete: boolean, };
+
+/**
+ * Drift in guide camera pixels per minute, fast motion in pixels RMS.
+ */
+export type GuideDrift = { ra_per_min: number, dec_per_min: number, ra_rms: number, dec_rms: number, polar_error_arcmin: number | null, snr: number, };
+
+/**
+ * Measurements can be inconclusive. Never offer a correction on those.
+ */
+export type DecBacklash = { pixels: number, milliseconds: number, sigma_ms: number, problem: string | null,
+/**
+ * Measured positions in pixels on the Dec axis, in order of travel.
+ */
+north: Array<number>, south: Array<number>, };
+
+/**
+ * Recommendations only. Capture never changes the profile automatically.
+ */
+export type GuideAdvice = { min_seconds: number, max_seconds: number, ra_min_move: number, dec_min_move: number, backlash_ms: number | null, };
+
 /**
  * What to do with a suspect calibration before starting the next light.
  */
@@ -867,6 +902,10 @@ export type GuideCorrection = { id: number, mode: GuideDarkMode, problem: string
  */
 export type Guiding = {
 /**
+ * A commissioning run measures drift instead of issuing corrections.
+ */
+assistant?: GuideAssistant,
+/**
  * A single new measurement was requested because of this problem.
  */
 retry_reason?: string, correction?: GuideCorrection, lost_since_ms?: number, request: GuideRequest, mount: DeviceId,
@@ -891,7 +930,7 @@ warning: string | null,
  */
 steps: Array<GuideStep>, };
 
-export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "focusing", } | { "stage": "star_lost", } | { "stage": "held", reason: string, } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "focusing", } | { "stage": "star_lost", } | { "stage": "measuring", } | { "stage": "backlash", } | { "stage": "held", reason: string, } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
 
 /**
  * How a mount's guide pulses move the star on the guide camera.

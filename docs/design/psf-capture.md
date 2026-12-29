@@ -1090,9 +1090,12 @@ frame, looks at it and sends the pulses, all through the devices' owners.
   guide status, RMS and problems. Guiding shows the age, side of pier,
   rates, pulse counts and axis error. The simulation can calibrate on
   a synthetic guide field without a downloaded star catalog.
-- **Open work.** [Predictive PEC](https://github.com/theatrus/psf-capture/issues/48),
-  [dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50)
-  and the [Guiding Assistant](https://github.com/theatrus/psf-capture/issues/47).
+- **[Guiding Assistant](../guide-assistant.md).** A commissioning run
+  measures one star without corrections and can test Dec travel after
+  sampling. Tomoshibi recommends settings after at least two minutes.
+  The report stays in the journal. Applying settings is manual.
+- **Open work.** [Predictive PEC](https://github.com/theatrus/psf-capture/issues/48)
+  and [dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50).
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.

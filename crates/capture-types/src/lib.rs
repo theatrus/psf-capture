@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+mod assistant;
 mod camera;
 mod cloud;
 mod director;
@@ -22,6 +23,7 @@ mod rotation;
 mod safety;
 mod setup;
 
+pub use assistant::*;
 pub use camera::*;
 pub use cloud::*;
 pub use director::*;
@@ -1539,6 +1541,10 @@ pub struct GuideRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Guiding {
+    /// A commissioning run measures drift instead of issuing corrections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub assistant: Option<Box<GuideAssistant>>,
     /// A single new measurement was requested because of this problem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1586,6 +1592,10 @@ pub enum GuideStage {
     Focusing {},
     /// The star is gone. It goes on looking for it.
     StarLost {},
+    /// Tracking one star without corrections.
+    Measuring {},
+    /// Testing Dec travel.
+    Backlash {},
     /// A calibration check needs attention before any lights can start.
     Held {
         reason: String,

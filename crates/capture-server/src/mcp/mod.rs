@@ -1008,6 +1008,19 @@ impl Mcp {
         self.post(&context, "/guiding/stop", None).await
     }
 
+    /// Measure drift with guide output off. Requires a matching calibration.
+    /// Enable backlash only when the operator requests Dec motion.
+    /// Use guiding_ended to wait for the report, or stop_guiding to cancel.
+    #[tool(annotations(destructive_hint = true))]
+    async fn guide_assistant(
+        &self,
+        Parameters(request): Parameters<capture_types::AssistantRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/guiding/assistant", Some(json_of(&request)))
+            .await
+    }
+
     /// Inspect guide master darks and the current stack.
     #[tool(annotations(read_only_hint = true))]
     async fn guide_darks(&self, context: RequestContext<RoleServer>) -> Answer {

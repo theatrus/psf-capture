@@ -112,7 +112,7 @@ impl Inspection {
     }
 }
 
-fn candidate(frame: &Frame) -> Option<Star> {
+pub(crate) fn candidate(frame: &Frame) -> Option<Star> {
     // Bound the size of the guide engine's search workspace even on a
     // full-frame main camera. Always report the native centroid and HFD.
     let factor = frame.width.max(frame.height).div_ceil(2048);
@@ -134,7 +134,7 @@ fn candidate(frame: &Frame) -> Option<Star> {
     measure(frame, full(star.x), full(star.y))
 }
 
-fn measure(frame: &Frame, x: f64, y: f64) -> Option<Star> {
+pub(crate) fn measure(frame: &Frame, x: f64, y: f64) -> Option<Star> {
     if !(x >= 0. && y >= 0. && x < frame.width as f64 && y < frame.height as f64) {
         return None;
     }

@@ -214,6 +214,7 @@ impl ExposureRuns {
 
     pub fn finish_manual(&self) {
         self.guider.cancel_darks();
+        self.guider.cancel_assistant();
         for preview in self.loops.lock().values_mut().filter(|p| p.stage.active()) {
             preview.stage = LoopStage::Finishing {};
             publish(&self.rig, preview);

@@ -946,6 +946,43 @@ describe('the console', () => {
     expect(screen.getByLabelText('Scale (″/px)')).toHaveValue(4);
   });
 
+  it('keeps backlash opt-in and distinguishes an incomplete check from a recommendation', async () => {
+    const fetch = stubFetch([]);
+    const last = guiding({ stage: 'ended' });
+    open('/guiding', [guideCamera, mount], null, [], [], null, last);
+    await userEvent.click(await screen.findByText('Guiding Assistant'));
+    expect(screen.getByLabelText('Test backlash')).not.toBeChecked();
+    await userEvent.click(screen.getByLabelText('Test backlash'));
+    expect(screen.getByText(/Moves Dec/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start test' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/guiding/assistant',
+      expect.objectContaining({ body: JSON.stringify({ settings, duration_seconds: 120, backlash: true }) }));
+    const assistant = {
+      duration_seconds: 120, elapsed_seconds: 120, samples: 42, backlash: true, complete: false,
+      drift: { ra_per_min: 1.25, dec_per_min: -1.1, ra_rms: .5, dec_rms: .25, snr: 30, polar_error_arcmin: 3.2 },
+      direction: 'north' as const, pulse_ms: 750, pulses: 1, result: null, recommendation: null,
+    };
+    send({ type: 'guiding', guiding: guiding({ stage: 'backlash' }, { assistant }) });
+    expect(screen.getByText('Pulse 1 · north · 750 ms')).toBeInTheDocument();
+    expect(screen.queryByText('Suggested settings')).toBeNull();
+    expect(screen.getByText('5.00″')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Dither' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel test' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/guiding/stop', { method: 'POST' });
+    send({ type: 'guiding', guiding: guiding({ stage: 'ended' }, { assistant }) });
+    expect(screen.getByText('Test cancelled')).toBeInTheDocument();
+    const result = { pixels: 1, milliseconds: 500, sigma_ms: 22, problem: null, north: [0, 1, 2], south: [3, 3, 2, 1] };
+    const recommendation = { min_seconds: 1, max_seconds: 2, ra_min_move: .1, dec_min_move: .11, backlash_ms: 500 };
+    send({ type: 'guiding', guiding: guiding({ stage: 'ended' }, { assistant: {
+      ...assistant, result, recommendation, pulses: 7, direction: null, complete: true,
+    } }) });
+    const report = within(screen.getByRole('region', { name: 'Guide test' }));
+    expect(report.getByRole('img')).toHaveAccessibleName('Dec travel by pulse');
+    expect(report.getByText(/500 ± 22/)).toBeInTheDocument();
+    expect(report.getByText('1.0–2.0 s')).toBeInTheDocument();
+    expect(report.getByText('0.11 px')).toBeInTheDocument();
+  });
+
   it('reviews calibration quality, history and the retry decision on Run', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };

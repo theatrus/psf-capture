@@ -22,8 +22,8 @@
 use capture_device::{Claim, DeviceError, DeviceHandle, EndClaim, Rig, frame::now_ms};
 use capture_store::StoreError;
 use capture_types::{
-    Connection, DeviceClass, DeviceId, DeviceState, EventKind, GuideRequest, GuideSettings,
-    GuideStage, Guiding, JournalRecord, MountState, PositionState,
+    AssistantRequest, Connection, DeviceClass, DeviceId, DeviceState, EventKind, GuideAssistant,
+    GuideRequest, GuideSettings, GuideStage, Guiding, JournalRecord, MountState, PositionState,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -178,6 +178,52 @@ impl Guider {
     /// Starts and returns at once; the rig's bus carries its progress. Must
     /// be called inside a Tokio runtime.
     pub fn start(&self, request: GuideRequest) -> Result<Guiding, DeviceError> {
+        self.begin(request, None, ())
+    }
+
+    /// Measure an already calibrated mount without corrections. The caller
+    /// holds off other operations and keeps safety enlisted until the end.
+    pub fn assistant(
+        &self,
+        request: AssistantRequest,
+        reservation: impl Send + 'static,
+    ) -> Result<Guiding, DeviceError> {
+        let AssistantRequest {
+            settings,
+            duration_seconds,
+            backlash,
+        } = request;
+        if !(15..=1800).contains(&duration_seconds) {
+            return rejected("Measure for 15–1800 seconds");
+        }
+        if settings.scale_arcsec.is_none() {
+            return rejected("Enter the calibrated guide scale");
+        }
+        if settings.seconds * 5. > f64::from(duration_seconds) {
+            return rejected("Allow at least five guide exposures");
+        }
+        // Never recalibrate or apply corrections as a side effect of an
+        // assistant request. Only the explicit Dec test can send pulses.
+        self.begin(
+            GuideRequest {
+                settings,
+                recalibrate: false,
+            },
+            Some(Box::new(GuideAssistant {
+                duration_seconds,
+                backlash,
+                ..Default::default()
+            })),
+            reservation,
+        )
+    }
+
+    fn begin(
+        &self,
+        request: GuideRequest,
+        assistant: Option<Box<GuideAssistant>>,
+        reservation: impl Send + 'static,
+    ) -> Result<Guiding, DeviceError> {
         let (_, mount) = self.check(&request.settings)?;
         let at = mount_state(mount)?;
         if at.slewing {
@@ -204,9 +250,31 @@ impl Guider {
                 .filter(|d| d.info().class == DeviceClass::Rotator)
                 .map(|d| d.id().clone()),
         );
-        let mut claim = Claim::take(self.rig.clone(), camera, NAME)?;
+        let owner = if assistant.is_some() {
+            // No manual or automatic science exposure can share the test.
+            camera.extend(
+                self.rig
+                    .devices()
+                    .iter()
+                    .filter(|c| {
+                        c.info().class == DeviceClass::Camera
+                            && c.id() != &request.settings.camera
+                            && self
+                                .rig
+                                .light_path(c.id())
+                                .iter()
+                                .any(|m| m.id() == mount.id())
+                    })
+                    .map(|c| c.id().clone()),
+            );
+            "Guide test"
+        } else {
+            NAME
+        };
+        let mut claim = Claim::take(self.rig.clone(), camera, owner)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {
+            assistant,
             retry_reason: None,
             correction: None,
             lost_since_ms: None,
@@ -260,6 +328,7 @@ impl Guider {
                     reason: "Guiding crashed".into(),
                 }
             });
+            drop(reservation);
             finish(&rig, &shared, stage);
         };
         let thread = std::thread::Builder::new().name("guiding".into()).spawn(go);
@@ -272,6 +341,24 @@ impl Guider {
             return Err(DeviceError::Failed(reason));
         }
         Ok(guiding)
+    }
+
+    /// Safety and shutdown can cancel a manual test without ending a
+    /// different guide session that has since taken the output.
+    pub fn cancel_assistant(&self) {
+        let mut live = self.shared.lock();
+        if let Some(live) = live.as_mut()
+            && self
+                .shared
+                .now
+                .borrow()
+                .guiding
+                .as_ref()
+                .is_some_and(|g| g.assistant.is_some())
+        {
+            live.asked = true;
+            live.end.cancel();
+        }
     }
 
     /// Ends the guiding under way. Returns whether there was any.
@@ -414,6 +501,7 @@ fn last(rig: &Rig) -> Result<Option<Guiding>, StoreError> {
         return Ok(None);
     };
     Ok(Some(Guiding {
+        assistant: None,
         retry_reason: None,
         correction: None,
         lost_since_ms: None,

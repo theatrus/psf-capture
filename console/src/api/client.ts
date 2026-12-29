@@ -30,6 +30,7 @@ import type {
   Discovery,
   DriverDialog,
   GuideRequest,
+  AssistantRequest,
   GuideDarks,
   GuideDarkAction,
   GuideView,
@@ -214,6 +215,11 @@ export const startGuiding = (wanted: GuideRequest) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const startAssistant = (wanted: AssistantRequest) =>
+  request<Guiding>('/guiding/assistant', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(wanted),
   });
 
 export const guideDarkUrl = (id: number) => `${API}/guiding/darks/${id}/preview`;

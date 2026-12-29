@@ -665,6 +665,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   the mount can move safely and is tracking. Pause the run and stop
   guiding first. A preview loop can stay on. Check **Journal** for the
   result and check the mount before repeating any uncertain move.
+- Use [Guiding Assistant](docs/guide-assistant.md) from pause to
+  measure drift, fast motion and optional Dec backlash. A two-minute
+  sample adds suggested settings. Review them before making changes.
 - To correct hot pixels, [build guide darks](docs/guide-darks.md).
   Cover the guide camera, take the stack, then uncover it. Review the
   master and choose **Dark** or **Defects**. New masters start **Off**.

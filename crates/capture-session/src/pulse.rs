@@ -28,7 +28,54 @@ impl PulseTest {
 impl ExposureRuns {
     pub fn check_pulse(&self) -> Result<(), DeviceError> {
         if self.pulse.available_permits() == 0 {
-            return Err(rejected("Wait for the test pulse"));
+            return Err(rejected(
+                if self
+                    .guider
+                    .latest()
+                    .is_some_and(|g| g.assistant.is_some() && !g.stage.ended())
+                {
+                    "Finish the guide test"
+                } else {
+                    "Wait for the test pulse"
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reserve the run boundary for the complete drift/backlash check.
+    pub fn guide_assistant(
+        &self,
+        request: capture_types::AssistantRequest,
+    ) -> Result<capture_types::Guiding, DeviceError> {
+        let runs = lock(&self.runs);
+        self.check_manual_guiding(runs.values().map(|k| &k.run.stage))?;
+        self.check_loops()?;
+        let permit = self
+            .pulse
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| rejected("Wait for the test pulse"))?;
+        self.guider
+            .assistant(request, (self.safety.enlist(), permit))
+    }
+
+    fn check_manual_guiding<'a>(
+        &self,
+        mut stages: impl Iterator<Item = &'a ExposureStage>,
+    ) -> Result<(), DeviceError> {
+        if *self.closing.borrow() {
+            return Err(rejected("Capture is stopping"));
+        }
+        if stages.any(|s| !s.ended() && !matches!(s, ExposureStage::Paused { .. })) {
+            return Err(rejected("Pause the run first"));
+        }
+        let state = self.safety.state();
+        if state.acting || state.rehearsal.is_some_and(|r| r.active()) {
+            return Err(rejected("Wait for safety work to finish"));
+        }
+        if let Some(why) = self.safety.forbids() {
+            return Err(rejected(why));
         }
         Ok(())
     }
@@ -40,25 +87,10 @@ impl ExposureRuns {
         milliseconds: u32,
     ) -> Result<PulseTest, DeviceError> {
         let runs = lock(&self.runs);
-        if *self.closing.borrow() {
-            return Err(rejected("Capture is stopping"));
-        }
         if !(1..=LONGEST_PULSE_MS).contains(&milliseconds) {
             return Err(rejected(format!("Use 1 to {LONGEST_PULSE_MS} ms")));
         }
-        if runs
-            .values()
-            .any(|k| !k.run.stage.ended() && !matches!(k.run.stage, ExposureStage::Paused { .. }))
-        {
-            return Err(rejected("Pause the run first"));
-        }
-        let state = self.safety.state();
-        if state.acting || state.rehearsal.is_some_and(|r| r.active()) {
-            return Err(rejected("Wait for safety work to finish"));
-        }
-        if let Some(why) = self.safety.forbids() {
-            return Err(rejected(why));
-        }
+        self.check_manual_guiding(runs.values().map(|k| &k.run.stage))?;
         let current = self
             .rig
             .get(&mount.0)

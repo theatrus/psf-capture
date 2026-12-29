@@ -7,6 +7,7 @@ import GuideFields from '../components/GuideFields';
 import CalibrationReport from '../components/CalibrationReport';
 import GuideFrame from '../components/GuideFrame';
 import GuideDarks from '../components/GuideDarks';
+import { AssistantForm, AssistantReport } from '../components/GuideAssistant';
 import PulseTest from '../components/PulseTest';
 import LoopControls from '../components/LoopControls';
 import { activeLoop } from '../rig';
@@ -40,7 +41,8 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
     !!camera.running || !!camera.held_by || !!preview;
   return (
     <>
-      {camera && <GuideFrame camera={camera} />}
+      {camera && last?.assistant && !preview && !building && camera.id === last.request.settings.camera ?
+        <Report guiding={last} devices={devices} /> : camera && <GuideFrame camera={camera} />}
       {mayOperate && (
         <div className="guide-tools">
           {camera && preview ? (
@@ -87,6 +89,7 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
           )}
           {camera && !preview && <GuideDarks key={camera.id} camera={camera} seconds={seconds} busy={busy}
             onUse={value => setDraft({ ...draft, seconds: String(value) })} />}
+          {camera && !preview && !building && <AssistantForm key={camera.id} settings={settings} busy={busy} />}
           {mount && <PulseTest key={mount.id} mount={mount} />}
         </div>
       )}
@@ -98,6 +101,19 @@ function Controls({ guiding }: { guiding: Guiding }) {
   const [pixels, setPixels] = useState('5');
   const { sending, error, send } = useSend();
   const steady = guiding.stage.stage === 'guiding';
+  if (guiding.assistant) {
+    const { duration_seconds, elapsed_seconds, samples, pulses } = guiding.assistant;
+    return (
+      <div className="panel controls guide-actions">
+        <div className="row">
+          <strong>{pulses ? `Backlash · ${pulses} ${pulses === 1 ? 'pulse' : 'pulses'}` :
+            `${Math.max(0, duration_seconds - elapsed_seconds)} s left · ${samples} ${samples === 1 ? 'sample' : 'samples'}`}</strong>
+          <button type="button" disabled={sending} onClick={() => void send(stopGuiding)}>Cancel test</button>
+        </div>
+        {error && <p className="command-error" role="alert">{error}</p>}
+      </div>
+    );
+  }
   return (
     <div className="panel controls guide-actions">
       <div className="row">
@@ -141,8 +157,9 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
     <section className="panel report" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
       {guideEnded(stage) && <h3>Last session</h3>}
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {loss?.now ?? text}
+        {guiding.assistant && stage.stage === 'ended' ? guiding.assistant.complete ? 'Test complete' : 'Test cancelled' : loss?.now ?? text}
       </p>
+      {guiding.assistant && <AssistantReport test={guiding.assistant} scale={scale} active={!guideEnded(stage)} />}
       {guiding.retry_reason && <p className="muted">Retry · {guiding.retry_reason}</p>}
       {warning && !guideEnded(stage) && <p className="attention">{warning}</p>}
       {guiding.correction?.problem && <p className="attention">{guiding.correction.problem} · Using raw frames</p>}
@@ -188,10 +205,10 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
             </dd>
           </div>
         )}
-        <div>
+        {!guiding.assistant && <div>
           <dt>Poor calibration</dt>
           <dd>{policyLabel(request.settings.poor_calibration)}</dd>
-        </div>
+        </div>}
       </dl>
       {calibration && <CalibrationReport calibration={calibration} held={stage.stage === 'held'} />}
       {steps.length > 0 && <GuideTable steps={steps} scale={scale} />}
@@ -220,7 +237,7 @@ export default function GuidingPage() {
           </div>
         </>
       ) : cameras.length > 0 && <Bench key={guiding?.started_at_ms} cameras={cameras} last={guiding} />}
-      {guiding && !running && <Report guiding={guiding} devices={devices} />}
+      {guiding && !running && (!guiding.assistant || !cameras.length) && <Report guiding={guiding} devices={devices} />}
     </div>
   );
 }

@@ -278,6 +278,10 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
       return { text: 'Guiding', tone: 'good' };
     case 'focusing':
       return { text: 'Focus hold', tone: 'warning' };
+    case 'measuring':
+      return { text: 'Measuring drift' };
+    case 'backlash':
+      return { text: 'Testing backlash', tone: 'warning' };
     case 'star_lost':
       return { text: 'Star lost. Searching…', tone: 'warning' };
     case 'held':
@@ -495,7 +499,15 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Dithered ${pixels.toFixed(1)} px, ${how}`, settled === null);
     }
     case 'guiding_finished': {
-      const { stage, rms, request } = record.guiding;
+      const { stage, rms, request, assistant } = record.guiding;
+      if (assistant) {
+        const data = assistant.drift;
+        const summary = data ? ` · RA ${data.ra_per_min.toFixed(2)} · Dec ${data.dec_per_min.toFixed(2)} px/min` : '';
+        const result = assistant.result;
+        const backlash = result ? ` · ${result.problem ?? `Backlash ${result.milliseconds} ms`}` : '';
+        const state = assistant.complete ? 'Guide test' : stage.stage === 'ended' ? 'Test cancelled' : guideStage(stage).text;
+        return line(state + summary + backlash, stage.stage === 'failed');
+      }
       const { text, tone } = guideStage(stage);
       const error = rms ? ` (RMS error ${guideDistance(rms.total, request.settings.scale_arcsec)})` : '';
       return line(`${text}${error}`, tone === 'error');

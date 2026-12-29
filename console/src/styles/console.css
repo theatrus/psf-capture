@@ -811,6 +811,10 @@ dd {
   font-size: 0.9rem;
 }
 
+.journal-test { display: grid; gap: .6rem; max-width: 34rem; }
+.journal-test button { text-align: left; justify-content: flex-start; white-space: normal; height: auto; }
+.journal-test button::before { content: '▸'; }
+.journal-test button[aria-expanded=true]::before { content: '▾'; }
 .journal b {
   color: var(--color-text-secondary);
   font-weight: 550;
@@ -836,7 +840,11 @@ dd {
     grid-column: 1 / -1;
   }
 
-  .journal b {
+  .journal-test { display: grid; gap: .6rem; max-width: 34rem; }
+.journal-test button { text-align: left; justify-content: flex-start; white-space: normal; height: auto; }
+.journal-test button::before { content: '▸'; }
+.journal-test button[aria-expanded=true]::before { content: '▾'; }
+.journal b {
     text-align: right;
   }
 }
@@ -1616,9 +1624,19 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
 .run-guide > span > strong { font-variant-numeric: tabular-nums; font-weight: 500; }
 .run-guide svg { flex-shrink: 0; }
 .run-guide svg:last-child { margin-left: auto; }
-.guide-tools:has(.building) > .guide-form { grid-row: auto; }
+.guide-tools:has(.building) > .guide-form,
+.guiding:has(> .report .assistant-report) .guide-tools > .guide-form { grid-row: auto; }
+.guiding > .report:has(.assistant-report) { grid-row: 1; }
 .guide-tools > .guide-darks.building { grid-row: 1; }
-.guide-darks summary { cursor: pointer; font-weight: 600; }
+.assistant-form summary, .guide-darks summary { cursor: pointer; font-weight: 600; }
+.assistant-form[open] summary { margin-bottom: 1rem; }
+.assistant-form input[type=number] { width: 8rem; }
+.assistant-report progress { width: 100%; height: .65rem; accent-color: var(--color-primary); }
+.backlash-plot svg { display: block; width: 100%; max-height: 9rem; }
+.backlash-plot polyline { fill: none; stroke: var(--color-primary); stroke-width: 2; }
+.backlash-plot polyline:last-child { stroke: var(--color-status-good); }
+.guide-actions .row:has(strong) { align-items: center; justify-content: space-between; }
+.guide-actions .row strong { font-size: .875rem; font-variant-numeric: tabular-nums; }
 .guide-darks.building summary { cursor: default; }
 .guide-master img { display: block; width: 100%; height: auto; }
 .guide-darks[open] summary { margin-bottom: 1rem; }
@@ -1652,7 +1670,9 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
   .guide-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
   .guiding:has(.guide-form) .star-empty { min-height: 22rem; }
   .guiding > .report { grid-column: 1 / -1; }
-  .guiding:has(.guide-tools .report):has(.star-panel) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .guiding:has(.guide-tools) > .report:has(.assistant-report) { grid-column: 1; }
+  .guiding:has(.guide-tools .report):has(.star-panel),
+  .guiding:has(> .report .assistant-report):has(.guide-tools) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container page (max-width: 51.99rem) {
   .guide-actions, .guide-loop { position: sticky; top: 0; z-index: 3; }

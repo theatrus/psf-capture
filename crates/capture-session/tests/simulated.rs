@@ -3790,3 +3790,41 @@ async fn guide_darks_wait_for_pause_block_resume_and_end_on_shutdown() {
     assert!(b.rig.get("guide").unwrap().summary().held_by.is_none());
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_waits_for_pause_reserves_the_mount_and_never_counts_as_a_light() {
+    let b = bench(true, 0, &SOON).await;
+    let assistant = || {
+        b.runs.guide_assistant(AssistantRequest {
+            settings: guiding(),
+            duration_seconds: 120,
+            backlash: true,
+        })
+    };
+    let camera = id("camera");
+    b.runs.start(guided(10, None)).unwrap();
+    refused(assistant(), "Pause the run");
+    b.until(|run| run.taken[0] >= 1).await;
+    b.runs.pause(&camera).unwrap();
+    let (paused, _) = b.paused().await;
+    b.no_guiding().await;
+    assistant().unwrap();
+    refused(b.runs.resume(&camera), "guide test");
+    refused(b.runs.step(&camera), "guide test");
+    refused(
+        b.runs.build_darks(id("guide"), 1., 5, true, false),
+        "guide test",
+    );
+    let owner = b.rig.get("camera").unwrap();
+    assert_eq!(owner.summary().held_by.as_deref(), Some("Guide test"));
+    assert!(owner.command(DeviceCommand::look(0.1)).await.is_err());
+    b.runs.finish_manual();
+    b.no_guiding().await;
+    assert!(owner.summary().held_by.is_none());
+    assert_eq!(b.guider.latest().unwrap().assistant.unwrap().pulses, 0);
+    assert_eq!(b.paused().await.0.taken, paused.taken);
+    b.runs.resume(&camera).unwrap();
+    let end = b.until(|r| r.stage.ended()).await;
+    assert_eq!(end.taken, [10]);
+    b.rig.shutdown(Duration::from_secs(5));
+}

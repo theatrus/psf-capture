@@ -1,6 +1,8 @@
 //! Guiding under way: sets tomoshibi up, and follows what it says until it
 //! is over.
 
+mod assistant;
+
 use crate::calibration::{Calibrations, Fits, Stored};
 use crate::clock::LocalClock;
 use crate::devices::{Camera, Devices, Mount};
@@ -109,6 +111,19 @@ impl Work {
     /// Guides until something ends it. The devices are let go as it
     /// returns.
     pub fn go(mut self) -> GuideStage {
+        if self.guiding.assistant.is_some() {
+            let result = self.assess();
+            let stage = if self.devices.claim.ending() > Ending::None {
+                self.over(String::new())
+            } else {
+                match result {
+                    Ok(()) => GuideStage::Ended {},
+                    Err(err) => self.over(err.to_string()),
+                }
+            };
+            self.devices.history.finish();
+            return stage;
+        }
         let mut stage = self.attempt();
         if self.can_retry(&stage) {
             // The first runner has stopped. Keep the same exclusive claim
@@ -136,14 +151,15 @@ impl Work {
     }
 
     fn check_calibration(&mut self, problem: Option<String>) -> Option<String> {
-        if self
+        // A measurement always needs valid geometry. Do not replace the
+        // operator's normal guiding policy when journaling a test.
+        let policy = self
             .guiding
             .request
             .settings
             .poor_calibration
-            .unwrap_or_default()
-            == CalibrationPolicy::Warn
-        {
+            .unwrap_or_default();
+        if self.guiding.assistant.is_none() && policy == CalibrationPolicy::Warn {
             return None;
         }
         self.held = problem.map(|why| format!("Check calibration · {why}"));
@@ -197,9 +213,8 @@ impl Work {
         stage
     }
 
-    /// Takes a first frame, to learn what the camera's are like, and makes
-    /// a session that fits.
-    fn set_up(&mut self, clock: &LocalClock) -> Result<Session, DeviceError> {
+    /// Take the first frame and check the mount, rotator and saved calibration.
+    fn prepare(&mut self) -> Result<(Frame, capture_types::MountState), DeviceError> {
         let settings = self.guiding.request.settings.clone();
         let frame = self.devices.look(settings.seconds)?;
         self.frame = (frame.width, frame.height);
@@ -256,6 +271,11 @@ impl Work {
             return Err(DeviceError::Rejected(reason));
         }
 
+        Ok((frame, mount))
+    }
+
+    fn set_up(&mut self, clock: &LocalClock) -> Result<Session, DeviceError> {
+        let (frame, mount) = self.prepare()?;
         let mut profile = self.profile(&frame, mount.guide_rate, mount.dec_degrees);
         profile.calibration = self.stored.as_ref().map(|s| s.saved.clone());
         profile.auto_restore_calibration = Some(self.stored.is_some());

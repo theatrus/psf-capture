@@ -501,6 +501,11 @@ async fn suspect_calibration_warns_holds_on_restore_then_measures_once() {
     bench.over().await;
     assert_eq!(bench.calibrations(), 1);
 
+    let guide_test = assessment(true);
+    bench.guider.assistant(guide_test, ()).unwrap();
+    assert!(matches!(bench.over().await, GuideStage::Held { .. }));
+    assert_eq!(bench.calibrations(), 1);
+
     // Reopen both the journal and the saved calibration. A strict run
     // must not settle with a calibration accepted by the old policy.
     bench.guider = Guider::new(bench.rig.clone());
@@ -719,4 +724,90 @@ async fn dark_job_claims_until_cancel_and_restores_the_selected_master() {
     .await
     .unwrap();
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn assessment(backlash: bool) -> AssistantRequest {
+    let mut settings = request().settings;
+    settings.seconds = 0.05;
+    AssistantRequest {
+        settings,
+        duration_seconds: 15,
+        backlash,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_tracks_drift_then_measures_backlash_without_correcting() {
+    let b = bench().await;
+    b.guiding().await;
+    b.guider.stop();
+    b.over().await;
+    {
+        let mut sky = b.sky.lock().unwrap();
+        sky.longest = 0;
+        sky.drift = (0.005, -0.0025);
+    }
+    b.guider.assistant(assessment(true), ()).unwrap();
+    let mid = b
+        .until(|g| g.stage.ended() || g.assistant.as_ref().is_some_and(|a| a.samples >= 12))
+        .await;
+    assert_eq!(mid.stage, GuideStage::Measuring {}, "{mid:?}");
+    assert_eq!(b.sky.lock().unwrap().longest, 0);
+    assert!(b.guider.inspect(&id("camera")).unwrap().star().is_some());
+    let done = b.settled(0).await;
+    assert_eq!(done.stage, GuideStage::Ended {}, "{done:?}");
+    let result = done.assistant.unwrap();
+    assert!(result.complete && result.recommendation.is_none());
+    assert!(result.samples > 25 && result.pulses > 3 && result.pulses <= 96);
+    let drift = result.drift.unwrap();
+    assert!(
+        drift.ra_per_min.abs() > 1.0 && drift.dec_per_min.abs() > 0.8,
+        "{drift:?}"
+    );
+    let test = result.result.as_ref().unwrap();
+    assert!(!test.north.is_empty() && !test.south.is_empty(), "{test:?}");
+    assert!(test.milliseconds.abs() < 500, "{test:?}");
+    assert!(b.sky.lock().unwrap().longest <= LONGEST_PULSE_MS);
+    let journal = Guider::new(b.rig.clone()).latest().unwrap();
+    assert_eq!(journal.request.settings.poor_calibration, None);
+    assert_eq!(journal.assistant.unwrap().pulses, result.pulses);
+    assert_eq!(b.calibrations(), 1);
+    b.over().await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_requires_calibration_and_releases_the_camera_on_cancel_or_loss() {
+    let b = bench().await;
+    let mut wrong = assessment(false);
+    wrong.duration_seconds = 14;
+    refused(b.guider.assistant(wrong, ()), "15");
+    let mut wrong = assessment(false);
+    wrong.settings.scale_arcsec = None;
+    refused(b.guider.assistant(wrong, ()), "scale");
+    b.guider.assistant(assessment(true), ()).unwrap();
+    failed(b.over().await, "Calibrate");
+    assert_eq!(b.sky.lock().unwrap().longest, 0);
+    b.guiding().await;
+    b.guider.stop();
+    b.over().await;
+    b.sky.lock().unwrap().longest = 0;
+    b.guider.assistant(assessment(false), ()).unwrap();
+    b.until(|g| matches!(g.stage, GuideStage::Measuring {}))
+        .await;
+    refused(b.guider.start(request()), "already");
+    b.guider.stop();
+    assert_eq!(b.over().await, GuideStage::Ended {});
+    assert!(!b.guider.latest().unwrap().assistant.unwrap().complete);
+    b.guider.assistant(assessment(true), ()).unwrap();
+    b.until(|g| matches!(g.stage, GuideStage::Measuring {}))
+        .await;
+    b.sky.lock().unwrap().clouds = true;
+    failed(b.over().await, "lost");
+    assert_eq!(b.sky.lock().unwrap().longest, 0);
+    b.sky.lock().unwrap().clouds = false;
+    assert!(b.guiding().await.assistant.is_none());
+    b.guider.stop();
+    b.over().await;
+    b.rig.shutdown(Duration::from_secs(5));
 }
