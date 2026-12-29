@@ -387,6 +387,18 @@ impl Journal {
         )
     }
 
+    /// Last command sent to this device. Use the device index so an old
+    /// focus reference can be invalidated even after a busy night.
+    pub fn last_command(&self, device: &DeviceId) -> Result<Option<u64>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let last: Option<i64> = db.query_row(
+            "SELECT max(seq) FROM journal WHERE device = ?1 AND kind = 'command_issued'",
+            params![device.0],
+            |row| row.get(0),
+        )?;
+        Ok(last.map(|v| v as u64))
+    }
+
     /// A busy camera cannot push another camera's active hold out of view.
     pub fn last_cloud(&self, camera: &DeviceId) -> Result<Option<JournalEntry>, StoreError> {
         Ok(self

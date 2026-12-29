@@ -36,6 +36,7 @@ pub fn focuser(link: &Link) -> Result<FocuserState> {
         return Err(link.error(POSITION));
     }
     Ok(FocuserState {
+        temperature_compensation: None,
         can_abort: Some(link.writable(HALT, "ABORT")),
         position,
         max_position,

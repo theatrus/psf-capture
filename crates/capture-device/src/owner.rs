@@ -95,6 +95,11 @@ struct Shared {
 /// Says whether a device may do something, for the rig's safety. It is asked
 /// for every command, whoever sends it.
 pub trait Guard: Send + Sync {
+    /// Additional clearance for automatic temperature corrections.
+    fn may_adjust_focus(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Why not, if not.
     fn may(&self, id: &DeviceId, class: DeviceClass, command: &DeviceCommand)
     -> Result<(), String>;
@@ -155,14 +160,21 @@ impl Shared {
 }
 
 #[derive(Default)]
+pub(crate) enum FocusMove {
+    #[default]
+    Normal,
+    Survey,
+    Thermal(capture_types::FocuserState),
+}
+
+#[derive(Default)]
 struct Output {
     /// The caller deadline and the portion available to the camera itself.
     exposure: Option<(Instant, Duration)>,
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
     recorded_pulse: bool,
-    /// Backlash calibration leg under an exclusive focuser claim.
-    survey: bool,
+    focus: Option<Box<FocusMove>>,
     folder: Option<String>,
     metadata: Option<Box<Metadata>>,
     guiding: Option<Arc<Window>>,
@@ -550,6 +562,14 @@ impl DeviceHandle {
         }
     }
 
+    /// Repeated on the owner thread immediately before a temperature move.
+    pub fn may_adjust_focus(&self) -> Result<(), DeviceError> {
+        if let Some(guard) = self.board.shared.guard.get() {
+            guard.may_adjust_focus().map_err(DeviceError::Rejected)?;
+        }
+        Ok(())
+    }
+
     /// Runs a command for the operation that holds the device. A frame it
     /// saves goes in `folder`, if there is one.
     pub(crate) async fn run(
@@ -557,19 +577,22 @@ impl DeviceHandle {
         command: DeviceCommand,
         folder: Option<String>,
     ) -> Result<(), DeviceError> {
-        self.run_held(command, folder, false).await
+        self.run_held(command, folder, FocusMove::Normal).await
     }
 
     pub(crate) async fn run_held(
         &self,
         command: DeviceCommand,
         folder: Option<String>,
-        survey: bool,
+        focus: FocusMove,
     ) -> Result<(), DeviceError> {
         let sent = self.send(
             command,
             Output {
-                survey,
+                focus: match focus {
+                    FocusMove::Normal => None,
+                    other => Some(Box::new(other)),
+                },
                 folder,
                 ..Default::default()
             },
@@ -964,7 +987,7 @@ impl Owner {
     fn execute(&mut self, command: DeviceCommand, mut output: Output) -> Result<(), DeviceError> {
         // A queue wait can be longer than the time to a limit. Commands
         // must still be allowed immediately before the driver runs them.
-        let survey = output.survey;
+        let survey = matches!(output.focus.as_deref(), Some(FocusMove::Survey));
         let sky_flat = output
             .metadata
             .as_ref()
@@ -1027,6 +1050,24 @@ impl Owner {
                 _ => self.interrupt.check(),
             };
             go.and_then(|()| allowed()).and_then(|()| {
+                if let Some(FocusMove::Thermal(before)) = output.focus.as_deref() {
+                    // The driver may have started compensating or an operator
+                    // may have moved the motor since the last polled sample.
+                    let unchanged = matches!(self.driver.state()?, DeviceState::Focuser(now)
+                        if !now.moving && now.position == before.position
+                            && now.max_position == before.max_position
+                            && now.temperature_compensation != Some(true)
+                            && now.temperature_compensation == before.temperature_compensation
+                            && now.temperature_c.zip(before.temperature_c)
+                            .is_some_and(|(a,b)| (a-b).abs() <= 0.05));
+                    if !unchanged {
+                        return Err(DeviceError::Rejected("Focuser changed".into()));
+                    }
+                    if let Some(guard) = self.shared.guard.get() {
+                        guard.may_adjust_focus().map_err(DeviceError::Rejected)?;
+                    }
+                    self.interrupt.check()?;
+                }
                 if output.recorded_pulse {
                     return self.guide(&command);
                 }
@@ -1383,6 +1424,7 @@ impl Owner {
 pub struct Rig {
     devices: Vec<DeviceHandle>,
     camera_profiles: HashMap<DeviceId, Vec<u8>>,
+    focus_profile: Option<Vec<u8>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
     shared: Arc<Shared>,
@@ -1404,6 +1446,7 @@ impl Rig {
         Self {
             devices: Vec::new(),
             camera_profiles: HashMap::new(),
+            focus_profile: None,
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
             analysts: Arc::new(|| Box::new(InProcess)),
@@ -1432,6 +1475,15 @@ impl Rig {
     /// include this in the API, journal, FITS headers or calibration index.
     pub fn set_camera_profile(&mut self, id: DeviceId, profile: Vec<u8>) {
         self.camera_profiles.insert(id, profile);
+    }
+
+    /// Identify this setup, including its optical layout and motor settings.
+    pub fn set_focus_profile(&mut self, profile: Vec<u8>) {
+        self.focus_profile = Some(profile);
+    }
+
+    pub fn focus_profile(&self) -> Option<&[u8]> {
+        self.focus_profile.as_deref()
     }
 
     pub fn camera_profile(&self, id: &DeviceId) -> Option<&[u8]> {

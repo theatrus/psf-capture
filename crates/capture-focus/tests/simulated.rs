@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[path = "simulated/thermal.rs"]
+mod thermal;
+
 const BEST: i32 = 5_000;
 
 struct Setup {
@@ -38,7 +41,49 @@ impl Default for Setup {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Readout {
+    c: Option<f64>,
+    compensation: Option<bool>,
+    busy: bool,
+    slow: bool,
+}
+
+struct Probe(SimFocuser, Arc<std::sync::Mutex<Readout>>);
+
+impl capture_device::Driver for Probe {
+    fn info(&self) -> capture_device::DriverInfo {
+        self.0.info()
+    }
+
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        let mut state = self.0.state()?;
+        let v = *self.1.lock().unwrap();
+        if let DeviceState::Focuser(f) = &mut state {
+            f.temperature_c = v.c;
+            f.temperature_compensation = v.compensation;
+            f.moving |= v.busy;
+        }
+        Ok(state)
+    }
+
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &capture_device::Interrupt,
+    ) -> Result<(), DeviceError> {
+        if matches!(command, DeviceCommand::MoveFocuser { .. })
+            && self.1.lock().unwrap().slow
+            && !interrupt.sleep(Duration::from_secs(8))
+        {
+            return interrupt.check();
+        }
+        self.0.command(command, interrupt)
+    }
+}
+
 struct Bench {
+    probe: Arc<std::sync::Mutex<Readout>>,
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     link: FocusLink,
@@ -91,6 +136,13 @@ impl Setup {
         }
         let focuser = SimFocuser::new(self.start, self.max, 40, link.clone())
             .with_step_time(Duration::from_nanos(100));
+        let probe = Arc::new(std::sync::Mutex::new(Readout {
+            c: Some(12.),
+            compensation: Some(false),
+            busy: false,
+            slow: false,
+        }));
+        let focuser = Probe(focuser, probe.clone());
         let backlash = BacklashConfig {
             approach: self.approach,
             overshoot: 100,
@@ -116,14 +168,20 @@ impl Setup {
             ("wheel", Box::new(wheel)),
             ("other", Box::new(SimCamera::new(320, 240))),
         ] {
-            rig.add(id(name), driver, OwnerConfig::default()).unwrap();
+            let mut config = OwnerConfig::default();
+            if name == "focuser" {
+                config.poll_interval = Duration::from_millis(15);
+            }
+            rig.add(id(name), driver, config).unwrap();
         }
+        rig.set_focus_profile(format!("{:?}/{}", self.approach, self.shift).into_bytes());
         rig.set_light_path(id("camera"), vec![id("focuser"), id("wheel")]);
         for device in rig.devices() {
             assert!(device.settled(Duration::from_secs(5)).await);
         }
         let rig = Arc::new(rig);
         Bench {
+            probe,
             focus: Arc::new(Autofocus::new(rig.clone())),
             rig,
             wheel_fault,
@@ -777,6 +835,7 @@ fn triggers() -> AutofocusTriggers {
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        thermal: None,
         hfr_limit_px: None,
     }
 }

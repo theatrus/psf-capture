@@ -1468,6 +1468,7 @@ async fn queued_focus_runs_once_on_the_next_lights_filter() {
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: None,
         })
         .unwrap();
@@ -1707,6 +1708,7 @@ async fn its_lights_are_focused_first_when_that_is_due() {
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        thermal: None,
         hfr_limit_px: None,
     };
     bench.focus.set_triggers(triggers).unwrap();
@@ -2362,6 +2364,7 @@ async fn off_axis_focus_keeps_a_borrowed_guider_and_settles_before_the_light() {
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: None,
         })
         .unwrap();
@@ -2728,6 +2731,7 @@ async fn rehearsal_previews_then_recovers_guiding_and_focus_without_saving_a_lig
             minutes: None,
             degrees: None,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: None,
         })
         .unwrap();
@@ -4204,6 +4208,7 @@ async fn policy_pause_suppresses_both_focus_checks_but_keeps_manual_work_and_the
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        thermal: None,
         hfr_limit_px: None,
     };
     b.focus.set_triggers(triggers.clone()).unwrap();
@@ -4917,6 +4922,7 @@ async fn routine_duplicate_duties_are_checked_on_both_sides() {
         minutes: None,
         degrees: None,
         hfr_percent: None,
+        thermal: None,
         hfr_limit_px: None,
     };
     b.runs.set_routine_safe_triggers(triggers.clone()).unwrap();
@@ -5113,6 +5119,7 @@ async fn absolute_hfr_holds_a_run_without_saving_or_repeating_the_sweep() {
         degrees: None,
         minutes: None,
         hfr_percent: None,
+        thermal: None,
         hfr_limit_px: Some(0.1),
     };
     b.focus.set_triggers(settings.clone()).unwrap();

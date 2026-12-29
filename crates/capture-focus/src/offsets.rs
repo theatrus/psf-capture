@@ -7,9 +7,9 @@ use capture_types::{
 
 #[derive(Clone, Copy)]
 pub(super) struct Anchor {
-    slot: u32,
-    base: i32,
-    position: i32,
+    pub(super) slot: u32,
+    pub(super) base: i32,
+    pub(super) position: i32,
 }
 
 pub(super) struct Plan {
@@ -164,6 +164,7 @@ impl Autofocus {
                         slot,
                         pairs,
                     }),
+                    false,
                 )?;
                 Ok(Some(run))
             }
@@ -459,6 +460,7 @@ impl Autofocus {
             request: p.request.clone(),
             filter: false,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: None,
             degrees: None,
             minutes: None,
@@ -512,7 +514,8 @@ impl Autofocus {
             result?;
         }
         verify(&self.rig, &p, slot, position)?;
-        self.rig
+        let entry = self
+            .rig
             .record(JournalRecord::FocusShifted {
                 camera: id.clone(),
                 filter: p.slots[slot as usize].clone(),
@@ -520,7 +523,11 @@ impl Autofocus {
                 position,
             })
             .map_err(|e| DeviceError::Storage(e.to_string()))?;
-        lock(&self.latest).anchors.insert(
+        let mut latest = lock(&self.latest);
+        if let Some(t) = latest.watches.get_mut(id).and_then(|w| w.thermal.as_mut()) {
+            t.shift(position, entry.seq);
+        }
+        latest.anchors.insert(
             id.clone(),
             Anchor {
                 position,

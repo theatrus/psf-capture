@@ -326,6 +326,7 @@ impl Driver for RegainFocuser {
                 .map_err(|_| DeviceError::Failed(format!("Impossible position {position}")))?,
             max_position: max,
             moving: status["moving"] == true,
+            temperature_compensation: status["temperature_compensation"].as_bool(),
             temperature_c: status["temperature_c"].as_f64(),
             last_direction: None,
             approach: None,

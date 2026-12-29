@@ -281,6 +281,26 @@ describe('the console', () => {
       expect.objectContaining({ body: '{"action":"clear","camera":"main"}' }));
   });
 
+  it('requires a signed rate, travel limit and driver check for temperature moves', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['focuser'] };
+    if (focuser.state?.class !== 'focuser') throw new Error('Missing focuser');
+    open('/focus', [main, { ...focuser, state: { ...focuser.state, temperature_c: 12 } }]);
+    const form = within(await screen.findByRole('form', { name: 'Refocus triggers' }));
+    const save = form.getByRole('button', { name: 'Save' });
+    await userEvent.click(form.getByLabelText('Temp moves'));
+    expect(save).toBeDisabled();
+    fireEvent.change(form.getByLabelText('Steps per degree'), { target: { value: '-15.5' } });
+    await userEvent.type(form.getByLabelText('Move limit'), '250');
+    await userEvent.click(form.getByLabelText('Use reference'));
+    expect(save).toBeDisabled();
+    await userEvent.click(form.getByLabelText('Driver off'));
+    expect(save).toBeEnabled();
+    await userEvent.click(save);
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/triggers',
+      expect.objectContaining({ body: expect.stringContaining('"thermal":{"steps_per_c":-15.5,"max_steps":250,"use_reference":true,"driver_off":true}') }));
+  });
+
   it('sets when autofocus starts by itself, and says why it did', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['focuser'] };
@@ -299,9 +319,9 @@ describe('the console', () => {
     await userEvent.clear(form.getByLabelText('Max HFR'));
     expect(save).toBeDisabled();
     await userEvent.type(form.getByLabelText('Max HFR'), '3.8');
-    await userEvent.click(form.getByLabelText('Temperature change'));
+    await userEvent.click(form.getByLabelText('Temp change'));
     expect(form.getByText(/No temperature data/)).toBeInTheDocument();
-    await userEvent.click(form.getByLabelText('Temperature change'));
+    await userEvent.click(form.getByLabelText('Temp change'));
     await userEvent.click(save);
     const request = { camera: 'main', seconds: 3, step: 50, side: 4, save: true };
     const wanted = { request, filter: false, degrees: null, minutes: 45, hfr_percent: null, hfr_limit_px: 3.8 };

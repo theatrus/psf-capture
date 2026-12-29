@@ -28,6 +28,7 @@ mod offsets;
 mod quality;
 pub mod replay;
 mod report;
+mod thermal;
 mod triggers;
 
 pub use report::{Purpose, Report, ReportFrame};
@@ -125,10 +126,13 @@ impl Autofocus {
             tracing::warn!(error = %e, "the past autofocus runs cannot be read");
             HashMap::new()
         });
-        let triggers = last_triggers(&rig).unwrap_or_else(|e| {
+        let mut triggers = last_triggers(&rig).unwrap_or_else(|e| {
             tracing::error!(error = %e, "autofocus will not start by itself: its settings cannot be read");
             Vec::new()
         });
+        for t in &mut triggers {
+            thermal::restore(&rig, t);
+        }
         let cameras = rig.devices().iter().filter(|d| {
             d.info().class == DeviceClass::Camera
                 && rig.behind(d.id(), DeviceClass::Focuser).is_some()
@@ -181,11 +185,12 @@ impl Autofocus {
     /// settings of every camera that has any.
     pub fn set_triggers(
         &self,
-        triggers: AutofocusTriggers,
+        mut triggers: AutofocusTriggers,
     ) -> Result<Vec<AutofocusTriggers>, DeviceError> {
         let rejected = |why: &str| Err(DeviceError::Rejected(why.into()));
         let within = |value: Option<f64>, most: f64| value.is_none_or(|v| v > 0.0 && v <= most);
         self.check(&triggers.request)?;
+        thermal::validate(&self.rig, &mut triggers)?;
         if !within(triggers.degrees, 100.0) {
             return rejected("The change in temperature must be more than 0 °C, and at most 100");
         }
@@ -349,6 +354,9 @@ impl Autofocus {
             let watch = latest.watches.entry(id.clone()).or_default();
             watch.took(frame.sequence, filter, seconds);
             watch.quality.took(frame);
+            if let Some(anchor) = &mut watch.thermal {
+                anchor.light(frame);
+            }
         }
         Ok(receipt)
     }
@@ -368,6 +376,7 @@ impl Autofocus {
         holds: &[capture_types::PolicyHold],
     ) -> Result<(), DeviceError> {
         let id = camera.id();
+        let idle = thermal::idle(&self.rig, camera);
         // what is under way may change what is due, and a run needs all of
         // them
         camera.idle().await;
@@ -401,6 +410,7 @@ impl Autofocus {
         let all = Autofocus.paused(holds, at);
         if all || Temperature.paused(holds, at) {
             triggers.degrees = None;
+            triggers.thermal = None;
         }
         if all || Elapsed.paused(holds, at) {
             triggers.minutes = None;
@@ -413,6 +423,9 @@ impl Autofocus {
         }
         let focuser = self.rig.behind(id, DeviceClass::Focuser);
         let state = focuser.and_then(|f| focuser_state(&self.rig, f.id()).ok());
+        if !idle || !thermal::enabled(&self.rig, id, triggers.thermal.as_ref()) {
+            triggers.thermal = None;
+        }
         let conditions = Conditions {
             at_ms: now_ms(),
             filter: filter_behind(&self.rig, id),
@@ -433,15 +446,30 @@ impl Autofocus {
                 .quality
                 .required(triggers.hfr_limit_px, all || Hfr.paused(holds, at))?
                 .or_else(|| watch.due(&triggers, &conditions))
+                .or_else(|| {
+                    (triggers.thermal.is_some()
+                        && watch.thermal.as_ref().is_some_and(thermal::Anchor::cold))
+                    .then_some(AutofocusReason::NoRun {})
+                })
         };
         let offsets = self.active_offsets(id).is_some();
         let need_base = offsets && !lock(&self.latest).anchors.contains_key(id);
         let Some(reason) = due.or_else(|| need_base.then_some(AutofocusReason::NoRun {})) else {
-            return self.shift(id, stops).await;
+            self.shift(id, stops).await?;
+            if let Some(t) = triggers.thermal {
+                self.correct(camera, stops, &t).await?;
+            }
+            return Ok(());
         };
         tracing::info!(camera = %id, ?reason, "autofocus is due");
         let limit = triggers.hfr_limit_px;
-        let run = match self.begin(triggers.request, Some(reason.clone()), Some(stops)) {
+        let run = match self.begin_with(
+            triggers.request,
+            Some(reason.clone()),
+            Some(stops),
+            None,
+            triggers.thermal.is_some(),
+        ) {
             Ok((_, run)) => run,
             // Optional triggers are best effort. A hard limit needs evidence.
             Err(e) => {
@@ -597,7 +625,7 @@ impl Autofocus {
         reason: Option<AutofocusReason>,
         stops: Option<u64>,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
-        self.begin_with(request, reason, stops, None)
+        self.begin_with(request, reason, stops, None, true)
     }
     fn begin_with(
         &self,
@@ -605,6 +633,7 @@ impl Autofocus {
         reason: Option<AutofocusReason>,
         stops: Option<u64>,
         measurement: Option<Calibration>,
+        allow_reference: bool,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
         let (camera, focuser, step) = self.check(&request)?;
         let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
@@ -647,6 +676,7 @@ impl Autofocus {
         };
         let (offset_plan, offset) = offsets.unzip();
         let run = AutofocusRun {
+            reference: None,
             hfr_limit_px: self
                 .triggers_of(&request.camera)
                 .and_then(|t| t.hfr_limit_px),
@@ -682,6 +712,8 @@ impl Autofocus {
             })?;
         lock(&self.latest).end = Some(claim.end());
         let sweep = Sweep {
+            allow_reference,
+            measured_focus: None,
             reservation,
             offset_plan,
             results: camera.analyses(),
@@ -763,6 +795,7 @@ fn past_runs(
             let mut watch = Watch::default();
             watch.ran(conditions(&run, entry.at_ms));
             watch.quality = Quality::after(&run, false);
+            watch.thermal = thermal::Anchor::restore(rig, &run, entry.seq);
             watches.insert(camera.clone(), watch);
         }
     }
@@ -817,6 +850,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(None);
     };
     Ok(Some(AutofocusRun {
+        reference: None,
         hfr_limit_px: None,
         backlash,
         offset: None,
@@ -848,9 +882,13 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
     let record = JournalRecord::AutofocusFinished {
         run: Box::new(run.clone()),
     };
-    if let Err(e) = rig.record(record) {
-        tracing::error!(error = %e, "journal");
-    }
+    let seq = rig.record(record).map_or_else(
+        |e| {
+            tracing::error!(error = %e, "journal");
+            None
+        },
+        |entry| Some(entry.seq),
+    );
     {
         let mut latest = lock(latest);
         latest.run = Some(run.clone());
@@ -861,6 +899,7 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
             let watch = watch.or_default();
             watch.ran(conditions(&run, now_ms()));
             watch.quality = Quality::after(&run, true);
+            watch.thermal = seq.and_then(|s| thermal::Anchor::new(&run, s));
         }
     }
     rig.bus()
@@ -902,6 +941,8 @@ enum Calibration {
 
 /// A run under way.
 struct Sweep {
+    allow_reference: bool,
+    measured_focus: Option<capture_types::FocusReference>,
     reservation: Option<Box<dyn Send + Sync>>,
     offset_plan: Option<offsets::Plan>,
     rig: Arc<Rig>,
@@ -1022,6 +1063,8 @@ impl Sweep {
             Ok(hold) => {
                 let stage = if self.run.backlash.is_some() {
                     self.run_backlash().await
+                } else if let Err(e) = self.use_reference().await {
+                    self.put_back(e.to_string()).await
                 } else {
                     self.run_sweep().await
                 };
@@ -1054,6 +1097,12 @@ impl Sweep {
             );
         }
         self.run.stage = stage;
+        if let AutofocusStage::Focused { hfr, .. } = self.run.stage
+            && self.run.hfr_limit_px.is_none_or(|limit| hfr <= limit)
+            && self.claim.ending() == Ending::None
+        {
+            self.run.reference = self.measured_focus.take();
+        }
         self.save_report().await;
         let Self {
             rig,
@@ -1155,6 +1204,8 @@ impl Sweep {
                     )));
                 }
                 _ => {
+                    self.measured_focus =
+                        thermal::reference(&self.rig, &self.run, self.at.position);
                     self.suggest(&curve, self.frames.len() - 1);
                     return Ok((self.at.position, hfr.median));
                 }

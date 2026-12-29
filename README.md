@@ -729,6 +729,21 @@ curl -X PUT -H 'content-type: application/json' \
   AF attempt. A poor verification or missing star measurement holds the
   run. Check the field and use **Run AF** before resuming. Pausing the HFR
   trigger suspends automatic sweeps and leaves the limit in force.
+- **Temp moves** adjusts focus between saved lights. Enter measured steps
+  per °C, including the sign. With −20 steps/°C a 2 °C drop moves out
+  40 steps. **Move limit** bounds the correction from verified focus and
+  each move including backlash. Capture skips out-of-range predictions.
+- Check driver and firmware settings first. Capture reads
+  [TempComp](https://ascom-standards.org/help/html/P_ASCOM_DeviceInterface_IFocuserV4_TempComp.htm)
+  on ASCOM and Alpaca. If the driver cannot report the setting, confirm
+  **Driver off** only after disabling other temperature compensation.
+- **Use reference** starts the first AF sweep after restart or six hours
+  idle near the predicted position. Capture requires matching equipment,
+  filter, motor position and a verified reading within 30 days. It still
+  checks focus with a sweep. A manual move cancels reuse. Run AF to reset.
+- The API accepts an optional `thermal` object with `steps_per_c`,
+  `max_steps`, `use_reference` and `driver_off`. Pause **Temperature**
+  in Run to suspend automatic moves and the temperature trigger.
 - Without the limit, optional triggers can fail or be cancelled and the
   light can still go ahead at the old focus. **Stop** refuses the light.
 - The settings are kept across restarts.

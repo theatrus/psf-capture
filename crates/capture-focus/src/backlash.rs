@@ -21,7 +21,7 @@ impl Autofocus {
             firmware,
             reservation: Box::new(reservation),
         };
-        self.begin_with(request, None, None, Some(calibration))
+        self.begin_with(request, None, None, Some(calibration), false)
             .map(|(run, _)| run)
     }
 }

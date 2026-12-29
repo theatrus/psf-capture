@@ -592,6 +592,8 @@ async fn someone_can_answer_for_a_source() {
     assert!(bench.safety.answer_for(&over(0.0)).is_err());
     let state = bench.safety.answer_for(&over(0.02)).unwrap();
     assert_eq!(state.verdict, SafetyVerdict::Safe {});
+    // Manual overrides never authorize automated temperature moves.
+    assert!(bench.rig.get("camera").unwrap().may_adjust_focus().is_err());
     // it still says what the source says
     assert_eq!(state.sources[0].phase, SafetyPhase::Unsafe);
     // which counts again after that, for the mount too

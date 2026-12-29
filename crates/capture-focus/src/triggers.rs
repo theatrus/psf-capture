@@ -66,6 +66,7 @@ impl Sizes {
 /// One camera's focus since its last run.
 #[derive(Debug, Default)]
 pub(crate) struct Watch {
+    pub(super) thermal: Option<super::thermal::Anchor>,
     pub(super) quality: super::quality::Quality,
     /// As the last run began, but for the time, which is when it ended.
     last: Option<Conditions>,
@@ -163,6 +164,7 @@ mod tests {
             degrees: None,
             minutes: None,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: None,
         }
     }

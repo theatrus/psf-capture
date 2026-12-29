@@ -114,6 +114,9 @@ function Report({ run }: { run: AutofocusRun }) {
       </p>
       {stage.stage === 'focused' && run.hfr_limit_px != null && stage.hfr > run.hfr_limit_px &&
         <p className="notice notice-warning">HFR {stage.hfr.toFixed(2)} px · Limit {run.hfr_limit_px} px</p>}
+      {run.reference && (
+        <p className="muted">Verified · {run.reference.position} · {run.reference.temperature_c.toFixed(1)} °C{run.reference.filter && ` · ${run.reference.filter}`}</p>
+      )}
       {run.backlash && <BacklashResults key={run.started_at_ms} run={run} />}
       {offset?.mode === 'measure' && (
         <p className="muted">

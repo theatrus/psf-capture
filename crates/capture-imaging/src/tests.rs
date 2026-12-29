@@ -74,6 +74,7 @@ fn mount(position_state: PositionState) -> DeviceSummary {
 
 fn focuser(position: i32) -> DeviceSummary {
     let state = FocuserState {
+        temperature_compensation: Some(false),
         can_abort: None,
         position,
         max_position: 50_000,

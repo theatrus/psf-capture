@@ -132,6 +132,11 @@ export type FocusDirection = "inward" | "outward";
 
 export type FocuserState = {
 /**
+ * True when hardware or driver temperature compensation is active.
+ * An absent value means Capture cannot tell.
+ */
+temperature_compensation?: boolean,
+/**
  * Some focusers must finish a move before they accept another command.
  */
 can_abort?: boolean, position: number, max_position: number, moving: boolean, temperature_c: number | null,
@@ -551,7 +556,7 @@ sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: stri
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "polar_alignment", polar: PolarAlignment, } | { "kind": "pointing_survey", survey: PointingSurvey, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "focus_adjusted", camera: DeviceId, position: number, steps: number, temperature_c: number, initial: boolean, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "polar_alignment", polar: PolarAlignment, } | { "kind": "pointing_survey", survey: PointingSurvey, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
 /**
  * How far, in the guide camera's pixels.
  */
@@ -594,6 +599,26 @@ side: number,
 save: boolean, };
 
 /**
+ * A verified focus measurement. The hash covers equipment and optics,
+ * with filter identity and focuser travel checked separately.
+ */
+export type FocusReference = { profile: string, at_ms: number, position: number, temperature_c: number, filter: string | null, slot: number | null, max_position: number, };
+
+/**
+ * Optional automatic adjustments in absolute motor steps.
+ */
+export type TemperatureFocus = { steps_per_c: number, max_steps: number, use_reference: boolean,
+/**
+ * Operator checked that the device is not compensating. Required
+ * when this driver cannot report the setting.
+ */
+driver_off: boolean,
+/**
+ * Set by Capture on save.
+ */
+profile?: string, };
+
+/**
  * When autofocus starts by itself for one camera. Each trigger is looked
  * at before a light that is to be saved, and at no other time, so nothing
  * moves while nobody takes lights. All of them count from the camera's
@@ -601,7 +626,7 @@ save: boolean, };
  * or that could not put the focuser back, does not count: the next light
  * starts another.
  */
-export type AutofocusTriggers = {
+export type AutofocusTriggers = { thermal?: TemperatureFocus,
 /**
  * The run they start, and the camera they are for.
  */
@@ -640,7 +665,7 @@ export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run",
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = {
+export type AutofocusRun = { reference?: FocusReference,
 /**
  * Absolute limit in effect during this sweep, in native pixels.
  */

@@ -27,6 +27,7 @@ impl<T: Connection> Focuser<T> {
             position,
             max_position,
             moving,
+            temperature_compensation: self.0.optional("tempcomp")?,
             temperature_c: self.0.optional("temperature")?,
             last_direction: None,
             approach: None,

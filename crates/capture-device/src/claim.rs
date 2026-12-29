@@ -14,7 +14,7 @@
 //! cancel ends it too, but leaves the operation to put things back.
 
 use crate::DeviceError;
-use crate::owner::{DeviceHandle, Rig};
+use crate::owner::{DeviceHandle, FocusMove, Rig};
 use capture_types::{DeviceCommand, DeviceId};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -145,7 +145,27 @@ impl Claim {
 
     /// Runs a command on a held device. A cancel or an abort ends it.
     pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
-        self.run(id, command, Ending::Cancelled, false).await
+        self.run(id, command, Ending::Cancelled, FocusMove::Normal)
+            .await
+    }
+
+    /// Recheck telemetry and safety before correcting a verified focus.
+    pub async fn thermal_move(
+        &self,
+        id: &DeviceId,
+        position: i32,
+        before: capture_types::FocuserState,
+    ) -> Result<(), DeviceError> {
+        if !self.devices.contains(id) {
+            return Err(DeviceError::Rejected("Claim the focuser first".into()));
+        }
+        self.run(
+            id,
+            DeviceCommand::MoveFocuser { position },
+            Ending::Cancelled,
+            FocusMove::Thermal(before),
+        )
+        .await
     }
 
     /// Move along a backlash sweep, omitting only the software overshoot.
@@ -158,7 +178,7 @@ impl Claim {
             id,
             DeviceCommand::MoveFocuser { position },
             Ending::Cancelled,
-            true,
+            FocusMove::Survey,
         )
         .await
     }
@@ -166,7 +186,8 @@ impl Claim {
     /// Runs a command that puts something back. A cancel does not end it,
     /// but an abort does.
     pub async fn restore(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
-        self.run(id, command, Ending::Stopped, false).await
+        self.run(id, command, Ending::Stopped, FocusMove::Normal)
+            .await
     }
 
     /// Sends the guided mount a pulse. One under way when the operation
@@ -224,14 +245,14 @@ impl Claim {
         id: &DeviceId,
         command: DeviceCommand,
         ends_at: Ending,
-        survey: bool,
+        focus: FocusMove,
     ) -> Result<(), DeviceError> {
         debug_assert!(self.devices.contains(id), "{id} is not held");
         if self.ending() >= ends_at {
             return Err(ended());
         }
         let device = self.device(id)?;
-        let running = device.run_held(command, self.folder.clone(), survey);
+        let running = device.run_held(command, self.folder.clone(), focus);
         tokio::pin!(running);
         tokio::select! {
             result = &mut running => result,

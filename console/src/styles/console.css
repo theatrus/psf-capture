@@ -1951,9 +1951,9 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
   gap: 0.45rem;
 }
 
-.trigger {
+.triggers .trigger {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 4.5rem 2rem;
+  grid-template-columns: minmax(0, 1fr) 5.5rem 4rem;
   align-items: center;
   gap: 0.5rem;
   color: var(--color-text-secondary);
@@ -1962,6 +1962,24 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
 
 .controls .trigger > input {
   width: 100%;
+}
+
+.temp-moves {
+  display: grid;
+  gap: 0.45rem;
+  padding-top: 0.65rem;
+  margin-top: 0.2rem;
+  border-top: 1px solid var(--color-border-secondary);
+}
+
+.temp-moves label.trigger {
+  font-size: 0.9rem;
+}
+
+@container (min-width: 49rem) {
+  .focus:not(:has(.report)) .focus-settings > .triggers {
+    grid-area: 1 / 2 / span 3;
+  }
 }
 
 .triggers .row {

@@ -39,6 +39,7 @@ async fn get_state(
         "maxincrement" => json!(1000),
         "ismoving" => json!(s.moving),
         "temperature" => json!(5.1),
+        "tempcomp" => json!(false),
         "position" if kind == "focuser" => json!(s.focus),
         "position" if kind == "filterwheel" => json!(if s.moving { -1 } else { s.slot }),
         "names" => json!(["L", "R", "G"]),

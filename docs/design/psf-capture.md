@@ -2231,14 +2231,25 @@ Focus page or the API.
     one filter and exposure are compared, from at least 5 stars. A light
     still being measured counts for the next one. A restart begins with
     new first lights.
-  - *After a run without a result.* The light is taken at the old focus,
+  - *HFR limit.* Check the last saved light in native pixels. After one
+    attempt at AF, keep a failed verification on hold across Resume and
+    restart. Require a measurement or a new verification before continuing.
+  - *Temp moves.* Optionally use the signed steps per °C from a verified
+    focus. Apply once before the next saved light. Use the reference
+    filter as the origin of any enabled offsets. Check motor position,
+    fresh probe data, travel, clearance, driver compensation and stops
+    again under the equipment claim. A manual move supersedes the reference.
+  - *Use reference.* A matching setup, path, filter and motor position
+    allow a predicted starting point for AF after restart or six hours
+    idle. Expire measurements after 30 days. Always verify by sweeping.
+  - *Without an HFR limit.* The light is taken at the old focus,
     and the triggers count from that run too, or a cloud would start one
     before every light. A run that was stopped, or could not put the
     focuser back, does not count, since focus is off: the next light
     starts another.
   - *Stop* refuses the light that waits, and those behind it. **Cancel**
     only ends the run.
-  - *A run that cannot start*, for example with the focuser disconnected,
+  - *An optional run that cannot start*, for example with the focuser disconnected,
     is written to the journal, and the light is taken without it.
   - *Settings.* They hold the run's own settings, not the last run's, so
     an experiment by hand does not change the night. The journal keeps
@@ -2288,9 +2299,8 @@ Focus page or the API.
 - **[Replay](../focus-replay.md).** A read-only command compares recorded
   FITS frames and fitted positions with a saved run or an external reference.
   CI covers synthetic FITS and the measured points of one real report.
-- **Still to do** are approved real-frame replays against Hocus Focus,
-  [retention](https://github.com/theatrus/psf-capture/issues/62),
-  [the HFR ceiling, temperature compensation and saved reference](https://github.com/theatrus/psf-capture/issues/61).
+- **Still to do** are approved real-frame replays against Hocus Focus and
+  [retention](https://github.com/theatrus/psf-capture/issues/62).
 
 ## The console
 

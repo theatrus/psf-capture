@@ -2188,6 +2188,7 @@ async fn absolute_hfr_holds_a_managed_plan_without_retrying_the_same_bad_focus()
             degrees: None,
             minutes: None,
             hfr_percent: None,
+            thermal: None,
             hfr_limit_px: Some(0.1),
         })
         .unwrap();

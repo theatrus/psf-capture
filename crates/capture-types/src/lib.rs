@@ -237,6 +237,11 @@ impl FocusDirection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FocuserState {
+    /// True when hardware or driver temperature compensation is active.
+    /// An absent value means Capture cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub temperature_compensation: Option<bool>,
     /// Some focusers must finish a move before they accept another command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1053,6 +1058,14 @@ pub enum JournalRecord {
     AutofocusFinished {
         run: Box<AutofocusRun>,
     },
+    /// A temperature move reached its target, before a sweep or between lights.
+    FocusAdjusted {
+        camera: DeviceId,
+        position: i32,
+        steps: i32,
+        temperature_c: f64,
+        initial: bool,
+    },
     /// Someone changed when autofocus starts by itself. These are the
     /// settings of every camera that has any.
     AutofocusTriggersSet {
@@ -1196,6 +1209,40 @@ fn four() -> u32 {
     4
 }
 
+/// A verified focus measurement. The hash covers equipment and optics,
+/// with filter identity and focuser travel checked separately.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FocusReference {
+    pub profile: String,
+    pub at_ms: u64,
+    pub position: i32,
+    pub temperature_c: f64,
+    pub filter: Option<String>,
+    pub slot: Option<u32>,
+    pub max_position: i32,
+}
+
+/// Optional automatic adjustments in absolute motor steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TemperatureFocus {
+    pub steps_per_c: f64,
+    pub max_steps: u32,
+    #[serde(default)]
+    pub use_reference: bool,
+    /// Operator checked that the device is not compensating. Required
+    /// when this driver cannot report the setting.
+    #[serde(default)]
+    pub driver_off: bool,
+    /// Set by Capture on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub profile: Option<String>,
+}
+
 /// When autofocus starts by itself for one camera. Each trigger is looked
 /// at before a light that is to be saved, and at no other time, so nothing
 /// moves while nobody takes lights. All of them count from the camera's
@@ -1207,6 +1254,9 @@ fn four() -> u32 {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct AutofocusTriggers {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thermal: Option<TemperatureFocus>,
     /// The run they start, and the camera they are for.
     pub request: AutofocusRequest,
     /// When the light goes through another filter than the last run did.
@@ -1239,6 +1289,7 @@ impl AutofocusTriggers {
             || self.minutes.is_some()
             || self.hfr_percent.is_some()
             || self.hfr_limit_px.is_some()
+            || self.thermal.is_some()
     }
 }
 
@@ -1272,6 +1323,9 @@ pub enum AutofocusReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AutofocusRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reference: Option<FocusReference>,
     /// Absolute limit in effect during this sweep, in native pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

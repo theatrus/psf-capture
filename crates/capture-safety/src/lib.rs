@@ -605,6 +605,15 @@ impl Shared {
 struct UnderRoof(Weak<Shared>);
 
 impl Guard for UnderRoof {
+    fn may_adjust_focus(&self) -> Result<(), String> {
+        let shared = self.0.upgrade().ok_or("Safety unavailable")?;
+        let state = shared.look();
+        if let Some(reason) = state.mount_limit {
+            return Err(reason);
+        }
+        Safety::motion_clearance(state, true)
+    }
+
     fn may(
         &self,
         id: &capture_types::DeviceId,

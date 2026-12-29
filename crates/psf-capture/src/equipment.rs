@@ -273,6 +273,7 @@ impl Parts {
 
     pub fn build(&self, setup: &Setup) -> Result<Built> {
         let mut rig = self.empty();
+        rig.set_focus_profile(serde_json::to_vec(&(setup, self.simulate_workers))?);
         if let Some(optics) = &setup.optics {
             rig.set_optics(DeviceId::new("main-camera"), optics.clone());
         }

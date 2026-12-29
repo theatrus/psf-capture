@@ -154,9 +154,10 @@ export function focusReason(why: AutofocusReason): string {
 }
 
 /** What starts a run by itself, as a list. Empty if nothing does. */
-export function triggerList({ filter, degrees, minutes, hfr_percent, hfr_limit_px }: AutofocusTriggers): string {
+export function triggerList({ filter, degrees, minutes, hfr_percent, hfr_limit_px, thermal }: AutofocusTriggers): string {
   return [
     filter && 'Filter change',
+    thermal && `${thermal.steps_per_c} steps/°C`,
     degrees !== null && `${degrees} °C`,
     minutes !== null && `${minutes} min`,
     hfr_percent !== null && `HFR +${hfr_percent}%`,
@@ -515,6 +516,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
           : 'Refocus triggers off',
       );
     }
+    case 'focus_adjusted':
+      return line(`${record.initial ? 'Focus reference' : 'Temp move'} · ${record.camera} · ${record.temperature_c.toFixed(1)} °C · ${record.steps > 0 ? '+' : ''}${record.steps} → ${record.position}`);
     case 'autofocus_skipped':
       return line(
         `Autofocus skipped · ${record.camera} · ${focusReason(record.reason)} · ${record.problem}`,

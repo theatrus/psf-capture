@@ -40,8 +40,13 @@ impl Safety {
     /// Require affirmative observations before automatic motion, even if a
     /// person temporarily overrode a source for manual work.
     pub fn unattended_clearance(&self) -> Result<(), String> {
-        let state = self.state();
-        if state.acting || !matches!(state.verdict, SafetyVerdict::Safe {}) {
+        Self::motion_clearance(self.state(), false)
+    }
+
+    /// Attended temperature correction can run without a weather monitor.
+    /// Any configured monitor must still give affirmative, current clearance.
+    pub(super) fn motion_clearance(state: SafetyState, attended: bool) -> Result<(), String> {
+        if state.acting || refuses(&state.verdict, attended).is_some() {
             return Err("Wait for safety".into());
         }
         if let Some(reason) = state.blocked {

@@ -18,7 +18,7 @@ export default function RunRules({ camera, run, settings }: {
   const focus = triggers.find(t => t.request.camera === camera);
   const list: RunPolicy[] = [];
   if (focus?.filter) list.push('filter');
-  if (focus?.degrees != null) list.push('temperature');
+  if (focus?.degrees != null || focus?.thermal) list.push('temperature');
   if (focus?.minutes != null) list.push('elapsed');
   if (focus?.hfr_percent != null || focus?.hfr_limit_px != null) list.push('hfr');
   if (list.length) list.unshift('autofocus');
