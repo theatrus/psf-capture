@@ -603,6 +603,7 @@ describe('the console', () => {
   const guideCamera = { ...camera(null, 'guide'), name: 'Guide camera', looks_through: ['mount'] };
   const settings = {
     camera: 'guide',
+    off_axis: false,
     seconds: 2,
     scale_arcsec: 4,
     settle_pixels: 1.5,
@@ -641,19 +642,24 @@ describe('the console', () => {
     expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
     await userEvent.type(form.getByLabelText('Scale (″/px)'), '4');
     const go = form.getByRole('button', { name: 'Start guiding' });
+    expect(form.getByLabelText('Guide path')).toHaveValue('scope');
+    await userEvent.selectOptions(form.getByLabelText('Guide path'), 'off_axis');
+    expect(form.getByText('Guiding pauses during autofocus.')).toBeInTheDocument();
     await userEvent.clear(form.getByLabelText('Guide exposure (s)'));
     expect(go).toBeDisabled();
     await userEvent.type(form.getByLabelText('Guide exposure (s)'), '2');
     await userEvent.click(go);
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/guiding',
-      expect.objectContaining({ body: JSON.stringify({ settings, recalibrate: false }) }),
+      expect.objectContaining({ body: JSON.stringify({ settings: { ...settings, off_axis: true }, recalibrate: false }) }),
     );
 
     send({ type: 'guiding', guiding: guiding({ stage: 'calibrating', direction: 'west', step: 3 }) });
     expect(screen.queryByRole('form', { name: 'Guide' })).toBeNull();
     const shown = within(screen.getByRole('region', { name: 'Active guiding' }));
     expect(shown.getByRole('status')).toHaveTextContent('Calibrating west, step 3');
+    send({ type: 'guiding', guiding: guiding({ stage: 'focusing' }) });
+    expect(shown.getByRole('status')).toHaveTextContent('Focus hold');
     expect(screen.getByRole('button', { name: 'Dither' })).toBeDisabled();
 
     send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }) });

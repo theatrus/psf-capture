@@ -1582,6 +1582,177 @@ async fn a_paused_run_can_add_remove_or_end_with_an_action() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
+fn off_axis() -> ExposureRequest {
+    let mut request = guided(1, None);
+    request.center_on = None;
+    let settings = &mut request.guide.as_mut().unwrap().settings;
+    settings.off_axis = true;
+    settings.settle_within_seconds = 3;
+    request
+}
+
+async fn start_off_axis(bench: &Bench, seconds: f64) {
+    bench.runs.start(off_axis()).unwrap();
+    bench
+        .runs
+        .queue_focus(AutofocusRequest { seconds, ..sweep() })
+        .unwrap();
+    bench
+        .until(|_| {
+            bench
+                .guider
+                .latest()
+                .is_some_and(|g| matches!(g.stage, GuideStage::Focusing {}))
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_focus_keeps_a_borrowed_guider_and_settles_before_the_light() {
+    let bench = bench(false, 0, &SOON).await;
+    let mut events = bench.rig.bus().subscribe(None).receiver;
+    let request = off_axis();
+    let owner = bench
+        .guider
+        .start(GuideRequest {
+            settings: request.guide.as_ref().unwrap().settings.clone(),
+            recalibrate: false,
+        })
+        .unwrap();
+    bench
+        .focus
+        .set_triggers(AutofocusTriggers {
+            request: sweep(),
+            filter: true,
+            minutes: None,
+            degrees: None,
+            hfr_percent: None,
+        })
+        .unwrap();
+    bench.runs.start(request).unwrap();
+    let run = bench
+        .until(|r| r.stage.ended() || matches!(r.stage, ExposureStage::Paused { .. }))
+        .await;
+    assert_eq!(
+        run.stage,
+        ExposureStage::Done {},
+        "{:?}",
+        bench.focus.latest()
+    );
+    assert_eq!(run.taken, [1]);
+    let mut held = false;
+    let mut order = vec![];
+    while let Ok(event) = events.try_recv() {
+        match event.kind {
+            EventKind::Guiding { guiding } => match guiding.stage {
+                GuideStage::Focusing {} => {
+                    if !held {
+                        order.push("held");
+                    }
+                    held = true;
+                }
+                GuideStage::Settling {} if held => {
+                    held = false;
+                    order.push("settling");
+                }
+                GuideStage::Guiding {} if order.last() == Some(&"settling") => {
+                    order.push("settled")
+                }
+                _ => {}
+            },
+            EventKind::GuideStep { .. } if held => panic!("guide step during sweep"),
+            EventKind::Autofocus { run }
+                if matches!(run.stage, AutofocusStage::Measuring { .. }) =>
+            {
+                assert!(held, "{order:?}");
+                if order.last() == Some(&"held") {
+                    order.push("sweep");
+                }
+            }
+            EventKind::Journal { entry }
+                if matches!(entry.record, JournalRecord::FrameSaved { .. }) =>
+            {
+                order.push("light")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(order, ["held", "sweep", "settling", "settled", "light"]);
+    let guiding = bench.guider.latest().unwrap();
+    assert_eq!(guiding.started_at_ms, owner.started_at_ms);
+    assert_eq!(guiding.stage, GuideStage::Guiding {});
+    bench.guider.stop();
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_cancellation_restores_the_borrowed_session() {
+    let bench = bench(true, 0, &SOON).await;
+    bench
+        .guider
+        .start(GuideRequest {
+            settings: off_axis().guide.unwrap().settings,
+            recalibrate: false,
+        })
+        .unwrap();
+    start_off_axis(&bench, 0.25).await;
+    assert!(bench.focus.cancel());
+    let (run, reason) = bench.paused().await;
+    assert_eq!(reason.as_deref(), Some("Autofocus cancelled"));
+    assert_eq!(run.taken, [0]);
+    assert_eq!(bench.guider.latest().unwrap().stage, GuideStage::Guiding {});
+    bench.guider.stop();
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_never_restarts_a_guider_that_someone_stopped() {
+    let bench = bench(false, 0, &SOON).await;
+    start_off_axis(&bench, 5.).await;
+    assert!(bench.guider.stop());
+    let (run, reason) = bench.paused().await;
+    assert_eq!(run.taken, [0]);
+    assert!(reason.unwrap().to_lowercase().contains("guid"));
+    bench.no_guiding().await;
+    assert_eq!(bench.story(), ["guides", "ended"]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_star_loss_holds_the_next_light() {
+    let bench = bench(false, 0, &SOON).await;
+    start_off_axis(&bench, 5.).await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    let (run, reason) = bench.paused().await;
+    assert_eq!(run.taken, [0]);
+    assert!(reason.unwrap().to_lowercase().contains("guid"));
+    assert!(bench.files().is_empty());
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_stop_does_not_resume_corrections() {
+    let bench = bench(true, 0, &SOON).await;
+    start_off_axis(&bench, 0.25).await;
+    bench.command("camera", DeviceCommand::Abort {}).await;
+    assert_eq!(bench.paused().await.0.taken, [0]);
+    bench.no_guiding().await;
+    assert!(bench.files().is_empty());
+    assert_eq!(
+        bench
+            .rig
+            .journal()
+            .recent_of("guiding_started", 4)
+            .unwrap()
+            .len(),
+        1
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn it_guides_its_lights_and_dithers_between_them() {
     let bench = bench(true, 0, &SOON).await;

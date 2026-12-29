@@ -42,9 +42,19 @@ export default function GuideFields({
             ))}
           </select>
         </label>
+        <label>
+          Guide path
+          <select value={draft.path ?? 'scope'} onChange={(e) => onChange({
+            ...draft, path: e.target.value === 'off_axis' ? 'off_axis' : 'scope',
+          })}>
+            <option value="scope">Guide scope</option>
+            <option value="off_axis">Off-axis</option>
+          </select>
+        </label>
         {number('Guide exposure (s)', 'seconds')}
         {number('Scale (″/px)', 'scale', 'Solve a guide frame to measure scale.')}
       </div>
+      {draft.path === 'off_axis' && <p className="muted">Guiding pauses during autofocus.</p>}
       <details className="guide-settling">
         <summary>
           Settling · {draft.settlePixels} px for {draft.settleSeconds} s

@@ -474,7 +474,11 @@ export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run",
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = { request: AutofocusRequest, focuser: DeviceId,
+export type AutofocusRun = {
+/**
+ * A guide failure always holds the next light, even on a routine sweep.
+ */
+guide_error?: string, request: AutofocusRequest, focuser: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two runs share it.
  */
@@ -511,7 +515,7 @@ not_saved: string | null,
  */
 reason: AutofocusReason | null, };
 
-export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
+export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "settling_guide", } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
 
 /**
  * One position an autofocus run measured.
@@ -648,6 +652,10 @@ export type CenteringStage = { "stage": "slewing", } | { "stage": "looking", } |
  */
 export type GuideSettings = {
 /**
+ * The guide camera shares the main focuser through an off-axis guider.
+ */
+off_axis: boolean,
+/**
  * The guide camera. The mount is the one it looks through.
  */
 camera: DeviceId,
@@ -709,7 +717,7 @@ warning: string | null,
  */
 steps: Array<GuideStep>, };
 
-export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "star_lost", } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "focusing", } | { "stage": "star_lost", } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
 
 /**
  * How a mount's guide pulses move the star on the guide camera.

@@ -108,6 +108,8 @@ export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 
       return { text: `Measuring at ${at.position}` };
     case 'checking':
       return { text: `Checking focus at ${at.position}` };
+    case 'settling_guide':
+      return { text: 'Settling guider' };
     case 'returning':
       return { text: 'Restoring position' };
     case 'focused':
@@ -252,6 +254,8 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
       return { text: 'Settling' };
     case 'guiding':
       return { text: 'Guiding', tone: 'good' };
+    case 'focusing':
+      return { text: 'Focus hold', tone: 'warning' };
     case 'star_lost':
       return { text: 'Star lost. Searching…', tone: 'warning' };
     case 'ended':

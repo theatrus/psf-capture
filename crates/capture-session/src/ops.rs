@@ -777,8 +777,14 @@ impl Operations {
     }
 
     /// Focuses, if that is due before a light.
-    pub async fn focus(&self) -> Result<(), DeviceError> {
-        self.focus.ready(&self.camera, self.stops).await
+    pub async fn focus(&self) -> Result<(), Miss> {
+        self.focus
+            .ready(&self.camera, self.stops)
+            .await
+            .map_err(|error| match error {
+                DeviceError::Aborted(reason) if !self.stopped_by_a_person() => Miss::Pause(reason),
+                other => other.into(),
+            })
     }
 
     /// The run waits for a requested sweep, even with all triggers off.

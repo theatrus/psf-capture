@@ -155,6 +155,7 @@ impl ExposureRuns {
         waits: &[Duration],
         lost: Duration,
     ) -> Self {
+        focus.use_guider(&guider);
         let runs = last_runs(&rig).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "the past exposure runs cannot be read");
             Runs::new()

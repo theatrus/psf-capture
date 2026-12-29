@@ -873,8 +873,17 @@ impl Session {
                 }
                 return Err(trouble);
             }
-        } else if self.ops.wanted() == Wanted::Frames {
-            self.ops.focus().await?;
+        } else if self.ops.wanted() == Wanted::Frames
+            && let Err(trouble) = self.ops.focus().await
+        {
+            if !self.ops.overruled()
+                && let Miss::Pause(reason) = &trouble
+                && self.ops.wanted() == Wanted::Frames
+            {
+                self.shared.pause_for(Some(reason.clone()))?;
+                return Ok(false);
+            }
+            return Err(trouble);
         }
         if self.ops.wanted() != Wanted::Frames {
             return Ok(false);

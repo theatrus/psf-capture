@@ -946,6 +946,10 @@ pub enum AutofocusReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AutofocusRun {
+    /// A guide failure always holds the next light, even on a routine sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub guide_error: Option<String>,
     pub request: AutofocusRequest,
     pub focuser: DeviceId,
     /// In milliseconds since the Unix epoch. No two runs share it.
@@ -987,6 +991,8 @@ pub enum AutofocusStage {
     Checking { position: i32 },
     /// Going back to where it started.
     Returning { reason: String },
+    /// Reacquiring the guide star after an off-axis focus sweep.
+    SettlingGuide {},
     /// Done: the focuser is at best focus.
     Focused { position: i32, hfr: f64 },
     /// No best focus was found. `position` is where the focuser is now:
@@ -1178,6 +1184,9 @@ impl CenteringStage {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct GuideSettings {
+    /// The guide camera shares the main focuser through an off-axis guider.
+    #[serde(default)]
+    pub off_axis: bool,
     /// The guide camera. The mount is the one it looks through.
     pub camera: DeviceId,
     /// How long each of its exposures is.
@@ -1217,6 +1226,7 @@ impl GuideSettings {
         Self {
             camera,
             seconds,
+            off_axis: false,
             scale_arcsec: None,
             settle_pixels: settle_pixels(),
             settle_seconds: settle_seconds(),
@@ -1274,6 +1284,8 @@ pub enum GuideStage {
     /// Guiding, but not settled yet: it has just begun, or was dithered.
     Settling {},
     Guiding {},
+    /// An off-axis guider is held for the entire focus sweep.
+    Focusing {},
     /// The star is gone. It goes on looking for it.
     StarLost {},
     /// Someone ended it.

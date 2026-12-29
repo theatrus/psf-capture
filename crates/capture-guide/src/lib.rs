@@ -33,6 +33,8 @@ use tomoshibi::control::SettleParams;
 use tomoshibi_runtime::{Command, CommandError, Handle};
 
 mod calibration;
+mod focus;
+pub use focus::FocusHold;
 mod clock;
 mod devices;
 mod work;
@@ -65,6 +67,7 @@ pub(crate) struct Now {
     pub guiding: Option<Guiding>,
     /// How often it has settled, or run out of time to.
     pub settles: u64,
+    pub settled: bool,
 }
 
 /// The guiding under way.
@@ -74,6 +77,7 @@ pub(crate) struct Live {
     asked: bool,
     /// The guider itself, once it runs.
     pub guider: Option<Handle>,
+    identity: Arc<()>,
 }
 
 impl Shared {
@@ -100,6 +104,7 @@ impl Guider {
         let now = Now {
             guiding,
             settles: 0,
+            settled: false,
         };
         Self {
             rig,
@@ -206,10 +211,12 @@ impl Guider {
             end: claim.end(),
             asked: false,
             guider: None,
+            identity: Arc::new(()),
         });
         self.shared.now.send_replace(Now {
             guiding: Some(guiding.clone()),
             settles: 0,
+            settled: false,
         });
         drop(live);
         publish(&self.rig, &guiding);

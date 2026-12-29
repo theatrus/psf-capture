@@ -425,7 +425,12 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 - **Dither** moves the star's place at random, by up to so many pixels along
   each axis, and the mount follows.
 - A lost star is waited for. A slew, a centring or parking goes ahead and
-  ends the guiding, and so does **Stop**. Autofocus leaves it on.
+  ends the guiding, and so does **Stop**.
+- Choose **Guide scope** to keep guiding through autofocus. With **Off-axis**
+  (`off_axis: true`), the guider pauses corrections and exposures during
+  the sweep. It keeps its calibration and settles again before the next
+  light. A cancelled sweep restores the original guiding session. **Stop**
+  ends it.
 - Pulses and guide frames are not in the journal: there would be one every
   second. It has when guiding began, was calibrated or dithered, and how it
   ended. A log in PHD2's format, for the programs that read those, is in

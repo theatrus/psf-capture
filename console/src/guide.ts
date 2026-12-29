@@ -3,6 +3,7 @@ import type { DeviceSummary, GuideSettings, RunGuiding } from './api/types';
 /** How to guide, as it is typed. */
 export interface GuideDraft {
   camera: string;
+  path: 'scope' | 'off_axis';
   seconds: string;
   /** Empty if it is not known. */
   scale: string;
@@ -33,6 +34,7 @@ export function guideDraft(cameras: readonly DeviceSummary[], last?: GuideSettin
   const camera = known ?? cameras[0];
   return {
     camera: camera?.id ?? '',
+    path: known && last?.off_axis ? 'off_axis' : 'scope',
     seconds: String(last?.seconds ?? 2),
     scale: known && last?.scale_arcsec ? String(last.scale_arcsec) : scaleOf(camera),
     settlePixels: String(last?.settle_pixels ?? 1.5),
@@ -45,6 +47,7 @@ export function guideDraft(cameras: readonly DeviceSummary[], last?: GuideSettin
 export const guidedBy = (draft: GuideDraft, camera: DeviceSummary): GuideDraft => ({
   ...draft,
   camera: camera.id,
+  path: 'scope',
   scale: scaleOf(camera),
 });
 
@@ -59,6 +62,7 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
   if (settle === null || within === null || settle > within) return null;
   return {
     camera: draft.camera,
+    off_axis: draft.path === 'off_axis',
     seconds,
     scale_arcsec: scale,
     settle_pixels: pixels,

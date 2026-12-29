@@ -45,6 +45,8 @@ pub(crate) struct Work {
     guiding: Guiding,
     settles: u64,
     settling: bool,
+    focusing: bool,
+    settled: bool,
     lost: bool,
     /// The size of the guide frames.
     frame: (usize, usize),
@@ -81,6 +83,8 @@ impl Work {
             guiding,
             settles: 0,
             settling: true,
+            focusing: false,
+            settled: false,
             lost: false,
             frame: (0, 0),
             stored: None,
@@ -316,6 +320,15 @@ impl Work {
                     "{why}. See that the mount moves and the star is clear"
                 ));
             }
+            Event::Paused => {
+                self.focusing = true;
+                self.stand();
+            }
+            Event::Resumed => {
+                self.focusing = false;
+                self.settling = true;
+                self.stand();
+            }
             Event::SettleBegin => {
                 self.settling = true;
                 self.stand();
@@ -368,6 +381,7 @@ impl Work {
             });
         }
         self.settling = false;
+        self.settled = settled;
         self.settles += 1;
         self.stand();
         None
@@ -449,6 +463,10 @@ impl Work {
 
     /// The stage of guiding that has begun.
     fn stand(&mut self) {
+        if self.focusing {
+            self.stage(GuideStage::Focusing {});
+            return;
+        }
         self.stage(match (self.lost, self.settling) {
             (true, _) => GuideStage::StarLost {},
             (_, true) => GuideStage::Settling {},
@@ -466,6 +484,7 @@ impl Work {
         self.shared.now.send_replace(Now {
             guiding: Some(self.guiding.clone()),
             settles: self.settles,
+            settled: self.settled,
         });
     }
 

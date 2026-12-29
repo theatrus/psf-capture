@@ -88,6 +88,7 @@ struct Latest {
     run: Option<AutofocusRun>,
     /// Ends the run under way.
     end: Option<EndClaim>,
+    guider: Option<std::sync::Weak<capture_guide::Guider>>,
     /// When runs start by themselves, for the cameras that anyone has set
     /// it for.
     triggers: Vec<AutofocusTriggers>,
@@ -100,6 +101,12 @@ fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
 }
 
 impl Autofocus {
+    /// Bind scheduled, manually requested and standalone sweeps to the
+    /// same live guider as this rig's capture runs.
+    pub fn use_guider(&self, guider: &Arc<capture_guide::Guider>) {
+        lock(&self.latest).guider = Some(Arc::downgrade(guider));
+    }
+
     /// Reads the last runs and the triggers back from the journal.
     pub fn new(rig: Arc<Rig>) -> Self {
         let run = last_run(&rig).unwrap_or_else(|e| {
@@ -125,6 +132,7 @@ impl Autofocus {
             latest: Arc::new(Mutex::new(Latest {
                 run,
                 end: None,
+                guider: None,
                 triggers,
                 watches,
             })),
@@ -383,6 +391,10 @@ impl Autofocus {
         };
         match run.await {
             Ok(Some(AutofocusRun {
+                guide_error: Some(reason),
+                ..
+            })) => Err(DeviceError::Aborted(reason)),
+            Ok(Some(AutofocusRun {
                 stage: AutofocusStage::Stopped { .. },
                 ..
             })) => Err(stopped()),
@@ -480,6 +492,7 @@ impl Autofocus {
             )));
         }
         let run = AutofocusRun {
+            guide_error: None,
             focuser: focuser.id().clone(),
             started_at_ms: now_ms(),
             stage: AutofocusStage::Starting {},
@@ -632,6 +645,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(None);
     };
     Ok(Some(AutofocusRun {
+        guide_error: None,
         request,
         focuser,
         started_at_ms: started.at_ms,
@@ -786,13 +800,53 @@ impl Sweep {
         }
     }
 
+    fn guide_failed(&mut self, error: DeviceError) -> AutofocusStage {
+        let reason = error.to_string();
+        self.run.guide_error = Some(reason.clone());
+        let position = focuser_state(&self.rig, &self.run.focuser)
+            .ok()
+            .map(|f| f.position);
+        AutofocusStage::Failed { reason, position }
+    }
+
     async fn go(mut self) {
         if self.run.request.save {
             self.make_folder().await;
         }
-        let stage = match self.find().await {
-            Ok((position, hfr)) => AutofocusStage::Focused { position, hfr },
-            Err(Problem(reason)) => self.put_back(reason).await,
+        let guider = lock(&self.latest)
+            .guider
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let hold = match guider {
+            Some(g) => g.hold_for_focus(&self.run.request.camera).await,
+            None => Ok(None),
+        };
+        let stage = match hold {
+            Err(e) => self.guide_failed(e),
+            Ok(hold) => {
+                let stage = match self.find().await {
+                    Ok((position, hfr)) => AutofocusStage::Focused { position, hfr },
+                    Err(Problem(reason)) => self.put_back(reason).await,
+                };
+                match hold {
+                    Some(hold) if self.claim.ending() != Ending::Stopped => {
+                        self.stage(AutofocusStage::SettlingGuide {});
+                        let resumed = hold.resume().await;
+                        if self.claim.ending() == Ending::Stopped {
+                            let position = focuser_state(&self.rig, &self.run.focuser)
+                                .ok()
+                                .map(|f| f.position);
+                            AutofocusStage::Stopped { position }
+                        } else {
+                            match resumed {
+                                Ok(()) => stage,
+                                Err(e) => self.guide_failed(e),
+                            }
+                        }
+                    }
+                    _ => stage,
+                }
+            }
         };
         tracing::info!(?stage, points = self.run.points.len(), "autofocus ended");
         self.run.stage = stage;
