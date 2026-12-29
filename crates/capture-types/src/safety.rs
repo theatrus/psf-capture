@@ -393,6 +393,10 @@ pub struct SafetyState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub mount_limit: Option<String>,
+    /// An incomplete rehearsal holds lights until the operator checks the rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rehearsal: Option<Box<crate::FlipReport>>,
     pub verdict: SafetyVerdict,
     pub sources: Vec<SafetySourceState>,
     /// Why the mount may not move, for the roof's sake.

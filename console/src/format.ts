@@ -414,6 +414,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const frames = `${looks.length} ${looks.length === 1 ? 'frame' : 'frames'}`;
       return line(`Centring: ${text} (${frames})`, tone === 'error');
     }
+    case 'flip_rehearsal': {
+      const { stage, reason, acknowledged } = record.report;
+      return line(`Flip check · ${acknowledged ? 'Reviewed' : stage}${reason ? ' · ' + reason : ''}`, !!reason && !acknowledged);
+    }
     case 'meridian_flipped':
       return line(`${record.mount} flipped · Pier ${record.pier_side}`);
     case 'guiding_started':

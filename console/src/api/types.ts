@@ -457,7 +457,7 @@ pixels: number,
  * How long it took to settle. None if it did not in the time it
  * had.
  */
-settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
+settled_seconds: number | null, } | { "kind": "flip_rehearsal", report: FlipReport, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
 /**
  * The side it is on now.
  */
@@ -885,7 +885,27 @@ at_minutes: number,
  * would last longer, and tracking stops there until the flip. The same
  * as `at_minutes`, if not given.
  */
-track_until_minutes: number | null, };
+track_until_minutes: number | null,
+/**
+ * Use the camera's saved AF sweep after a side change.
+ */
+refocus?: boolean,
+/**
+ * Park after a failed attempt, if the mount's position is known.
+ */
+park_on_failure?: boolean, };
+
+export type FlipReport = { request: FlipRequest, mount: DeviceId, from: PierSide, to: PierSide | null, stage: FlipStage, started_at_ms: number, centered_at_ms: number | null, settled_at_ms: number | null, focused_at_ms: number | null, finished_at_ms: number | null, off_arcsec: number | null, reason: string | null, acknowledged: boolean, };
+
+export type FlipStage = "preview" | "centering" | "guiding" | "focusing" | "passed" | "failed" | "stopped";
+
+export type FlipRequest = { camera: DeviceId, on: CenterOn, flip: MeridianFlip,
+/**
+ * Restore the active guider or request guiding with this camera.
+ */
+guide: GuideSettings | null, };
+
+export type FlipCommand = { "action": "preview", request: FlipRequest, } | { "action": "start", request: FlipRequest, expected_side: PierSide, } | { "action": "stop", started_at_ms: number, } | { "action": "acknowledge", started_at_ms: number, };
 
 /**
  * A list of frames for the daemon to take by itself.
@@ -1622,7 +1642,11 @@ export type SafetyState = {
 /**
  * Local clearance at the mount's current position.
  */
-mount_limit?: string, verdict: SafetyVerdict, sources: Array<SafetySourceState>,
+mount_limit?: string,
+/**
+ * An incomplete rehearsal holds lights until the operator checks the rig.
+ */
+rehearsal?: FlipReport, verdict: SafetyVerdict, sources: Array<SafetySourceState>,
 /**
  * Why the mount may not move, for the roof's sake.
  */

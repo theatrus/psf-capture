@@ -589,6 +589,8 @@ async fn the_mount_flips_when_the_target_has_crossed() {
         flip: Some(MeridianFlip {
             at_minutes: 1.0 / 60.0,
             track_until_minutes: Some(0.0),
+            refocus: false,
+            park_on_failure: false,
         }),
         ..bench.director.state().settings
     };

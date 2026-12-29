@@ -449,6 +449,36 @@ describe('the console', () => {
     looks,
   });
 
+  it('checks a flip before any slew and holds new lights after a stop', async () => {
+    const request = { camera: 'main', on: m42, guide: null, flip: { at_minutes: 0, track_until_minutes: null } };
+    const preview = {
+      request, mount: 'mount', stage: 'preview' as const, from: 'west' as const, to: null, started_at_ms: 1234,
+      finished_at_ms: null, centered_at_ms: null, settled_at_ms: null, focused_at_ms: null, off_arcsec: null,
+      reason: null, acknowledged: false,
+    };
+    const fetch = stubFetch(preview);
+    const timed = { ...mount, state: { ...mount.state, pier_side: 'west', sidereal_zero_ms: 1_700_000_000_000 } } as DeviceSummary;
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    open('/mount', [main, timed], null, [], [], centred({ stage: 'centered', off_arcsec: 12 }));
+    await userEvent.click(screen.getByText('Flip check'));
+    expect(screen.queryByText('Flip now')).toBeNull();
+    await userEvent.click(screen.getByText('Check flip'));
+    const command = () => JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(command()).toEqual({ action: 'preview', request });
+    expect(screen.getByText(/west → east/)).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Flip now'));
+    expect(command()).toEqual({ action: 'start', expected_side: 'west', request });
+    const now = safety({ is: 'unwatched' });
+    send({ type: 'safety', safety: { ...now, rehearsal: { ...preview, stage: 'centering' } } });
+    expect(screen.queryByRole('form', { name: 'Centre target' })).toBeNull();
+    await userEvent.click(screen.getByText('Stop flip'));
+    expect(command()).toEqual({ action: 'stop', started_at_ms: 1234 });
+    send({ type: 'safety', safety: { ...now, rehearsal: { ...preview, stage: 'stopped', finished_at_ms: 4567, reason: 'Check tracking' } } });
+    expect(screen.getByText('Lights held')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Mount checked'));
+    expect(command()).toEqual({ action: 'acknowledge', started_at_ms: 1234 });
+  });
+
   it('centres on a target as it is typed, shows each frame, and cancels', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };

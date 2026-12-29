@@ -15,6 +15,8 @@ import type {
   SavedSequence,
   SavedCapture,
   ExposureRun,
+  FlipCommand,
+  FlipReport,
   FoundEquipment,
   GuideRequest,
   Guiding,
@@ -147,6 +149,13 @@ export const startCentering = (wanted: CenteringRequest) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const rehearseFlip = (command: FlipCommand) =>
+  request<FlipReport>('/flip', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(command),
   });
 
 /** Ends the centring under way and stops the mount. */

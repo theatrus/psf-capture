@@ -181,11 +181,13 @@ pub struct Operations {
     /// Where the mount said it pointed once it had been centred.
     centered_at: Option<Place>,
     /// The side of the pier it was on then.
-    side: Option<PierSide>,
+    pub(crate) side: Option<PierSide>,
+    pub(crate) centered_off: Option<f64>,
+    pub(crate) after_flip: Option<AutofocusRequest>,
     /// Its tracking was stopped, to wait for the flip.
     halted: bool,
     /// The guiding this work started, by when it did.
-    guided: Option<u64>,
+    pub(crate) guided: Option<u64>,
     protection: guide_loss::Protection,
     cooled: bool,
 }
@@ -236,6 +238,8 @@ impl Operations {
             tracked,
             centered_at: None,
             side: None,
+            centered_off: None,
+            after_flip: None,
             halted: false,
             guided: None,
             protection: Default::default(),
@@ -546,6 +550,13 @@ impl Operations {
     /// go.
     async fn check_side(&mut self, on: &CenterOn, flip: &MeridianFlip) -> Result<(), Miss> {
         let (mount, hour_angle) = self.target_from(on)?;
+        if mount.position_state == capture_types::PositionState::Unknown {
+            self.centered_at = None;
+            let _ = self.stop_tracking().await;
+            return Err(Miss::Pause(
+                "Position lost after slew. Check the mount".into(),
+            ));
+        }
         let side = mount.pier_side;
         let late = side.is_none_or(|side| meridian::past(hour_angle, side) >= flip.at_minutes);
         if late {
@@ -561,12 +572,16 @@ impl Operations {
             let why = format!("The mount {where_}, {stopped}");
             return Err(Miss::Failed(DeviceError::Failed(why)));
         }
-        if let (Some(before), Some(now), Some(mount)) = (self.side, side, self.mount())
+        if let (Some(before), Some(now), Some(mount)) =
+            (self.side, side, self.mount().map(|d| d.id().clone()))
             && before != now
         {
+            if flip.refocus {
+                self.after_flip = Some(crate::rehearsal::sweep(&self.focus, &self.camera)?);
+            }
             let record = JournalRecord::MeridianFlipped {
                 camera: self.camera.clone(),
-                mount: mount.id().clone(),
+                mount,
                 pier_side: now,
             };
             if let Err(e) = self.rig.record(record) {
@@ -670,11 +685,36 @@ impl Operations {
     pub async fn center(&mut self, on: &CenterOn, flip: Option<&MeridianFlip>) -> Result<(), Miss> {
         // the mount is about to move
         self.stop_guiding().await;
+        self.centered_off = None;
+        if flip.is_some() && self.side.is_none() {
+            self.side = self.mount_state().and_then(|m| m.pier_side);
+        }
         let ended = self.send_to(on).await;
         let Some(flip) = flip else {
             return ended;
         };
         let side = self.check_side(on, flip).await;
+        let failed_flip = side.is_err() || self.after_flip.is_some() && ended.is_err();
+        if failed_flip
+            && flip.park_on_failure
+            && self.wanted() == Wanted::Frames
+            && self.check().is_ok()
+            && !self.overruled()
+            && self
+                .mount_state()
+                .is_some_and(|m| m.position_state != capture_types::PositionState::Unknown)
+            && !matches!(ended, Err(Miss::Pause(_)))
+        {
+            let reason = match side.as_ref().err().or(ended.as_ref().err()) {
+                Some(Miss::Pause(why)) => why.clone(),
+                Some(Miss::Failed(e)) => e.to_string(),
+                None => "Flip failed".to_owned(),
+            };
+            return Err(Miss::Pause(match self.park(true).await {
+                Ok(()) => format!("{reason}. Mount parked"),
+                Err(_) => format!("{reason}. Check park"),
+            }));
+        }
         ended.and(side)
     }
 
@@ -683,7 +723,7 @@ impl Operations {
         let request = centering(&self.camera, on);
         let ended = self.pointing.center(request, self.stops).await?;
         match ended.stage {
-            CenteringStage::Centered { .. } => {}
+            CenteringStage::Centered { off_arcsec } => self.centered_off = Some(off_arcsec),
             CenteringStage::Failed { reason } => {
                 let why = format!("The target could not be centred: {reason}");
                 return Err(Miss::Failed(DeviceError::Failed(why)));
@@ -787,7 +827,10 @@ impl Operations {
     }
 
     /// Focuses, if that is due before a light.
-    pub async fn focus(&self) -> Result<(), Miss> {
+    pub async fn focus(&mut self) -> Result<(), Miss> {
+        if let Some(request) = self.after_flip.clone() {
+            return self.focus_once(request).await;
+        }
         self.focus
             .ready(&self.camera, self.stops)
             .await
@@ -798,13 +841,15 @@ impl Operations {
     }
 
     /// The run waits for a requested sweep, even with all triggers off.
-    pub async fn focus_once(&self, request: AutofocusRequest) -> Result<(), Miss> {
+    pub async fn focus_once(&mut self, request: AutofocusRequest) -> Result<(), Miss> {
         self.focus
             .requested(request, self.stops)
             .await
             .map_err(|e| match e {
                 DeviceError::Aborted(_) => stopped(),
                 e => Miss::Pause(e.to_string()),
-            })
+            })?;
+        self.after_flip = None;
+        Ok(())
     }
 }

@@ -3,8 +3,10 @@ import { cancelCentering, startCentering } from '../api/client';
 import type { Centering, CenteringLook, DeviceSummary } from '../api/types';
 import AbortControl from '../components/AbortControl';
 import DeviceCard from '../components/DeviceCard';
+import { FlipCheck, FlipResult } from '../components/FlipCheck';
 import HomeControls from '../components/HomeControls';
 import TargetFields from '../components/TargetFields';
+import { flipBusy, flipHeld, isTimed } from '../flip';
 import { angle, centeringEnded, centeringStage, dms, hms } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
@@ -29,41 +31,40 @@ function StartForm({
   const mount = devices.find((d) => d.class === 'mount' && selected?.looks_through.includes(d.id));
   const ready = mount?.state?.class === 'mount' && mount.state.position_state !== 'unknown';
   return (
-    <form
-      className="panel controls mount-form"
-      aria-label="Centre target"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (on && ready && !sending) void send(() => startCentering({ camera, on }));
-      }}
-    >
-      <h3>Centre target</h3>
-      {cameras.length > 1 && (
+    <>
+      <form
+        className="panel controls mount-form"
+        aria-label="Centre target"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (on && ready && !sending) void send(() => startCentering({ camera, on }));
+        }}
+      >
+        <h3>Centre target</h3>
+        {cameras.length > 1 && (
+          <div className="row">
+            <label>
+              Camera
+              <select value={camera} onChange={(e) => setCamera(e.target.value)}>
+                {cameras.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+        <TargetFields draft={draft} filters={filtersOf(devices, camera)} onChange={setDraft} />
         <div className="row">
-          <label>
-            Camera
-            <select value={camera} onChange={(e) => setCamera(e.target.value)}>
-              {cameras.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <button type="submit" className="primary" disabled={sending || !on || !ready}>
+            Slew & centre
+          </button>
         </div>
-      )}
-      <TargetFields draft={draft} filters={filtersOf(devices, camera)} onChange={setDraft} />
-      <div className="row">
-        <button type="submit" className="primary" disabled={sending || !on || !ready}>
-          Slew & centre
-        </button>
-      </div>
-      {error && (
-        <p className="command-error" role="alert">
-          {error}
-        </p>
-      )}
-    </form>
+        {error && <p className="command-error" role="alert">{error}</p>}
+      </form>
+      {ready && isTimed(mount) && <FlipCheck key={camera} camera={camera} on={on} />}
+    </>
   );
 }
 
@@ -153,6 +154,7 @@ export default function MountPage() {
     <div className="workspace mount">
       <div className="mount-target">
         {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
+        {safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
             {mount.state?.class === 'mount' && mount.state.slewing ? (
@@ -169,7 +171,7 @@ export default function MountPage() {
             {mayOperate && <AbortControl device={mount} />}
           </section>
         ))}
-        {mayOperate &&
+        {mayOperate && !flipBusy(safety?.rehearsal) && !flipHeld(safety?.rehearsal) &&
           (running ? (
             <Cancel />
           ) : (

@@ -20,6 +20,7 @@ import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useExposureClock } from '../hooks/useExposureClock';
 import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
+import { FlipResult } from '../components/FlipCheck';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
 import { cameraFor } from '../rig';
@@ -153,6 +154,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
         <RunFocus camera={camera} run={active ? run : undefined} plan={planned && plan.run ? plan.run : undefined} busy={busy} />
       )}
+      {safety?.rehearsal && <FlipResult report={safety.rehearsal} compact />}
       {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}

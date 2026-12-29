@@ -249,6 +249,12 @@ struct LogArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct FlipArgs {
+    command: capture_types::FlipCommand,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CommandArgs {
     /// The device's `id` in get_rig.
     device: DeviceId,
@@ -872,6 +878,19 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/centering", body).await
+    }
+
+    /// Rehearse a flip under supervision. Preview first. Start moves the
+    /// mount now. Stop interrupts it. Use Safety for the report and
+    /// acknowledge only after checking the equipment.
+    #[tool(annotations(destructive_hint = true))]
+    async fn rehearse_flip(
+        &self,
+        Parameters(args): Parameters<FlipArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/flip", Some(json_of(&args.command)))
+            .await
     }
 
     /// Ends the centring and stops the mount.

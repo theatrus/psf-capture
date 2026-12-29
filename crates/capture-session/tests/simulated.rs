@@ -32,7 +32,7 @@ type Shift = Arc<Mutex<(f64, f64)>>;
 /// A mount that says it is where it was sent, at once. It takes the side of
 /// the pier the meridian asks for, if it has a sidereal time and does not
 /// balk.
-struct Mount(MountState, Shift, Arc<AtomicBool>);
+struct Mount(MountState, Shift, Arc<AtomicBool>, Arc<AtomicBool>);
 
 const MOUNT: MountState = MountState {
     model: None,
@@ -70,6 +70,9 @@ impl Driver for Mount {
                 dec_degrees,
             } => {
                 (self.0.ra_hours, self.0.dec_degrees) = (ra_hours, dec_degrees);
+                if self.3.load(Ordering::SeqCst) {
+                    self.0.position_state = PositionState::Unknown;
+                }
                 let balks = self.2.load(Ordering::SeqCst);
                 if let Some(zero) = self.0.sidereal_zero_ms.filter(|_| !balks) {
                     let past = capture_astro::hour_angle(ra_hours, zero, now_ms()) >= 0.0;
@@ -239,6 +242,7 @@ struct Bench {
     drift: Arc<AtomicUsize>,
     /// The mount stays on its side of the pier.
     balks: Arc<AtomicBool>,
+    lose_position: Arc<AtomicBool>,
     /// Where the frames go.
     dir: tempfile::TempDir,
 }
@@ -288,6 +292,7 @@ async fn bench_with(
     let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
     let clouds = Arc::new(AtomicBool::new(false));
     let balks = Arc::new(AtomicBool::new(false));
+    let lose_position = Arc::new(AtomicBool::new(false));
     let (shift, sky) = (Shift::default(), clouds.clone());
     let seen = shift.clone();
     let unplug = Arc::new(AtomicBool::new(false));
@@ -308,7 +313,10 @@ async fn bench_with(
         ),
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
-        ("mount", Box::new(Mount(mount, shift, balks.clone()))),
+        (
+            "mount",
+            Box::new(Mount(mount, shift, balks.clone(), lose_position.clone())),
+        ),
         ("guide", Box::new(Unplug(guide, unplug.clone()))),
         ("other", Box::new(SimCamera::new(320, 240))),
     ];
@@ -350,6 +358,7 @@ async fn bench_with(
         clouds,
         drift,
         balks,
+        lose_position,
         rig,
         focus,
         dir,
@@ -2390,6 +2399,196 @@ async fn someone_elses_guiding_will_do_and_is_left_on() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
+async fn rehearsal_bench(real_time: bool) -> (Bench, FlipRequest) {
+    let on = target(vec![]).center_on.unwrap();
+    let now = now_ms();
+    let (ra_hours, dec_degrees) = capture_astro::apparent((on.ra_hours * 15., on.dec_degrees), now);
+    let m = MountState {
+        ra_hours,
+        dec_degrees,
+        pier_side: Some(PierSide::West),
+        sidereal_zero_ms: Some(capture_astro::sidereal_zero(ra_hours + 0.1, now)),
+        ..MOUNT
+    };
+    let request = FlipRequest {
+        camera: id("camera"),
+        on,
+        flip: flips(0., None).unwrap(),
+        guide: None,
+    };
+    (bench_with(m, real_time, 0, &SOON).await, request)
+}
+
+impl Bench {
+    fn start_check(&self, request: FlipRequest) -> FlipReport {
+        self.runs
+            .rehearsal(FlipCommand::Start {
+                request,
+                expected_side: PierSide::West,
+            })
+            .unwrap()
+    }
+    async fn report(&self, condition: impl Fn(&FlipReport) -> bool) -> FlipReport {
+        let started = Instant::now();
+        loop {
+            let report = *self.safety.state().rehearsal.unwrap();
+            if condition(&report) {
+                return report;
+            }
+            assert!(started.elapsed() < PATIENCE, "{report:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehearsal_previews_then_recovers_guiding_and_focus_without_saving_a_light() {
+    let (bench, mut request) = rehearsal_bench(false).await;
+    request.flip.refocus = true;
+    refused(
+        bench.runs.rehearsal(FlipCommand::Preview {
+            request: request.clone(),
+        }),
+        "AF sweep",
+    );
+    bench
+        .focus
+        .set_triggers(AutofocusTriggers {
+            request: sweep(),
+            filter: true,
+            minutes: None,
+            degrees: None,
+            hfr_percent: None,
+        })
+        .unwrap();
+    bench
+        .guider
+        .start(GuideRequest {
+            settings: guiding(),
+            recalibrate: false,
+        })
+        .unwrap();
+    let active = bench.guider.settled(0).await.unwrap();
+    let preview = bench
+        .runs
+        .rehearsal(FlipCommand::Preview { request })
+        .unwrap();
+    assert_eq!(preview.request.guide, Some(guiding()));
+    assert_eq!(bench.mount().pier_side, Some(PierSide::West));
+    assert!(bench.safety.state().rehearsal.is_none());
+    refused(
+        bench.runs.rehearsal(FlipCommand::Start {
+            request: preview.request.clone(),
+            expected_side: PierSide::East,
+        }),
+        "changed",
+    );
+    bench.start_check(preview.request);
+    let result = bench.report(|r| !r.active()).await;
+    assert_eq!(result.stage, FlipStage::Passed, "{result:?}");
+    assert_eq!(result.to, Some(PierSide::East));
+    assert!(result.off_arcsec.unwrap() <= result.request.on.tolerance_arcsec);
+    assert!(result.centered_at_ms.unwrap() <= result.settled_at_ms.unwrap());
+    assert!(result.settled_at_ms.unwrap() <= result.focused_at_ms.unwrap());
+    assert!(result.focused_at_ms.unwrap() <= result.finished_at_ms.unwrap());
+    let guide = bench.guider.latest().unwrap();
+    assert_ne!(guide.started_at_ms, active.started_at_ms);
+    assert_eq!(guide.stage, GuideStage::Guiding {});
+    assert!(bench.files().is_empty());
+    bench.guider.stop();
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehearsal_parks_on_a_failed_side_change_and_holds_lights_until_review() {
+    let (bench, mut request) = rehearsal_bench(true).await;
+    request.flip.park_on_failure = true;
+    bench.balks.store(true, Ordering::SeqCst);
+    let first = bench.start_check(request);
+    let during = Arc::new(Rig::new(Arc::new(Journal::in_memory().unwrap())));
+    during
+        .record(JournalRecord::FlipRehearsal {
+            report: Box::new(first),
+        })
+        .unwrap();
+    let restored = Safety::new(during);
+    assert!(restored.state().rehearsal.unwrap().held());
+    let result = bench.report(|r| !r.active()).await;
+    assert!(result.held(), "{result:?}");
+    assert!(result.reason.unwrap().contains("stayed on the west side"));
+    assert!(bench.mount().parked && !bench.mount().tracking);
+    let camera = bench.rig.get("camera").unwrap();
+    refused(camera.may(&DeviceCommand::look(1.)), "failed flip");
+    refused(
+        bench
+            .runs
+            .rehearsal(FlipCommand::Acknowledge { started_at_ms: 1 }),
+        "latest",
+    );
+    bench
+        .runs
+        .rehearsal(FlipCommand::Acknowledge {
+            started_at_ms: result.started_at_ms,
+        })
+        .unwrap();
+    camera.may(&DeviceCommand::look(1.)).unwrap();
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehearsal_never_parks_blind_after_losing_position() {
+    let (bench, mut request) = rehearsal_bench(true).await;
+    request.flip.park_on_failure = true;
+    bench.lose_position.store(true, Ordering::SeqCst);
+    bench.start_check(request);
+    let result = bench.report(|r| !r.active()).await;
+    assert!(result.held(), "{result:?}");
+    assert_eq!(bench.mount().position_state, PositionState::Unknown);
+    assert!(!bench.mount().parked && !bench.mount().tracking);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehearsal_requires_a_guide_star_before_passing() {
+    let (bench, mut request) = rehearsal_bench(true).await;
+    request.guide = Some(guiding());
+    bench.start_check(request);
+    bench.report(|r| r.stage == FlipStage::Guiding).await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    let result = bench.report(|r| !r.active()).await;
+    assert!(result.held(), "{result:?}");
+    assert_eq!(result.to, Some(PierSide::East));
+    assert!(!bench.mount().tracking && bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rehearsal_stop_cancels_the_solve_without_parking_or_resuming() {
+    let (bench, mut request) = rehearsal_bench(true).await;
+    request.flip.park_on_failure = true;
+    request.on.seconds = 5.0;
+    let started = bench.start_check(request);
+    let stamp = started.started_at_ms;
+    refused(
+        bench.runs.start(target(vec![step(None, 0.1, 1)])),
+        "flip check",
+    );
+    bench
+        .runs
+        .rehearsal(FlipCommand::Stop {
+            started_at_ms: stamp,
+        })
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3), bench.report(|r| !r.active()))
+        .await
+        .expect("Stop must interrupt the five second solve exposure");
+    assert_eq!(result.stage, FlipStage::Stopped, "{result:?}");
+    assert!(result.held() && !bench.mount().tracking && !bench.mount().parked);
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
 /// A rig whose target crosses the meridian in so many seconds.
 async fn crossing_in(seconds: f64) -> Bench {
     let on = target(Vec::new()).center_on.unwrap();
@@ -2409,6 +2608,8 @@ async fn crossing_in(seconds: f64) -> Bench {
 fn flips(at: f64, track_until: Option<f64>) -> Option<MeridianFlip> {
     Some(MeridianFlip {
         at_minutes: at / 60.0,
+        refocus: false,
+        park_on_failure: false,
         track_until_minutes: track_until.map(|seconds| seconds / 60.0),
     })
 }

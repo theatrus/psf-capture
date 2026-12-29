@@ -493,6 +493,26 @@
   justify-self: start;
 }
 
+.flip-check { max-width: 41rem; }
+
+.flip-check .row + .row,
+.flip-check .flip-plan {
+  margin-top: 0.75rem;
+}
+
+.flip-result,
+.flip-plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.flip-result.held { border-color: var(--color-primary); }
+.flip-result > .row { justify-content: space-between; align-items: center; }
+.flip-plan { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+.flip-check .flip-plan { margin-bottom: 0.75rem; }
+
 .guide-form .row:has(.primary),
 .mount-form .row:has(.primary) {
   padding-top: 0.35rem;

@@ -1327,8 +1327,8 @@ operations.
 
 #### The meridian flip as built
 
-The flip belongs to an exposure run, in `capture-session`. There is no
-command for it by itself yet.
+`capture-session` handles scheduled flips, **Flip next** and an attended
+**Flip check**. A rehearsal leaves the current sequence paused.
 
 - **Two numbers**, in minutes by which the target is past the meridian: when
   to flip (5), and how far the mount may track before that (up to the flip,
@@ -1349,8 +1349,9 @@ command for it by itself yet.
 - **After it**, the target is centred as always, and the mount has to say
   that it is on the other side. One that is not is stopped at once, since
   nobody knows how much further it can go. That is a failed try, with the
-  waits of a failed frame, and after the sixth the run pauses. Parking it
-  instead, as the fault table has it, is still to do.
+  waits of a failed frame, and after the sixth the run pauses. With
+  **Park on failure** enabled, a failed side check parks the mount and
+  pauses the run if the position is still known.
 - **A mount that stopped at its own limit** past the meridian is flipped, not
   taken for one that broke.
 - **A run that rests**, paused or over, does not flip. It still watches the
@@ -1362,9 +1363,14 @@ command for it by itself yet.
 - **Tried on the simulated rig only.** A guided run of 20 s lights waited 13
   s, flipped, was centred to 0.1″ nine seconds later, calibrated on the new
   side and went on. The solved lights had turned by 180.0°.
-- **Still to do:** a flip by itself, for a rehearsal; horizon and pier
-  limits; autofocus after a flip; a rotator, or a guide star, that has to
-  follow.
+- **Mount limits** in Setup check the local horizon, altitude, declination
+  and hour angle on each side. A separate tracking monitor stays active
+  during a pause. The mount controller determines the physical slew path.
+- **Flip check** previews a move that is due, borrows the camera and uses
+  the same centring and verification as a run. It restores active guiding
+  and waits for settling. **Refocus** repeats the saved sweep. A stop,
+  failure or interrupted daemon holds further lights until review. The
+  journal keeps the outcome, side, offset and stage times.
 
 #### Centring as built
 

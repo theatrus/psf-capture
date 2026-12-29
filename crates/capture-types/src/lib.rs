@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 
 mod camera;
 mod director;
+mod flip;
 mod mount_limits;
 mod safety;
 mod setup;
 
 pub use camera::*;
 pub use director::*;
+pub use flip::*;
 pub use mount_limits::*;
 pub use safety::*;
 pub use setup::*;
@@ -209,6 +211,7 @@ pub enum PositionState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PierSide {
     East,
     West,
@@ -855,6 +858,8 @@ pub enum JournalRecord {
         /// had.
         settled_seconds: Option<f64>,
     },
+    /// Outcome or progress of an attended flip.
+    FlipRehearsal { report: Box<FlipReport> },
     /// A run had its mount change sides of the pier, and its target is
     /// centred again.
     MeridianFlipped {
@@ -1541,6 +1546,14 @@ pub struct MeridianFlip {
     /// as `at_minutes`, if not given.
     #[serde(default)]
     pub track_until_minutes: Option<f64>,
+    /// Use the camera's saved AF sweep after a side change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub refocus: bool,
+    /// Park after a failed attempt, if the mount's position is known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub park_on_failure: bool,
 }
 
 fn five() -> f64 {

@@ -36,6 +36,7 @@ mod act;
 mod alpaca;
 mod clearance;
 mod evidence;
+mod rehearsal;
 mod roof;
 
 pub use roof::{Roof, RoofPace};
@@ -260,6 +261,7 @@ struct Now {
     trouble: Option<(String, SafetyCause)>,
     /// What its mount says holds for a real telescope.
     mount_limit: Option<String>,
+    rehearsal: Option<Box<capture_types::FlipReport>>,
     real_mount: bool,
     published: Option<SafetyState>,
     looked: (Instant, SystemTime),
@@ -385,6 +387,7 @@ impl Now {
         let owed = self.owed();
         let state = SafetyState {
             mount_limit: self.mount_limit.clone(),
+            rehearsal: self.rehearsal.clone(),
             verdict,
             sources: self.watched.iter().map(Watched::state).collect(),
             blocked: self.blocked(),
@@ -580,10 +583,25 @@ impl Guard for UnderRoof {
         class: DeviceClass,
         command: &DeviceCommand,
     ) -> Result<(), String> {
-        if let Some(shared) = self.0.upgrade()
-            && let Some(limits) = shared.clearance.get()
-        {
-            limits.check(&shared.rig, id, class, command)?;
+        if let Some(shared) = self.0.upgrade() {
+            if let DeviceCommand::Expose {
+                image_type: capture_types::ImageType::Light,
+                save,
+                ..
+            } = command
+                && let Some(report) = shared.lock().rehearsal.as_ref()
+            {
+                if report.held() {
+                    return Err("Check the failed flip in Mount before taking lights".into());
+                }
+                // Centring needs unsaved plate solves during the rehearsal.
+                if *save && report.active() {
+                    return Err("Wait for the flip check".into());
+                }
+            }
+            if let Some(limits) = shared.clearance.get() {
+                limits.check(&shared.rig, id, class, command)?;
+            }
         }
         let moves = match command {
             // it only says where the mount stands
@@ -707,6 +725,7 @@ impl Safety {
                 trouble: None,
                 real_mount: false,
                 mount_limit: None,
+                rehearsal: rehearsal::last(&rig),
                 published: None,
                 looked: (Instant::now(), SystemTime::now()),
             }),

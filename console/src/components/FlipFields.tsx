@@ -33,6 +33,22 @@ export default function FlipFields({ draft, onChange }: { draft: FlipDraft; onCh
           </label>
         </div>
       )}
+      {draft.flips && <FlipRecovery draft={draft} onChange={onChange} />}
     </>
+  );
+}
+
+export function FlipRecovery({ draft, onChange }: { draft: FlipDraft; onChange: (draft: FlipDraft) => void }) {
+  return (
+    <div className="row">
+      <label className="check">
+        <input type="checkbox" checked={draft.refocus} onChange={(e) => onChange({ ...draft, refocus: e.target.checked })} />
+        Refocus
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={draft.park} onChange={(e) => onChange({ ...draft, park: e.target.checked })} />
+        Park on failure
+      </label>
+    </div>
   );
 }

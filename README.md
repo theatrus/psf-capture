@@ -515,6 +515,17 @@ curl -X POST -H 'content-type: application/json' \
   too: `-10` has it stop ten minutes before the meridian and stand still
   until the flip. Set the mount's own limits all the same. The run does not
   know them, nor your pier.
+- **Refocus** repeats the camera's saved AF sweep on a side change.
+  **Park on failure** parks a mount that fails the side check when its
+  position is known. An operator stop takes priority.
+- To rehearse under supervision, pause the sequence. In **Mount**, use
+  the current target and open **Flip check**. Once the target has
+  crossed and the delay has elapsed, **Check flip** previews the move.
+  **Flip now** slews, solves and verifies the opposite side. It restores
+  active guiding and waits for it to settle. Use **Stop flip** to
+  interrupt. Review the result and elapsed times on **Mount**. A failure
+  or interruption holds new lights across restarts. Check the mount,
+  clear the hold with **Mount checked**, then resume the sequence.
 - A mount that did not change sides is stopped, and the flip counts as a
   failed frame. A run that is paused or over does not flip, and stops the
   mount where a light would have had to end.

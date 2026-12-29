@@ -52,6 +52,7 @@ mod drift;
 mod limits;
 mod meridian;
 mod ops;
+mod rehearsal;
 mod turns;
 
 pub use ops::{Miss, Operations, Wanted};
@@ -116,6 +117,7 @@ pub struct ExposureRuns {
     safety: Safety,
     runs: Arc<Mutex<Runs>>,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
+    rehearsal: Mutex<Option<watch::Sender<Wanted>>>,
     clock: limits::Clock,
     turns: Turns,
     waits: Arc<[Duration]>,
@@ -177,6 +179,7 @@ impl ExposureRuns {
         }
         Self {
             library: Mutex::new(library),
+            rehearsal: Mutex::new(None),
             clock: Arc::new(now_ms),
             rig,
             focus,
@@ -267,6 +270,7 @@ impl ExposureRuns {
     /// Has the runs start nothing more, as the daemon stops.
     pub fn close(&self) {
         self.closing.send_replace(true);
+        self.stop_rehearsal();
     }
 
     /// Starts a run and returns at once; the rig's bus carries its
@@ -318,6 +322,9 @@ impl ExposureRuns {
     }
 
     fn not_lent(&self, camera: &DeviceId) -> Result<(), DeviceError> {
+        if self.safety.state().rehearsal.is_some_and(|r| r.active()) {
+            return Err(rejected("Wait for the flip check"));
+        }
         match self.turns.lent(camera) {
             true => Err(rejected(format!(
                 "{camera} is busy with PSF Guard's plan. Stop that first"
@@ -662,6 +669,10 @@ impl ExposureRuns {
 
     /// Whether `camera`'s mount can be flipped so.
     pub fn check_flip(&self, camera: &DeviceId, flip: &MeridianFlip) -> Result<(), DeviceError> {
+        if flip.refocus {
+            self.focus
+                .validate(&rehearsal::sweep(&self.focus, camera)?)?;
+        }
         if !(0.0..=FURTHEST_FLIP).contains(&flip.at_minutes) {
             return Err(rejected(format!(
                 "The mount can flip up to {FURTHEST_FLIP} minutes after the meridian"
