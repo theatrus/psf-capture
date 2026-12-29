@@ -2304,12 +2304,13 @@ daemon served loopback only at the time;
   with the daemon, so a number alone would let a browser show a cached
   frame from before a restart. The address is
   `frames/{run}-{sequence}`, with the run from the event stream's IDs.
-- **Previews.** The daemon keeps each camera's newest frame. It bins it to
-  at most 2048 pixels a side, applies N.I.N.A.'s auto-stretch through
-  `seiza-stretch`, and sends a JPEG. In a release build that took 41 ms
-  and 0.6 MB for a 26 MP frame, and 67 ms and 0.7 MB for a 61 MP frame.
-  A client that is slow to ask may find its frame replaced; it then
-  shows the newer one.
+- **Previews.** A stretched JPEG of at most 2048 pixels a side opens first.
+  On zoom, the console requests the visible tiles as lossless 8-bit PNGs
+  at native resolution. Both live and saved preview routes accept `x`, `y`,
+  `width` and `height` in sensor pixels from the top left, up to 2048 per side.
+  `color=true` uses the Bayer layout. Tiles share a full-frame stretch and
+  include neighbouring pixels for interpolation. A newer exposure invalidates
+  old live tile requests. Saved tiles use the verified file.
 - **Measuring is the slow part.** The star finder took 0.9 s on the same
   26 MP frame and 2.1 s on the 61 MP one, then on the camera's owner
   thread. It has since moved to
@@ -2424,8 +2425,8 @@ on a rig that is somewhere else.
 - **Saved files** are listed by `list_captures`. Use `record.issued`
   in `get_capture` to see a file, its header data and available results.
   The same view role applies to both live and saved frames.
-- **Pictures** are cropped and scaled from the console's preview, so an agent
-  can look at the stars' shapes. A sensor beyond 2048 pixels is binned.
+- **Pictures.** MCP crops up to 2048 pixels per side use native pixels.
+  Larger views use the overview. Both accept `color` on Bayer cameras.
 - **The log.** The daemon keeps its last 5,000 lines in memory, and serves
   them at `/api/v1/log`. The journal says what happened, the log more often
   why. It needs the operate role, since a line can show what somebody typed.
@@ -2441,10 +2442,8 @@ on a rig that is somewhere else.
   another call waited, and a daemon that restarted.
 - **Still to do:** a rig that really is elsewhere; an agent for a whole
   night and the account or token behind each command in the journal.
-- **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
-  detail beyond the 2048-pixel preview, from tiles or raw regions;
-  debayering, since a colour frame now shows grey; and the automation hold,
-  which needs its daemon side first.
+- **Still to do.** Check a real phone, test Chromium and WebKit in CI and
+  implement the automation hold.
 
 #### Frames on the disk
 

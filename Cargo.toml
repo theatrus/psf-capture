@@ -106,7 +106,7 @@ schemars = "1"
 serialport = { version = "4.9", default-features = false }
 base64 = "0.22"
 tempfile = "3"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

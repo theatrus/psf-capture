@@ -1,8 +1,9 @@
-import { Star } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Palette, Star } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { captureUrl, frameUrl } from '../api/client';
 import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
+import NativeTiles from './NativeTiles';
 
 interface FrameViewerProps {
   camera: DeviceId;
@@ -33,7 +34,10 @@ const MIN_RADIUS = 9;
  * exposures can be watched at one star.
  */
 export default function FrameViewer({ camera, capture, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
-  const src = capture ? captureUrl(capture) : frameUrl(camera, run, frame.sequence);
+  const [color, setColor] = useState(true);
+  const base = capture ? captureUrl(capture) : frameUrl(camera, run, frame.sequence);
+  const src = frame.bayer && color ? base + '?color=true' : base;
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [shown, setShown] = useState<Picture | null>(null);
   // The analysis of the frame on screen, kept while a newer frame's
   // analysis comes before its picture.
@@ -42,13 +46,11 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
   const [failed, setFailed] = useState<string | null>(null);
   // The bitmap's size: the frame's own, or smaller when the daemon binned it.
   const [bitmap, setBitmap] = useState<{ src: string; width: number; height: number } | null>(null);
-  const mode = useRef<'fit' | 'user'>('fit');
+  const [mode, setMode] = useState<'fit' | 'user'>('fit');
   const [options] = useState(() => ({
     minScale: 0.05,
     maxScale: 20,
-    onViewModeChange: (next: 'fit' | 'user') => {
-      mode.current = next;
-    },
+    onViewModeChange: setMode,
   }));
   const zoom = useImageZoom(options);
   const { containerRef, zoomToFit } = zoom;
@@ -56,13 +58,19 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
   // A turned phone or a resized window keeps a fitted frame fitted.
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!container) return;
+    const resize = () => {
+      const { width, height } = container.getBoundingClientRect();
+      setViewport({ width, height });
+    };
+    if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (mode.current === 'fit') zoomToFit();
+      resize();
+      if (mode === 'fit') zoomToFit();
     });
     observer.observe(container);
     return () => observer.disconnect();
-  }, [containerRef, zoomToFit]);
+  }, [containerRef, mode, zoomToFit]);
 
   const { scale, offsetX, offsetY } = zoom.zoomState;
   const placed = {
@@ -95,6 +103,7 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
         {/* Fetches the next picture. The one on screen changes once it has
             arrived. */}
         <img
+          key={src}
           className="frame-probe"
           src={src}
           alt=""
@@ -104,6 +113,7 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
         />
         {shown && (
           <img
+            key={shown.src + '-view'}
             ref={zoom.imageRef}
             className={scale >= 2 ? 'frame-pixels' : undefined}
             src={shown.src}
@@ -113,16 +123,32 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
             onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
               if (!width || !height) return;
+              const box = containerRef.current?.getBoundingClientRect();
+              if (box) setViewport({ width: box.width, height: box.height });
               zoom.setImageDimensions(shown.frame.width, shown.frame.height, true);
               if (width !== shown.frame.width) zoom.setImageDimensions(width, height, false);
-              zoom.applyBitmapDimensions(width, height, mode.current === 'fit' ? 'fit' : 'preserve');
+              zoom.applyBitmapDimensions(width, height, mode === 'fit' ? 'fit' : 'preserve');
               setBitmap({ src: shown.src, width, height });
             }}
           />
         )}
+        {shown && drawn && shown.src === src && viewport.width > 0 && viewport.height > 0 &&
+          mode === 'user' && scale >= 1 && framePixels <= 2 && (
+            <NativeTiles
+              key={shown.src + '-tiles'}
+              src={shown.src}
+              frame={shown.frame}
+              viewport={viewport}
+              offsetX={offsetX}
+              offsetY={offsetY}
+              scaleX={scale * drawn.width / shown.frame.width}
+              scaleY={scale * drawn.height / shown.frame.height}
+            />
+          )}
         {shown && drawn && stars && showStars && (
           <svg
             className="frame-stars"
+            preserveAspectRatio="none"
             data-testid="frame-stars"
             width={drawn.width}
             height={drawn.height}
@@ -154,6 +180,12 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
           <Star size={16} aria-hidden="true" />
           <span>Stars</span>
         </button>
+        {frame.bayer && (
+          <button type="button" aria-label="Color" title={color ? 'Show mono' : 'Show color'} aria-pressed={color} onClick={() => setColor(!color)}>
+            <Palette size={16} aria-hidden="true" />
+            <span>{color ? 'Color' : 'Mono'}</span>
+          </button>
+        )}
         <div className="zoom-controls" role="group" aria-label="Zoom">
           <button type="button" onClick={zoom.zoomOut} aria-label="Zoom out">
             −

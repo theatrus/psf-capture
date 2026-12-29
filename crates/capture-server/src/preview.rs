@@ -1,32 +1,204 @@
-//! A frame as the console shows it: binned to a size a phone can hold,
-//! stretched, and encoded.
-//!
-//! The stretch is N.I.N.A.'s auto-stretch, from Seiza, so a frame looks as
-//! it does there and in PSF Guard. A one-shot-colour frame comes out grey,
-//! with its mosaic visible when it is small enough not to be binned.
+//! A compact overview and native-resolution regions. All views share the
+//! same stretch, sensor origin and Bayer phase.
 
+use super::ApiError;
 use capture_device::Frame;
-use image::codecs::jpeg::JpegEncoder;
-use image::{ExtendedColorType, ImageError};
+use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
+use image::{ExtendedColorType, ImageEncoder, ImageError};
+use seiza_fits::{BayerPattern, debayer_rgb16};
 use seiza_stretch::{StretchParams, statistics_u16, stretch_u16_to_u8};
+use serde::Deserialize;
 use std::borrow::Cow;
 
-/// The most pixels a preview has along either side.
 pub const MAX_SIDE: usize = 2048;
-const QUALITY: u8 = 90;
 
-pub fn jpeg(frame: &Frame) -> Result<Vec<u8>, ImageError> {
-    let factor = frame.width.max(frame.height).div_ceil(MAX_SIDE).max(1);
-    let (width, height, pixels) = bin(frame, factor);
-    let stretched = stretch_u16_to_u8(&pixels, &statistics_u16(&pixels), &StretchParams::default());
-    let mut out = Vec::new();
-    JpegEncoder::new_with_quality(&mut out, QUALITY).encode(
-        &stretched,
-        width as u32,
-        height as u32,
-        ExtendedColorType::L8,
-    )?;
-    Ok(out)
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    #[serde(default)]
+    color: bool,
+    x: Option<usize>,
+    y: Option<usize>,
+    width: Option<usize>,
+    height: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Region {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+impl View {
+    pub fn is_tile(&self) -> bool {
+        self.x.is_some() || self.y.is_some() || self.width.is_some() || self.height.is_some()
+    }
+
+    pub fn region(&self, frame: &Frame) -> Result<Option<Region>, ApiError> {
+        if !self.is_tile() {
+            return Ok(None);
+        }
+        let (Some(x), Some(y), Some(width), Some(height)) =
+            (self.x, self.y, self.width, self.height)
+        else {
+            return Err(ApiError::BadRequest("Supply x, y, width and height".into()));
+        };
+        let inside = |start: usize, count: usize, edge: usize| {
+            (1..=MAX_SIDE).contains(&count) && start < edge && count <= edge - start
+        };
+        if !inside(x, width, frame.width) || !inside(y, height, frame.height) {
+            return Err(ApiError::BadRequest(format!(
+                "Choose up to {MAX_SIDE} pixels per side within the frame"
+            )));
+        }
+        Ok(Some(Region {
+            x,
+            y,
+            width,
+            height,
+        }))
+    }
+
+    pub fn render(self, frame: &Frame, region: Option<Region>) -> Result<Vec<u8>, ImageError> {
+        let bayer = frame.sensor.bayer.and_then(BayerPattern::parse);
+        let rgb = self.color && bayer.is_some();
+        let factor = if region.is_some() {
+            1
+        } else {
+            frame.width.max(frame.height).div_ceil(MAX_SIDE)
+        };
+        let rect = region.unwrap_or(Region {
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height,
+        });
+        let width = rect.width.div_ceil(factor) as u32;
+        let height = rect.height.div_ceil(factor) as u32;
+        let pixels: Cow<'_, [u16]> = if let Some(pattern) = bayer {
+            let channels = if factor > 1 {
+                bin_color(frame, factor, pattern)
+            } else {
+                demosaic(frame, rect, pattern)
+            };
+            if rgb {
+                Cow::Owned(channels)
+            } else {
+                Cow::Owned(
+                    channels
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|p| {
+                            ((u32::from(p[0]) + 2 * u32::from(p[1]) + u32::from(p[2])) / 4) as u16
+                        })
+                        .collect(),
+                )
+            }
+        } else if region.is_some() {
+            Cow::Owned(crop(&frame.pixels, frame.width, rect, 1))
+        } else {
+            bin(frame, factor).2
+        };
+        // Sample the entire sensor, including both Bayer phases. A tile
+        // containing only sky must not brighten beside a tile with a star.
+        let stride = frame.pixels.len().div_ceil(262_144) | 1;
+        let sample: Cow<'_, [u16]> = if stride == 1 {
+            Cow::Borrowed(&frame.pixels)
+        } else {
+            Cow::Owned(frame.pixels.iter().step_by(stride).copied().collect())
+        };
+        let stretched =
+            stretch_u16_to_u8(&pixels, &statistics_u16(&sample), &StretchParams::default());
+        let kind = if rgb {
+            ExtendedColorType::Rgb8
+        } else {
+            ExtendedColorType::L8
+        };
+        let mut out = Vec::new();
+        if region.is_some() {
+            PngEncoder::new(&mut out).write_image(&stretched, width, height, kind)?;
+        } else {
+            JpegEncoder::new_with_quality(&mut out, 90).encode(&stretched, width, height, kind)?;
+        }
+        Ok(out)
+    }
+}
+
+fn crop(pixels: &[u16], stride: usize, area: Region, channels: usize) -> Vec<u16> {
+    let mut data = Vec::with_capacity(area.width * area.height * channels);
+    for row in area.y..area.y + area.height {
+        let start = (row * stride + area.x) * channels;
+        data.extend_from_slice(&pixels[start..start + area.width * channels]);
+    }
+    data
+}
+
+/// Keep one neighbour outside each tile for bilinear interpolation.
+fn demosaic(frame: &Frame, rect: Region, pattern: BayerPattern) -> Vec<u16> {
+    if rect.width == frame.width && rect.height == frame.height {
+        return debayer_rgb16(&frame.pixels, frame.width, frame.height, pattern, 0, 0).data;
+    }
+    let x = rect.x.saturating_sub(1);
+    let y = rect.y.saturating_sub(1);
+    let width = frame.width.min(rect.x + rect.width + 1) - x;
+    let height = frame.height.min(rect.y + rect.height + 1) - y;
+    let raw = crop(
+        &frame.pixels,
+        frame.width,
+        Region {
+            x,
+            y,
+            width,
+            height,
+        },
+        1,
+    );
+    let rgb = debayer_rgb16(&raw, width, height, pattern, x, y);
+    crop(
+        &rgb.data,
+        width,
+        Region {
+            x: rect.x - x,
+            y: rect.y - y,
+            ..rect
+        },
+        3,
+    )
+}
+
+/// Bin each channel independently so a full-resolution RGB buffer is
+/// never needed for a large overview. Extend a one-pixel edge block
+/// inward for the missing Bayer row or column.
+fn bin_color(frame: &Frame, factor: usize, pattern: BayerPattern) -> Vec<u16> {
+    let channels: [usize; 4] = std::array::from_fn(|i| match pattern.as_str().as_bytes()[i] {
+        b'R' => 0,
+        b'G' => 1,
+        _ => 2,
+    });
+    let mut out =
+        Vec::with_capacity(3 * frame.width.div_ceil(factor) * frame.height.div_ceil(factor));
+    for y in (0..frame.height).step_by(factor) {
+        let end_y = (y + factor).min(frame.height);
+        for x in (0..frame.width).step_by(factor) {
+            let end_x = (x + factor).min(frame.width);
+            let mut sum = [0_u64; 3];
+            let mut count = [0_u64; 3];
+            for row in y.min(end_y.saturating_sub(2))..end_y {
+                for col in x.min(end_x.saturating_sub(2))..end_x {
+                    let c = channels[2 * (row & 1) + (col & 1)];
+                    sum[c] += u64::from(frame.pixels[row * frame.width + col]);
+                    count[c] += 1;
+                }
+            }
+            for c in 0..3 {
+                out.push((sum[c] / count[c].max(1)) as u16);
+            }
+        }
+    }
+    out
 }
 
 /// The mean of each `factor` × `factor` block. Blocks at the right and
@@ -58,6 +230,59 @@ fn bin(frame: &Frame, factor: usize) -> (usize, usize, Cow<'_, [u16]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn jpeg(frame: &Frame) -> Result<Vec<u8>, ImageError> {
+        View::default().render(frame, None)
+    }
+
+    #[test]
+    fn odd_tiles_and_edges_match_the_full_color_image() {
+        let f = frame(9, 7, (0..63).map(|i| i * 811).collect());
+        for pattern in [
+            BayerPattern::Rggb,
+            BayerPattern::Gbrg,
+            BayerPattern::Bggr,
+            BayerPattern::Grbg,
+        ] {
+            let whole = debayer_rgb16(&f.pixels, 9, 7, pattern, 0, 0);
+            for (x, y, width, height) in [(0, 0, 1, 1), (1, 3, 4, 4), (4, 4, 5, 3), (8, 6, 1, 1)] {
+                let r = Region {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                assert_eq!(demosaic(&f, r, pattern), crop(&whole.data, 9, r, 3));
+            }
+        }
+    }
+
+    #[test]
+    fn color_binning_keeps_the_last_row_and_column_in_phase() {
+        let mut f = frame(
+            7,
+            7,
+            (0..49)
+                .map(|i| [100, 200, 200, 300][i % 7 % 2 + 2 * (i / 7 % 2)])
+                .collect(),
+        );
+        f.sensor.bayer = Some("RGGB");
+        assert_eq!(
+            bin_color(&f, 3, BayerPattern::Rggb),
+            [100, 200, 300].repeat(9)
+        );
+        for color in [false, true] {
+            let view = View {
+                color,
+                ..Default::default()
+            };
+            let bytes = view.render(&f, None).unwrap();
+            assert_eq!(
+                image::load_from_memory(&bytes).unwrap().color().has_color(),
+                color
+            );
+        }
+    }
 
     fn frame(width: usize, height: usize, pixels: Vec<u16>) -> Frame {
         let shot = capture_device::Shot {

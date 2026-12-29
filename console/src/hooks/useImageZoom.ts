@@ -702,8 +702,8 @@ export function useImageZoom(options: UseImageZoomOptions = DEFAULT_BOUNDS): Use
       // different gear doesn't keep a stale original size forever.
       if (
         !prev ||
-        Math.abs(prev.width - width) > 10 ||
-        Math.abs(prev.height - height) > 10
+        prev.width !== width ||
+        prev.height !== height
       ) {
         originalDimensionsRef.current = { width, height };
       }

@@ -1922,6 +1922,41 @@ describe('the console', () => {
     expect(stars.querySelector('circle')).toHaveAttribute('cx', '100.5');
   });
 
+  it.each([[375, 512], [1440, 760]])('keeps native tiles and color on the correct exposure at %i × %i', async (width, height) => {
+    stubFetch([]);
+    const nextFrame = (sequence: number) => camera(frame(sequence, { width: 6400, height: 4800, bayer: 'RGGB' }));
+    open('/image', [nextFrame(1)]);
+    const box = document.querySelector('.zoom-container')!;
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, height));
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-1?color=true');
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    const tile = () => document.querySelector<HTMLImageElement>('.frame-tile');
+    expect(tile()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '100%' }));
+    await waitFor(() => expect(tile()?.src).toContain('a1-1?color=true&x='));
+    expect(tile()?.style.transform).toContain('scale(1, 1)');
+    fireEvent.mouseDown(box, { clientX: 150, clientY: 150 });
+    fireEvent.mouseMove(box, { clientX: -7000, clientY: -7000 });
+    fireEvent.mouseUp(box);
+    await waitFor(() => expect(document.querySelector('.frame-tile[src*="x=6144&y=4608&width=256&height=192"]')).toBeTruthy());
+    const old = tile()!;
+    send({ type: 'device', device: nextFrame(2) });
+    fireEvent.load(old);
+    expect(tile()).toBeNull();
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    await waitFor(() => expect(tile()?.src).toContain('a1-2?color=true&x='));
+    fireEvent.click(screen.getByRole('button', { name: 'Color' }));
+    expect(probe()).toHaveAttribute('src', 'api/v1/devices/guide/frames/a1-2');
+    expect(tile()).toBeNull();
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    await waitFor(() => expect(tile()?.src).toContain('a1-2?x='));
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }));
+    expect(tile()).toBeNull();
+  });
+
   it('hides the stars, and shows the camera the address names', async () => {
     stubFetch([]);
     open('/image/main', [camera(frame(1)), camera(frame(4), 'main')]);

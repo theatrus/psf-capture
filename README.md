@@ -223,7 +223,11 @@ The console is a React app in `console/`. It works on phones and desktops.
   withdraws a queued sweep. **Cancel AF** restores the previous position.
   Cancelling a requested sweep in progress or failing to focus pauses the run.
 - **Manual** also works between runs. Set **Seconds** and **Type**, then
-  select **Expose**. Use **Stars**, **Fit** and **100%** to inspect the image.
+  select **Expose**. **100%** loads native pixels where you zoom.
+  **Stars** marks measured stars. **Color** switches a Bayer frame to
+  monochrome and back. **Fit** returns to the overview.
+- **History** opens an earlier exposure while the current run continues.
+  **Live** returns to the newest frame. The journal links to saved frames.
 - **Setup** opens Devices, Mount, Focus, Guiding, Plan and Safety.
   **Abort** stops one device. **Stop** is available on every page to
   operators and stops all mounts, focusers and exposures.

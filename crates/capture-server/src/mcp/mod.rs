@@ -181,6 +181,8 @@ struct FrameArgs {
     /// Shows only this part, such as `{"x":0.4,"y":0.4,"width":0.2,"height":0.2}`
     /// for the middle.
     crop: Option<Crop>,
+    /// Show color on a Bayer camera. Defaults to monochrome.
+    color: Option<bool>,
     /// The picture's longest side, 64 to 2048 pixels. 1024, if not given.
     max_size: Option<u32>,
 }
@@ -191,6 +193,7 @@ struct CaptureArgs {
     /// The saved exposure command ID from list_captures.
     id: u64,
     crop: Option<Crop>,
+    color: Option<bool>,
     max_size: Option<u32>,
 }
 
@@ -490,14 +493,15 @@ impl Mcp {
             &frame,
             args.crop,
             args.max_size,
+            args.color.unwrap_or_default(),
         )
         .await
     }
 
     /// Looks at a camera's newest frame, stretched as N.I.N.A. does. Crop
     /// it to see the stars' shapes: `max_size` then goes to the part. It
-    /// comes from a preview of up to 2048 pixels a side, so a larger
-    /// sensor's pixels are binned.
+    /// uses native pixels for crops up to 2048 pixels per side. Larger
+    /// regions use the binned overview.
     #[tool(annotations(read_only_hint = true))]
     async fn get_frame(
         &self,
@@ -518,8 +522,15 @@ impl Mcp {
         };
         let name = self.state.rig.bus().event_id(sequence);
         let path = format!("/devices/{camera}/frames/{name}");
-        self.show_frame(&context, &path, frame, args.crop, args.max_size)
-            .await
+        self.show_frame(
+            &context,
+            &path,
+            frame,
+            args.crop,
+            args.max_size,
+            args.color.unwrap_or_default(),
+        )
+        .await
     }
 
     async fn show_frame(
@@ -529,8 +540,24 @@ impl Mcp {
         frame: &Value,
         crop: Option<Crop>,
         max_size: Option<u32>,
+        color: bool,
     ) -> Answer {
-        let jpeg = match api::bytes(self.api.clone(), Caller::of(context), path).await {
+        let details = frame.get("frame").unwrap_or(frame);
+        let mut path = format!("{path}?color={color}");
+        let mut crop = crop;
+        if let Some(part) = crop {
+            if !part.inside() {
+                return Ok(failure("A crop must lie within the frame"));
+            }
+            if let (Some(w), Some(h)) = (details["width"].as_u64(), details["height"].as_u64()) {
+                let (x, y, width, height) = part.pixels(w as u32, h as u32);
+                if width.max(height) <= super::preview::MAX_SIDE as u32 {
+                    path.push_str(&format!("&x={x}&y={y}&width={width}&height={height}"));
+                    crop = None;
+                }
+            }
+        }
+        let jpeg = match api::bytes(self.api.clone(), Caller::of(context), &path).await {
             Ok(jpeg) => jpeg,
             Err(e) => return Ok(failure(e)),
         };
@@ -1207,34 +1234,41 @@ impl ServerHandler for Mcp {
     }
 }
 
-/// A part of a JPEG, no larger than `size` along either side.
+impl Crop {
+    fn inside(self) -> bool {
+        let inside = |from: f64, long: f64| {
+            (0.0..1.0).contains(&from) && long > 0.0 && from + long <= 1.0 + 1e-9
+        };
+        inside(self.x, self.width) && inside(self.y, self.height)
+    }
+
+    fn pixels(self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let (w, h) = (f64::from(width), f64::from(height));
+        let (x, y) = ((self.x * w) as u32, (self.y * h) as u32);
+        (
+            x,
+            y,
+            ((self.width * w) as u32).max(1).min(width - x),
+            ((self.height * h) as u32).max(1).min(height - y),
+        )
+    }
+}
+
+/// Resize an overview or native region for the client.
 fn picture(jpeg: &[u8], crop: Option<Crop>, size: u32) -> Result<Vec<u8>, String> {
     let mut picture = image::load_from_memory(jpeg).map_err(|e| e.to_string())?;
-    if let Some(Crop {
-        x,
-        y,
-        width,
-        height,
-    }) = crop
-    {
-        let (wide, high) = (f64::from(picture.width()), f64::from(picture.height()));
-        let inside = |from: f64, long: f64| from >= 0.0 && long > 0.0 && from + long <= 1.0 + 1e-9;
-        if !inside(x, width) || !inside(y, height) {
-            return Err("A crop lies within 0 to 1, from its corner to its end".into());
+    if let Some(part) = crop {
+        if !part.inside() {
+            return Err("A crop must lie within the frame".into());
         }
-        picture = picture.crop_imm(
-            (x * wide) as u32,
-            (y * high) as u32,
-            ((width * wide) as u32).max(1),
-            ((height * high) as u32).max(1),
-        );
+        let (x, y, width, height) = part.pixels(picture.width(), picture.height());
+        picture = picture.crop_imm(x, y, width, height);
     }
     if picture.width().max(picture.height()) > size {
         picture = picture.resize(size, size, FilterType::Triangle);
     }
     let mut out = Cursor::new(Vec::new());
     picture
-        .into_luma8()
         .write_to(&mut out, image::ImageFormat::Jpeg)
         .map_err(|e| e.to_string())?;
     Ok(out.into_inner())

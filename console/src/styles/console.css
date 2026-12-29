@@ -1238,6 +1238,10 @@ dd {
   image-rendering: pixelated;
 }
 
+.zoom-container .frame-tile {
+  pointer-events: none;
+}
+
 .zoom-container .frame-probe {
   visibility: hidden;
 }
@@ -1291,7 +1295,7 @@ dd {
   text-align: right;
 }
 
-@container (max-width: 21rem) {
+@container (max-width: 26rem) {
   .viewer-controls, .zoom-controls { gap: 0.125rem; }
   .viewer-controls button { padding-inline: 0.2rem; }
   .viewer-controls > button span { display: none; }

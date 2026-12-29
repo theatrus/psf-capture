@@ -161,6 +161,8 @@ pub trait Equipment: Send + Sync {
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
+    previews: Arc<tokio::sync::Semaphore>,
+    reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
     guider: Arc<Guider>,
@@ -202,6 +204,8 @@ impl AppState {
             version,
             access: access.into(),
             equipment: None,
+            previews: Arc::new(tokio::sync::Semaphore::new(2)),
+            reviewed: Arc::default(),
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
@@ -1040,7 +1044,10 @@ async fn end_exposures(
 async fn frame(
     State(s): State<AppState>,
     Path((id, name)): Path<(String, String)>,
+    query: Result<Query<preview::View>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, ApiError> {
+    let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let permit = preview_permit(&s).await?;
     let device = find(&s, &id)?;
     let frame = device
         .frame()
@@ -1048,23 +1055,44 @@ async fn frame(
         .ok_or_else(|| {
             ApiError::NotFound(format!("{id} no longer has frame {name}, or never did"))
         })?;
-    preview_response(frame).await
+    preview_response(frame, view, permit).await
 }
 
-async fn preview_response(frame: capture_device::Frame) -> Result<Response, ApiError> {
-    let jpeg = tokio::task::spawn_blocking(move || preview::jpeg(&frame))
+async fn preview_permit(s: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    s.previews
+        .clone()
+        .acquire_owned()
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(|e| ApiError::Internal(format!("The preview could not be made: {e}")))?;
+        .map_err(|e| ApiError::Internal(e.to_string()))
+}
+
+async fn preview_response(
+    frame: capture_device::Frame,
+    view: preview::View,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Response, ApiError> {
+    let region = view.region(&frame)?;
+    let mime = if region.is_some() {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    let data = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        view.render(&frame, region)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| ApiError::Internal(format!("The preview could not be made: {e}")))?;
     Ok((
         [
-            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CONTENT_TYPE, mime),
             (
                 header::CACHE_CONTROL,
                 "private, max-age=31536000, immutable",
             ),
         ],
-        jpeg,
+        data,
     )
         .into_response())
 }
@@ -1536,6 +1564,26 @@ mod tests {
         let image = image::load_from_memory(&bytes).unwrap();
         assert_eq!((image.width(), image.height()), (320, 240));
 
+        let tile = format!("{first}?x=301&y=211&width=19&height=29&color=true");
+        let response = get(&app, &tile).await;
+        assert_eq!(response.headers()["content-type"], "image/png");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (19, 29));
+        for query in [
+            "x=1",
+            "x=0&y=0&width=0&height=1",
+            "x=301&y=211&width=20&height=29",
+            "x=18446744073709551615&y=0&width=2&height=1",
+            "color=bogus",
+        ] {
+            assert_eq!(
+                get(&app, &format!("{first}?{query}")).await.status(),
+                StatusCode::BAD_REQUEST,
+                "{query}"
+            );
+        }
+
         // the same sequence from another run of the daemon is another frame
         let (status, v) = call(&app, "GET", &uri("abc-1".into()), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1543,6 +1591,7 @@ mod tests {
 
         call(&app, "POST", commands, Some(expose)).await;
         assert_eq!(get(&app, &first).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, &tile).await.status(), StatusCode::NOT_FOUND);
         let second = uri(rig.bus().event_id(2));
         assert_eq!(get(&app, &second).await.status(), StatusCode::OK);
         rig.shutdown(std::time::Duration::from_secs(1));

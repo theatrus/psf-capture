@@ -110,7 +110,23 @@ pub(super) async fn details(
 pub(super) async fn image(
     State(s): State<AppState>,
     Path(id): Path<u64>,
+    query: Result<Query<super::preview::View>, QueryRejection>,
 ) -> Result<Response, ApiError> {
+    let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let saved = Capture::find(&s, id)?;
-    preview_response(saved.load(&s).await?).await
+    let permit = super::preview_permit(&s).await?;
+    // Recheck the file for a new overview. Tiles of that capture can
+    // share the already verified pixels, even when requested together.
+    let mut reviewed = s.reviewed.lock().await;
+    let frame = match reviewed.as_ref() {
+        Some((key, frame)) if view.is_tile() && *key == id => frame.clone(),
+        _ => {
+            *reviewed = None;
+            let frame = saved.load(&s).await?;
+            *reviewed = Some((id, frame.clone()));
+            frame
+        }
+    };
+    drop(reviewed);
+    preview_response(frame, view, permit).await
 }

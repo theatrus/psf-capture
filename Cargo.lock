@@ -530,6 +530,7 @@ dependencies = [
  "rmcp",
  "schemars",
  "seiza",
+ "seiza-fits",
  "seiza-stretch",
  "serde",
  "serde_json",
