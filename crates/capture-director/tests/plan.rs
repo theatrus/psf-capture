@@ -13,6 +13,15 @@ use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[test]
+fn plan_fixtures_stay_above_the_horizon_at_lower_culmination() {
+    for goal in goals() {
+        let (_, dec) = capture_astro::apparent(goal.place, now_ms());
+        let (_, low) = capture_astro::horizontal_at_angle(bench::BENCH_LATITUDE, 12., dec);
+        assert!(low > 20., "{} dips to {low}°", goal.target);
+    }
+}
+
 fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
     match result {
         Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),

@@ -256,6 +256,10 @@ impl Driver for RetryCamera {
     }
 }
 
+/// Both fields must clear the fake profile's 20° floor at every sidereal
+/// hour. At 55° N the lower culmination of M101 is only about 19.3°.
+pub const BENCH_LATITUDE: f64 = 60.;
+
 /// Three frames in all, that wait for nothing.
 pub fn goals() -> Vec<Goal> {
     let first = Goal {
@@ -361,7 +365,7 @@ impl Bench {
                         .insert(goal.id, serde_json::json!({"gain":87,"offset":32}));
                 }
             }
-            (said.goals, said.latitude) = (goals, 55.0);
+            (said.goals, said.latitude) = (goals, BENCH_LATITUDE);
         }
         let images = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
