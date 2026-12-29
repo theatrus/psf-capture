@@ -1,5 +1,6 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from 'react';
 import type { ExposureRun, ExposureStep, ImageType } from '../api/types';
+import { flatDraft, flatOf, type FlatDraft } from '../flats';
 import type { CoolingDraft } from '../cooling';
 import type { FlipDraft } from '../flip';
 import type { LimitDraft } from '../limits';
@@ -8,6 +9,7 @@ import type { TargetDraft } from '../target';
 
 export interface StepDraft {
   key: number;
+  flat?: FlatDraft;
   settings?: ExposureStep['settings'];
   filter: string;
   seconds: string;
@@ -17,6 +19,7 @@ export interface StepDraft {
 
 export const stepDraft = (key: number, step?: ExposureStep): StepDraft => ({
   key,
+  flat: step?.auto_flat && flatDraft(step.auto_flat),
   settings: step?.settings,
   filter: step?.filter ?? '',
   seconds: String(step?.seconds ?? 60),
@@ -38,6 +41,7 @@ interface Draft {
 
 export function stepOf(step: StepDraft): ExposureStep {
   return {
+    ...(step.type === 'flat' && step.flat && { auto_flat: flatOf(step.flat) }),
     ...(step.settings && { settings: step.settings }),
     filter: step.filter || null,
     seconds: Number(step.seconds),

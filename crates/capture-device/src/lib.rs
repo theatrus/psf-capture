@@ -17,6 +17,8 @@
 pub mod analysis;
 pub mod bus;
 pub mod claim;
+mod flat;
+pub use flat::FlatGate;
 pub mod focuser;
 pub mod frame;
 pub mod images;

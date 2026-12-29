@@ -30,6 +30,8 @@ pub struct Frame {
 /// to the device owner, so an intervening manual command never borrows them.
 #[derive(Debug, Clone, Default)]
 pub struct Metadata {
+    /// The trial flag prevents saving a test frame even if it is in range.
+    pub flat: Option<crate::FlatGate>,
     /// Geographic latitude and east longitude, in degrees.
     pub site: Option<(f64, f64)>,
     /// The requested target in J2000 degrees, independent of mount feedback.
@@ -111,6 +113,7 @@ impl Frame {
             pixels: pixels.into(),
             metadata: Metadata::default(),
             summary: FrameSummary {
+                flat: None,
                 settings: shot
                     .sensor
                     .readout

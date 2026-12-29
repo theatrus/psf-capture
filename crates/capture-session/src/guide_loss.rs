@@ -109,7 +109,10 @@ impl Operations {
             settings,
             seconds,
             image_type,
-            save: true,
+            save: !metadata
+                .as_ref()
+                .and_then(|m| m.flat.as_ref())
+                .is_some_and(|gate| gate.probe),
             object,
         };
         let active = self

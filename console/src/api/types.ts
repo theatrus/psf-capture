@@ -233,7 +233,7 @@ min_c: number, max_c: number, };
 /**
  * A frame a camera took.
  */
-export type FrameSummary = {
+export type FrameSummary = { flat?: FlatReading,
 /**
  * What the driver actually delivered, including gain and offset where known.
  */
@@ -416,7 +416,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
@@ -949,7 +949,7 @@ export type SavedSequence = { name: string, request: ExposureRequest, };
 /**
  * Frames of one kind in a run. All of them are saved.
  */
-export type ExposureStep = { settings?: ExposureSettings,
+export type ExposureStep = { auto_flat?: AutoFlat, settings?: ExposureSettings,
 /**
  * The filter, by its name. None leaves whichever is there.
  */
@@ -962,6 +962,16 @@ image_type: ImageType,
  * How many frames in each round.
  */
 count: number, };
+
+export type AutoFlat = { source: FlatSource, target_adu: number, tolerance_percent: number, min_seconds: number, max_seconds: number,
+/**
+ * Optional absolute mechanical angle, in degrees.
+ */
+rotation?: number, };
+
+export type FlatSource = "panel" | "twilight";
+
+export type FlatReading = { source: FlatSource, target_adu: number, median_adu: number, clipped_percent: number, accepted: boolean, rotation: number | null, };
 
 /**
  * A frame must fit before all selected limits.
@@ -1005,7 +1015,7 @@ started_at_ms: number,
  */
 taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, deadline?: RunDeadline, };
 
-export type ExposureStage = { "stage": "cooling", until_ms: number, } | { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
+export type ExposureStage = { "stage": "finding_flat", attempt: number, seconds: number, previous_adu: number | null, } | { "stage": "cooling", until_ms: number, } | { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
 
 /**
  * What the event stream carries. Each event has the rig's version, which

@@ -192,6 +192,27 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
         cards.text("FILTER", filter);
     }
     focuser(exposure, &mut cards);
+    if let Some(flat) = summary.flat {
+        cards.text(
+            "FLATSRC",
+            match flat.source {
+                capture_types::FlatSource::Panel => "Panel",
+                capture_types::FlatSource::Twilight => "Twilight",
+            },
+        );
+        cards.integer(
+            "FLATTGT",
+            Some(i64::from(flat.target_adu)),
+            "[ADU] Target level",
+        );
+        cards.integer(
+            "FLATMED",
+            Some(i64::from(flat.median_adu)),
+            "[ADU] Median signal",
+        );
+        cards.float("FLATCLIP", Some(flat.clipped_percent), "[%] Clipped pixels");
+        cards.float("ROTMECH", flat.rotation, "[deg] Mechanical angle");
+    }
     if summary.guide_lost {
         cards.text("GUIDELOS", "Lost");
     }

@@ -322,6 +322,42 @@ describe('the console', () => {
     expect(screen.queryByText(/Light pending/)).toBeNull();
   });
 
+  it('sets automatic flats per filter, checks bounds and keeps fixed steps unchanged', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['wheel', 'angle'] };
+    const wheel: DeviceSummary = { ...focuser, id: 'wheel', class: 'filter_wheel',
+      state: { class: 'filter_wheel', slots: ['L', 'Ha'], current: 0, moving: false } };
+    const angle: DeviceSummary = { ...focuser, id: 'angle', class: 'rotator',
+      state: { class: 'rotator', degrees: 0, moving: false, travel: { min_degrees: 0, max_degrees: 120, reversed: false } } };
+    open('/runs', [main, wheel, angle]);
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    const start = form.getByRole('button', { name: 'Start run' });
+    const first = within(form.getByRole('listitem', { name: 'Step 1' }));
+    expect(first.queryByLabelText('Flat source')).toBeNull();
+    await userEvent.selectOptions(first.getByLabelText('Type'), 'flat');
+    await userEvent.selectOptions(first.getByLabelText('Flat source'), 'twilight');
+    expect(first.getByLabelText('Start (s)')).toHaveValue(1);
+    const adu = first.getByLabelText('Target (ADU)');
+    await userEvent.clear(adu);
+    await userEvent.type(adu, '63000');
+    expect(start).toBeDisabled();
+    await userEvent.clear(adu);
+    await userEvent.type(adu, '28000');
+    await userEvent.type(first.getByLabelText('Mechanical (°)'), '85.5');
+    await userEvent.selectOptions(first.getByLabelText('Filter'), 'Ha');
+    await userEvent.click(form.getByRole('button', { name: 'Add step' }));
+    const next = within(form.getByRole('listitem', { name: 'Step 2' }));
+    await userEvent.selectOptions(next.getByLabelText('Type'), 'dark');
+    expect(next.queryByLabelText('Flat source')).toBeNull();
+    expect(start).toBeEnabled();
+    await userEvent.click(start);
+    const body = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(body.steps[0]).toMatchObject({ filter: 'Ha', seconds: 1, auto_flat: {
+      source: 'twilight', target_adu: 28000, tolerance_percent: 5, min_seconds: 0.01, max_seconds: 30, rotation: 85.5,
+    } });
+    expect(body.steps[1].auto_flat).toBeUndefined();
+  });
+
   it('checks per-step camera overrides against the active sensor', async () => {
     const fetch = stubFetch([]);
     const main = camera(null, 'main');

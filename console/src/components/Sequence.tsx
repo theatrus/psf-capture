@@ -3,6 +3,8 @@ import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
 import CoolingFields from './CoolingFields';
 import { coolingDraft, coolingOf } from '../cooling';
+import StepFlat from './StepFlat';
+import { flatProblem } from '../flats';
 import StepCamera from './StepCamera';
 import { cameraProblem } from '../cameraModes';
 import type { CameraState, CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
@@ -88,13 +90,16 @@ function StartForm({
   ].filter((f): f is string => !!f && !filters.includes(f)));
   if (center && target === undefined) missing.add('Mount');
   const train = devices.find(d => d.id === camera)?.looks_through;
-  if (request.center_on?.angle && !devices.some(d => d.class === 'rotator' && train?.includes(d.id))) missing.add('Rotator');
+  const rotator = devices.some(d => d.class === 'rotator' && train?.includes(d.id));
+  if (!rotator && (request.center_on?.angle || request.steps.some(s => s.auto_flat?.rotation != null))) missing.add('Rotator');
   if (center && flip && !timed) missing.add('Meridian time');
   if (draftGuide.guides && !guiders.some(g => g.id === draftGuide.guide.camera)) {
     missing.add(draftGuide.guide.camera || 'Guide camera');
   }
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
-  const badStep = steps.findIndex(s => cameraProblem(sensor, s.settings));
+  const problems = request.steps.map(s => cameraProblem(sensor, s.settings) ?? flatProblem(s));
+  const badStep = problems.findIndex(Boolean);
+  const automatic = request.steps.some(s => s.auto_flat);
   const complete =
     badStep === -1 && cooling !== null && !limitError &&
     missing.size === 0 &&
@@ -156,7 +161,7 @@ function StartForm({
                 </label>
               )}
               <label>
-                Seconds
+                {step.type === 'flat' && step.flat ? 'Start (s)' : 'Seconds'}
                 <input
                   type="number"
                   inputMode="decimal"
@@ -186,6 +191,7 @@ function StartForm({
                   ))}
                 </select>
               </label>
+              {step.type === 'flat' && <StepFlat step={step} change={edit => change(step.key, edit)} rotator={rotator} />}
               <StepCamera camera={sensor} settings={step.settings} change={settings => change(step.key, { settings })} />
             </li>
           ))}
@@ -229,12 +235,12 @@ function StartForm({
         <div className="run-total">
           <div>
             {complete && (
-              <strong>{left.frames} {left.frames === 1 ? 'frame' : 'frames'} · {duration(left.seconds)} exposure</strong>
+              <strong>{left.frames} {left.frames === 1 ? 'frame' : 'frames'} · {automatic ? 'Auto exposure' : `${duration(left.seconds)} exposure`}</strong>
             )}
             {missing.size > 0 ? (
               <p role="alert" className="command-error">Missing · {[...missing].join(', ')}</p>
             ) : badStep !== -1 ? (
-              <p className="command-error">Step {badStep + 1} · {cameraProblem(sensor, steps[badStep].settings)}</p>
+              <p className="command-error">Step {badStep + 1} · {problems[badStep]}</p>
             ) : left.frames > 10_000 ? (
               <p className="command-error">10,000 frames max</p>
             ) : request.steps.some((s) => s.seconds > 3600) ? (

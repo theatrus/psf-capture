@@ -110,6 +110,7 @@ impl SensorTemperature {
 /// A simulated camera.
 pub struct SimCamera {
     thermal: Option<SensorTemperature>,
+    flat_rate: Option<Box<dyn FnMut() -> f64 + Send>>,
     name: String,
     width: usize,
     height: usize,
@@ -132,6 +133,12 @@ impl Default for SimCamera {
 }
 
 impl SimCamera {
+    /// Optional variable illumination in ADU per second at unity gain.
+    pub fn with_flat_rate(mut self, rate: impl FnMut() -> f64 + Send + 'static) -> Self {
+        self.flat_rate = Some(Box::new(rate));
+        self
+    }
+
     pub fn new(width: usize, height: usize) -> Self {
         // a fixed field, spread over the frame and well inside its edges
         let mut rng = tomoshibi_synth::Rng::new(7);
@@ -153,6 +160,7 @@ impl SimCamera {
             real_time: false,
             settings: None,
             thermal: None,
+            flat_rate: None,
             sequence: 0,
             last: None,
         }
@@ -247,7 +255,10 @@ impl SimCamera {
         // a slow drift, so frames differ as a mount's would
         let drift = self.sequence as f64 * 0.25;
         let level = match image_type {
-            ImageType::Flat => 30_000.0,
+            ImageType::Flat => {
+                let rate = self.flat_rate.as_mut().map_or(29_400., |value| value());
+                (600. + rate * seconds).clamp(0., 65535.)
+            }
             _ => 600.0,
         };
         let mut scene = Scene::new(self.width, self.height, level)

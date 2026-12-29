@@ -117,6 +117,32 @@ test('save a cropped light with step overrides', async ({ page, simulator }) => 
   await expect(facts).toContainText('320 × 240 at 10, 0');
 });
 
+test('keep flat probes out of History', async ({ page, simulator }) => {
+  await page.goto(simulator.url);
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Type').selectOption('flat');
+  await step.getByLabel('Frames').fill('1');
+  await step.getByLabel('Flat source').selectOption('panel');
+  await step.getByLabel('Target (ADU)').fill('18000');
+  await step.getByLabel('Start (s)').fill('1.2');
+  await step.getByLabel('Filter').selectOption('R');
+  expect(await step.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Start run' }).click();
+  const current = page.locator('.run-now strong');
+  await expect(current).toContainText('Test flat');
+  await expect(current).toHaveText('Run complete');
+  await page.getByRole('button', { name: 'Frame history' }).click();
+  const saved = page.getByRole('dialog').getByRole('button', { name: /#/ });
+  await expect(saved).toHaveCount(1);
+  await saved.click();
+  await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await page.locator('.frame-info > summary').click();
+  const facts = page.getByLabel('Frame details');
+  await expect(facts).toContainText('Panel · Accepted');
+  await expect(facts).toContainText('/ 18000 ADU');
+  await expect(facts).toContainText('FilterR');
+});
+
 test('set mount limits and verify rotator travel', async ({ page, simulator }) => {
   await simulator.stop();
   await simulator.start('editable');

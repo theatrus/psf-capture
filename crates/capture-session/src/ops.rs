@@ -355,7 +355,11 @@ impl Operations {
         let free = async {
             camera.free().await;
             for device in &path {
-                device.free().await;
+                // Guiding holds a rotator still to preserve its calibration.
+                // Waiting for that lock here stalls the second guided light.
+                let compatible =
+                    (device.info().class == DeviceClass::Rotator).then_some(capture_guide::NAME);
+                device.free_except(compatible).await;
             }
         };
         tokio::select! {

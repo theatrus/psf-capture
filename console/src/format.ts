@@ -220,8 +220,8 @@ export function nextStep(run: ExposureRun): number | null {
 }
 
 /** A run's step, such as `Ha, 300 s` or `Dark, 60 s`. */
-export const stepName = ({ filter, seconds, image_type, settings }: ExposureStep) =>
-  [filter, image_type === 'light' && filter ? null : words(image_type), `${seconds} s`, settings?.bin && `${settings.bin}×${settings.bin}`].filter(Boolean).join(', ');
+export const stepName = ({ filter, seconds, image_type, settings, auto_flat }: ExposureStep) =>
+  [filter, image_type === 'light' && filter ? null : words(image_type), auto_flat ? `${auto_flat.target_adu} ADU` : `${seconds} s`, auto_flat?.rotation != null && `${auto_flat.rotation}°`, settings?.bin && `${settings.bin}×${settings.bin}`].filter(Boolean).join(', ');
 
 /** Where an exposure run stands, and the notice it deserves. */
 export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'warning' } {
@@ -236,6 +236,8 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
       const when = new Date(at.at_ms).toLocaleTimeString();
       return { text: `Frame failed. Retry at ${when}. ${at.reason}`, tone: 'warning' };
     }
+    case 'finding_flat':
+      return { text: at.previous_adu == null ? `Test flat · ${at.seconds} s` : `Flat · ${at.seconds} s · Last ${at.previous_adu} ADU` };
     case 'cooling':
       return { text: `Cooling · timeout ${new Date(at.until_ms).toLocaleTimeString()}` };
     case 'awaiting_flip':
@@ -389,6 +391,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line('Mount position lost', true)
         : line(`Mount position ${state}`);
     }
+    case 'flat_trial':
+      return line(`Test flat · ${record.filter ?? record.camera} · ${record.seconds} s · ${record.reading.median_adu} ADU · ${record.reading.clipped_percent.toFixed(2)}% clipped`);
     case 'filter_offsets_set':
       return line(record.profiles.length
         ? `Filter offsets · ${record.profiles.map((p) => p.request.camera + (p.enabled ? ' on' : ' off')).join(' · ')}`

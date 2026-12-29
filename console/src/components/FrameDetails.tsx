@@ -74,6 +74,12 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
         {frame.settings?.region && <Fact name="Region">{frame.width} × {frame.height} at {frame.settings.region.x}, {frame.settings.region.y}</Fact>}
         {frame.object && <Fact name="Target">{frame.object}</Fact>}
         {frame.filter && <Fact name="Filter">{frame.filter}</Fact>}
+        {frame.flat && <>
+          <Fact name="Flat">{words(frame.flat.source)} · {frame.flat.accepted ? 'Accepted' : 'Test'}</Fact>
+          <Fact name="Signal">{frame.flat.median_adu} / {frame.flat.target_adu} ADU</Fact>
+          <Fact name="Clipped">{frame.flat.clipped_percent.toFixed(2)}%</Fact>
+          {frame.flat.rotation != null && <Fact name="Mechanical">{frame.flat.rotation.toFixed(1)}°</Fact>}
+        </>}
         {frame.guide_rms_arcsec != null && <Fact name="Guide RMS">{frame.guide_rms_arcsec.toFixed(2)}″</Fact>}
         {frame.plan_capture_id && <Fact name="Plan capture">{frame.plan_capture_id}</Fact>}
         {analysis?.sequence !== frame.sequence ? (

@@ -229,6 +229,7 @@ impl Driver for Chilled {
 }
 
 struct Bench {
+    flat_rates: Arc<Mutex<std::collections::VecDeque<f64>>>,
     thermal: Arc<Mutex<CoolerFault>>,
     unplug: Arc<AtomicBool>,
     safety: Safety,
@@ -282,7 +283,10 @@ async fn bench_with(
         best: 5_000,
         sigma_per_step: 0.01,
     };
+    let flat_rates = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let rates = flat_rates.clone();
     let mut camera = SimCamera::new(320, 240)
+        .with_flat_rate(move || rates.lock().unwrap().pop_front().unwrap_or(29400.))
         .with_settings()
         .with_defocus("camera", defocus);
     if real_time {
@@ -306,7 +310,15 @@ async fn bench_with(
             Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
         }));
     let thermal = Arc::new(Mutex::new(CoolerFault::Normal));
-    let devices: [(&str, Box<dyn Driver>); 6] = [
+    let devices: [(&str, Box<dyn Driver>); 7] = [
+        (
+            "rotator",
+            Box::new(capture_driver_sim::SimRotator::new(RotatorTravel {
+                min_degrees: 0.,
+                max_degrees: 120.,
+                reversed: false,
+            })),
+        ),
         (
             "camera",
             Box::new(Chilled(camera.with_cooler(30.), thermal.clone())),
@@ -330,7 +342,10 @@ async fn bench_with(
     for (name, driver) in devices {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
     }
-    rig.set_light_path(id("camera"), vec![id("mount"), id("focuser"), id("wheel")]);
+    rig.set_light_path(
+        id("camera"),
+        vec![id("mount"), id("focuser"), id("wheel"), id("rotator")],
+    );
     rig.set_light_path(id("guide"), vec![id("mount")]);
     for device in rig.devices() {
         assert!(device.settled(Duration::from_secs(5)).await);
@@ -341,6 +356,7 @@ async fn bench_with(
     let guider = Arc::new(Guider::new(rig.clone()));
     let safety = Safety::new(rig.clone());
     Bench {
+        flat_rates,
         thermal,
         unplug,
         runs: ExposureRuns::with_waits(
@@ -436,12 +452,142 @@ impl Bench {
 
 fn step(filter: Option<&str>, seconds: f64, count: u32) -> ExposureStep {
     ExposureStep {
+        auto_flat: None,
         settings: None,
         filter: filter.map(Into::into),
         seconds,
         image_type: ImageType::Light,
         count,
     }
+}
+
+fn auto_flat(source: FlatSource, filter: &str, degrees: f64) -> ExposureStep {
+    ExposureStep {
+        image_type: ImageType::Flat,
+        auto_flat: Some(AutoFlat {
+            source,
+            target_adu: 30000,
+            tolerance_percent: 5.,
+            min_seconds: 0.01,
+            max_seconds: 5.,
+            rotation: Some(degrees),
+        }),
+        settings: Some(ExposureSettings {
+            gain: Some(100),
+            offset: Some(31),
+            bin: Some(2),
+            ..Default::default()
+        }),
+        ..step(Some(filter), 1., 2)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_flats_reprobe_on_filter_and_rotation_and_never_save_a_trial() {
+    let bench = bench(false, 0, &SOON).await;
+    let steps = vec![
+        auto_flat(FlatSource::Panel, "L", 20.),
+        auto_flat(FlatSource::Twilight, "Ha", 75.),
+    ];
+    // Saturation, a panel, then rapidly brightening sky that settles.
+    bench
+        .flat_rates
+        .lock()
+        .unwrap()
+        .extend([89000., 29400., 29400., 29400., 15000., 45000., 29400.]);
+    bench.runs.start(request(steps, 1)).unwrap();
+    let run = bench
+        .until(|run| run.stage.ended() || matches!(run.stage, ExposureStage::Paused { .. }))
+        .await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert_eq!(run.taken, vec![2, 2]);
+    assert_eq!(bench.files().len(), 4);
+    let log = bench.rig.journal().recent(None, 250).unwrap();
+    let mut saved = vec![];
+    let mut trials = vec![];
+    for item in log.into_iter().rev() {
+        match item.record {
+            JournalRecord::FlatTrial { reading, .. } => trials.push(reading),
+            JournalRecord::FrameSaved {
+                frame: Some(frame),
+                file,
+                ..
+            } => {
+                let data = std::fs::read(bench.dir.path().join(file)).unwrap();
+                for key in [
+                    "FLATSRC", "FLATTGT", "FLATMED", "FLATCLIP", "ROTMECH", "EXPTIME", "GAIN",
+                    "OFFSET", "XBINNING",
+                ] {
+                    assert!(
+                        data.as_chunks::<80>()
+                            .0
+                            .iter()
+                            .take(150)
+                            .any(|c| c.starts_with(key.as_bytes())),
+                        "missing {key}"
+                    );
+                }
+                saved.push(frame);
+            }
+            _ => {}
+        }
+    }
+    assert!(trials.len() > 2);
+    assert!(trials.iter().all(|t| !t.accepted));
+    assert!(trials[0].clipped_percent > 90.);
+    assert_eq!(saved.len(), 4);
+    for (i, frame) in saved.iter().enumerate() {
+        let read = frame.flat.unwrap();
+        assert!(read.accepted && read.median_adu.abs_diff(30000) <= 1500);
+        assert_eq!(frame.run_frame, Some((run.started_at_ms, (i + 1) as u64)));
+        assert_eq!(read.rotation, Some(if i < 2 { 20. } else { 75. }));
+        assert_eq!(
+            frame.filter.as_deref(),
+            Some(if i < 2 { "L" } else { "Ha" })
+        );
+        let settings = frame.settings.unwrap();
+        assert_eq!(
+            (settings.gain, settings.offset, settings.bin),
+            (Some(100), Some(31), Some(2))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_flats_pause_on_unreachable_signal_and_reject_unsafe_angles() {
+    let bench = bench(false, 0, &SOON).await;
+    let mut flat = auto_flat(FlatSource::Twilight, "R", 180.);
+    refused(
+        bench.runs.start(request(vec![flat.clone()], 1)),
+        "Rotator limit",
+    );
+    let config = flat.auto_flat.as_mut().unwrap();
+    config.rotation = Some(80.);
+    config.max_seconds = 1.;
+    bench.flat_rates.lock().unwrap().push_back(1000.);
+    bench.runs.start(request(vec![flat], 1)).unwrap();
+    let (paused, reason) = bench.paused().await;
+    assert!(reason.unwrap().contains("exposure limits"));
+    assert_eq!(paused.taken, vec![0]);
+    assert!(bench.files().is_empty());
+    bench.runs.resume(&id("camera")).unwrap();
+    let done = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(done.taken, vec![2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_flats_end_during_probe_is_final() {
+    let bench = bench(true, 0, &SOON).await;
+    let flat = auto_flat(FlatSource::Panel, "Ha", 0.);
+    bench.runs.start(request(vec![flat], 1)).unwrap();
+    bench
+        .until(|run| matches!(run.stage, ExposureStage::FindingFlat { .. }))
+        .await;
+    bench.runs.end(&id("camera")).unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.taken, vec![0]);
+    assert!(bench.files().is_empty());
+    assert!(bench.rig.get("wheel").unwrap().summary().held_by.is_none());
 }
 
 fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
@@ -1198,6 +1344,14 @@ async fn no_light_is_taken_while_it_is_not_safe() {
     bench.runs.end(&id("camera")).unwrap();
     refused(bench.runs.start(request(lights.clone(), 1)), "not safe");
 
+    for source in [FlatSource::Twilight, FlatSource::Panel] {
+        refused(
+            bench
+                .runs
+                .start(request(vec![auto_flat(source, "Ha", 70.)], 1)),
+            "not safe",
+        );
+    }
     // which darks need not wait for, nor end for
     let dark = ExposureStep {
         image_type: ImageType::Dark,

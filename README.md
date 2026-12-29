@@ -253,6 +253,19 @@ The console is a React app in `console/`. It works on phones and desktops.
   **Equipment**, take a **Test frame** or use **Focus now** on the current
   filter. Test frames default to unsaved. **Resume** continues the sequence
   without counting any manual frames.
+- **Flat** steps default to **Fixed**. For automatic exposure choose
+  **Panel** or **Twilight**, then set the target in ADU, tolerance and
+  exposure limits. Prepare the panel or point at the twilight sky first.
+  These steps do not power the panel or slew the telescope. Choose the
+  filter and optional mechanical angle. **Add step** copies the settings
+  for the next filter or angle.
+- The first flat is an unsaved probe. The app adjusts exposure and checks
+  every frame. A frame only counts when its median is within tolerance
+  and at most 0.1% of pixels reach 65000 ADU. After eight misses or an
+  unreachable limit, adjust illumination and **Resume**. Automatic flats
+  respect Safety. They stop guiding started by the run and wait for you
+  to stop any other guider. **History** shows the exposure, gain, offset,
+  binning and readout for matching darks.
 - **Focus next** queues one autofocus sweep before the next light, after
   the filter change. **AF settings** changes this sweep only. **Remove AF**
   withdraws a queued sweep. **Cancel AF** restores the previous position.

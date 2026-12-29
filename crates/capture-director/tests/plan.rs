@@ -925,6 +925,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     let request = ExposureRequest {
         camera: id("camera"),
         steps: vec![ExposureStep {
+            auto_flat: None,
             settings: None,
             filter: None,
             seconds: 0.1,

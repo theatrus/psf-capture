@@ -1320,10 +1320,13 @@ operations.
   one.
 - **Tried on the simulated rig only.** A run of 12 frames was interrupted
   by a killed daemon and by Stop, resumed after each, and left 12 files.
-- **Still to do:** telling a frame during which the mount was moved from a
-  good one, centring again when the lights' own solutions show a drift,
-  ending a light early whose guide star is gone, an end by time, altitude or
-  dawn, named and saved runs, and flats that find their exposure.
+- **Run controls.** Named sequences support time, altitude and dawn limits.
+  Captures mark mount motion and guide loss. Solved lights can trigger
+  recentering. The guide policy can interrupt the exposure and retry.
+- **Automatic flats.** Each panel or twilight step probes its own filter
+  and optional mechanical rotation. Raw signal and clipping decide whether
+  a frame is saved. Trials are journaled separately. The operator positions
+  the telescope or panel. Matched dark settings are in History.
 
 #### The meridian flip as built
 

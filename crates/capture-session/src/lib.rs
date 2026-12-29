@@ -49,6 +49,7 @@ use tokio::sync::watch;
 use turns::Turns;
 
 mod drift;
+mod flats;
 mod limits;
 mod meridian;
 mod ops;
@@ -569,6 +570,7 @@ impl ExposureRuns {
             alarm: kept.wanted.clone(),
             ops,
             undithered: 0,
+            tuning: None,
             rig: self.rig.clone(),
             runs: self.runs.clone(),
             waits: self.waits.clone(),
@@ -615,6 +617,7 @@ impl ExposureRuns {
             return Err(rejected(format!("A run has 1 to {MOST_STEPS} steps")));
         }
         for step in steps {
+            flats::check(&self.rig, camera, step)?;
             if !(step.seconds > 0.0 && step.seconds <= LONGEST) {
                 return Err(rejected(format!("An exposure takes up to {LONGEST} s")));
             }
@@ -730,7 +733,8 @@ impl ExposureRuns {
 }
 
 fn needs_the_sky(request: &ExposureRequest) -> bool {
-    let light = |step: &ExposureStep| step.image_type == ImageType::Light;
+    let light =
+        |step: &ExposureStep| step.image_type == ImageType::Light || step.auto_flat.is_some();
     request.steps.iter().any(light)
 }
 
@@ -849,6 +853,7 @@ struct Worker {
     camera: DeviceId,
     /// The lights taken since the last dither.
     undithered: u32,
+    tuning: Option<flats::Tuning>,
 }
 
 impl Worker {
@@ -897,7 +902,7 @@ impl Worker {
                 return self.pause("Save pending. Check the image folder".into());
             }
             if taken.is_err() && self.ops.overruled() {
-                if step.image_type == ImageType::Light {
+                if step.image_type == ImageType::Light || step.auto_flat.is_some() {
                     let now = self.ops.safety().forbids();
                     let why = now.unwrap_or_else(|| "It was not safe for a while".into());
                     return self.pause(why);
@@ -1005,19 +1010,25 @@ impl Worker {
         kept.light_started = false;
         // seen under the lock that changes it, so none is missed
         let wanted = *self.ops.wanted.borrow_and_update();
-        let next = kept.run.next_step();
-        let limit = next.and_then(|i| self.cutoff.reached(kept.run.request.steps[i].seconds));
+        let next = kept.run.next_step().map(|i| {
+            let mut step = kept.run.request.steps[i].clone();
+            flats::Tuning::adjust(&mut self.tuning, i, &mut step);
+            (i, step)
+        });
+        let limit = next
+            .as_ref()
+            .and_then(|(_, step)| self.cutoff.reached(step.seconds));
         let stage = match (next, wanted, limit) {
             (None, _, _) => ExposureStage::Done {},
             (_, _, Some(stage)) => stage,
             (_, Wanted::End, _) => ExposureStage::Ended {},
             (_, Wanted::Pause, _) => ExposureStage::Paused { reason: None },
-            (Some(index), Wanted::Frames, None) => {
+            (Some(next), Wanted::Frames, None) => {
                 if kept.run.stage != (ExposureStage::Running {}) {
                     kept.run.stage = ExposureStage::Running {};
                     publish(&self.rig, &kept.run);
                 }
-                return Some((index, kept.run.request.steps[index].clone()));
+                return Some(next);
             }
         };
         tracing::info!(camera = %self.camera, ?stage, "exposure run");
@@ -1223,10 +1234,19 @@ impl Worker {
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
+        if step.auto_flat.is_some() {
+            self.ops.stop_guiding().await;
+            if self.ops.guider.latest().is_some_and(|g| !g.stage.ended()) {
+                return Err(Miss::Pause("Stop guiding for automatic flats".into()));
+            }
+        }
         if !self.ops.free().await? || self.cutoff.reached(step.seconds).is_some() {
             return Ok(false);
         }
         let light = step.image_type == ImageType::Light;
+        if step.auto_flat.is_some() {
+            self.safe()?;
+        }
         let cooling = lock(&self.runs)[&self.camera].run.request.cooling;
         if let Some(policy) = cooling {
             if light {
@@ -1279,6 +1299,9 @@ impl Worker {
             let run = &runs[&self.camera].run;
             (run.started_at_ms, count(run) + 1)
         };
+        if let Some(config) = step.auto_flat {
+            return self.flat(step, config, position).await;
+        }
         let metadata = Some(capture_device::Metadata {
             run_frame: Some(position),
             target: target

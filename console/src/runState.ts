@@ -73,6 +73,9 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   if (automatic && !starting && !manually) {
     const { text, tone } = runStage(run.stage);
     const stage = run.stage.stage;
+    if (run.stage.stage === 'finding_flat') {
+      return { now: text, next: run.stage.previous_adu == null ? next : 'Check signal' };
+    }
     if (stage === 'ending') return { now: focusing ? 'Ending after focus' : text, next: 'End run' };
     if (stage === 'pausing') return { now: focusing ? 'Pausing after focus' : text, next: 'Manual' };
     return { now: text, next, tone };

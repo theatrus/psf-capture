@@ -373,9 +373,17 @@ impl DeviceHandle {
     /// Waits until no operation has the device to itself and it runs no
     /// command, as far as [`DeviceHandle::idle`] waits.
     pub async fn free(&self) {
+        self.free_except(None).await;
+    }
+
+    /// Wait for idle. Allow a specified read-only hold on a device in
+    /// the light path. This never permits sending commands under that hold.
+    pub async fn free_except(&self, allowed: Option<&str>) {
         let mut changes = self.snapshot.clone();
         // the owner's end leaves nothing to wait for
-        let _ = changes.wait_for(|s| s.held_by.is_none()).await;
+        let _ = changes
+            .wait_for(|s| s.held_by.is_none() || s.held_by.as_deref() == allowed)
+            .await;
         self.idle().await;
     }
 
@@ -888,7 +896,22 @@ impl Owner {
     fn execute(&mut self, command: DeviceCommand, mut output: Output) -> Result<(), DeviceError> {
         // A queue wait can be longer than the time to a limit. Commands
         // must still be allowed immediately before the driver runs them.
+        let sky_flat = output
+            .metadata
+            .as_ref()
+            .and_then(|m| m.flat.as_ref())
+            .is_some_and(|gate| gate.config.source == capture_types::FlatSource::Twilight);
         let allowed = || match self.shared.guard.get() {
+            Some(guard) if sky_flat => {
+                if let DeviceCommand::Expose { seconds, .. } = command {
+                    guard
+                        .may(&self.id, self.info.class, &DeviceCommand::look(seconds))
+                        .map_err(DeviceError::Rejected)?;
+                }
+                guard
+                    .may(&self.id, self.info.class, &command)
+                    .map_err(DeviceError::Rejected)
+            }
             Some(guard) => guard
                 .may(&self.id, self.info.class, &command)
                 .map_err(DeviceError::Rejected),
@@ -1077,6 +1100,7 @@ impl Owner {
             folder: output.folder,
             object,
         };
+        let gate = output.metadata.as_ref().and_then(|m| m.flat.clone());
         if let Some(metadata) = output.metadata {
             job.frame.summary.run_frame = metadata.run_frame;
             job.frame.summary.guide_lost = metadata
@@ -1123,7 +1147,12 @@ impl Owner {
         };
         job.frame.summary.mount_moved = motion != self.shared.motion(&self.id)
             || job.before.iter().chain(&job.after).any(moving);
+        let save = match gate {
+            Some(gate) => gate.inspect(&mut job.frame, &job.before, &job.after)?,
+            None => true,
+        };
         let saved = images
+            .filter(|_| save)
             .map(|images| self.save(images, &mut job, issued))
             .transpose();
         self.saved = Some(job.frame.summary.clone());

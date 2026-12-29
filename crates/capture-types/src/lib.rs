@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod camera;
 mod director;
+mod flat;
 mod flip;
 mod mount_limits;
 mod offsets;
@@ -18,6 +19,7 @@ mod setup;
 
 pub use camera::*;
 pub use director::*;
+pub use flat::*;
 pub use flip::*;
 pub use mount_limits::*;
 pub use offsets::*;
@@ -417,6 +419,9 @@ pub struct SavedCapture {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub flat: Option<FlatReading>,
     /// What the driver actually delivered, including gain and offset where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -707,6 +712,13 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    /// An unsaved exposure for tuning a panel or twilight flat.
+    FlatTrial {
+        camera: DeviceId,
+        filter: Option<String>,
+        seconds: f64,
+        reading: FlatReading,
+    },
     /// A local travel constraint stopped continued tracking.
     MountLimit {
         reason: String,
@@ -1684,6 +1696,9 @@ impl MeridianFlip {
 pub struct ExposureStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub auto_flat: Option<AutoFlat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub settings: Option<ExposureSettings>,
     /// The filter, by its name. None leaves whichever is there.
     #[serde(default)]
@@ -1763,6 +1778,11 @@ impl ExposureRun {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum ExposureStage {
+    FindingFlat {
+        attempt: u32,
+        seconds: f64,
+        previous_adu: Option<u16>,
+    },
     Cooling {
         until_ms: u64,
     },
@@ -2032,6 +2052,7 @@ mod tests {
     #[test]
     fn a_run_goes_through_its_steps_round_by_round() {
         let step = |count| ExposureStep {
+            auto_flat: None,
             settings: None,
             filter: None,
             seconds: 1.0,
