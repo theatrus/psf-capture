@@ -769,10 +769,11 @@ The Sun limit is an observing cutoff. Use independent physical safeguards.
   Say so if the telescope fits under the roof wherever it points: then it
   parks right away.
 - **Nothing here opens a roof.** A person has to do that.
-- **Override**, for when you can see that it is safe: the rig then goes on
-  whatever that one source says, for the minutes you give. Under a roof that
-  lets the mount move. Every page says so meanwhile. It ends by itself, and
-  when the daemon restarts. An agent cannot do it.
+- **Override** temporarily ignores one source and can allow motion under
+  a roof. Check conditions in person first. The warning stays on every
+  page until the timer expires or the daemon restarts. Use an operator
+  session on the rig console or its trusted local browser. API tokens
+  and MCP cannot override a source.
 - This is a program on a computer. It helps to keep the rig from rain. It is
   not a safety device, so have a roof that closes by itself.
 

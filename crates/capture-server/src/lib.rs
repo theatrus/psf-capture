@@ -66,7 +66,7 @@
 //! | `DELETE /api/v1/director/focus` | Remove the queued plan focus |
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
-//! | `POST /api/v1/safety/override` | Answer for a source for some minutes, whatever it says |
+//! | `POST /api/v1/safety/override` | Temporarily answer for one source. Interactive rig console only |
 //! | `POST /api/v1/safety/close` | Stop everything, park the mount and close the roof. Returns at once |
 //! | `POST /api/v1/safety/shutdown` | End the plan and every run, do the same, and end the cooling |
 //! | `POST /api/v1/safety/drill` | Have a source count as unsafe until the rig has done what it asks for, which is real |
@@ -1122,8 +1122,25 @@ async fn safety(State(s): State<AppState>) -> ApiResponse<SafetyState> {
 
 async fn answer_for_source(
     State(s): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<SafetyOverride>, JsonRejection>,
 ) -> ApiResult<SafetyState> {
+    let actor = capture_device::operator::current();
+    // A signed-in browser has a local session. On a rig without accounts,
+    // require the same-origin POST made by its loopback console. The site
+    // middleware has already checked the request origin.
+    let local_browser = headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "same-origin")
+        || (headers.contains_key(header::ORIGIN) && headers.contains_key(header::HOST));
+    if actor.source != capture_types::CommandSource::Console
+        || headers.contains_key(header::AUTHORIZATION)
+        || (actor.account.is_none() && !local_browser)
+    {
+        return Err(ApiError::Forbidden(
+            "Use the rig console for a safety override".into(),
+        ));
+    }
     let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     Ok(ok(s
         .safety
@@ -1540,12 +1557,47 @@ mod tests {
                     && e["record"]["actor"]["source"] == "console")
         );
 
+        let path = "/api/v1/safety/override";
         let mine = json!({"source": "Weather", "minutes": 5});
-        let (_, v) = call(&app, "POST", "/api/v1/safety/override", Some(mine)).await;
+        assert_eq!(
+            call(&app, "POST", path, Some(mine.clone())).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("host", "127.0.0.1:7340")
+                .header("origin", "http://127.0.0.1:7340")
+        };
+        for builder in [
+            request().extension(FromMcp),
+            request().header("authorization", "Bearer test"),
+        ] {
+            let result = app
+                .clone()
+                .oneshot(builder.body(Body::from(mine.to_string())).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(result.status(), StatusCode::FORBIDDEN);
+        }
+        let response = app
+            .clone()
+            .oneshot(request().body(Body::from(mine.to_string())).unwrap())
+            .await
+            .unwrap();
+        let v: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         assert_eq!(v["data"]["verdict"]["is"], "safe", "{v}");
         let other = json!({"source": "Rain", "minutes": 5});
-        let (status, _) = call(&app, "POST", "/api/v1/safety/override", Some(other)).await;
-        assert_eq!(status, StatusCode::CONFLICT);
+        let response = app
+            .clone()
+            .oneshot(request().body(Body::from(other.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
 
         // there is no roof, and nothing to see of one that only waits
         let (status, _) = call(&app, "POST", "/api/v1/safety/close", None).await;
@@ -2417,6 +2469,7 @@ mod tests {
             let account = Account::new(name, role, password).unwrap();
             accounts.add(account).unwrap();
         }
+        let token = accounts.add_token("ada", "robot", None, None).unwrap().1;
         accounts.save(&folder.path().join(accounts::FILE)).unwrap();
         let access = Access::new(folder.path(), "0.0.0.0:7340".parse().unwrap()).unwrap();
         let rig = app().1;
@@ -2504,6 +2557,19 @@ mod tests {
             assert_eq!(v["code"], "signed_out");
         }
 
+        let override_weather = json!({"source":"Weather","minutes":5});
+        let sent = Request::builder()
+            .method("POST")
+            .uri("/api/v1/safety/override")
+            .header("authorization", format!("Bearer {token}"))
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .body(Body::from(override_weather.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(sent).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
         let wrong = json!({"name": "ada", "password": "a cloudy night"});
         let (status, cookie, _) = send("POST", "/session", "", Some(wrong)).await;
         assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None));
@@ -2514,6 +2580,23 @@ mod tests {
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
             assert_eq!(status, StatusCode::OK);
             let cookie = cookie.unwrap();
+            // No such weather source on this rig. Only a signed-in operator
+            // reaches the safety check that reports the missing source.
+            let (status, _, _) = send(
+                "POST",
+                "/safety/override",
+                &cookie,
+                Some(override_weather.clone()),
+            )
+            .await;
+            assert_eq!(
+                status,
+                if name == "ada" {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::FORBIDDEN
+                }
+            );
             assert_eq!(
                 send("GET", "/devices", &cookie, None).await.0,
                 StatusCode::OK
