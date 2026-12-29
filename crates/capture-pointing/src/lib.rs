@@ -465,8 +465,16 @@ impl Work {
     }
 
     async fn go(mut self) -> Centering {
+        let began = Instant::now();
         let stage = match self.center().await {
-            Ok(off_arcsec) => CenteringStage::Centered { off_arcsec },
+            Ok(off_arcsec) => {
+                self.rig.measured(
+                    &self.centering.request.camera,
+                    capture_types::TimedStep::Center,
+                    began.elapsed(),
+                );
+                CenteringStage::Centered { off_arcsec }
+            }
             Err(e) => self.give_up(e).await,
         };
         tracing::info!(?stage, looks = self.centering.looks.len(), "centring ended");
@@ -640,6 +648,7 @@ impl Work {
                 .command(&id, DeviceCommand::Tracking { enabled: true })
                 .await?;
         }
+        let began = Instant::now();
         self.claim.command(&id, slew).await?;
         let there = arrived(self.mount(), self.patience, (ra_hours, dec_degrees));
         self.claim.wait(there).await??;
@@ -648,6 +657,8 @@ impl Work {
             let track = DeviceCommand::Tracking { enabled: true };
             self.claim.command(&id, track).await?;
         }
+        self.rig
+            .measured(&id, capture_types::TimedStep::SlewSettle, began.elapsed());
         Ok(())
     }
 

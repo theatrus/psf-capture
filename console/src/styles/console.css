@@ -612,6 +612,26 @@ details[open] > summary {
 }
 
 .rig-check { margin-bottom: 1rem; }
+.timing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+.timings { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.timings .muted, .timing-row small { color: var(--color-text-secondary); font-size: .85rem; }
+.timings h4 { margin: .25rem 0 .5rem; }
+.timings .row { align-items: center; }
+.timing-row { border-top: 1px solid var(--color-row-divider); }
+.timing-row summary { padding: .75rem 0; }
+.timing-row summary strong { float: right; margin-left: .4rem; }
+.timing-detail { display: grid; gap: .5rem; font-size: .9rem; padding-bottom: .75rem; }
+.timing-detail dl, .timing-detail li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem; }
+.timing-detail dt { font-size: .8rem; color: var(--color-text-secondary); }
+.timing-detail :is(dl, dd, ol) { margin: 0; padding: 0; }
+.timing-detail li { align-items: center; border-top: 1px solid var(--color-row-divider); }
+.timing-detail a { display: inline-flex; align-items: center; min-height: var(--control-height); }
+.timing-plan { padding: .25rem 0; }
+.timing-plan p { margin-top: .35rem; }
+.timing-plan > summary { color: var(--color-primary); }
+.timing-plan > div { margin: .5rem 0; border-top: 1px solid var(--color-row-divider); padding: .5rem 0; }
+.event-detail { overflow-wrap: anywhere; align-items: start; }
+.event-detail h3 { margin-right: auto; }
 .rig-check h3 { margin-right: auto; font-variant-numeric: tabular-nums; }
 
 @container (max-width: 32rem) {

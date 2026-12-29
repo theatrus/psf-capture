@@ -1916,7 +1916,7 @@ results. Each is an operation, so it is journaled and repeatable.
 | Run | What it measures or proves |
 |---|---|
 | Device check | Each device connects, reports and obeys one harmless command. |
-| Timing | Slew and settle time, filter change time, readout and download time, focuser speed. These become the rig's step times in PSF Guard's forecasts. |
+| Timing | **Devices → Timings** measures slew and settle, centering, filter swaps, focus moves and speed, rotation, autofocus, light readout and saving, and dithers. Export samples and review 90th percentile step times for PSF Guard's forecasts. |
 | Focuser backlash and step size | Backlash in steps, from the shift between the vertices of an outward and an inward sweep; the approach direction and overshoot to use; whether the focuser compensates in firmware; a recommended autofocus step and exposure. See [Autofocus](#autofocus). |
 | Filter offsets | Focus offset for each filter against a reference. |
 | Pointing | Solve at a grid of positions: sync error, cone and polar error estimates. |

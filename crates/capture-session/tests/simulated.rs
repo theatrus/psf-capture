@@ -1866,6 +1866,16 @@ async fn solved_lights_detect_drift_even_when_the_mount_has_not_moved() {
     let run = bench.until(|r| r.stage.ended()).await;
     assert_eq!(run.taken, [5]);
     assert_eq!(bench.centerings().len(), 2);
+    let report = bench.rig.timings(None).unwrap();
+    let row = |step| report.times.iter().find(|r| r.step == step).unwrap();
+    assert_eq!(row(TimedStep::Center).count, 2);
+    assert!(row(TimedStep::SlewSettle).count >= 2);
+    assert!(
+        row(TimedStep::Center)
+            .samples
+            .iter()
+            .all(|s| s.issued.is_none() && s.value > 0.)
+    );
     let events = bench.rig.journal().recent_of("pointing_drift", 10).unwrap();
     assert_eq!(events.len(), 1);
     assert!(
@@ -4490,5 +4500,71 @@ async fn reservation_expires_and_a_late_release_cannot_take_a_new_one() {
             .unwrap();
     };
     operator::run(observer("Morgan"), check).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn measured_timings_use_real_exposures_moves_and_journal_ids() {
+    let b = bench(true, 0, &SOON).await;
+    b.command("wheel", DeviceCommand::SelectFilter { slot: 0 })
+        .await;
+    for slot in [1, 2, 1, 0, 1] {
+        b.command("wheel", DeviceCommand::SelectFilter { slot })
+            .await;
+    }
+    // A no-op must not lower the median. A rejected motion has no timing.
+    b.command("wheel", DeviceCommand::SelectFilter { slot: 1 })
+        .await;
+    b.command("focuser", DeviceCommand::MoveFocuser { position: 5000 })
+        .await;
+    let f = b.rig.get("focuser").unwrap();
+    assert!(
+        f.command(DeviceCommand::MoveFocuser { position: -1 })
+            .await
+            .is_err()
+    );
+    b.runs.start(request(vec![step(None, 0.06, 5)], 1)).unwrap();
+    let run = b.until(|r| r.stage.ended()).await;
+    assert_eq!(run.taken, [5]);
+    let report = b.rig.timings(None).unwrap();
+    assert!(!report.truncated && report.earlier.is_none());
+    assert!(report.setup > 0 && report.current == report.setup);
+    let row = |step| report.times.iter().find(|r| r.step == step).unwrap();
+    let filter = row(TimedStep::FilterChange);
+    assert_eq!(filter.count, 5);
+    assert!(filter.mad.is_some() && filter.p90 >= filter.median);
+    assert_eq!(row(TimedStep::FocusMove).count, 1);
+    assert_eq!(row(TimedStep::FocusSpeed).mad, None);
+    assert!(
+        (row(TimedStep::FocusSpeed).median * row(TimedStep::FocusMove).median / 1000. - 100.).abs()
+            < 1e-6
+    );
+    let overhead = row(TimedStep::CaptureOverhead);
+    assert_eq!(overhead.count, 5);
+    for (i, o) in overhead.samples.iter().enumerate() {
+        let download = &row(TimedStep::Readout).samples[i];
+        let save = &row(TimedStep::Save).samples[i];
+        assert_eq!(download.seq, save.seq);
+        assert!((download.value + save.value - o.value).abs() < 1e-6);
+        let event = b
+            .rig
+            .journal()
+            .recent(Some(o.seq + 1), 1)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            matches!(event.record,JournalRecord::CommandFinished{issued,outcome:Outcome::Done,..} if Some(issued)==o.issued)
+        );
+    }
+    let times = report
+        .step_times
+        .iter()
+        .find(|t| t.camera == id("camera"))
+        .unwrap();
+    assert_eq!(times.capture_overhead_ms, Some(overhead.p90.ceil() as u64));
+    assert_eq!(times.filter_ms, Some(filter.p90.ceil() as u64));
+    assert_eq!(times.center_ms, None);
+    assert!(report.step_times.iter().all(|t| t.camera != id("other")));
     b.rig.shutdown(Duration::from_secs(5));
 }

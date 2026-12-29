@@ -93,6 +93,36 @@ export type DeviceReservation = { id: string, actor: CommandActor, since_ms: num
  */
 ready: boolean, reason?: string, };
 
+export type TimedStep = "slew_settle" | "center" | "filter_change" | "focus_move" | "focus_speed" | "rotate" | "readout" | "save" | "capture_overhead" | "dither" | "autofocus";
+
+export type StepTime = { step: TimedStep,
+/**
+ * Milliseconds, except FocusSpeed which uses steps per second.
+ */
+value: number, };
+
+export type Measurements = {
+/**
+ * First DeviceAdded entry for this equipment load.
+ */
+setup: number, readings: Array<StepTime>, };
+
+export type TimingSample = { seq: number, issued: number | null, at_ms: number, value: number, };
+
+export type StepSummary = { device: DeviceId, step: TimedStep, count: number, median: number,
+/**
+ * Median absolute deviation. A single observation has no spread estimate.
+ */
+mad: number | null, p90: number, samples: Array<TimingSample>, };
+
+/**
+ * Observed 90th percentiles with at least five independent timings.
+ * Only populated fields are suitable for review as preparation estimates.
+ */
+export type ObservedTimes = { camera: DeviceId, filter_ms: number | null, center_ms: number | null, capture_overhead_ms: number | null, dither_ms: number | null, };
+
+export type TimingReport = { current: number, setup: number, earlier: number | null, through_ms: number | null, truncated: boolean, times: Array<StepSummary>, step_times: Array<ObservedTimes>, };
+
 export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState;
 
 /**
@@ -509,7 +539,7 @@ problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: 
 /**
  * Older journal entries have no attribution.
  */
-actor?: CommandActor, } | { "kind": "manual_action", actor: CommandActor, method: string, route: string, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, frame?: FrameSummary,
+actor?: CommandActor, } | { "kind": "manual_action", actor: CommandActor, method: string, route: string, } | { "kind": "command_finished", issued: number, outcome: Outcome, measurements?: Measurements, } | { "kind": "step_measured", measurements: Measurements, } | { "kind": "frame_saved", issued: number, frame?: FrameSummary,
 /**
  * The file, inside the image folder.
  */

@@ -175,6 +175,7 @@ fn tool_for(route: &str) -> &'static str {
         "POST /setup/discover" => "discover_drivers",
         "POST /stop" => "stop_all",
         "GET /journal" => "get_journal",
+        "GET /timings" => "get_timings",
         "GET /log" => "get_log",
         "GET /events" => "get_events",
         other => panic!("no tool does {other}; add one, or say here why not"),

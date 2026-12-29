@@ -20,6 +20,7 @@ import type {
   CameraLoop,
   LoopRequest,
   RigReport,
+  TimingReport,
   SavedSequence,
   SavedCapture,
   ExposureRun,
@@ -121,6 +122,12 @@ export function listCaptures(camera?: DeviceId, before?: number) {
 export const EVENTS_URL = `${API}/events`;
 
 /** Who this browser is to the daemon. */
+export const getTimings = (setup?: number) => request<TimingReport>(setup == null ? '/timings' : `/timings?setup=${setup}`);
+export const getEvent = async (seq: number) => {
+  const [entry] = await request<JournalEntry[]>(`/journal?limit=1&before=${seq + 1}`);
+  if (entry?.seq !== seq) throw new Error('Event unavailable');
+  return entry;
+};
 export const getReport = () => request<RigReport>('/report');
 export const getSession = () => request<Session>(SESSION);
 export const listSessions = () => request<SignedInDevice[]>('/session/devices');

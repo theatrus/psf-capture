@@ -75,6 +75,10 @@ impl Journal {
              );
              CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
              CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
+             CREATE INDEX IF NOT EXISTS measured_setup ON journal
+                 (json_extract(record,'$.measurements.setup'), seq)
+                 WHERE kind IN ('command_finished','step_measured')
+                    AND json_extract(record,'$.measurements.setup') IS NOT NULL;
              CREATE INDEX IF NOT EXISTS saved_id ON journal (json_extract(record,'$.issued'))
                  WHERE kind = 'frame_saved';
              CREATE INDEX IF NOT EXISTS saved_run ON journal (device, json_extract(record,'$.frame.run_frame[0]'))
@@ -355,6 +359,32 @@ impl Journal {
             .next())
     }
 
+    /// Measurements from one equipment load. Query the partial index so
+    /// reading an earlier night does not scan or decode all its frames.
+    pub fn timings(
+        &self,
+        setup: u64,
+        limit: usize,
+    ) -> Result<(Vec<JournalEntry>, Option<u64>), StoreError> {
+        let setup = setup.min(i64::MAX as u64) as i64;
+        let entries = self.read(
+            "SELECT seq, at_ms, device, record FROM journal
+             WHERE kind IN ('command_finished','step_measured')
+               AND json_extract(record,'$.measurements.setup') = ?1
+             ORDER BY seq DESC LIMIT ?2",
+            params![setup, limit as i64],
+        )?;
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let earlier = db.query_row(
+            "SELECT MAX(json_extract(record,'$.measurements.setup')) FROM journal
+             WHERE kind IN ('command_finished','step_measured')
+               AND json_extract(record,'$.measurements.setup') < ?1",
+            params![setup],
+            |r| r.get::<_, Option<i64>>(0),
+        )?;
+        Ok((entries, earlier.map(|seq| seq as u64)))
+    }
+
     /// The newest entry of one kind, by the record's tag, such as
     /// `autofocus_finished`.
     pub fn last_of(&self, kind: &str) -> Result<Option<JournalEntry>, StoreError> {
@@ -478,6 +508,7 @@ mod tests {
             .append(
                 Some(&focuser),
                 JournalRecord::CommandFinished {
+                    measurements: None,
                     issued: issued.seq,
                     outcome: Outcome::Done,
                 },

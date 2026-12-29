@@ -8,7 +8,7 @@ import type {
   ExposureRun,
   ExposureStage,
   ExposureStep,
-  GuideStage, JournalRecord, CommandActor, RunPolicy,
+  GuideStage, JournalRecord, CommandActor, RunPolicy, TimedStep, StepTime,
 } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -301,6 +301,18 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
 export const guideDistance = (pixels: number, scale: number | null): string =>
   `${(pixels * (scale ?? 1)).toFixed(2)}${scale ? '″' : ' px'}`.replace('-', '−');
 
+export const stepNames: Record<TimedStep, string> = {
+  slew_settle: 'Slew + settle', center: 'Center', filter_change: 'Filter change',
+  focus_move: 'Focus move', focus_speed: 'Focus speed', rotate: 'Rotate',
+  readout: 'Readout', save: 'Save', capture_overhead: 'Light overhead', dither: 'Dither', autofocus: 'Autofocus',
+};
+
+export function measured({ step, value }: StepTime) {
+  if (step === 'focus_speed') return value.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' steps/s';
+  if (value >= 1000) return +(value / 1000).toFixed(2) + ' s';
+  return value > 0 && value < 0.01 ? '<0.01 ms' : +value.toFixed(value < 10 ? 2 : 1) + ' ms';
+}
+
 export const ruleNames: Record<RunPolicy, string> = {
   autofocus: 'Autofocus', filter: 'Filter AF', temperature: 'Temp AF', elapsed: 'Timed AF',
   hfr: 'HFR AF', dither: 'Dither', drift: 'Drift correction',
@@ -423,6 +435,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(actorName(record.actor) + ' · ' + actionName(record.route, record.method));
     case 'command_issued':
       return line((record.actor ? actorName(record.actor) : 'Sent') + ' · ' + commandText(record.command));
+    case 'step_measured':
+      return line(record.measurements.readings.map(r => stepNames[r.step] + ' ' + measured(r)).join(' · '));
     case 'command_finished': {
       const { outcome, issued } = record;
       return outcome.result === 'done'

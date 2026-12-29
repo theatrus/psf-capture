@@ -890,6 +890,7 @@ impl Sweep {
     }
 
     async fn go(mut self) {
+        let began = std::time::Instant::now();
         if self.run.request.save {
             self.make_folder().await;
         }
@@ -926,6 +927,13 @@ impl Sweep {
             }
         };
         tracing::info!(?stage, points = self.run.points.len(), "autofocus ended");
+        if matches!(stage, AutofocusStage::Focused { .. }) && self.run.offset.is_none() {
+            self.rig.measured(
+                &self.run.request.camera,
+                capture_types::TimedStep::Autofocus,
+                began.elapsed(),
+            );
+        }
         self.run.stage = stage;
         self.save_report().await;
         let Self {

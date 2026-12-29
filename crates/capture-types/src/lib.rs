@@ -24,6 +24,7 @@ mod reservation;
 mod rotation;
 mod safety;
 mod setup;
+mod timing;
 
 pub use assistant::*;
 pub use camera::*;
@@ -42,6 +43,7 @@ pub use reservation::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
+pub use timing::*;
 
 /// A device's name within the rig, unique and stable across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -979,6 +981,13 @@ pub enum JournalRecord {
     CommandFinished {
         issued: u64,
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        measurements: Option<Measurements>,
+    },
+    /// Completed operations spanning multiple commands or polls.
+    StepMeasured {
+        measurements: Measurements,
     },
     /// A frame is on the disk, in full. The exposure was written at
     /// `issued`.
@@ -2672,6 +2681,7 @@ mod tests {
                     at_ms: 1_000,
                     device: Some(DeviceId::new("focuser")),
                     record: JournalRecord::CommandFinished {
+                        measurements: None,
                         issued: 6,
                         outcome: Outcome::Rejected {
                             reason: "past the end".into(),

@@ -817,8 +817,17 @@ impl Operations {
 
     /// Moves the guide star a little, and waits until guiding has settled.
     pub async fn dither(&mut self, pixels: f64) -> Result<bool, Miss> {
+        let started = std::time::Instant::now();
         let before = self.guider.dither(pixels).await?;
-        self.settle(before).await
+        let settled = self.settle(before).await?;
+        if settled {
+            self.rig.measured(
+                &self.camera,
+                capture_types::TimedStep::Dither,
+                started.elapsed(),
+            );
+        }
+        Ok(settled)
     }
 
     /// Waits until guiding has settled more than `before` times.

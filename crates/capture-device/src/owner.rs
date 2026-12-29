@@ -14,6 +14,8 @@
 mod reservation;
 #[path = "storage.rs"]
 mod storage;
+#[path = "timing.rs"]
+mod timing;
 use crate::Metadata;
 use crate::analysis::{Analysts, Desk, Finding, InProcess, Job};
 use crate::bus::EventBus;
@@ -85,6 +87,7 @@ struct Shared {
     /// Serialize new reservations with direct dispatch and new claims. Never
     /// wait here for an operation to finish. Stop and safety bypass this lock.
     admissions: Mutex<()>,
+    setup_seq: OnceLock<u64>,
     guard: OnceLock<Arc<dyn Guard>>,
 }
 
@@ -995,6 +998,8 @@ impl Owner {
                 )));
             }
         };
+        let mut began = Instant::now();
+        let mut driver = None;
         let result = if self.blocked && command.moves() {
             Err(DeviceError::Rejected(
                 "An earlier motion command's outcome is uncertain; motion waits until the \
@@ -1028,6 +1033,7 @@ impl Owner {
                     }
                     _ => {
                         self.announce(&command);
+                        began = Instant::now();
                         return self.driver.command(&command, &self.interrupt);
                     }
                 };
@@ -1071,7 +1077,9 @@ impl Owner {
                 let interrupt = interrupt.until(end);
                 interrupt.check()?;
                 self.announce(&command);
+                began = Instant::now();
                 let outcome = self.driver.command(&command, &interrupt);
+                driver = Some(began.elapsed());
                 if interrupt.expired() {
                     return Err(DeviceError::Failed("Exposure timed out".into()));
                 }
@@ -1096,6 +1104,10 @@ impl Owner {
             JournalRecord::CommandFinished {
                 issued,
                 outcome: outcome(&result),
+                measurements: result
+                    .as_ref()
+                    .ok()
+                    .and_then(|_| self.measurements(&command, began, driver)),
             },
         ) {
             tracing::error!(device = %self.id, error = %e, "journal");
@@ -1385,6 +1397,7 @@ impl Rig {
                 images,
                 views: Mutex::default(),
                 admissions: Mutex::default(),
+                setup_seq: OnceLock::new(),
                 guard: OnceLock::new(),
             }),
         }
@@ -1473,7 +1486,8 @@ impl Rig {
             ));
         }
         let info = driver.info();
-        self.shared
+        let added = self
+            .shared
             .record(
                 Some(&id),
                 JournalRecord::DeviceAdded {
@@ -1483,6 +1497,7 @@ impl Rig {
                 },
             )
             .map_err(std::io::Error::other)?;
+        self.shared.setup_seq.get_or_init(|| added.seq);
         let (handle, thread) = spawn(
             id,
             network,
@@ -1776,7 +1791,9 @@ mod tests {
                 JournalRecord::DeviceAdded { .. } => "added".to_string(),
                 JournalRecord::ConnectionChanged { connection } => format!("{connection:?}"),
                 JournalRecord::CommandIssued { .. } => "issued".to_string(),
-                JournalRecord::CommandFinished { issued, outcome } => {
+                JournalRecord::CommandFinished {
+                    issued, outcome, ..
+                } => {
                     format!("finished {issued} {outcome:?}")
                 }
                 other => format!("{other:?}"),
@@ -2205,7 +2222,7 @@ mod tests {
         };
         assert!(matches!(
             &finished.record,
-            JournalRecord::CommandFinished { outcome: Outcome::Done, issued: seq } if *seq == issued.seq
+            JournalRecord::CommandFinished { outcome: Outcome::Done, issued: seq, .. } if *seq == issued.seq
         ));
         assert!(matches!(
             &saved.record,

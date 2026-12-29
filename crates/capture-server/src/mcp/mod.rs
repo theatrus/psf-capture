@@ -637,6 +637,19 @@ impl Mcp {
         self.get(&context, &path).await
     }
 
+    /// Measured setup timings and their source journal IDs. Read only.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_timings(
+        &self,
+        Parameters(args): Parameters<crate::TimingQuery>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = args
+            .setup
+            .map_or_else(|| "/timings".to_owned(), |s| format!("/timings?setup={s}"));
+        self.get(&context, &path).await
+    }
+
     /// The journal, newest first: every command with its outcome, each
     /// saved file, and how every operation went. It outlives a restart.
     #[tool(annotations(read_only_hint = true))]

@@ -14,6 +14,7 @@
 //! | `GET /api/v1/session/devices` | List this account's signed-in browsers |
 //! | `DELETE /api/v1/session/devices/{id}` | End one other browser session |
 //! | `GET /api/v1/health` | Version, uptime and device count |
+//! | `GET /api/v1/timings?setup=` | Measured operation times, samples and planning estimates |
 //! | `GET /api/v1/report` | Read-only rig checks without addresses, paths or raw driver messages |
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
@@ -393,6 +394,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
         .route("/report", get(report::inspect))
+        .route("/timings", get(timings))
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
         .route("/captures/{id}/preview", get(captures::image))
@@ -624,6 +626,28 @@ async fn own_site_only(request: Request, next: Next) -> Response {
 struct JournalQuery {
     before: Option<u64>,
     limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TimingQuery {
+    /// Omit for the current rig. Use earlier from a previous report for history.
+    setup: Option<u64>,
+}
+
+async fn timings(
+    State(s): State<AppState>,
+    query: Result<Query<TimingQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<capture_types::TimingReport> {
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if q.setup.is_some_and(|n| n > s.rig.setup_seq()) {
+        return Err(ApiError::BadRequest("Check the equipment load".into()));
+    }
+    let report = tokio::task::spawn_blocking(move || s.rig.timings(q.setup))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(report))
 }
 
 async fn journal(
@@ -2840,6 +2864,7 @@ mod tests {
             ("GET", "/devices"),
             ("GET", "/devices/guide/frames/a-1"),
             ("GET", "/journal"),
+            ("GET", "/timings"),
             ("GET", "/events"),
             ("GET", "/no-such-route"),
             ("POST", "/stop"),

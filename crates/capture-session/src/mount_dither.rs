@@ -167,6 +167,7 @@ impl Operations {
             .collect();
         let mut claim = Claim::take(self.rig.clone(), cameras, "Mount dither").map_err(manual)?;
         claim.guide(mount.clone()).map_err(manual)?;
+        let started = Instant::now();
         let (east, north) = self.pattern.pick(settings);
         let (mut east_ms, mut north_ms) = (0, 0);
         for (amount, positive, negative, moved) in [
@@ -208,6 +209,11 @@ impl Operations {
             }
             tokio::time::sleep(left.min(GLANCE)).await;
         }
+        self.rig.measured(
+            &self.camera,
+            capture_types::TimedStep::Dither,
+            started.elapsed(),
+        );
         self.rig
             .record(JournalRecord::MountDithered {
                 camera: self.camera.clone(),

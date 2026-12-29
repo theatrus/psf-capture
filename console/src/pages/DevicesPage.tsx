@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { ClipboardCheck, Settings2 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { ClipboardCheck, Settings2, Timer } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import Timings from '../components/Timings';
 import RigCheck from '../components/RigCheck';
 import AccountLine from '../components/AccountLine';
 import DeviceCard from '../components/DeviceCard';
@@ -9,7 +9,12 @@ import { useMayConfigure, useRig } from '../hooks/useRig';
 export default function DevicesPage() {
   const { devices, loaded } = useRig();
   const mayConfigure = useMayConfigure();
-  const [checking, setChecking] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const view = params.get('view');
+  const chosen = Number(params.get('setup'));
+  const setup = Number.isSafeInteger(chosen) && chosen > 0 ? chosen : undefined;
+  const setView = (view?: string, setup?: number) => setParams(view
+    ? { view, ...(setup && { setup: String(setup) }) } : {}, { replace: true });
   const connected = devices.filter((d) => d.connection.state === 'connected').length;
   return (
     <>
@@ -20,8 +25,12 @@ export default function DevicesPage() {
         )}
         {loaded && (
           <div className="device-actions">
-            <button type="button" aria-expanded={checking} onClick={() => setChecking(!checking)}>
+            <button type="button" aria-expanded={view === 'check'} onClick={() => setView(view === 'check' ? undefined : 'check')}>
               <ClipboardCheck size={16} aria-hidden="true" />Rig check
+            </button>
+            <button type="button" aria-expanded={view === 'timings'}
+              onClick={() => setView(view === 'timings' ? undefined : 'timings')}>
+              <Timer size={16} aria-hidden="true" />Timings
             </button>
             {mayConfigure && (
               <Link className="setup-link" to="/setup">
@@ -32,7 +41,8 @@ export default function DevicesPage() {
           </div>
         )}
       </div>
-      {checking && <RigCheck />}
+      {view === 'check' && <RigCheck />}
+      {view === 'timings' && <Timings key={setup ?? 'current'} setup={setup} select={s => setView('timings', s)} />}
       {devices.length ? (
         <div className="device-grid">
           {devices.map((device) => (

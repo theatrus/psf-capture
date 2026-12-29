@@ -1,14 +1,48 @@
 import { TriangleAlert } from 'lucide-react';
-import { lazy, Suspense, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { describe } from '../format';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { getEvent } from '../api/client';
+import type { JournalEntry } from '../api/types';
+import { describe, measured, stepNames } from '../format';
 import { useRig } from '../hooks/useRig';
 
 const AssistantReport = lazy(async () => ({ default: (await import('../components/GuideAssistant')).AssistantReport }));
 
 const FILTERS = ['All', 'Files', 'Alerts'] as const;
 
+function SingleEvent({ seq }: { seq: number }) {
+  const [entry, setEntry] = useState<JournalEntry>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    getEvent(seq).then(
+      e => { if (current) setEntry(e); },
+      e => { if (current) setError(e.message); },
+    );
+    return () => { current = false; };
+  }, [seq]);
+  return (
+    <section className="panel controls event-detail" aria-label="Selected event">
+      <div className="row"><h3>Event #{seq}</h3><Link to="/journal">All events</Link></div>
+      {error ? <p role="alert">{error}</p> : !entry ? <p>Loading…</p> : (
+        <>
+          <p>{new Date(entry.at_ms).toLocaleString()} · {entry.device ?? 'Rig'}</p>
+          <p>{describe(entry.record).text}</p>
+          {entry.record.kind === 'command_finished' && (
+            <>
+              {entry.record.measurements?.readings.map(r => <p key={r.step}>{stepNames[r.step]} · {measured(r)}</p>)}
+              <Link to={`/journal?entry=${entry.record.issued}`}>Command #{entry.record.issued}</Link>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function JournalPage() {
+  const [search] = useSearchParams();
+  const seq = Number(search.get('entry'));
   const { journal } = useRig();
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<number | null>(null);
@@ -26,6 +60,7 @@ export default function JournalPage() {
       search: `#${seq} ${time} ${source} ${text}`.toLowerCase(),
     };
   }), [journal]);
+  if (Number.isSafeInteger(seq) && seq > 0) return <SingleEvent seq={seq} key={seq} />;
   if (!events.length) return <p className="empty">No events</p>;
   const terms = query.trim().toLowerCase().split(/\s+/);
   const shown = events.filter((event) =>

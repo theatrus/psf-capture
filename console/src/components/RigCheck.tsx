@@ -3,16 +3,7 @@ import { Download, RefreshCw } from 'lucide-react';
 import { getReport } from '../api/client';
 import type { RigReport } from '../api/types';
 import { words } from '../format';
-
-function download(report: RigReport) {
-  const file = new Blob([JSON.stringify(report, null, 2) + '\n'], { type: 'application/json' });
-  const url = URL.createObjectURL(file);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = 'psf-rig-' + report.at_ms + '.json';
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+import { saveJSON } from '../download';
 
 /** An explicit record of one moment. The device cards keep updating below. */
 export default function RigCheck() {
@@ -37,7 +28,7 @@ export default function RigCheck() {
           setError(undefined);
           setRevision(revision + 1);
         }}><RefreshCw size={16} aria-hidden="true" />Refresh</button>
-        {report && <button type="button" onClick={() => download(report)}>
+        {report && <button type="button" onClick={() => saveJSON('psf-rig-' + report.at_ms, report)}>
           <Download size={16} aria-hidden="true" />Save JSON
         </button>}
       </div>

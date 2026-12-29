@@ -99,6 +99,20 @@ Discovery only runs when requested. Use a trusted rig network for
 Alpaca HTTP. See [tested devices and measurements](docs/imagebytes.md).
 For all three, see [mount controls and recovery](docs/mount-drivers.md).
 
+### Measure step times
+
+Open **Setup → Devices → Timings** after a few lights. Expand a row
+for the median, spread (median absolute deviation), 90th percentile
+and links to each event. **Save JSON** exports the readings and
+**Earlier** opens the last equipment load with measurements.
+
+`GET /api/v1/timings` and MCP `get_timings` report up to 2,048
+successful operations per load. Readout includes download. Light
+overhead includes readout and saving. Avoid adding those together.
+**Plan estimates** uses the current camera path and the 90th percentile
+of at least five readings per step. Review these before using them in
+Guard. Capture leaves your plan and timeouts unchanged.
+
 ### Check a running rig
 
 Open **Setup → Devices → Rig check**. Use **Refresh** for a new snapshot
