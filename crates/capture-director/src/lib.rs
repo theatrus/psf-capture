@@ -578,15 +578,18 @@ impl Shared {
         };
         let reason = reason.clone();
         tracing::info!(reason, "the plan's run ended");
-        let mut taken = 0;
-        self.change_run(|run| {
-            (run.stage, run.frame, run.focus_next) = (stage, None, None);
-            taken = run.taken;
-        });
-        if let Err(e) = self.lock().keep(|kept| kept.running = None) {
+        // Snapshot readers and the event stream must agree. Keep the
+        // terminal state private until its final count is in the journal.
+        let mut now = self.lock();
+        let Some(run) = now.run.as_mut() else { return };
+        (run.stage, run.frame, run.focus_next) = (stage, None, None);
+        let taken = run.taken;
+        if let Err(e) = now.keep(|kept| kept.running = None) {
             tracing::error!(error = %e, "the end of the plan's run could not be kept");
         }
         self.record(JournalRecord::PlanEnded { reason, taken });
+        drop(now);
+        self.publish();
         self.wake.notify_one();
     }
 
