@@ -72,7 +72,7 @@ psf-capture run
 - With accounts, this takes one with the **configure** role.
 
 To **connect through INDI**, select **Hardware** in **Setup**, enable
-a camera, focuser or filter wheel, then choose **INDI**. Enter the server
+a camera, mount, focuser or wheel and select **INDI**. Enter the server
 as `host:port`, select **Find**, choose the device and **Save & connect**.
 See [INDI settings and checks](docs/indi.md).
 
@@ -91,6 +91,7 @@ and set **Driver** to **Alpaca**. You can mix native and network devices.
 
 Discovery only runs when requested. Use a trusted rig network for
 Alpaca HTTP. See [tested devices and measurements](docs/imagebytes.md).
+For either bridge, see [mount controls and recovery](docs/mount-drivers.md).
 The command-line options below select native devices and lock Setup.
 
 To **connect real cameras, a focuser and a filter wheel** from the command

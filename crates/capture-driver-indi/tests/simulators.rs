@@ -34,6 +34,8 @@ fn capture_abort_recover() {
         eprintln!("{:?}", driver.state().unwrap());
         driver
     };
+    let mut mount = open("Telescope Simulator", Mount);
+    check_mount(&mut mount);
     let mut camera = open("CCD Simulator", Camera);
     let mut focuser = open("Focuser Simulator", Focuser);
     let mut wheel = open("Filter Simulator", FilterWheel);
@@ -110,6 +112,76 @@ fn capture_abort_recover() {
         };
         assert_eq!(warming.cooler.unwrap().target_c, None);
     }
+}
+
+fn check_mount(mount: &mut Indi) {
+    use DeviceCommand::*;
+    use capture_types::{GuideDirection, MountState};
+    let state = |driver: &mut Indi| -> MountState {
+        let DeviceState::Mount(result) = driver.state().unwrap() else {
+            panic!()
+        };
+        result
+    };
+    let still = |driver: &mut Indi| {
+        let until = std::time::Instant::now() + Duration::from_secs(50);
+        loop {
+            let now = state(driver);
+            if !now.slewing {
+                return now;
+            }
+            assert!(std::time::Instant::now() < until, "{now:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let stop = Interrupt::default();
+    let mut now = state(mount);
+    if now.parked {
+        mount.command(&Unpark {}, &stop).unwrap();
+        now = still(mount);
+    }
+    let dec = (now.dec_degrees - 1.).clamp(-89., 89.);
+    let target = Slew {
+        ra_hours: now.ra_hours,
+        dec_degrees: dec,
+    };
+    mount.command(&target, &stop).unwrap();
+    let now = still(mount);
+    assert!((now.dec_degrees - dec).abs() < 0.01, "{now:?}");
+    assert!(now.tracking);
+    if now.can_guide {
+        mount
+            .command(
+                &PulseGuide {
+                    direction: GuideDirection::South,
+                    milliseconds: 100,
+                },
+                &stop,
+            )
+            .unwrap();
+    }
+    mount
+        .command(
+            &Slew {
+                ra_hours: (now.ra_hours + 3.) % 24.,
+                dec_degrees: 0.,
+            },
+            &stop,
+        )
+        .unwrap();
+    mount.command(&Abort {}, &stop).unwrap();
+    assert!(!state(mount).slewing);
+    mount.command(&Tracking { enabled: false }, &stop).unwrap();
+    assert!(!state(mount).tracking);
+    mount.command(&Park {}, &stop).unwrap();
+    let parked = still(mount);
+    assert!(parked.parked && !parked.tracking, "{parked:?}");
+    assert!(matches!(
+        mount.command(&target, &stop),
+        Err(DeviceError::Rejected(_))
+    ));
+    mount.command(&Unpark {}, &stop).unwrap();
+    assert!(!still(mount).parked);
 }
 
 fn verify_fits(frame: &capture_device::Frame) {

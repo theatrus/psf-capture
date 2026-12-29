@@ -21,6 +21,7 @@ clients can make it impossible to identify which exposure produced a file.
 | Exposure | Light, focus and guide use light frames. Dark, flat and bias need the matching frame type. Abort requires `CCD_ABORT_EXPOSURE`. |
 | Readout | Square bins, crops in delivered pixels, integer gain and offset when exposed by standard properties. Check the returned dimensions. |
 | Cooling | Requires a temperature target and an on/off switch. A reconnect clears the local target. Verify it before resuming. |
+| Mount | Epoch-of-date coordinates, tracking, slew, abort, park, unpark and guide pulses where supported. See [mount controls](mount-drivers.md). |
 | Focuser | Absolute steps. Configure backlash once. Abort needs `FOCUS_ABORT_MOTION`. |
 | Wheel | The first INDI slot maps to slot zero in the API. Keep the driver's filter names or enter one unique name per slot. |
 
@@ -52,7 +53,7 @@ at the server, then resume from **Run**.
   focuser, wheel and telescope simulators, connect the telescope first
   and set `INDI_SIMULATOR_PORT` to the port. Run
   `cargo test --locked -p capture-driver-indi --test simulators -- --ignored --nocapture`.
-  The test moves the simulated devices and changes cooling.
+  The test slews, guides, stops, parks and unparks the simulated mount. It also moves the focuser and wheel and changes cooling.
 
 The Windows client also ran against an isolated Linux INDI 1.7.5 server.
 It saved a 1280 × 1024 light, aborted a 30 s exposure, moved the focuser

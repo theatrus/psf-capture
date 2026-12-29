@@ -16,7 +16,8 @@ export interface GuideDraft {
  *  likeliest guide camera, with the least equipment before it, comes
  *  first. */
 export function guideCameras(devices: readonly DeviceSummary[]): DeviceSummary[] {
-  const mounts = devices.filter((d) => d.class === 'mount').map((d) => d.id);
+  const mounts = devices.filter((d) => d.class === 'mount' &&
+    (d.state?.class !== 'mount' || d.state.can_guide)).map((d) => d.id);
   return devices
     .filter((d) => d.class === 'camera' && d.looks_through.some((id) => mounts.includes(id)))
     .sort((a, b) => a.looks_through.length - b.looks_through.length);

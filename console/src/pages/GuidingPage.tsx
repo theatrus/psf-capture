@@ -151,7 +151,8 @@ export default function GuidingPage() {
   const mayOperate = useMayOperate();
   const cameras = guideCameras(devices);
   if (!cameras.length && !guiding) {
-    return <p className="empty">{loaded ? 'No mounted camera' : 'Connecting…'}</p>;
+    const unsupported = devices.some((d) => d.state?.class === 'mount' && !d.state.can_guide);
+    return <p className="empty">{!loaded ? 'Connecting…' : unsupported ? 'No pulse guiding' : 'No mounted camera'}</p>;
   }
   const running = guiding && !guideEnded(guiding.stage);
   return (

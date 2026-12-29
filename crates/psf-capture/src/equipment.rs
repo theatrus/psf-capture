@@ -43,7 +43,7 @@ const CAMERA_DEADLINE: Duration = Duration::from_secs(120);
 const FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
 const WHEEL_DEADLINE: Duration = Duration::from_secs(90);
 /// A command may wait for an attempt to connect the mount.
-const REGAIN_MOUNT_DEADLINE: Duration = Duration::from_secs(40);
+const MOUNT_DEADLINE: Duration = Duration::from_secs(40);
 
 /// The id for a regain device: the plain one, or regain- in front when the
 /// simulated rig already has it.
@@ -137,6 +137,7 @@ pub fn mount_selection(
     let (address, baud) = match mount.connection.clone() {
         MountConnection::Serial { port, baud } => (MountAddress::Serial(port), baud),
         MountConnection::Network { address } => (MountAddress::Tcp(address), None),
+        MountConnection::Driver { .. } => anyhow::bail!("Use the selected mount driver"),
         MountConnection::Simulated {} => (MountAddress::Simulation, None),
     };
     // a simulated mount starts anew each time, and must not spoil what is
@@ -149,6 +150,16 @@ pub fn mount_selection(
         baud,
         site: Site::new(mount.latitude, mount.longitude)?,
         state: state.or(kept),
+    })
+}
+
+/// The watchdog uses the same bridge as the running owner.
+pub fn bridge_mount(driver: &DriverChoice, site: &MountSetup) -> Result<Box<dyn Driver>> {
+    Ok(match driver {
+        DriverChoice::Indi { address, device } => {
+            Box::new(Indi::mount(address, device, site.longitude)?)
+        }
+        DriverChoice::Alpaca { device } => Box::new(capture_driver_alpaca::telescope(device)?),
     })
 }
 
@@ -216,7 +227,10 @@ impl Parts {
         if let Some(optics) = &setup.optics {
             rig.set_optics(DeviceId::new("main-camera"), optics.clone());
         }
-        let native = setup.mount.is_some()
+        let native = setup
+            .mount
+            .as_ref()
+            .is_some_and(|m| !matches!(m.connection, MountConnection::Driver { .. }))
             || [&setup.main_camera, &setup.guide_camera]
                 .into_iter()
                 .flatten()
@@ -228,15 +242,15 @@ impl Parts {
                 .is_some_and(|w| w.driver.is_none());
         let workers = native.then(|| self.workers()).transpose()?;
         // the mount first: the simulated cameras look where it points
-        if let (Some(mount), Some(workers)) = (&setup.mount, &workers) {
-            rig.add(
-                DeviceId::new("mount"),
-                Box::new(WorkerMount::new(
-                    workers,
+        if let Some(mount) = &setup.mount {
+            let driver: Box<dyn Driver> = match &mount.connection {
+                MountConnection::Driver { driver } => bridge_mount(driver, mount)?,
+                _ => Box::new(WorkerMount::new(
+                    workers.as_ref().context("Missing mount worker")?,
                     mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
                 )),
-                config(REGAIN_MOUNT_DEADLINE),
-            )?;
+            };
+            rig.add(DeviceId::new("mount"), driver, config(MOUNT_DEADLINE))?;
         }
         if let Some(rotator) = &setup.rotator {
             let driver: Box<dyn Driver> = match &rotator.alpaca {

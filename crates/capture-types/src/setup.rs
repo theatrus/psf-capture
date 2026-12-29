@@ -153,6 +153,8 @@ pub enum MountMake {
     /// The motor controllers of a Sky-Watcher, without SynScan.
     Skywatcher,
     TenMicron,
+    /// The selected INDI or ASCOM driver handles the mount protocol.
+    Other,
 }
 
 /// Where a mount is connected.
@@ -161,6 +163,9 @@ pub enum MountMake {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MountConnection {
+    Driver {
+        driver: DriverChoice,
+    },
     Serial {
         /// Such as COM4 or /dev/ttyUSB0.
         port: String,
@@ -385,7 +390,13 @@ impl Setup {
 
 impl MountSetup {
     fn check(&self) -> Result<(), String> {
+        if (self.make == MountMake::Other)
+            != matches!(self.connection, MountConnection::Driver { .. })
+        {
+            return Err("Choose a mount driver or a native mount make".into());
+        }
         match &self.connection {
+            MountConnection::Driver { driver } => driver.check()?,
             MountConnection::Serial { port, baud } => {
                 text("the mount's port", port)?;
                 if *baud == Some(0) {

@@ -97,6 +97,19 @@ describe('the setup’s form', () => {
     expect(() => setupOf(draft)).toThrow('host and port');
   });
 
+  it('switches between native and bridged mounts without carrying over the native port', () => {
+    const draft = draftOf(RIG);
+    draft.mount.driver = { via: 'indi', address: 'rig:7624', name: 'Telescope Simulator', number: '0' };
+    const bridged = setupOf(draft);
+    expect(bridged.mount).toEqual({
+      ...RIG.mount, make: 'other',
+      connection: { by: 'driver', driver: { via: 'indi', address: 'rig:7624', device: 'Telescope Simulator' } },
+    });
+    expect(setupOf(draftOf(bridged))).toEqual(bridged);
+    draft.mount.driver.via = 'native';
+    expect(setupOf(draft)).toEqual(RIG);
+  });
+
   it('keeps a simulated rotator offline and rejects reversed travel bounds', () => {
     const travel = { min_degrees: 10, max_degrees: 175, reversed: true };
     const setup = { ...RIG, rotator: { travel, alpaca: { address: '127.0.0.1:11111', number: 1 } } };

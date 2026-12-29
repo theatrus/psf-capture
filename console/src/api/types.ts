@@ -99,6 +99,12 @@ current: number | null, moving: boolean, };
 export type Homing = "none" | "go_to" | "search";
 
 /**
+ * The controls a driver can perform. A missing set means the native
+ * driver contract from earlier versions of the API.
+ */
+export type MountControls = { slew: boolean, track_before_slew: boolean, track: boolean, park: boolean, unpark: boolean, abort: boolean, };
+
+/**
  * How far a mount's reported position can be trusted. regain's mount
  * worker keeps it; see regain's `docs/mounts.md`.
  */
@@ -106,7 +112,7 @@ export type PositionState = "known" | "assumed" | "unknown";
 
 export type PierSide = "east" | "west";
 
-export type MountState = {
+export type MountState = { controls?: MountControls,
 /**
  * What the mount says it is, with its firmware.
  */
@@ -1312,7 +1318,7 @@ stop_after_minutes: number, };
 /**
  * Whose mount it is, which decides the language it speaks.
  */
-export type MountMake = "zwo" | "ioptron" | "skywatcher" | "ten_micron";
+export type MountMake = "zwo" | "ioptron" | "skywatcher" | "ten_micron" | "other";
 
 /**
  * What a watchdog ends of a mount's motion.
@@ -1322,7 +1328,7 @@ export type MountMotion = "slew" | "tracking";
 /**
  * Where a mount is connected.
  */
-export type MountConnection = { "by": "serial",
+export type MountConnection = { "by": "driver", driver: DriverChoice, } | { "by": "serial",
 /**
  * Such as COM4 or /dev/ttyUSB0.
  */

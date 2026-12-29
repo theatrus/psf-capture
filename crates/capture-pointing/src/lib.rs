@@ -632,6 +632,14 @@ impl Work {
             ra_hours,
             dec_degrees,
         };
+        // ASCOM equatorial slews require tracking. Send it through the
+        // claim so the current position and travel limits are checked too.
+        let state = mount_state(self.mount())?;
+        if !state.tracking && state.controls.is_some_and(|c| c.track_before_slew) {
+            self.claim
+                .command(&id, DeviceCommand::Tracking { enabled: true })
+                .await?;
+        }
         self.claim.command(&id, slew).await?;
         let there = arrived(self.mount(), self.patience, (ra_hours, dec_degrees));
         self.claim.wait(there).await??;

@@ -528,6 +528,20 @@ describe('the console', () => {
     looks,
   });
 
+  it('omits mount operations the driver cannot perform', async () => {
+    stubFetch([]);
+    const limited = { ...mount, backend: 'indi', state: {
+      ...mount.state, homing: 'none', can_set_home: false, can_guide: false,
+      controls: { slew: false, track_before_slew: false, park: false, unpark: false, track: true, abort: false },
+    } } as DeviceSummary;
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    open('/mount', [main, limited]);
+    expect(await screen.findByRole('button', { name: 'Stop tracking' })).toBeEnabled();
+    for (const name of ['Park', 'Find home', 'Slew & centre', 'Start alignment']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+  });
+
   it('follows the live polar correction and targets only the displayed alignment', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

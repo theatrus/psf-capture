@@ -15,30 +15,38 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
   const [ra, setRa] = useState('');
   const [dec, setDec] = useState('');
   const [raHours, decDegrees] = [parse(ra), parse(dec)];
+  const controls = state.controls;
+  const park = state.parked ? controls?.unpark !== false : controls?.park !== false;
+  const track = controls?.track !== false;
+  const needsTracking = controls?.track_before_slew && !state.tracking;
+  const canSlew = !busy && !state.slewing && !state.parked && !needsTracking &&
+    raHours !== null && raHours >= 0 && raHours < 24 &&
+    decDegrees !== null && decDegrees >= -90 && decDegrees <= 90;
   return (
     <div className="controls">
-      <div className="row">
-        <button
+      {(park || track) && <div className="row">
+        {park && <button
           type="button"
-          disabled={busy}
+          disabled={busy || state.slewing}
           onClick={() => void send(state.parked ? { command: 'unpark' } : { command: 'park' })}
         >
           {state.parked ? 'Unpark' : 'Park'}
-        </button>
-        <button
+        </button>}
+        {track && <button
           type="button"
-          disabled={busy}
+          disabled={busy || state.slewing || (state.parked && !state.tracking)}
           onClick={() => void send({ command: 'tracking', enabled: !state.tracking })}
         >
           {state.tracking ? 'Stop tracking' : 'Track'}
-        </button>
-      </div>
-      {showSlew && (
+        </button>}
+      </div>}
+      {showSlew && controls?.slew !== false && needsTracking && !state.parked && <span className="muted">Start tracking first</span>}
+      {showSlew && controls?.slew !== false && (
         <form
           className="row"
           onSubmit={(event) => {
             event.preventDefault();
-            if (raHours !== null && decDegrees !== null) {
+            if (canSlew) {
               void send({ command: 'slew', ra_hours: raHours, dec_degrees: decDegrees });
             }
           }}
@@ -52,7 +60,7 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
             Dec (°)
             <input type="number" step="any" value={dec} onChange={(e) => setDec(e.target.value)} />
           </label>
-          <button type="submit" disabled={busy || raHours === null || decDegrees === null}>
+          <button type="submit" disabled={!canSlew}>
             Slew
           </button>
         </form>

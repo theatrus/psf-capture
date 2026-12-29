@@ -251,9 +251,25 @@ pub enum Homing {
     Search,
 }
 
+/// The controls a driver can perform. A missing set means the native
+/// driver contract from earlier versions of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MountControls {
+    pub slew: bool,
+    pub track_before_slew: bool,
+    pub track: bool,
+    pub park: bool,
+    pub unpark: bool,
+    pub abort: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MountState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub controls: Option<MountControls>,
     /// What the mount says it is, with its firmware.
     #[serde(default)]
     pub model: Option<String>,
@@ -2077,6 +2093,7 @@ mod tests {
                 parked: false,
                 at_home: false,
                 homing: Homing::Search,
+                controls: None,
                 can_set_home: true,
                 can_guide: true,
                 guide_rate: Some(0.5),

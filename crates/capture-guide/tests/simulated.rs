@@ -144,6 +144,7 @@ async fn bench() -> Bench {
             parked: false,
             at_home: false,
             homing: Homing::Search,
+            controls: None,
             can_set_home: true,
             can_guide: true,
             guide_rate: None,

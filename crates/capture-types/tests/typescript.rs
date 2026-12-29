@@ -41,6 +41,7 @@ fn the_consoles_declarations_match_the_types() {
             FocuserState,
             FilterWheelState,
             Homing,
+            MountControls,
             PositionState,
             PierSide,
             MountState,

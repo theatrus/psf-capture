@@ -157,6 +157,7 @@ impl Driver for RegainMount {
                 (_, true) => Homing::GoTo,
                 _ => Homing::None,
             },
+            controls: None,
             can_set_home: can.set_home,
             can_guide: can.pulse_guide,
             guide_rate: s.guide_rate,

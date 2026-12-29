@@ -8,7 +8,7 @@ function stoppable({ running, held_by, state }: DeviceSummary): boolean {
   const used = running !== null || held_by !== null;
   switch (state?.class) {
     case 'mount':
-      return used || state.slewing;
+      return state.controls?.abort !== false && (used || state.slewing);
     case 'rotator':
       return running !== null || state.moving;
     case 'focuser':

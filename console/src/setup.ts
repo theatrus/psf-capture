@@ -39,6 +39,7 @@ export interface SetupDraft {
   mount: {
     on: boolean;
     make: MountMake;
+    driver: DriverDraft;
     by: MountConnection['by'];
     port: string;
     baud: string;
@@ -119,8 +120,9 @@ export function draftOf({ simulate, rotator, clearance, optics, mount, main_came
     },
     mount: {
       on: mount !== null,
-      make: mount?.make ?? 'zwo',
-      by: connection?.by ?? 'serial',
+      make: mount?.make === 'other' ? 'zwo' : mount?.make ?? 'zwo',
+      driver: driverDraft(connection?.by === 'driver' ? connection.driver : undefined),
+      by: connection?.by === 'driver' ? 'serial' : connection?.by ?? 'serial',
       port: connection?.by === 'serial' ? connection.port : '',
       baud: connection?.by === 'serial' ? String(connection.baud ?? '') : '',
       address: connection?.by === 'network' ? connection.address : '',
@@ -182,8 +184,12 @@ function accessory(driver: DriverDraft, serial: string) {
   return selected ? { driver: selected, serial: null } : { serial: serial.trim() || null };
 }
 
-function connectionOf({ by, port, baud, address }: SetupDraft['mount']): MountConnection {
+function connectionOf({ by, port, baud, address, driver }: SetupDraft['mount']): MountConnection {
+  const selected = driverOf(driver);
+  if (selected) return { by: 'driver', driver: selected };
   switch (by) {
+    case 'driver':
+      throw new Error('Choose a mount driver');
     case 'serial':
       return { by, port: port.trim(), baud: baud.trim() ? whole(baud, 'The rate') : null };
     case 'network':
@@ -263,7 +269,7 @@ export function setupOf({ simulate, rotator, clearance, optics, mount, main, gui
     ...(main.on ? rotatorOf(rotator, false) : {}),
     mount: mount.on
       ? {
-          make: mount.make,
+          make: mount.driver.via === 'native' ? mount.make : 'other',
           connection: connectionOf(mount),
           latitude: number(mount.latitude, 'The latitude', -90, 90),
           longitude: number(mount.longitude, 'The longitude', -180, 180),

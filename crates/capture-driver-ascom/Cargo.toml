@@ -10,8 +10,10 @@ publish.workspace = true
 
 [dependencies]
 capture-device.workspace = true
+capture-astro.workspace = true
 capture-types.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

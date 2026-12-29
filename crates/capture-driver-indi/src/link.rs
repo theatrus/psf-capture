@@ -113,6 +113,7 @@ pub fn discover(address: &str) -> Result<Vec<FoundDriver>> {
                         .and_then(|n| n.parse::<u32>().ok())
                         .unwrap_or(0),
                     "CCD_EXPOSURE" => 2,
+                    "EQUATORIAL_EOD_COORD" => 1,
                     "FILTER_SLOT" => 16,
                     "ABS_FOCUS_POSITION" => 8,
                     _ => continue,
@@ -135,6 +136,7 @@ pub fn discover(address: &str) -> Result<Vec<FoundDriver>> {
             continue;
         }
         for (bit, class) in [
+            (1, DeviceClass::Mount),
             (2, DeviceClass::Camera),
             (8, DeviceClass::Focuser),
             (16, DeviceClass::FilterWheel),
@@ -190,7 +192,8 @@ impl Link {
             }
             link.pump(TICK)?;
         }
-        if !link.on("CONNECTION", "CONNECT") {
+        let opening = !link.on("CONNECTION", "CONNECT");
+        if opening {
             link.switch("CONNECTION", "CONNECT")?;
             if !link.on("CONNECTION", "CONNECT") {
                 return Err(lost(format!("Cannot connect {device}")));
@@ -204,6 +207,14 @@ impl Link {
             }
             link.pump(TICK)?;
         }
+        // Some mounts define coordinates at (0,0) before their first
+        // telemetry tick. Allow the driver to publish its initial position.
+        if opening && required.contains(&"EQUATORIAL_EOD_COORD") {
+            let until = Instant::now() + Duration::from_secs(2);
+            while !link.changed.contains("EQUATORIAL_EOD_COORD") && Instant::now() < until {
+                link.pump(TICK)?;
+            }
+        }
         // Collect the optional definitions that follow the mandatory ones.
         // A busy telemetry stream must not postpone readiness forever.
         let until = Instant::now() + Duration::from_millis(300);
@@ -211,6 +222,25 @@ impl Link {
         link.connected = true;
         link.refresh()?;
         Ok(link)
+    }
+
+    /// A fresh sample is essential for park confirmation and for stopping
+    /// a mount after a driver or daemon restart. Busy is a valid answer.
+    pub fn sample(&mut self, names: &[&str]) -> Result<()> {
+        let rev = self.revision;
+        for &name in names {
+            self.query(Some(name))?;
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        for &name in names {
+            while self.prop(name).map_err(lost)?.revision <= rev {
+                if Instant::now() >= until {
+                    return Err(lost(format!("No fresh {name}")));
+                }
+                self.pump(TICK)?;
+            }
+        }
+        Ok(())
     }
 
     fn query(&mut self, name: Option<&str>) -> Result<()> {

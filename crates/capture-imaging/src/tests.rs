@@ -60,6 +60,7 @@ fn mount(position_state: PositionState) -> DeviceSummary {
         parked: false,
         at_home: false,
         homing: capture_types::Homing::Search,
+        controls: None,
         can_set_home: true,
         can_guide: true,
         guide_rate: None,

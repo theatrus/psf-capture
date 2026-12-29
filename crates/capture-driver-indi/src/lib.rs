@@ -4,6 +4,7 @@ mod accessories;
 mod camera;
 mod image;
 mod link;
+mod mount;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -27,6 +28,7 @@ pub struct Indi {
     retry: Instant,
     delay: Duration,
     last: Option<Frame>,
+    longitude: Option<f64>,
 }
 
 impl Indi {
@@ -51,7 +53,17 @@ impl Indi {
             retry: Instant::now(),
             delay: Duration::from_secs(1),
             last: None,
+            longitude: None,
         })
+    }
+
+    pub fn mount(address: &str, device: &str, longitude: f64) -> Result<Self> {
+        if !(-180.0..=180.0).contains(&longitude) {
+            return Err(DeviceError::Rejected("Check site longitude".into()));
+        }
+        let mut driver = Self::new(address, device, DeviceClass::Mount, vec![])?;
+        driver.longitude = Some(longitude);
+        Ok(driver)
     }
 
     fn read(&mut self) -> Result<DeviceState> {
@@ -60,6 +72,7 @@ impl Indi {
             Camera => &["CCD_EXPOSURE", "CCD1", "CCD_INFO"],
             Focuser => &["ABS_FOCUS_POSITION"],
             FilterWheel => &["FILTER_SLOT"],
+            Mount => mount::REQUIRED,
             _ => return Err(DeviceError::Rejected("Unsupported INDI device".into())),
         };
         let link = match &mut self.link {
@@ -88,6 +101,11 @@ impl Indi {
                     self.last.as_ref(),
                 )?))
             }
+            Mount => Ok(DeviceState::Mount(mount::state(
+                link,
+                &self.device,
+                self.longitude,
+            )?)),
             Focuser => Ok(DeviceState::Focuser(accessories::focuser(link)?)),
             FilterWheel => Ok(DeviceState::FilterWheel(accessories::wheel(
                 link,
@@ -109,6 +127,7 @@ impl Indi {
         link.refresh()?;
         match self.class {
             Camera => camera::command(link, &self.device, &mut self.last, command, stop),
+            Mount => mount::command(link, &self.device, self.longitude, command, stop),
             Focuser => accessories::focus(link, command, stop),
             FilterWheel => accessories::select(link, &self.filters, command, stop),
             _ => Err(not_for(self.class, command)),
@@ -149,6 +168,11 @@ impl Driver for Indi {
         self.last.clone()
     }
     fn close(&mut self) {
+        if self.class == DeviceClass::Mount
+            && let Some(link) = self.link.as_mut()
+        {
+            let _ = mount::stop_if_moving(link);
+        }
         // CONNECTION is shared, even by other roles of the same camera.
         self.link = None;
     }

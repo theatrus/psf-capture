@@ -405,9 +405,11 @@ dependencies = [
 name = "capture-driver-ascom"
 version = "0.1.0"
 dependencies = [
+ "capture-astro",
  "capture-device",
  "capture-types",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -415,6 +417,7 @@ name = "capture-driver-indi"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "capture-astro",
  "capture-device",
  "capture-imaging",
  "capture-types",

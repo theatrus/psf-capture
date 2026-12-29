@@ -163,6 +163,8 @@ export default function MountPage() {
   const mounts = devices.filter((d) => d.class === 'mount');
   const available = [...mounts.filter((d) => !lost.includes(d)), ...devices.filter((d) => d.class === 'rotator')];
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
+  const slewCameras = cameras.filter((camera) => mounts.some((m) => camera.looks_through.includes(m.id) &&
+    (m.state?.class !== 'mount' || m.state.controls?.slew !== false)));
   if (!mounts.length && !centering && !polar) {
     return <p className="empty">{loaded ? 'No mount' : 'Connecting…'}</p>;
   }
@@ -171,7 +173,7 @@ export default function MountPage() {
     <div className="workspace mount">
       <div className="mount-target">
         {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
-        {(!running || aligning) && <PolarAlign cameras={cameras} />}
+        {(!running || aligning) && <PolarAlign cameras={slewCameras} />}
         {!aligning && safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
@@ -193,7 +195,7 @@ export default function MountPage() {
           (running ? (
             <Cancel />
           ) : (
-            cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
+            slewCameras.length > 0 && <StartForm cameras={slewCameras} devices={devices} last={centering} />
           ))}
         {!aligning && (centering ? <Report centering={centering} /> : !mayOperate && cameras.length > 0 && <p className="empty">No target</p>)}
         {!cameras.length && !centering && <p className="empty">No mounted camera</p>}

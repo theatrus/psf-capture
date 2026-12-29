@@ -82,6 +82,7 @@ fn list(address: &str) -> Result<Vec<FoundDriver>, DeviceError> {
     let mut selected = Vec::new();
     for d in devices {
         let class = match d.kind.to_ascii_lowercase().as_str() {
+            "telescope" => DeviceClass::Mount,
             "camera" => DeviceClass::Camera,
             "focuser" => DeviceClass::Focuser,
             "filterwheel" => DeviceClass::FilterWheel,

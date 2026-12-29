@@ -20,10 +20,12 @@
 
 use crate::equipment::{self, RigSetup};
 use anyhow::{Context, Result, bail};
-use capture_driver_regain::{Workers, park_mount, stop_mount};
+mod mount;
 use capture_safety::{Emergency, Roof, RoofPace, Safety};
 use capture_store::Journal;
+use capture_types::MountConnection;
 use capture_types::{DeviceId, JournalRecord, MountMotion, MountSetup, RoofState, SafetySource};
+use mount::Recovery;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader};
@@ -353,7 +355,6 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
         roofs,
         at_once,
     } = *charge;
-    let workers = equipment::workers(args.regain_workers.as_deref(), false)?;
     let after = match at_once {
         true => Duration::ZERO,
         false => Duration::from_secs(u64::from(mount.stop_after_minutes) * 60),
@@ -361,7 +362,6 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
     let watch = Watch {
         args,
         gone: Instant::now(),
-        workers,
         mount,
         roofs,
         runtime: tokio::runtime::Builder::new_current_thread()
@@ -379,7 +379,6 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
 struct Watch<'a> {
     args: &'a WatchdogArgs,
     gone: Instant,
-    workers: Workers,
     mount: MountSetup,
     roofs: Vec<SafetySource>,
     /// For asking the roofs.
@@ -535,17 +534,19 @@ impl Watch<'_> {
         for roof in self.roofs.iter().filter(|r| !r.clears) {
             under.push((roof, state(roof)?));
         }
-        let selection = self.selection()?;
         let mut closable = under.iter().filter(|(r, _)| r.closes).peekable();
         let shut = closable.peek().is_some() && closable.all(|(_, now)| *now == RoofState::Closed);
         if shut {
             // over a mount that has to stand where it is
-            stop_mount(&self.workers, &selection, true)?;
+            self.connect_mount()?.stop(true)?;
         } else {
             // one that is parked already is no trouble under a roof that is
             // half closed, but it must not move there
             let moves = under.iter().all(|(_, now)| *now == RoofState::Open);
-            if !park_mount(&self.workers, &selection, moves, || self.daemon_is_back())? {
+            if !self
+                .connect_mount()?
+                .park(moves, || self.daemon_is_back())?
+            {
                 return Ok(false);
             }
             tracing::info!("the mount is parked");
@@ -558,12 +559,19 @@ impl Watch<'_> {
         Ok(true)
     }
 
-    fn selection(&self) -> Result<capture_driver_regain::MountSelection> {
-        equipment::mount_selection(
+    fn connect_mount(&self) -> Result<Recovery> {
+        if let MountConnection::Driver { driver } = &self.mount.connection {
+            return Ok(Recovery(equipment::bridge_mount(driver, &self.mount)?));
+        }
+        let workers = equipment::workers(self.args.regain_workers.as_deref(), false)?;
+        let selection = equipment::mount_selection(
             &self.mount,
             Some(&self.args.data_dir),
             self.args.mount_state.clone(),
-        )
+        )?;
+        Ok(Recovery(Box::new(capture_driver_regain::recovery_mount(
+            &workers, &selection,
+        )?)))
     }
 
     /// Ends a slew, or all motion, unless a daemon is back. What it did, or
@@ -573,8 +581,9 @@ impl Watch<'_> {
         if self.daemon_is_back()? {
             return Ok(Try::Back);
         }
-        let selection = self.selection()?;
-        let result = stop_mount(&self.workers, &selection, motion == MountMotion::Tracking);
+        let result = self
+            .connect_mount()
+            .and_then(|mut m| m.stop(motion == MountMotion::Tracking));
         let (tried, problem) = match result {
             Ok(was) => {
                 let stopped = match motion {
@@ -618,7 +627,7 @@ impl Watch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capture_types::{MountConnection, MountMake};
+    use capture_types::MountMake;
 
     fn mount() -> Option<Box<Charge>> {
         let mount = MountSetup {

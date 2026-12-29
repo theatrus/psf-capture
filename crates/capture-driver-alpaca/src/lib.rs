@@ -10,6 +10,11 @@ pub use rotator::Rotator;
 use capture_device::{DeviceError, Driver};
 use capture_types::AlpacaAddress;
 
+pub fn telescope(address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
+    let api = wire::Api::new(address, "telescope", 4)?;
+    Ok(capture_driver_ascom::Telescope::new(api))
+}
+
 pub fn camera(name: String, address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
     let api = wire::Api::new(address, "camera", 4)?;
     Ok(capture_driver_ascom::Camera::new(name, api))

@@ -278,7 +278,9 @@ function Form({ state }: { state: SetupState }) {
               </div>
             )}
             <Part name="Mount" on={mount.on} onSwitch={(on) => setMount({ on })}>
-              <div className="row">
+              <DriverFields name="Mount" kind="mount" native="regain" driver={mount.driver}
+                onChange={(driver) => setMount({ driver })} />
+              {mount.driver.via === 'native' && <div className="row">
                 <Select label="Make" value={mount.make} options={MAKES} onChange={(make) => setMount({ make })} />
                 <Select label="Connection" value={mount.by} options={WAYS} onChange={(by) => setMount({ by })} />
                 {mount.by === 'serial' && (
@@ -306,7 +308,7 @@ function Form({ state }: { state: SetupState }) {
                     onChange={(address) => setMount({ address })}
                   />
                 )}
-              </div>
+              </div>}
               <div className="row">
                 <Text
                   label="Latitude (°)"

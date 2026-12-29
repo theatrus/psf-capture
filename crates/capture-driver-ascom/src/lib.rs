@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 mod accessories;
 mod camera;
+mod mount;
 pub use accessories::{FilterWheel, Focuser};
 pub use camera::Camera;
+pub use mount::Telescope;
 
 pub type Result<T> = std::result::Result<T, DeviceError>;
 

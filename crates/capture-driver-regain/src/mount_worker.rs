@@ -14,7 +14,7 @@
 use crate::Workers;
 use crate::mount::RegainMount;
 use crate::worker::{Retry, start};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt};
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState, MountMake};
 use regain_core::accessory::AccessoryWorker;
@@ -26,19 +26,13 @@ use regain_mount::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long a worker may take to open the mount's link and introduce it.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request may take. regain ends an exchange with the mount
 /// after 3 s at most, and a request has a few.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a mount takes to come to a halt at most.
-const HALT: Duration = Duration::from_secs(10);
-/// How long a mount has to park.
-const PARKS: Duration = Duration::from_secs(300);
-/// So many times in a row it has to say that it is parked.
-const CONFIRMS: u32 = 3;
 /// How often a mount may refuse the site and time before it is used
 /// without them.
 const REFUSALS: u32 = 2;
@@ -53,6 +47,7 @@ fn vendor(make: MountMake) -> &'static str {
         MountMake::Ioptron => "ioptron",
         MountMake::Skywatcher => "skywatcher",
         MountMake::TenMicron => "10micron",
+        MountMake::Other => "other",
     }
 }
 
@@ -62,6 +57,7 @@ fn name(make: MountMake) -> &'static str {
         MountMake::Ioptron => "iOptron mount",
         MountMake::Skywatcher => "Sky-Watcher mount",
         MountMake::TenMicron => "10Micron mount",
+        MountMake::Other => "Other mount",
     }
 }
 
@@ -321,107 +317,11 @@ fn tell_site_and_time(mount: &mut Remote, site: Site) -> Result<()> {
     mount.set_time(i64::try_from(next)?, offset)
 }
 
-/// How a mount was when it was stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WasMoving {
-    pub slewing: bool,
-    pub tracking: bool,
-    /// Whether it tracks now.
-    pub still_tracking: bool,
-}
-
-/// Opens a mount only to stop it: its slew, and its tracking too if
-/// `tracking`. For when no daemon has it. Fails unless the mount says that
-/// it has stopped.
-pub fn stop_mount(
-    workers: &Workers,
-    selection: &MountSelection,
-    tracking: bool,
-) -> Result<WasMoving> {
-    let mut mount = Remote::open(workers, selection)?;
-    let was = mount.status()?;
-    if was.slewing {
-        mount.abort()?;
-    }
-    if tracking && (was.tracking || was.slewing) {
-        mount.set_tracking(false)?;
-    }
-    let deadline = Instant::now() + HALT;
-    loop {
-        let now = mount.status()?;
-        if !now.slewing && !(tracking && now.tracking) {
-            return Ok(WasMoving {
-                slewing: was.slewing,
-                tracking: was.tracking,
-                still_tracking: now.tracking,
-            });
-        }
-        if Instant::now() > deadline {
-            bail!("The mount was told to stop, and still moves");
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-/// Parks a mount through a worker of its own, and waits until the mount has
-/// said a few times that it is parked. For when no daemon has it. False if
-/// `give_way` said so meanwhile; the mount is stopped then. One that is not
-/// parked and may not move is stopped, and that is an error.
-pub fn park_mount(
-    workers: &Workers,
-    selection: &MountSelection,
-    may_move: bool,
-    mut give_way: impl FnMut() -> Result<bool>,
-) -> Result<bool> {
-    let mut mount = Remote::open(workers, selection)?;
-    let began = Instant::now();
-    let wait = || std::thread::sleep(Duration::from_millis(200));
-    let mut now = mount.status()?;
-    if now.slewing {
-        // on its way to park, maybe, but nobody knows
-        mount.abort()?;
-        while mount.status()?.slewing {
-            if began.elapsed() > HALT {
-                bail!("The mount was told to stop, and still moves");
-            }
-            wait();
-        }
-        now = mount.status()?;
-    }
-    if !now.parked {
-        if !may_move {
-            bail!("The mount is not parked, and cannot under a roof that is not known to be open");
-        }
-        mount.park()?;
-    }
-    let mut confirmed = 0;
-    loop {
-        let now = mount.status()?;
-        if let Some(fault) = now.fault {
-            bail!("{fault}");
-        }
-        if now.parked && now.position_state == PositionState::Unknown {
-            bail!("The mount says that it is parked, but does not know where it points");
-        }
-        confirmed = match now.parked && !now.slewing && !now.tracking {
-            true => confirmed + 1,
-            false => 0,
-        };
-        if confirmed >= CONFIRMS {
-            return Ok(true);
-        }
-        if give_way()? {
-            // the worker stops a slew as it ends
-            return Ok(false);
-        }
-        if began.elapsed() > PARKS {
-            bail!(
-                "The mount had not parked after {} minutes",
-                PARKS.as_secs() / 60
-            );
-        }
-        wait();
-    }
+/// Open a native mount for watchdog recovery without changing site or time.
+/// One connection, no retries or motion at open.
+pub fn recovery_mount(workers: &Workers, selection: &MountSelection) -> Result<RegainMount> {
+    let mount = Remote::open(workers, selection)?;
+    Ok(RegainMount::over(name(selection.make), Box::new(mount)))
 }
 
 /// A mount through its own worker, which it connects again when it loses

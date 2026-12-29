@@ -25,6 +25,7 @@ pub mod images;
 pub mod interrupt;
 pub mod operator;
 pub mod owner;
+pub mod telescope;
 
 pub use analysis::{Analyst, Analysts, InProcess};
 pub use bus::{EventBus, Subscription};
