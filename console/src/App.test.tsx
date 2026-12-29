@@ -1483,6 +1483,21 @@ describe('the console', () => {
     expect(screen.queryByText('Last saved')).toBeNull();
   });
 
+  it('keeps an older frame link when Run pins the default camera', async () => {
+    const old = frame(2, { capture_id: 82, file: 'old.fits' });
+    const fetch = stubFetch([]);
+    fetch.mockImplementation((url: string) => {
+      const data = url === 'api/v1/captures/82'
+        ? { camera: 'guide', frame: old, analysis: analysis(2), solve: null } : [];
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
+    });
+    open('/run?capture=82', [camera(frame(6)), camera(null, 'main')]);
+    await waitFor(() => expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview'));
+    expect(screen.getByText('Saved #82')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Live' }));
+    expect(screen.queryByText('Saved #82')).toBeNull();
+  });
+
   it('keeps a saved frame selected while the run takes a new light and returns to Live', async () => {
     const old = frame(2, { capture_id: 82, file: 'old.fits', object: 'M 42', filter: 'Ha' });
     const fetch = stubFetch([]);
@@ -2820,6 +2835,7 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Files' }));
     expect(events()).toHaveLength(1);
     expect(events()[0]).toHaveTextContent('night/Ha_1.fits');
+    expect(within(events()[0]).getByRole('link')).toHaveAttribute('href', '/run/main?capture=18');
     const search = screen.getByRole('searchbox', { name: 'Search events' });
     await userEvent.type(search, 'MAIN ha_2');
     expect(screen.getByText('No matches')).toBeInTheDocument();

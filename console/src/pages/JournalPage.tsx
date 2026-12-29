@@ -51,9 +51,12 @@ function SingleEvent({ seq }: { seq: number }) {
 export default function JournalPage() {
   const [search, setSearch] = useSearchParams();
   const seq = Number(search.get('entry'));
-  const { journal } = useRig();
+  const { journal, devices } = useRig();
+  const cameras = new Set(devices.filter(d => d.class === 'camera').map(d => d.id));
   const { list } = useAlerts();
   const [query, setQuery] = useState('');
+  const frameLink = (camera: string, id: number) =>
+    `/run${cameras.has(camera) ? '/' + encodeURIComponent(camera) : ''}?capture=${id}`;
   const [opened, setOpened] = useState<number | null>(null);
   const view = search.get('view');
   const filter = view === 'alerts' ? 'Alerts' : view === 'files' ? 'Files' : 'All';
@@ -126,7 +129,7 @@ export default function JournalPage() {
               ) : (
                 <span className={attention ? 'attention' : undefined}>
                   {attention && <TriangleAlert size={16} aria-label="Alert" />}
-                  {details ? <Link to={`/journal?entry=${seq}`}>{text}</Link> : capture ? <Link to={`/run?capture=${capture}`}>{text}</Link> : text}
+                  {details ? <Link to={`/journal?entry=${seq}`}>{text}</Link> : capture ? <Link to={frameLink(source, capture)}>{text}</Link> : text}
                 </span>
               )}
             </li>
