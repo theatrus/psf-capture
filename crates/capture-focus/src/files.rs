@@ -93,9 +93,9 @@ impl Row {
             if frame.image_type != ImageType::Focus
                 || frame.file.as_ref() != Some(&file)
                 || frame.capture_id != Some(issued)
-                || file
-                    .rsplit_once('/')
-                    .is_none_or(|(dir, name)| dir != folder || !name.ends_with(".fits"))
+                || file.rsplit_once('/').is_none_or(|(dir, name)| {
+                    dir != folder || capture_types::ImageFormat::of_capture(name).is_none()
+                })
             {
                 blocked = Some("Check frame receipts");
                 continue;
@@ -317,11 +317,13 @@ fn verify_frame(
         .file
         .rsplit_once('/')
         .ok_or_else(|| reject("Missing focus folder"))?;
-    if focus_folder(images, folder)? != dir || !name.ends_with(".fits") {
+    if focus_folder(images, folder)? != dir
+        || capture_types::ImageFormat::of_capture(name).is_none()
+    {
         return Err(reject("Check focus folder"));
     }
     let path = regular(dir, name)?;
-    // The same verified Seiza read as History. Size, SHA-256 and FITS
+    // The same verified Seiza read as History. Size, SHA-256 and image
     // contents must match the journal for the original exposure.
     let frame = images.load(file, issued).map_err(reject)?;
     if frame.summary.image_type != ImageType::Focus || frame.summary.capture_id != Some(issued) {

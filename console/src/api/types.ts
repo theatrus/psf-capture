@@ -1755,9 +1755,15 @@ seconds: number,
 address: string | null, };
 
 /**
+ * Lossless on-disk format for local camera frames. Managed captures
+ * always use the format expected by Guard.
+ */
+export type ImageFormat = "fits" | "xisf";
+
+/**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = { rotator?: RotatorSetup, clearance?: MountLimits,
+export type Setup = { image_format?: ImageFormat, rotator?: RotatorSetup, clearance?: MountLimits,
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.

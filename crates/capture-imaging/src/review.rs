@@ -1,16 +1,14 @@
-//! Read only complete, journaled FITS files in this image folder.
+//! Read only complete, journaled FITS or XISF files in this image folder.
 
 use super::{Digest, Saved, Sha256, hex};
 use capture_device::{Frame, Sensor, Shot};
-use capture_types::ImageType;
-use seiza_fits::{FitsImage, Pixels};
+use capture_types::{ImageFormat, ImageType};
+use seiza_fits::Pixels;
 use std::path::{Component, Path};
 
 pub(super) fn load(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
-    if !saved.file.ends_with(".fits") {
-        return Err("Invalid capture file".into());
-    }
-    read(root, saved, issued)
+    let format = ImageFormat::of_capture(&saved.file).ok_or("Invalid capture file")?;
+    read(root, saved, issued, format)
 }
 
 /// Verify both names under the configured image folder. Never replace
@@ -23,12 +21,12 @@ pub(super) fn recover(
 ) -> Result<(), String> {
     let part = Path::new(temporary);
     let final_path = Path::new(&saved.file);
+    let format = ImageFormat::of_capture(&saved.file).ok_or("Invalid staged capture path")?;
     if part.parent() != final_path.parent()
         || !part
             .file_name()
             .and_then(|v| v.to_str())
             .is_some_and(|n| n.starts_with(".saving-") && n.ends_with(".part"))
-        || !saved.file.ends_with(".fits")
         || !final_path
             .components()
             .all(|p| matches!(p, Component::Normal(_)))
@@ -44,6 +42,7 @@ pub(super) fn recover(
                 ..saved.clone()
             },
             issued,
+            format,
         )?;
         let source = root.join(part);
         if source
@@ -73,7 +72,7 @@ pub(super) fn recover(
     Ok(())
 }
 
-fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
+fn read(root: &Path, saved: &Saved, issued: u64, format: ImageFormat) -> Result<Frame, String> {
     let file = Path::new(&saved.file);
     if !file
         .components()
@@ -103,7 +102,7 @@ fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
     if hex(&Sha256::digest(&bytes)) != saved.sha256 {
         return Err("Capture file changed".into());
     }
-    let fits = FitsImage::from_bytes(&bytes).map_err(|_| "Invalid capture file")?;
+    let fits = super::decode(&bytes, format).map_err(|_| "Invalid capture file")?;
     drop(bytes);
     let text = |key| fits.header_str(key).map(str::trim_end);
     let image_type = match text("IMAGETYP") {

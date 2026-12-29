@@ -14,6 +14,7 @@ import type {
 /** A setup as its form has it: a part that is off keeps its fields. */
 export interface SetupDraft {
   simulate: boolean;
+  imageFormat: NonNullable<Setup['image_format']>;
   rotator: { on: boolean; driver: DriverDraft; min: string; max: string; reversed: boolean };
   clearance: {
     on: boolean;
@@ -87,10 +88,11 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, image_format, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
+    imageFormat: image_format ?? 'fits',
     rotator: {
       on: !!rotator,
       driver: driverDraft(rotator?.ascom
@@ -268,12 +270,14 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
 
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, imageFormat, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+  const format = imageFormat === 'xisf' ? { image_format: imageFormat } : {};
   if (simulate) {
-    return { simulate, ...rotatorOf(rotator, true), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...format, ...rotatorOf(rotator, true), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
+    ...format,
     ...(mount.on && clearance.on && { clearance: limitsOf(clearance) }),
     ...(main.on ? opticsOf(optics) : {}),
     ...(main.on ? rotatorOf(rotator, false) : {}),

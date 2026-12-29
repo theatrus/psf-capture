@@ -1418,3 +1418,43 @@ test('select a moving target, cancel, then reload the sequence for a fresh solve
   await expect(page.getByRole('img', { name: /^Frame / })).toBeVisible();
   await fits();
 });
+
+test('switch local files and review both XISF and FITS after restart', async ({ page, simulator, request }) => {
+  test.setTimeout(90_000);
+  await simulator.stop();
+  await simulator.start('editable');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const format = page.getByRole('combobox', { name: 'Local files', exact: true });
+  const captures = async () => (await (await request.get(simulator.url + '/api/v1/captures')).json()).data;
+  const fits = async () => expect(await page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  for (const next of ['xisf', 'fits']) {
+    await page.goto(simulator.url + '/#/setup');
+    await expect(format).toHaveValue(next === 'xisf' ? 'fits' : 'xisf');
+    await format.selectOption(next);
+    await fits();
+    await button('Save & connect').click();
+    await expect(page).toHaveURL(/#\/devices$/);
+    await page.goto(simulator.url);
+    const step = page.getByRole('listitem', { name: 'Step 1' });
+    await step.getByLabel('Seconds').fill('0.25');
+    await step.getByLabel('Frames').fill('1');
+    await button('Start run').click();
+    await expect.poll(async () => (await captures())[0]?.record.file).toMatch(new RegExp('\\.' + next + '$'));
+    await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+  }
+  await simulator.stop();
+  await simulator.start('saved');
+  await page.goto(simulator.url);
+  await button('Frame history').click();
+  const dialog = page.getByRole('dialog', { name: 'Frame history' });
+  await expect(dialog.getByRole('button', { name: /FITS/ })).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: /XISF/ })).toHaveCount(1);
+  await fits();
+  await dialog.getByRole('button', { name: /XISF/ }).click();
+  await expect(page.locator('.review-caption')).toContainText('XISF');
+  await expect(page.getByRole('img', { name: /^Frame / })).toHaveJSProperty('naturalWidth', 800);
+  await button('100%').click();
+  await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
+  await fits();
+});

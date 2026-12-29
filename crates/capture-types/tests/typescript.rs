@@ -206,6 +206,7 @@ fn the_consoles_declarations_match_the_types() {
             SignedInDevice,
             SignIn,
             PairingCode,
+            ImageFormat,
             Setup,
             HorizonPoint,
             PierLimits,

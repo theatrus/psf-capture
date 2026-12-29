@@ -25,6 +25,7 @@ function parts(s: Setup): Record<keyof Setup, string> {
     : r?.alpaca ? driver({ via: 'alpaca', device: r.alpaca }) : 'Simulated';
   return {
     simulate: s.simulate ? 'Simulated' : 'Hardware',
+    image_format: (s.image_format ?? 'fits').toUpperCase(),
     mount: mount ? join(make[mount.make], via, `${mount.latitude}°, ${mount.longitude}°`, `Stop after ${mount.stop_after_minutes} min`) : '',
     clearance: c ? join(
       `Alt ${c.min_altitude}° to ${c.max_altitude}°`, `Dec ${c.min_declination}° to ${c.max_declination}°`,
@@ -43,7 +44,7 @@ function parts(s: Setup): Record<keyof Setup, string> {
 }
 
 const labels: Record<keyof Setup, string> = {
-  simulate: 'Rig', mount: 'Mount', clearance: 'Mount limits', main_camera: 'Main camera', guide_camera: 'Guide camera',
+  simulate: 'Rig', image_format: 'Local files', mount: 'Mount', clearance: 'Mount limits', main_camera: 'Main camera', guide_camera: 'Guide camera',
   focuser: 'Focuser', filter_wheel: 'Filter wheel', rotator: 'Rotator', optics: 'Optics',
 };
 
@@ -51,7 +52,8 @@ export default function SetupCompare({ current, saved }: { current: Setup; saved
   const before = parts(current);
   const after = parts(saved);
   const keys = Object.keys(labels) as (keyof Setup)[];
-  const changes = keys.filter(key => JSON.stringify(current[key]) !== JSON.stringify(saved[key]));
+  const changes = keys.filter(key => key === 'image_format' ? before[key] !== after[key]
+    : JSON.stringify(current[key]) !== JSON.stringify(saved[key]));
   return (
     <>
       {changes.length ? (

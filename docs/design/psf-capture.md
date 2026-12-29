@@ -783,16 +783,16 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
                 optional solve
 ```
 
-- **Formats.** FITS by default, through Seiza's writer. XISF by choice
-  once Seiza can write 16-bit integer XISF; its writer is 32-bit float
-  only today. Files are written to a temporary name, synced and renamed,
-  as AutoPierCam does.
+- **Formats.** **Local files** offers FITS by default or monolithic XISF.
+  Seiza writes the same unsigned 16-bit samples and metadata through either
+  writer. PSF Guard deliveries use FITS. Each writer streams into the
+  same temporary file, hashing and publication path.
 - **Headers.** The keywords N.I.N.A. writes, so PSF Guard's importer and
   other tools read the frames unchanged, plus Director's `PGCAPID`,
   `PGCALID`, `PGGRMS` and `PGHFR`. PSF Capture also writes `PGBAND` from
   the rig's filter settings; PSF Guard reads it and the plugin does not
   write it.
-- **Built so far:** FITS files with headers. See
+- **Built so far** includes FITS and XISF with headers. See
   [Frames on the disk](#frames-on-the-disk).
   [Star measurement](#measuring-stars) in
   [the analysis worker](#the-analysis-worker), and
@@ -2729,10 +2729,13 @@ frame is measured after that, [elsewhere](#the-analysis-worker).
   a retry does not shift it.
 - **Measured.** On a development computer a 61-megapixel frame, 122 MB,
   was saved in 0.2 s, and the next exposure waits for no more than that.
-- **Still to do:** a real camera; the site and telescope in the header, and
-  the object for lights outside a run or a plan; Director's `PG` keywords; a
-  deadline for the write alone; another try for a frame that could not be
-  saved; removing `.part` files after a crash; XISF.
+- **Headers** include configured site and optics, target, and available
+  Director and guider values. A storage timeout pauses the run. On restart,
+  journaled staged files are checked against their size and SHA-256 before
+  publication. The final extension identifies the Seiza decoder even when
+  recovering a temporary file from a previous setup.
+- **Still to do** includes real-camera trials and an explicit retry for a
+  frame that could not be saved.
 
 #### The analysis worker
 

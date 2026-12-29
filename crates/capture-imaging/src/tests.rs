@@ -415,8 +415,86 @@ fn a_full_or_missing_disk_is_refused_before_the_exposure() {
     std::fs::write(&taken, "").unwrap();
     assert!(ImageFolder::open(&taken, 0).is_err());
     let gone = ImageFolder {
+        format: ImageFormat::Fits,
         folder: taken,
         floor: 0,
     };
     assert!(gone.ready().is_err());
+}
+
+#[test]
+fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
+    let mut folder = folder();
+    let mut light = frame(ImageType::Light);
+    light.metadata.target = Some((359.999_999, -2.125));
+    light.metadata.hfr_pixels = Some(2.35);
+    light.metadata.sky_angles = Some((80., 80.1));
+    light.summary.guide_rms_arcsec = Some(0.72);
+    let first = folder.save(&light, &rig(), &rig());
+    assert!(first.file.ends_with(".fits"));
+    folder.images = folder.images.clone().with_format(ImageFormat::Xisf);
+    let x = folder.save(&light, &rig(), &rig());
+    assert!(x.file.ends_with(".xisf"));
+    let again = folder.save(&light, &rig(), &rig());
+    assert_ne!(x.file, again.file);
+    let image = seiza_xisf::read_image(&folder.path(&x)).unwrap();
+    assert!(matches!(
+        image.info.sample_format,
+        seiza_xisf::SampleFormat::UInt16
+    ));
+    let image = image.image;
+    assert!(matches!(image.pixels,Pixels::U16(ref v) if v.as_slice()==light.pixels.as_ref()));
+    let fits = folder.open(&first);
+    for key in [
+        "OBJECT", "OBJCTRA", "OBJCTDEC", "FILTER", "BAYERPAT", "IMAGETYP", "DATE-OBS", "INSTRUME",
+    ] {
+        let original = fits.header_str(key).unwrap().trim_end();
+        assert_eq!(
+            image.header_str(key).map(str::trim_end),
+            Some(original),
+            "{key}"
+        );
+    }
+    for key in [
+        "GAIN", "OFFSET", "EXPTIME", "XPIXSZ", "PGHFR", "PGGRMS", "PSFREQPA", "PSFSOLPA",
+    ] {
+        let original = fits.header_f64(key).unwrap();
+        assert_eq!(image.header_f64(key), Some(original), "{key}");
+    }
+    for saved in [first, x] {
+        let loaded = folder.images.load(&saved, 37).unwrap();
+        assert_eq!(loaded.pixels, light.pixels);
+        assert_eq!(loaded.sensor.bayer, Some("RGGB"));
+        assert_eq!(loaded.summary.started_at_ms, STARTED);
+        assert_eq!(loaded.summary.guide_rms_arcsec, Some(0.72));
+    }
+
+    light.metadata.plan_capture_id = Some("38204d00-fdd3-40a5-8711-e712ed869fe7".into());
+    let managed = folder.save(&light, &rig(), &rig());
+    assert!(managed.file.ends_with(".fits"));
+    assert!(folder.open(&managed).header_str("PGCAPID").is_some());
+}
+
+#[test]
+fn recover_staged_xisf_even_after_switching_back_to_fits() {
+    let mut folder = folder();
+    folder.images = folder.images.clone().with_format(ImageFormat::Xisf);
+    let frame = frame(ImageType::Dark);
+    let saved = folder.save(&frame, &[], &[]);
+    let temp = Path::new(&saved.file).with_file_name(".saving-test.part");
+    std::fs::rename(folder.path(&saved), folder.images.folder().join(&temp)).unwrap();
+    folder.images = folder.images.clone().with_format(ImageFormat::Fits);
+    let temp = temp.to_str().unwrap();
+    let mut incorrect = saved.clone();
+    incorrect.file = incorrect.file.replace(".xisf", ".fits");
+    assert!(folder.images.recover(temp, &incorrect, 38).is_err());
+    assert!(!folder.path(&incorrect).exists());
+    folder.images.recover(temp, &saved, 38).unwrap();
+    assert_eq!(folder.images.load(&saved, 38).unwrap().pixels, frame.pixels);
+    let mut bytes = std::fs::read(folder.path(&saved)).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(folder.path(&saved), &bytes).unwrap();
+    assert!(folder.images.load(&saved, 38).is_err());
+    assert!(folder.images.recover(temp, &saved, 38).is_err());
+    assert_eq!(std::fs::read(folder.path(&saved)).unwrap(), bytes);
 }

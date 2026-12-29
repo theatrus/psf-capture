@@ -124,12 +124,56 @@ pub struct FoundDriver {
     pub driver: DriverChoice,
 }
 
+/// Lossless on-disk format for local camera frames. Managed captures
+/// always use the format expected by Guard.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    #[default]
+    Fits,
+    Xisf,
+}
+
+impl ImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Fits => "fits",
+            Self::Xisf => "xisf",
+        }
+    }
+
+    /// Only the extensions written by Capture are journal paths.
+    pub fn of_capture(name: &str) -> Option<Self> {
+        match name.rsplit_once('.')?.1 {
+            "fits" => Some(Self::Fits),
+            "xisf" => Some(Self::Xisf),
+            _ => None,
+        }
+    }
+}
+
+impl std::str::FromStr for ImageFormat {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "fits" => Ok(Self::Fits),
+            "xisf" => Ok(Self::Xisf),
+            _ => Err("Choose fits or xisf".into()),
+        }
+    }
+}
+
 /// The rig's equipment. A part that is not given is not in the rig.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub image_format: Option<ImageFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub rotator: Option<crate::RotatorSetup>,
@@ -407,6 +451,7 @@ impl Setup {
         }
         let alone = Self {
             simulate: true,
+            image_format: self.image_format,
             optics: self.optics.clone(),
             clearance: self.clearance.clone(),
             rotator: self.rotator.clone(),

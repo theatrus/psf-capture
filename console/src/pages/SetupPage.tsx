@@ -266,6 +266,12 @@ function Form({ state }: { state: SetupState }) {
             ]}
             onChange={(which) => change({ simulate: which === 'simulated' })}
           />
+          <Select
+            label="Local files"
+            value={draft.imageFormat}
+            options={[['fits', 'FITS'], ['xisf', 'XISF']]}
+            onChange={(imageFormat) => change({ imageFormat })}
+          />
           {!draft.simulate && (
             <button type="button" onClick={() => void search.send(async () => setFound(await findEquipment()))}>
               {search.sending ? 'Scanning…' : 'Scan USB'}

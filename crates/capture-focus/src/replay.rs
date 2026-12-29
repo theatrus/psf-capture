@@ -5,7 +5,7 @@ use super::{
     fit_points, report, usable,
 };
 use capture_types::{FrameHfr, OffsetWork};
-use seiza_fits::{FitsImage, Pixels};
+use seiza_fits::Pixels;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Component, Path};
@@ -305,7 +305,7 @@ fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHf
         || parts.next().is_some()
         || frame.file.contains(['/', '\\', ':'])
     {
-        return Err("Use a FITS file beside the report".into());
+        return Err("Use a FITS or XISF file beside the report".into());
     }
     let path = folder.join(&frame.file);
     if !path
@@ -315,8 +315,15 @@ fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHf
     {
         return Err("Expected a regular file".into());
     }
-    let image =
-        FitsImage::from_bytes(&read(&path, 512 * 1024 * 1024)?).map_err(|e| e.to_string())?;
+    let format = if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("xisf"))
+    {
+        capture_types::ImageFormat::Xisf
+    } else {
+        capture_types::ImageFormat::Fits
+    };
+    let image = capture_imaging::decode(&read(&path, 512 * 1024 * 1024)?, format)?;
     let exposure = image.header_f64("EXPTIME").ok_or("Missing EXPTIME")?;
     if !exposure.is_finite() || (exposure - seconds).abs() > seconds * 1e-5 + 1e-8 {
         return Err(format!("Expected {seconds} s, found {exposure} s"));
@@ -331,7 +338,7 @@ fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHf
     }
     let bayer = image.header_str("BAYERPAT").map(str::trim);
     let Pixels::U16(ref pixels) = image.pixels else {
-        return Err("Expected 16-bit FITS".into());
+        return Err("Expected 16-bit FITS or XISF".into());
     };
     let stats = capture_device::frame::measure(image.width, image.height, pixels, bayer, true)?;
     Ok(usable(stats.hfr).ok())

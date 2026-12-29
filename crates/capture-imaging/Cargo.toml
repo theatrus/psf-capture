@@ -16,6 +16,7 @@ chrono.workspace = true
 fs4.workspace = true
 seiza.workspace = true
 seiza-fits.workspace = true
+seiza-xisf.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

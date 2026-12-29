@@ -176,6 +176,10 @@ struct RunArgs {
     quit_file: Option<PathBuf>,
     #[command(flatten)]
     images: ImageArgs,
+    /// Save local frames as fits (default) or xisf. For equipment
+    /// specified on the command line. Otherwise choose in Setup.
+    #[arg(long, value_name = "FORMAT")]
+    image_format: Option<capture_types::ImageFormat>,
     /// The folder with Seiza's star catalog and blind index, which frames
     /// are solved with, and its object catalog, which has the targets'
     /// names. Defaults to where Seiza installs them.
@@ -559,6 +563,7 @@ impl RunArgs {
         let main = simulated(&regain.regain_camera, &model);
         let guide = simulated(&regain.regain_guide_camera, &model);
         let real = Setup {
+            image_format: None,
             simulate: false,
             optics: None,
             clearance: None,
@@ -589,11 +594,19 @@ impl RunArgs {
         if !regain.regain_simulate {
             real.check().map_err(anyhow::Error::msg)?;
         }
-        let setup = Setup {
+        let mut setup = Setup {
             simulate: self.simulate,
             ..real
         };
-        Ok(Some(setup).filter(|setup| !setup.is_empty()))
+        if setup.is_empty() {
+            anyhow::ensure!(
+                self.image_format.is_none(),
+                "Choose the image format in Setup or specify command-line equipment"
+            );
+            return Ok(None);
+        }
+        setup.image_format = self.image_format;
+        Ok(Some(setup))
     }
 }
 
@@ -773,7 +786,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     let keeper = Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
     let parts = Parts {
         journal,
-        images: Some(Arc::new(images)),
+        images: Some(images),
         analysts: Some(analysts(catalogs.clone())?),
         sky: true,
         catalogs: catalogs.clone(),
@@ -1115,6 +1128,24 @@ mod tests {
             panic!("not run")
         };
         args.setup()
+    }
+
+    #[test]
+    fn command_line_format_only_applies_to_named_equipment() {
+        let run = setup(&["--simulate", "--image-format", "xisf"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.image_format, Some(capture_types::ImageFormat::Xisf));
+        run.check().unwrap();
+        assert!(setup(&["--simulate", "--image-format", "jpg"]).is_err());
+        assert!(setup(&["--image-format", "xisf"]).is_err());
+        assert!(
+            setup(&["--simulate"])
+                .unwrap()
+                .unwrap()
+                .image_format
+                .is_none()
+        );
     }
 
     #[test]

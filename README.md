@@ -554,9 +554,14 @@ npx playwright install chromium webkit
 npm run test:browser
 ```
 
-Each exposure is saved as a 16-bit FITS file, unless **Save** is off or
-the command says `"save": false`. The files go in `images` in the data
-folder, or where `--images` says, one folder a night:
+**Setup → Local files** selects 16-bit FITS (default) or XISF. For equipment
+named on the command line, use `psf-capture run --simulate --image-format xisf`
+to try XISF. Seiza writes the original sensor values and the same capture
+keywords in either format. **History** reads both, including older frames
+after a switch. PSF Guard plan captures and guide dark libraries stay in FITS.
+
+Turn off **Save** or pass `"save": false` for an unsaved frame. Saved files
+go in `images` in the data folder, or where `--images` says, grouped by night.
 
 ```text
 images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
@@ -565,7 +570,7 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
 - A file appears under its name only once it is whole and on the disk,
   and none is ever replaced. The journal has its SHA-256.
 - **Setup → Optics** adds the telescope, focal length and aperture to the
-  main camera’s FITS files. Match a filter name to its wheel slot for
+  main camera’s images. Match a filter name to its wheel slot for
   bandwidth (`PGBAND`). Site and requested target coordinates are separate
   from measured pointing.
 - **Plan** lists binning, readout mode, gain and offset for each filter.
@@ -768,7 +773,7 @@ curl -X PUT -H 'content-type: application/json' \
   light can still go ahead at the old focus. **Stop** refuses the light.
 - The settings are kept across restarts.
 
-Open **Setup → Focus → Focus files** to review recorded FITS sizes.
+Open **Setup → Focus → Focus files** to review saved image sizes.
 Choose **Protect** to keep a sweep. To free space, select completed
 sweeps, choose **Preview**, check the folders and choose **Remove frames**.
 Removal is permanent. The journal and reports stay available. Keep a
@@ -832,7 +837,7 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
   so.
 
 To check a saved sweep offline, run
-`psf-capture replay-focus <folder>`. It reads the FITS frames beside
+`psf-capture replay-focus <folder>`. It reads the FITS or XISF frames beside
 `run.json`, prints a JSON comparison and exits with an error on mismatch.
 See [Focus replay](docs/focus-replay.md) for external references and tolerances.
 
@@ -1203,7 +1208,7 @@ what it missed.
 | `capture-types` | Devices, their state, commands, the journal's records, events and health, shared with the console. TypeScript declarations behind the `ts` feature. |
 | `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, the claim that keeps devices for one operation, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
-| `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
+| `capture-imaging` | Seiza FITS and XISF files, plus the worker that measures and solves frames during capture. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
 | `capture-pointing` | Centering, rotation, polar alignment and pointing surveys. |

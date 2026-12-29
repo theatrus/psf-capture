@@ -1,7 +1,7 @@
 # Focus replay
 
 Run `psf-capture replay-focus <folder>` on a copy of a saved sweep.
-The folder needs `run.json` and its FITS files. No daemon, device
+The folder needs `run.json` and its FITS or XISF files. No daemon, device
 connection or catalog is needed. The command reads one image at a time
 and writes JSON to standard output. A missing or damaged frame, an
 unfinished run or a reference mismatch returns a nonzero exit code.
@@ -47,7 +47,7 @@ Example frame
 {"file":"5000.fits","position":5000,"temperature_c":5,"purpose":"point","hfr":2.09}
 ```
 
-Use unsigned 16-bit FITS images in the same directory, up to 512 MiB
+Use unsigned 16-bit FITS or monolithic XISF images in the same directory, up to 512 MiB
 per frame. `FOCPOS`, if present, must agree with `position`. A Bayer
 pattern in `BAYERPAT` selects the same luminance conversion as live AF.
 Use `start`, `point` or `check` as the purpose. Use `null` for an
@@ -75,7 +75,7 @@ are independent of the test run.
 A separate fit check uses the first [Hocus Focus report](../crates/focus-curve/tests/hocus-focus.json)
 and a tolerance of 0.01 steps and 0.001 px. Its original pixels are
 unavailable. It verifies the fit only. For real detector comparison,
-keep the original approved FITS frames locally and supply the associated
+keep the original approved frames locally and supply the associated
 reference measurements, including sparse and failed points. Record the
 source version, equipment, tolerances and differences in
 [#22](https://github.com/theatrus/psf-capture/issues/22).
@@ -90,12 +90,12 @@ Reports from earlier versions can still be replayed.
 - **Protect** keeps a sweep across restarts. Choose **Unprotect** to
   make a complete sweep eligible again. Nothing expires automatically.
 - Select up to 20 sweeps. **Preview** checks the report against the
-  completed run and each FITS file against its journal receipt. Capture
+  completed run and each image against its journal receipt. Capture
   uses Seiza to open verified files. Missing or changed files, links,
   partial runs and uncertain writes block cleanup.
 - Review the listed folders and total bytes. **Cancel** leaves every
   file in place. **Remove frames** permanently removes just the listed
-  sweeps' verified FITS frames. Keep a separate copy for replay. Reports,
+  sweeps' verified frames. Keep a separate copy for replay. Reports,
   journal receipts, manual images and lights stay in place.
 - A locked file stops cleanup. Close the reader, refresh and preview
   the remaining files. **Check files** after an interrupted journal

@@ -1405,3 +1405,29 @@ async fn absolute_hfr_holds_a_poor_or_failed_sweep_across_restart_until_manual_r
         b.rig.shutdown(Duration::from_secs(5));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn xisf_focus_reports_replay_without_converting_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = ImageFolder::open(dir.path(), 0)
+        .unwrap()
+        .with_format(ImageFormat::Xisf);
+    let run = run_into(Arc::new(images), saving(5.)).await;
+    assert!(
+        matches!(run.stage, AutofocusStage::Focused { .. }),
+        "{run:?}"
+    );
+    assert_eq!(run.not_saved, None);
+    let folder = dir.path().join(run.folder.as_ref().unwrap());
+    let report: Report =
+        serde_json::from_slice(&std::fs::read(folder.join("run.json")).unwrap()).unwrap();
+    assert!(report.frames.len() >= 5);
+    assert!(
+        report
+            .frames
+            .iter()
+            .all(|f| f.file.as_ref().unwrap().ends_with(".xisf"))
+    );
+    let replay = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
+    assert!(replay.matches(), "{replay:?}");
+}

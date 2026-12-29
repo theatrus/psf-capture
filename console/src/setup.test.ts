@@ -27,7 +27,8 @@ const RIG: Setup = {
 
 describe('the setup’s form', () => {
   it('gives back the setup it was made from', () => {
-    for (const setup of [NOTHING, RIG, { ...NOTHING, simulate: true }]) {
+    for (const setup of [NOTHING, RIG, { ...NOTHING, simulate: true },
+      { ...RIG, image_format: 'xisf' as const }, { ...NOTHING, simulate: true, image_format: 'xisf' as const }]) {
       expect(setupOf(draftOf(setup))).toEqual(setup);
     }
     const network = { ...RIG.mount!, connection: { by: 'network' as const, address: '10.0.0.5:8899' } };

@@ -9,6 +9,12 @@ import { useRig } from '../hooks/useRig';
 import FrameDetails from './FrameDetails';
 import FrameViewer from './FrameViewer';
 
+function imageLabel(file: string | null) {
+  if (file?.endsWith('.xisf')) return ' · XISF';
+  if (file?.endsWith('.fits')) return ' · FITS';
+  return '';
+}
+
 function HistoryList({ camera, choose, close }: {
   camera?: string;
   choose: (id: number) => void;
@@ -52,7 +58,7 @@ function HistoryList({ camera, choose, close }: {
             <li key={seq}>
               <button type="button" onClick={() => choose(issued)}>
                 <strong>#{issued} · {frame ? [frame.object, frame.filter, words(frame.image_type), exposureTime(frame.exposure_seconds)].filter(Boolean).join(' · ') : file.split('/').pop()}</strong>
-                <span>{device} · {new Date(frame?.started_at_ms ?? at_ms).toLocaleString()}</span>
+                <span>{device}{imageLabel(file)} · {new Date(frame?.started_at_ms ?? at_ms).toLocaleString()}</span>
                 {frame?.guide_lost && <span className="command-error">Guide lost</span>}
                 {frame?.mount_moved && <span className="command-error">Mount moved</span>}
               </button>
@@ -94,7 +100,7 @@ function Saved({ id, showStars, onShowStars }: {
   const name = devices.find(d => d.id === camera)?.name ?? camera;
   return (
     <>
-      <div className="review-caption">{name} · {new Date(frame.started_at_ms).toLocaleString()}</div>
+      <div className="review-caption">{name}{imageLabel(frame.file)} · {new Date(frame.started_at_ms).toLocaleString()}</div>
       <FrameViewer camera={camera} name={name} capture={id} run="" frame={frame} analysis={analysis}
         showStars={showStars} onShowStars={onShowStars} />
       <FrameDetails showStars={showStars} frame={frame} analysis={analysis} solve={solve} review />

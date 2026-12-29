@@ -1,4 +1,4 @@
-//! The image folder: each frame as a FITS file, with its header.
+//! The image folder. Seiza writes each frame and its headers as FITS or XISF.
 //!
 //! A file is written under a temporary name in its own folder, flushed to
 //! the disk, and only then given its name. So a file with a frame's name
@@ -15,7 +15,7 @@ pub mod solver;
 pub mod worker;
 
 use capture_device::images::{Exposure, Images, Saved, Stage};
-use capture_types::{DeviceId, ImageType};
+use capture_types::{DeviceId, ImageFormat, ImageType};
 use chrono::{Local, NaiveDateTime, TimeDelta};
 use seiza_fits::{ImagePart, ImageSamples, long_path, sync_file, write_images_to};
 use sha2::{Digest, Sha256};
@@ -40,6 +40,8 @@ pub enum SaveError {
     Journal(String),
     #[error("the file could not be written: {0}")]
     Fits(#[from] seiza_fits::FitsError),
+    #[error("XISF write failed. {0}")]
+    Xisf(#[from] seiza_xisf::XisfError),
 }
 
 fn at(path: &Path) -> impl FnOnce(std::io::Error) -> SaveError {
@@ -47,9 +49,23 @@ fn at(path: &Path) -> impl FnOnce(std::io::Error) -> SaveError {
     move |error| SaveError::Io { path, error }
 }
 
+/// Decode a single camera image from bytes already read and checked by
+/// the caller. Seiza keeps integer camera samples in their original ADUs.
+/// Using the memory reader excludes references to other files.
+pub fn decode(bytes: &[u8], format: ImageFormat) -> Result<seiza_fits::FitsImage, String> {
+    match format {
+        ImageFormat::Fits => seiza_fits::FitsImage::from_bytes(bytes).map_err(|e| e.to_string()),
+        ImageFormat::Xisf => seiza_xisf::read_image_from_bytes(bytes, 0)
+            .map(|r| r.image)
+            .map_err(|e| e.to_string()),
+    }
+}
+
 /// A folder that frames are saved in.
+#[derive(Clone)]
 pub struct ImageFolder {
     folder: PathBuf,
+    format: ImageFormat,
     floor: u64,
 }
 
@@ -59,7 +75,18 @@ impl ImageFolder {
     pub fn open(folder: impl Into<PathBuf>, floor: u64) -> Result<Self, SaveError> {
         let folder = std::path::absolute(folder.into()).map_err(at(Path::new("")))?;
         std::fs::create_dir_all(&folder).map_err(at(&folder))?;
-        Ok(Self { folder, floor })
+        Ok(Self {
+            folder,
+            floor,
+            format: ImageFormat::Fits,
+        })
+    }
+
+    /// A new rig gets its own immutable preference. History and recovery
+    /// still use the format recorded for each individual frame.
+    pub fn with_format(mut self, format: ImageFormat) -> Self {
+        self.format = format;
+        self
     }
 
     pub fn folder(&self) -> &Path {
@@ -86,8 +113,21 @@ impl ImageFolder {
             },
             headers: &headers,
         };
-        self.place(&folder, &stem, "fits", stage, |out| {
-            Ok(write_images_to(out, &[image])?)
+        let format = if frame.metadata.plan_capture_id.is_some()
+            || frame.metadata.calibration_id.is_some()
+        {
+            ImageFormat::Fits
+        } else {
+            self.format
+        };
+        self.place(&folder, &stem, format.extension(), stage, |out| {
+            match format {
+                ImageFormat::Fits => write_images_to(out, &[image])?,
+                ImageFormat::Xisf => {
+                    seiza_xisf::write_images_to(out, &[image], &Default::default())?
+                }
+            }
+            Ok(())
         })
     }
 

@@ -6,7 +6,7 @@
 //! daemon goes on.
 
 use anyhow::{Context, Result};
-use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
+use capture_device::{Analysts, BacklashConfig, Compensated, OwnerConfig, Rig};
 use capture_device::{Driver, frame::now_ms};
 use capture_driver_ascom::{self as ascom, com::Com};
 use capture_driver_indi::Indi;
@@ -200,7 +200,7 @@ pub fn bridge_mount(driver: &DriverChoice, site: &MountSetup) -> Result<Box<dyn 
 pub struct Parts {
     pub journal: Arc<Journal>,
     /// None saves no frames.
-    pub images: Option<Arc<dyn Images>>,
+    pub images: Option<capture_imaging::ImageFolder>,
     /// None measures frames in this process.
     pub analysts: Option<Analysts>,
     /// Whether the simulated cameras see the real stars, from `catalogs`.
@@ -260,9 +260,12 @@ impl Parts {
     }
 
     /// A rig without any device yet.
-    fn empty(&self) -> Rig {
+    fn empty(&self, format: capture_types::ImageFormat) -> Rig {
         let mut rig = match &self.images {
-            Some(images) => Rig::saving(self.journal.clone(), images.clone()),
+            Some(images) => Rig::saving(
+                self.journal.clone(),
+                Arc::new(images.clone().with_format(format)),
+            ),
             None => Rig::new(self.journal.clone()),
         };
         if let Some(analysts) = &self.analysts {
@@ -272,7 +275,7 @@ impl Parts {
     }
 
     pub fn build(&self, setup: &Setup) -> Result<Built> {
-        let mut rig = self.empty();
+        let mut rig = self.empty(setup.image_format.unwrap_or_default());
         rig.set_focus_profile(serde_json::to_vec(&(setup, self.simulate_workers))?);
         if let Some(optics) = &setup.optics {
             rig.set_optics(DeviceId::new("main-camera"), optics.clone());
@@ -666,7 +669,7 @@ impl RigSetup {
                 tracing::error!("{problem}");
                 inner.problem = Some(problem);
                 Built {
-                    rig: self.parts.empty(),
+                    rig: self.parts.empty(Default::default()),
                     workers: None,
                     setup: Setup::default(),
                 }
@@ -866,7 +869,7 @@ mod tests {
             keep_free: 0,
         };
         let parts = Parts {
-            images: Some(Arc::new(args.open(dir.path()).unwrap())),
+            images: Some(args.open(dir.path()).unwrap()),
             ..parts(None)
         };
         let rig = parts.build(&simulated()).unwrap().rig;
