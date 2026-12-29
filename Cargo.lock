@@ -389,11 +389,25 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "capture-device",
+ "capture-driver-ascom",
+ "capture-imaging",
  "capture-types",
  "reqwest",
+ "seiza-fits",
+ "seiza-image-io",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "capture-driver-ascom"
+version = "0.1.0"
+dependencies = [
+ "capture-device",
+ "capture-types",
+ "serde",
 ]
 
 [[package]]

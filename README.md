@@ -837,6 +837,8 @@ what it missed.
 | `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, its plan, and carrying that out. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
+| `capture-driver-alpaca` | Network connections and [ImageBytes transfer tests](docs/imagebytes.md). |
+| `capture-driver-ascom` | Shared ASCOM camera behavior. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-safety` | What watches the weather and the roof: its Alpaca client, the rules by which it is safe, and what is done when it is not. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the MCP server; accounts and their API tokens; the built console. |

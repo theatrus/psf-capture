@@ -68,6 +68,11 @@ pub(crate) fn decode(response: Response, limit: usize) -> Result<Value, DeviceEr
         None => 0,
         Some(n) => n.as_i64().ok_or_else(|| lost("Bad error number"))?,
     };
+    if number == 0x400 {
+        return Err(DeviceError::Rejected(
+            "Alpaca property not implemented".into(),
+        ));
+    }
     if number != 0 {
         let message = object
             .get("ErrorMessage")
@@ -127,7 +132,7 @@ impl Api {
             .map_err(uncertain)?;
         match decode(response, 64 * 1024) {
             Ok(_) => Ok(()),
-            Err(e @ DeviceError::Failed(_)) => Err(e),
+            Err(e @ (DeviceError::Failed(_) | DeviceError::Rejected(_))) => Err(e),
             Err(e) => Err(uncertain(e)),
         }
     }
@@ -178,5 +183,57 @@ impl Api {
             }
         }
         self.connected_here = false;
+    }
+}
+
+impl capture_driver_ascom::Connection for Api {
+    fn backend(&self) -> capture_types::Backend {
+        capture_types::Backend::Alpaca
+    }
+    fn get<T: DeserializeOwned>(&mut self, key: &str) -> Result<T, DeviceError> {
+        self.get(key)
+    }
+    fn put(&mut self, key: &str, args: &[(&str, String)]) -> Result<(), DeviceError> {
+        self.put(key, args)
+    }
+    fn connect(&mut self) -> Result<(), DeviceError> {
+        self.connect()
+    }
+    fn close(&mut self) {
+        self.close()
+    }
+    fn image(
+        &mut self,
+        width: usize,
+        height: usize,
+        stop: &capture_device::Interrupt,
+    ) -> Result<std::sync::Arc<[u16]>, DeviceError> {
+        let url = format!("{}/imagearray", self.base);
+        let response = self
+            .client()?
+            .get(url)
+            .query(&ids())
+            .header(reqwest::header::ACCEPT, "application/imagebytes")
+            .timeout(Duration::from_secs(60))
+            .send()
+            .map_err(lost)?;
+        let binary = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| {
+                s.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/imagebytes")
+            });
+        if !binary || !response.status().is_success() {
+            return Err(DeviceError::Failed(format!(
+                "Alpaca camera requires ImageBytes ({})",
+                response.status()
+            )));
+        }
+        crate::imagebytes::read(response, width, height, stop)
     }
 }

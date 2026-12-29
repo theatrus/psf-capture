@@ -88,6 +88,17 @@ impl Frame {
         pixels: Vec<u16>,
         shot: Shot,
     ) -> Result<Self, DeviceError> {
+        Self::from_shared(width, height, pixels.into(), shot)
+    }
+
+    /// Accept a frame already read into shared storage without a second
+    /// full-size allocation for the camera, reviewers and image writer.
+    pub fn from_shared(
+        width: usize,
+        height: usize,
+        pixels: Arc<[u16]>,
+        shot: Shot,
+    ) -> Result<Self, DeviceError> {
         if shot.sensor.readout.is_some_and(|r| {
             r.bin == 0 || r.region.width as usize != width || r.region.height as usize != height
         }) {
@@ -104,7 +115,7 @@ impl Frame {
         Ok(Self {
             width,
             height,
-            pixels: pixels.into(),
+            pixels,
             metadata: Metadata::default(),
             summary: FrameSummary {
                 flat: None,

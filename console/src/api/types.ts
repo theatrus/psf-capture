@@ -174,7 +174,11 @@ export type ExposureSettings = { gain?: number, offset?: number, bin?: number, r
  */
 region?: Region, };
 
-export type CameraState = { modes: CameraModes,
+export type CameraState = {
+/**
+ * Some shutters cannot interrupt a light. Older drivers can abort.
+ */
+can_abort?: boolean, modes: CameraModes,
 /**
  * Time the sensor itself was read, independent of owner polls.
  */

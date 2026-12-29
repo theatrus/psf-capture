@@ -14,6 +14,7 @@ members = [
     "crates/capture-store",
     "crates/capture-imaging",
     "crates/capture-driver-alpaca",
+    "crates/capture-driver-ascom",
     "crates/capture-driver-sim",
     "crates/capture-driver-regain",
     "crates/capture-server",
@@ -41,6 +42,7 @@ capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
 capture-imaging = { path = "crates/capture-imaging" }
 capture-store = { path = "crates/capture-store" }
+capture-driver-ascom = { path = "crates/capture-driver-ascom" }
 capture-driver-alpaca = { path = "crates/capture-driver-alpaca" }
 capture-driver-sim = { path = "crates/capture-driver-sim" }
 capture-driver-regain = { path = "crates/capture-driver-regain" }
@@ -90,6 +92,7 @@ seiza-stars = "0.8.0"
 # astronomy for the header's J2000 coordinates, and the free space.
 seiza = "0.73.2"
 seiza-fits = "=0.15.1"
+seiza-image-io = "=0.20.0"
 sofars = "0.6.3"
 fs4 = "0.13"
 chrono = "0.4"

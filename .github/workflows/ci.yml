@@ -94,6 +94,15 @@ jobs:
         run: cargo test -p psf-capture --test service --locked -- --ignored --nocapture
       - name: Build the daemon
         run: cargo build -p psf-capture --release --locked
+      - name: Measure 60 MP Alpaca transfer
+        shell: bash
+        run: |
+          cargo build --locked --release -p capture-driver-alpaca --example transfer
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python tools/check_imagebytes.py
+          else
+            python3 tools/check_imagebytes.py
+          fi
       # A cancelled or failed test can leave the daemon installed, and its
       # watchdog alive for an hour. On a VM that is used again they would hold
       # the port, and on Windows the program's file, against the next job.

@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+capture-driver-ascom.workspace = true
 capture-device.workspace = true
 capture-types.workspace = true
 serde.workspace = true
@@ -16,6 +17,10 @@ serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "form", "query"] }
 
 [dev-dependencies]
+capture-imaging.workspace = true
+seiza-image-io.workspace = true
+seiza-fits.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 axum.workspace = true
 

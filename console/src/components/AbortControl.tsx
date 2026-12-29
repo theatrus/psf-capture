@@ -14,7 +14,7 @@ function stoppable({ running, held_by, state }: DeviceSummary): boolean {
     case 'focuser':
       return used || state.moving;
     case 'camera':
-      return used;
+      return used && state.can_abort !== false;
     default:
       return false;
   }

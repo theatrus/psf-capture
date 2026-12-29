@@ -280,6 +280,10 @@ pub struct MountState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CameraState {
+    /// Some shutters cannot interrupt a light. Older drivers can abort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub can_abort: Option<bool>,
     #[serde(default)]
     pub modes: CameraModes,
     /// Time the sensor itself was read, independent of owner polls.
