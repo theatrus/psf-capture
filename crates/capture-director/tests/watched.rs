@@ -64,7 +64,13 @@ async fn a_plan_needs_someone_or_something_to_watch() {
 
     // without it, nobody knows any more
     bench.safety.set(SafetySettings::default()).unwrap();
-    bench.until(|run| waits_for(run, "any more")).await;
+    // This must wake on the safety change, before the next 60 s plan poll.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        bench.until(|run| waits_for(run, "any more")),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

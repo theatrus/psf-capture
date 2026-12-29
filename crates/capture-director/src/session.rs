@@ -133,6 +133,19 @@ fn outcome<T>(result: &Result<T, Miss>, done: impl Fn(&T) -> bool) -> Result<(),
     }
 }
 
+/// An active safety refusal takes priority over an ordinary wait.
+fn current_wait(
+    verdict: &SafetyVerdict,
+    attended: bool,
+    reason: String,
+    until_ms: Option<u64>,
+) -> (String, Option<u64>) {
+    match capture_safety::refuses(verdict, attended) {
+        Some(refusal) => (refusal.reason, refusal.until_ms),
+        None => (reason, until_ms),
+    }
+}
+
 /// Why the planner has nothing, as a person reads it.
 fn why(reason: &str) -> String {
     match reason {
@@ -627,6 +640,10 @@ impl Session {
     /// Waits a while, or until PSF Guard has another plan.
     async fn idle(&mut self, reason: String, until_ms: Option<u64>) -> Result<(), Miss> {
         let verdict = self.ops.safety().verdict();
+        // A safety change during the planner decision may already be
+        // reflected in this verdict. Waiting for the *next* change while
+        // still showing the old plan reason hides the current interlock.
+        let (reason, until_ms) = current_wait(&verdict, self.attended, reason, until_ms);
         self.idle_while(&verdict, reason, until_ms).await
     }
 
@@ -1336,4 +1353,25 @@ impl From<Trouble> for NoWork {
             _ => Self::Not(why),
         }
     }
+}
+
+#[test]
+fn safety_changed_during_a_plan_decision_takes_priority_over_grading() {
+    let plan = |verdict: SafetyVerdict, attended| {
+        current_wait(&verdict, attended, why("pending_assessment"), Some(123))
+    };
+    let unwatched = SafetyVerdict::Unwatched {};
+    assert!(plan(unwatched.clone(), false).0.contains("Nothing watches"));
+    assert_eq!(
+        plan(unwatched, true),
+        (why("pending_assessment"), Some(123))
+    );
+    let unsafe_now = SafetyVerdict::Unsafe {
+        reason: "Roof closed".into(),
+    };
+    assert!(plan(unsafe_now, true).0.contains("Roof closed"));
+    assert_eq!(
+        plan(SafetyVerdict::Settling { until_ms: 321 }, false).1,
+        Some(321)
+    );
 }
