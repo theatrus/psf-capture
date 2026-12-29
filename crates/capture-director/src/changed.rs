@@ -93,6 +93,7 @@ pub(crate) fn change(
     plan: &Issued,
     saved: &BTreeMap<String, u32>,
     now_ms: u64,
+    received_at_ms: u64,
 ) -> Change {
     let same_rig = work.program.configuration == plan.program.configuration
         && work.rig.site == plan.rig.site
@@ -105,7 +106,10 @@ pub(crate) fn change(
     let goals = &work.program.assignment.goals;
     let done = |id: &str| goals.iter().any(|g| g.id == id && left(g) == 0);
     let span = Interval {
-        start_ms: now_ms,
+        // The program can be refreshed while the decision waits for
+        // a ledger or coordinator lock. Its window may start after the
+        // earlier clock sample. Only compare time remaining at receipt.
+        start_ms: now_ms.max(received_at_ms),
         end_ms: (work.program.assignment.expires_at_ms).min(plan.program.assignment.expires_at_ms),
     };
     // what the rig is done with is no difference until nothing else is left
@@ -197,7 +201,7 @@ mod tests {
     fn compare(work: &Value, plan: &Value, saved: &[(&str, u32)]) -> Change {
         let read = |value: &Value| serde_json::from_value::<Issued>(value.clone()).unwrap();
         let saved = saved.iter().map(|(id, n)| ((*id).to_owned(), *n));
-        change(&read(work), &read(plan), &saved.collect(), NOW)
+        change(&read(work), &read(plan), &saved.collect(), NOW, NOW)
     }
 
     #[test]
@@ -217,6 +221,35 @@ mod tests {
         // the plan leaves out what is done
         let rest = plan(&[goal("b", 3, 2, 0)]);
         assert_eq!(compare(&work, &rest, &[("a", 10)]), Change::Same);
+    }
+
+    #[test]
+    fn a_refresh_between_the_decision_and_lock_does_not_retire_the_work() {
+        let old = plan(&[goal("a", 3, 0, 0)]);
+        let mut new = plan(&[goal("a", 3, 0, 1)]);
+        // The receipt refresh completed while the session was reading
+        // its ledger. Guard starts its refreshed window at issuance.
+        new["issued_at_ms"] = json!(NOW + 5);
+        let assignment = &mut new["program"]["assignment"];
+        assignment["valid_from_ms"] = json!(NOW + 5);
+        let start = &mut assignment["goals"][0]["eligible_windows"][0]["start_ms"];
+        *start = json!(NOW + 5);
+        let work: Issued = serde_json::from_value(old).unwrap();
+        let saved = BTreeMap::from([("a".into(), 1)]);
+        let compare = |value: Value| {
+            change(
+                &work,
+                &serde_json::from_value(value).unwrap(),
+                &saved,
+                NOW,
+                NOW + 7,
+            )
+        };
+        assert_eq!(compare(new.clone()), Change::Same);
+        // Delaying the start beyond local receipt still changes work.
+        new["program"]["assignment"]["goals"][0]["eligible_windows"][0]["start_ms"] =
+            json!(NOW + 8);
+        assert_eq!(compare(new), Change::Other);
     }
 
     #[test]

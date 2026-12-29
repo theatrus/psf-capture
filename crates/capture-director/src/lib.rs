@@ -543,7 +543,7 @@ impl Shared {
         let Ok(saved) = work.saved() else {
             return Change::Same;
         };
-        match changed::change(&work.issued, plan, &saved, now_ms) {
+        match changed::change(&work.issued, plan, &saved, now_ms, now.pulled_at_ms) {
             // it may only not count the newest frame yet
             Change::More if now.counted != work.last_event().ok() => Change::Same,
             change => change,
