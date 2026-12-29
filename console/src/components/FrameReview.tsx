@@ -111,13 +111,19 @@ export default function FrameReview({ camera, children, showStars, onShowStars }
   const [query, setQuery] = useSearchParams();
   const selected = Number(query.get('capture'));
   const reviewing = Number.isSafeInteger(selected) && selected > 0;
-  const [history, openHistory] = useState(false);
+  const history = query.get('history') === '1';
+  const openHistory = (open: boolean) => {
+    const next = new URLSearchParams(query);
+    if (open) next.set('history', '1');
+    else next.delete('history');
+    setQuery(next, { replace: true });
+  };
   const choose = (id?: number) => {
     const next = new URLSearchParams(query);
     if (id) next.set('capture', String(id));
     else next.delete('capture');
-    setQuery(next, { replace: reviewing });
-    openHistory(false);
+    next.delete('history');
+    setQuery(next, { replace: reviewing || history });
   };
   return (
     <div className={reviewing ? 'run-preview reviewing' : 'run-preview'}>

@@ -6,6 +6,8 @@ import { getEvent } from '../api/client';
 import type { JournalEntry } from '../api/types';
 import { describe, measured, stepNames } from '../format';
 import { useRig } from '../hooks/useRig';
+import { useAlerts } from '../hooks/useAlerts';
+import { AlertPanel } from '../components/Alerts';
 
 const BacklashResults = lazy(async () => ({ default: (await import('../components/Backlash')).BacklashResults }));
 const AssistantReport = lazy(async () => ({ default: (await import('../components/GuideAssistant')).AssistantReport }));
@@ -47,12 +49,15 @@ function SingleEvent({ seq }: { seq: number }) {
 }
 
 export default function JournalPage() {
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const seq = Number(search.get('entry'));
   const { journal } = useRig();
+  const { list } = useAlerts();
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<number | null>(null);
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
+  const view = search.get('view');
+  const filter = view === 'alerts' ? 'Alerts' : view === 'files' ? 'Files' : 'All';
+  const setFilter = (name: (typeof FILTERS)[number]) => setSearch(name === 'All' ? {} : { view: name.toLowerCase() }, { replace: true });
   const events = useMemo(() => journal.map(({ seq, at_ms, device, record }) => {
     const { text, attention } = describe(record);
     const at = new Date(at_ms);
@@ -68,8 +73,12 @@ export default function JournalPage() {
     };
   }), [journal]);
   if (Number.isSafeInteger(seq) && seq > 0) return <SingleEvent seq={seq} key={seq} />;
-  if (!events.length) return <p className="empty">No events</p>;
+  if (!events.length && filter !== 'Alerts') return <p className="empty">No events</p>;
   const terms = query.trim().toLowerCase().split(/\s+/);
+  const notices = filter === 'Alerts' ? list.filter(n => {
+    const text = [n.title, n.subject, n.detail, n.action].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  }) : [];
   const shown = events.filter((event) =>
     (filter === 'All' || (filter === 'Files' ? event.file : event.attention)) &&
     terms.every((term) => event.search.includes(term)),
@@ -91,10 +100,11 @@ export default function JournalPage() {
             </button>
           ))}
         </div>
-        <span className="muted">{shown.length} of {events.length}</span>
+        <span className="muted">{filter === 'Alerts' ? (shown.length + notices.length) + ' shown' : shown.length + ' of ' + events.length}</span>
       </div>
+      {filter === 'Alerts' && <AlertPanel notices={notices} filtered={!!query.trim()} />}
       {!shown.length ? (
-        <p className="empty">No matches</p>
+        notices.length ? null : <p className="empty">{filter === 'Alerts' && !terms.some(Boolean) ? 'No alerts' : 'No matches'}</p>
       ) : (
         <ol className="journal" aria-label="Recent events">
           {shown.map(({ seq, at, time, source, text, attention, capture, guide, details }) => (

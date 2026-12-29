@@ -2330,7 +2330,11 @@ Focus page or the API.
 **Now** and **Next** sit beside the latest frame and progress.
 **Sequence** sets up a run. **Manual** lets the operator intervene.
 **Setup** groups device, mount, focus, guiding, plan and safety settings.
-**Journal** lists actions, files and alerts. The page list below describes
+**Journal** lists actions, files and alerts. The bell shows new holds,
+failures, safety changes, recoveries and completed runs in this tab.
+Opt-in browser alerts use the authenticated event stream after its initial
+snapshot or the end of a replay. Sign-out clears the list. No alerts are sent
+to a third-party service. The page list below describes
 the original design.
 
 ### Recommendation

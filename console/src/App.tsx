@@ -6,6 +6,7 @@ import Crashed from './components/Crashed';
 import ErrorBoundary from './components/ErrorBoundary';
 import SafetyBanner from './components/SafetyBanner';
 import StopButton from './components/StopButton';
+import { AlertLink, AlertProvider } from './components/Alerts';
 import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
 import RunPage from './pages/RunPage';
@@ -130,12 +131,14 @@ function Console() {
     );
   }
   return (
+    <AlertProvider identity={JSON.stringify([run, session?.live, session?.role, session?.name])} live={!!(session?.live || liveRig())}>
     <div className="app console">
       <header className="app-header">
         <Brand />
         <Navigation page={page} />
         {session?.role === 'view' && <span className="view-only">View only</span>}
         <SafetyLink />
+        <AlertLink />
         <span className={`badge link-${link}`} role="status">
           {session?.live && link === 'live' ? 'Guard' : LINK[link]}
         </span>
@@ -182,6 +185,7 @@ function Console() {
         </main>
       </RunDraftProvider>
     </div>
+    </AlertProvider>
   );
 }
 

@@ -1301,3 +1301,52 @@ test('stop and verify home without resuming a paused run', async ({ page, simula
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   expect((await act('end')).ok()).toBe(true);
 });
+
+test('deliver alerts and open the finished frames from the bell', async ({ page, request, simulator }) => {
+  // No OS notification or permission changes on the computer running the test.
+  await page.addInitScript(() => {
+    const events: string[] = [];
+    Object.defineProperty(window, 'captureNotices', { value: events });
+    class TestNotice {
+      static permission = 'default';
+      static async requestPermission() {
+        events.push('asked');
+        TestNotice.permission = 'granted';
+        return 'granted';
+      }
+      constructor(title: string) { events.push(title); }
+      close() {}
+    }
+    Object.defineProperty(window, 'Notification', { value: TestNotice, configurable: true });
+  });
+  const api = simulator.url + '/api/v1';
+  const notices = () => page.evaluate(() => (window as unknown as { captureNotices: string[] }).captureNotices);
+  const alertLink = page.getByRole('link', { name: 'Notifications' });
+  const feed = page.getByRole('list', { name: 'Live alerts' });
+  const noOverflow = async () => expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.goto(simulator.url);
+  await expect(page.getByRole('button', { name: 'Test frame' })).toBeEnabled();
+  await expect(alertLink).toBeInViewport();
+  await alertLink.click();
+  await expect(page.getByRole('button', { name: 'Enable', exact: true })).toBeEnabled();
+  expect(await notices()).toEqual([]);
+  await page.getByRole('button', { name: 'Enable', exact: true }).click();
+  await expect.poll(notices).toEqual(['asked', 'Alerts on']);
+  await page.getByRole('link', { name: 'Run', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Test frame' })).toBeEnabled();
+  const response = await request.post(api + '/automation/hold', { data: { interrupt: false } });
+  const { since_ms } = (await response.json()).data.hold;
+  await expect(alertLink).toContainText('Equipment hold');
+  await noOverflow();
+  expect((await request.post(api + '/automation/release', { data: { since_ms } })).ok()).toBe(true);
+  await expect.poll(notices).toEqual(['asked', 'Alerts on', 'Equipment hold', 'Hold released']);
+  const plan = { camera: 'main-camera', steps: [{ seconds: 0.2, count: 1, image_type: 'light' }] };
+  expect((await request.post(api + '/exposures', { data: plan })).ok()).toBe(true);
+  await expect(alertLink).toContainText('Run complete');
+  await alertLink.click();
+  await expect(feed).toContainText('main-camera · 1/1');
+  await noOverflow();
+  await feed.getByRole('link', { name: 'Review frames' }).click();
+  await expect(page.getByRole('dialog', { name: 'Frame history' })).toBeVisible();
+  expect(await notices()).toEqual(['asked', 'Alerts on', 'Equipment hold', 'Hold released', 'Run complete']);
+});

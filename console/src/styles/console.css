@@ -2679,3 +2679,68 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
   .routine-operation select { grid-column: 2 / -1; }
   .routine-operation button:first-of-type { grid-column: 3; }
 }
+
+/* Session alerts. Keep Stop and the link indicator on the same row. */
+.alert-link {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  color: var(--color-text-secondary);
+  border-radius: 8px;
+}
+.alert-link:hover { color: var(--color-text-primary); background: var(--color-bg-tertiary); }
+.alert-announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.alert-count {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  padding: 0 0.25rem;
+  min-width: 1.15rem;
+  line-height: 1.15rem;
+  text-align: center;
+  border-radius: 1rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--color-status-caution);
+  color: var(--color-bg-primary);
+}
+.alert-count.fault { background: var(--color-status-bad); }
+.alert-count:is(.clear,.done) { background: var(--color-status-good); }
+.alert-panel { margin: 0.75rem auto 1rem; }
+.alert-options, .alert-panel li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.alert-options + .alert-options { margin-top: 1rem; }
+.alert-panel ol { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.alert-panel li {
+  padding-block: 0.85rem;
+  border-top: 1px solid var(--color-row-divider);
+}
+.alert-panel li:last-child { padding-bottom: 0; }
+.alert-panel h3 { font-size: 1rem; }
+.alert-panel :is(button, a) { flex: none; }
+.alert-panel :is(div, li) { min-width: 0; }
+.alert-panel .fault strong { color: var(--color-status-bad); }
+.alert-panel .hold strong { color: var(--color-status-caution); }
+.alert-panel time { margin-inline-start: 0.3rem; white-space: nowrap; }
+.alert-panel p { margin: 0.25rem 0 0; }
+@media (max-width: 479px) {
+  .alert-panel time { display: block; margin-inline-start: 0; }
+  .alert-panel li a { width: 7.5rem; justify-content: center; }
+  .app-header:has(.alert-link) { gap: 0.3rem; }
+}
+@media (max-width: 359px) {
+  .alert-panel li { align-items: flex-start; flex-direction: column; }
+  .app-header:has(.alert-link) .brand img { display: none; }
+}

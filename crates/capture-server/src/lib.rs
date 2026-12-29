@@ -890,6 +890,7 @@ async fn events(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| s.rig.bus().version_in(v));
     let sub = s.rig.bus().subscribe(after);
+    let replayed = sub.replay.is_some();
     let first = match sub.replay {
         Some(missed) => missed,
         None => vec![snapshot(&s, sub.version)],
@@ -917,10 +918,16 @@ async fn events(
             () = signed_out => {}
         }
     };
-    let stream = stream::iter(first)
-        .chain(live)
+    // The console can replay missed changes to rebuild the display.
+    // Only fresh transitions after this marker may notify an operator.
+    let caught_up = replayed.then(|| Event::default().event("current").data("{}"));
+    let prior = ids.clone();
+    let history = stream::iter(first).map(move |event| to_sse(&prior, &event));
+    let stream = history
+        .chain(stream::iter(caught_up))
+        .chain(live.map(move |event| to_sse(&ids, &event)))
         .take_until(stop)
-        .map(move |event| Ok(to_sse(&ids, &event)));
+        .map(Ok);
     // A proxy may keep the browser's stream open after the daemon goes
     // away. Named events, unlike SSE comments, let the console detect that.
     let heartbeat = KeepAlive::default()
@@ -2421,6 +2428,23 @@ mod tests {
         assert_eq!(missed[0].1["type"], "journal");
         assert_eq!(missed[0].1["entry"]["record"]["kind"], "command_issued");
         assert!(missed.iter().any(|(_, e)| e["type"] == "device"));
+
+        // Even an empty replay has an explicit boundary, so the console
+        // can notify only for subsequent changes.
+        let cursor = rig.bus().event_id(rig.bus().version());
+        let mut current = open_stream(&app, Some(&cursor)).await;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), current.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&frame)
+                .unwrap()
+                .contains("event: current")
+        );
 
         // an ID from another run gets a snapshot
         let other_run = format!("{:x}-{snapshot_version}", rig.bus().run() + 1);

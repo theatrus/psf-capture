@@ -42,6 +42,9 @@ export interface RigState {
   journal: readonly JournalEntry[];
 }
 
+/** Only new changes on an authenticated stream, after snapshot or replay. */
+type Fresh = (before: RigState, event: RigEvent, after: RigState) => void;
+
 export const JOURNAL_KEPT = 300;
 
 // The daemon sends a full snapshot on reconnect. Fold subsequent journal
@@ -112,6 +115,12 @@ export class RigStore {
   private silence: ReturnType<typeof setTimeout> | undefined;
   private hiddenAt: number | null = null;
   private readonly listeners = new Set<() => void>();
+  private readonly updates = new Set<Fresh>();
+
+  onFresh = (listener: Fresh) => {
+    this.updates.add(listener);
+    return () => { this.updates.delete(listener); };
+  };
 
   getState = (): RigState => this.state;
 
@@ -196,17 +205,32 @@ export class RigStore {
     this.close();
     const source = new EventSource(EVENTS_URL);
     this.source = source;
+    let current = false;
     source.onopen = () => {
+      if (this.source !== source) return;
+      current = false;
       if (this.state.link === 'reconnecting' && this.state.session?.accounts) this.checkSession();
       this.heard();
       this.set({ link: 'live' });
     };
     source.addEventListener('heartbeat', this.heard);
+    source.addEventListener('current', () => { current = true; });
     source.onmessage = (message) => {
+      if (this.source !== source) return;
       this.heard();
-      this.apply(JSON.parse(message.data) as RigEvent, message.lastEventId.split('-')[0]);
+      const event = JSON.parse(message.data) as RigEvent;
+      const before = this.state;
+      const fresh = current && before.loaded && before.link === 'live' && before.session?.role && event.version > this.version;
+      this.apply(event, message.lastEventId.split('-')[0]);
+      if (event.type === 'snapshot') {
+        current = true;
+      } else if (fresh) {
+        this.updates.forEach(listener => listener(before, event, this.state));
+      }
     };
     source.onerror = () => {
+      if (this.source !== source) return;
+      current = false;
       clearTimeout(this.silence);
       this.set({ link: 'reconnecting' });
       // Revocation closes the stream. Confirm immediately instead of

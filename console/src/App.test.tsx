@@ -1310,6 +1310,81 @@ describe('the console', () => {
     stage,
   });
 
+  it('keeps live alerts read-only, private and specific to fresh transitions', async () => {
+    const session: Session = { accounts: true, name: 'sky', live: true, role: 'view' };
+    const fetch = stubDaemon(session);
+    const allow = vi.fn(async () => 'granted');
+    const popups: Array<{ title: string; options: NotificationOptions; close: () => void }> = [];
+    class Popup {
+      static permission = 'default';
+      static requestPermission = async () => { Popup.permission = await allow(); return Popup.permission; };
+      close = vi.fn();
+      constructor(title: string, options: NotificationOptions) { popups.push({ title, options, close: this.close }); }
+    }
+    vi.stubGlobal('Notification', Popup);
+    vi.stubGlobal('isSecureContext', true);
+    const run = (stage: ExposureRun['stage']) => ({ type: 'exposure_run', run: captureRun(stage) });
+    const snapshot = () => send({ type: 'snapshot', devices: [camera(null)], exposure_runs: [captureRun({ stage: 'running' })], triggers: [] });
+    open('/journal?view=alerts', [camera(null)], null, [], [captureRun({ stage: 'running' })]);
+    await screen.findByText('View only');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled());
+    expect(allow).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Enable' }));
+    await screen.findByText('Turn off');
+    expect(popups.map(p => p.title)).toEqual(['Alerts on']);
+    const pause = run({ stage: 'paused', reason: 'Check drive /local/private' });
+    send(pause);
+    send(pause);
+    expect(screen.getByText('Check drive /local/private')).toBeInTheDocument();
+    expect(popups[1].options.body).toBe('guide · 3/8 · Review hold');
+    send(run({ stage: 'running' }));
+    send({ type: 'safety', safety: safety({ is: 'unsafe', reason: 'Rain' }) });
+    send({ type: 'safety', safety: safety({ is: 'unsafe', reason: 'Rain 2' }) });
+    send({ type: 'safety', safety: safety({ is: 'safe' }) });
+    expect(popups.map(p => p.title)).toEqual(['Alerts on', 'Run paused', 'Run resumed', 'Safety hold', 'Safety clear']);
+    expect(popups[1].close).toHaveBeenCalled();
+    const old = FakeEventSource.last;
+    act(() => old.fail(FakeEventSource.CONNECTING));
+    expect(popups.at(-1)?.close).toHaveBeenCalled();
+    act(() => old.open());
+    send(pause);
+    send(run({ stage: 'running' }));
+    act(() => old.dispatchEvent(new Event('current')));
+    send(run({ stage: 'done' }));
+    send(run({ stage: 'done' }));
+    expect(popups).toHaveLength(6);
+    expect(popups.at(-1)?.title).toBe('Run complete');
+    snapshot();
+    expect(popups).toHaveLength(6);
+    expect(screen.getByRole('link', { name: 'Review frames' })).toHaveAttribute('href', '/run/guide?history=1');
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+    session.role = null;
+    act(() => old.fail(FakeEventSource.CONNECTING));
+    await waitFor(() => expect(screen.queryByText('Run complete')).toBeNull());
+    expect(popups.at(-1)?.close).toHaveBeenCalled();
+    act(() => old.send({ version: ++version, ...pause }));
+    expect(popups).toHaveLength(6);
+  });
+
+  it('keeps faults in the console when browser permission is denied', async () => {
+    stubDaemon({ accounts: false, role: 'configure', name: null });
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission: vi.fn(async () => 'denied') });
+    vi.stubGlobal('isSecureContext', true);
+    open('/journal?view=alerts', [camera(null)]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enable' })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: 'Enable' }));
+    await screen.findByText(/Blocked by browser/);
+    const fault = { ...camera(null), connection: { state: 'lost', reason: 'USB disconnected' } };
+    send({ type: 'device', device: fault });
+    send({ type: 'device', device: fault });
+    expect(screen.getAllByText('USB disconnected')).toHaveLength(1);
+    send({ type: 'device', device: camera(null) });
+    expect(screen.getByText('Device reconnected')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear alerts' }));
+    expect(screen.queryByText('USB disconnected')).toBeNull();
+  });
+
   it('checks a saved sequence as a viewer without offering controls', async () => {
     const fetch = stubDaemon({ accounts: true, name: 'vic', role: 'view' });
     open('/run', [camera(null)]);
@@ -1993,6 +2068,27 @@ describe('the console', () => {
     ...change,
   });
   const role = (role: Session['role']) => ({ accounts: false, name: null, role });
+
+  it('searches plan alerts and opens the correct camera history', async () => {
+    stubDaemon(role('view'));
+    open('/journal?view=alerts', [camera(null), camera(null, 'main')]);
+    await screen.findByText('View only');
+    const report = (stage: PlanStage) => send({ type: 'director', director: director({
+      run: { started_at_ms: 27, taken: 3, stage, frame: null, target: { id: 'a', name: 'M 31' } },
+    }) });
+    report({ stage: 'working', step: 'exposing' });
+    report({ stage: 'paused', reason: 'Check cooler' });
+    report({ stage: 'paused', reason: 'Check cooler' });
+    report({ stage: 'done', reason: 'All frames accepted' });
+    const feed = within(await screen.findByRole('list', { name: 'Live alerts' }));
+    expect(feed.getAllByRole('listitem')).toHaveLength(2);
+    expect(feed.getByRole('link', { name: 'Review frames' })).toHaveAttribute('href', '/run/main?history=1');
+    await userEvent.type(screen.getByRole('searchbox'), '31 cooler');
+    expect(feed.getAllByRole('listitem')).toHaveLength(1);
+    expect(screen.getByText('1 shown')).toBeInTheDocument();
+    expect(feed.getByText('Plan paused')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear alerts' })).toBeNull();
+  });
 
   it('ties a planned skip to the displayed target and allows a pending skip to be withdrawn', async () => {
     const user = userEvent.setup();

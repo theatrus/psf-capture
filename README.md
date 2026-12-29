@@ -515,6 +515,17 @@ The console is a React app in `console/`. It works on phones and desktops.
   operators and stops all mounts, focusers and exposures.
 - **Journal** searches recent events by device ID, event number or text.
   Choose **Files** for file paths or **Alerts** for events needing attention.
+- The bell opens **Journal → Alerts**. The newest 30 live alerts in this tab
+  link to the affected run, equipment, safety checks or completed frames.
+  **Clear alerts** leaves the journal intact. Fresh events can trigger an
+  alert. Opening the page or replaying missed events cannot.
+- Choose **Enable** to allow [browser notifications](https://developer.mozilla.org/en-US/docs/Web/API/Notifications_API/Using_the_Notifications_API)
+  for this tab. Target names, frame counts and actions can appear on the
+  lock screen. Driver messages stay in the console. Use a secure connection
+  or localhost. Live uses the browser's built-in notification support.
+  Only a local console can register a notification worker. Sign-out clears
+  the tab's alerts. Keep the console open and connected. Alerts can be
+  missed when the browser sleeps or loses its link.
 
 The daemon also builds without the console and then serves build instructions.
 
