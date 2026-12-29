@@ -846,9 +846,23 @@ steps: number,
 uncertainty: number, approach: FocusDirection, overshoot: number | null, advice: FocusAdvice, };
 
 /**
+ * An observation from a specific, site-bound table of moving positions.
+ * The server verifies the sample, then looks up the time of each use.
+ */
+export type Motion = {
+/**
+ * SHA-256 of the exact response in the local ephemerides folder.
+ */
+table: string, source: string, sampled_at_ms: number, valid_from_ms: number, valid_until_ms: number, };
+
+/**
  * Something in the sky, found by its name.
  */
 export type Target = {
+/**
+ * Present for a moving body. Keep the coordinates and name with it.
+ */
+motion?: Motion,
 /**
  * The name that matched, as the catalog writes it.
  */
@@ -874,6 +888,10 @@ size_arcmin: number | null, };
  * Where a camera is to point, and how to get there.
  */
 export type CenterOn = {
+/**
+ * Present for a moving body. Keep the coordinates and name with it.
+ */
+motion?: Motion,
 /**
  * Desired sky position angle from a plate solution.
  */

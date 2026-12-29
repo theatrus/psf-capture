@@ -501,7 +501,7 @@ impl Watch {
             .site()
             .or(self.site)
             .ok_or_else(|| rejected("Set the site"))?;
-        let target = target(&hold.field.on);
+        let target = target(&ops.pointing.position_at(&hold.field.on, now)?);
         ops.safety
             .cloud_clearance(site, target, now)
             .map_err(rejected)?;

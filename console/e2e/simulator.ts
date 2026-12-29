@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home' | 'moving'): Promise<void>; stop(): Promise<void> };
 
 export async function port() {
   const server = createServer();
@@ -37,23 +37,24 @@ export const test = base.extend<{ simulator: Simulator }>({
     const simulator = {
       url,
       directory: data,
-      async start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home') {
+      async start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home' | 'moving') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
-        const catalogs = mode === 'polar' || mode === 'survey' ? resolve(data, 'sky') : data;
+        const catalogs = mode === 'polar' || mode === 'survey' || mode === 'moving' ? resolve(data, 'sky') : data;
         const longitude = (180 - (Date.now() % 86_400_000) / 240_000 + 360) % 360 - 180;
         const survey = mode === 'survey' || mode === 'home' ?
           ['--regain-mount', 'ioptron', '--mount-simulate', '--site=40,' + longitude] : [];
-        if (mode === 'polar' || mode === 'survey') {
+        if (catalogs !== data) {
           // Synthetic star fields. No installed catalog or real equipment.
           const sky = process.env.PSF_TEST_POLAR_SKY;
           const args = sky ? [catalogs] : ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs];
           if (mode === 'survey') args.push('--survey');
+          if (mode === 'moving') args.push('--moving');
           await promisify(execFile)(sky || 'cargo', args, { cwd: resolve('..'), windowsHide: true });
         }
         child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
-          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), ...survey, '--listen', address, '--data-dir', data, '--catalogs', catalogs,
+          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), ...survey, '--listen', address, '--data-dir', mode === 'moving' ? catalogs : data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));

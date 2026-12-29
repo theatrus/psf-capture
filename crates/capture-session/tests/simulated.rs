@@ -18,6 +18,10 @@ use capture_safety::Safety;
 use capture_session::ExposureRuns;
 #[path = "simulated/horizon.rs"]
 mod horizon;
+#[path = "simulated/moving.rs"]
+mod moving;
+#[path = "../../capture-astro/tests/support/mod.rs"]
+mod support;
 use capture_store::Journal;
 use capture_types::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1772,6 +1776,7 @@ async fn it_waits_for_whoever_has_the_equipment() {
 fn target(steps: Vec<ExposureStep>) -> ExposureRequest {
     ExposureRequest {
         center_on: Some(CenterOn {
+            motion: None,
             angle: None,
             name: None,
             ra_hours: 5.5881,

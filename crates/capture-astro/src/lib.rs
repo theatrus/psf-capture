@@ -11,6 +11,7 @@
 
 use sofars::astro::{atci13, atic13};
 
+pub mod ephemeris;
 mod names;
 pub mod night;
 

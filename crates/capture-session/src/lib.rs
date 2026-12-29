@@ -59,6 +59,7 @@ mod flats;
 mod limits;
 mod looping;
 mod meridian;
+mod motion;
 mod mount_dither;
 mod ops;
 pub mod policy;
@@ -486,7 +487,14 @@ impl ExposureRuns {
                         let seconds = run.next_step().map_or(0., |i| request.steps[i].seconds);
                         let recovery =
                             ops::recovery_seconds(&self.rig, &self.focus, camera, on, flip);
-                        ops::check_requested(&self.safety, mount, on, flip, seconds + recovery)?;
+                        ops::check_requested(
+                            &self.safety,
+                            &self.pointing,
+                            mount,
+                            on,
+                            flip,
+                            seconds + recovery,
+                        )?;
                     }
                 }
             }
@@ -1357,6 +1365,7 @@ impl Worker {
         let Plan { on, guide, flip } = self.plan();
         let flip = on.as_ref().zip(flip.as_ref());
         let mut centred = false;
+        let mut followed = false;
         loop {
             let mut due = false;
             if let Some((on, flip)) = flip {
@@ -1381,10 +1390,20 @@ impl Worker {
             self.safe()?;
             let manual =
                 self.consume(RunAction::Recenter) || (due && self.consume(RunAction::Flip));
-            let drift = on.as_ref().is_some_and(|on| self.drift_due(on));
-            if let Some(on) = &on
-                && (manual || drift || due || !centred && self.ops.astray())
+            let current = self.refreshed(on.as_ref())?;
+            let drift = current.as_ref().is_some_and(|on| self.drift_due(on));
+            let moved = current.as_ref().is_some_and(|on| self.left_field(on));
+            if let Some(on) = &current
+                && (manual || drift || due || moved || !centred && self.ops.astray())
             {
+                if moved && centred {
+                    if followed {
+                        return Err(Miss::Pause(
+                            "Target moved during setup. Check exposure and tolerance".into(),
+                        ));
+                    }
+                    followed = true;
+                }
                 let result = self.ops.center(on, flip.map(|(_, flip)| flip)).await;
                 if (manual || drift)
                     && let Err(Miss::Failed(e)) = &result
@@ -1452,7 +1471,11 @@ impl Worker {
                 return Ok(false);
             }
             // A solve may have arrived while we focused or settled.
-            if on.as_ref().is_some_and(|on| self.drift_due(on)) {
+            if self
+                .refreshed(on.as_ref())?
+                .as_ref()
+                .is_some_and(|on| self.left_field(on) || self.drift_due(on))
+            {
                 continue;
             }
             let Some((on, flip)) = flip else {
@@ -1546,6 +1569,7 @@ impl Worker {
         }
         let metadata = Some(capture_device::Metadata {
             run_frame: Some(position),
+            moving: self.moving_field(target.as_ref())?,
             target: target
                 .as_ref()
                 .map(|on| (on.ra_hours * 15., on.dec_degrees)),

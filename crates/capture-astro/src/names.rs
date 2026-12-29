@@ -209,6 +209,7 @@ fn target(object: &SkyObject, name: &str) -> Target {
         .find(|other| !other.is_empty() && words(other).concat() != words(name).concat());
     let rounded = |value: Option<f32>| value.map(|v| (f64::from(v) * 100.0).round() / 100.0);
     Target {
+        motion: None,
         name: name.into(),
         also: other.cloned(),
         kind: kind(object.kind).into(),

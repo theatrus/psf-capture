@@ -1,6 +1,7 @@
 //! Site and mechanical clearance for all command sources, independent
 //! of plan scheduling. The driver's own interlocks remain authoritative.
 use super::*;
+use capture_astro::ephemeris::Ephemeris;
 use capture_astro::{horizontal_at_angle, hour_angle, local_sidereal, sidereal_zero};
 use capture_device::DeviceHandle;
 use capture_types::{
@@ -30,13 +31,10 @@ impl Safety {
         &self,
         mount: &MountState,
         target: capture_astro::Place,
+        table: Option<&Ephemeris>,
         now: u64,
         window: FlipWindow,
     ) -> Result<(), String> {
-        let Some(limits) = self.shared.clearance.get() else {
-            return Ok(());
-        };
-        limits.trusted(mount)?;
         let FlipWindow {
             from,
             wait_seconds,
@@ -49,10 +47,20 @@ impl Safety {
         {
             return Err("Check flip duration".into());
         }
+        let next = now.saturating_add((wait_seconds * 1000.).ceil() as u64);
+        if let Some(table) = table {
+            table
+                .position(next.saturating_add((after_seconds * 1000.).ceil() as u64))
+                .map_err(|e| e.to_string())?;
+        }
+        let Some(limits) = self.shared.clearance.get() else {
+            return Ok(());
+        };
+        limits.trusted(mount)?;
         let before = capture_astro::apparent(target, now);
         if tracking_seconds > 0. {
             limits
-                .path(mount, before, Some(from), now, tracking_seconds)
+                .path_for(mount, before, table, Some(from), now, tracking_seconds)
                 .map_err(|why| format!("Before flip · {why}"))?;
         }
         if tracking_seconds < wait_seconds {
@@ -66,23 +74,49 @@ impl Safety {
                 },
             };
             stopped
-                .path(mount, before, None, now, wait_seconds)
+                .path_for(mount, before, table, None, now, wait_seconds)
                 .map_err(|why| format!("Flip wait · {why}"))?;
         }
-        let next = now.saturating_add((wait_seconds * 1000.).ceil() as u64);
         let to = match from {
             PierSide::East => PierSide::West,
             PierSide::West => PierSide::East,
         };
         limits
-            .path(
+            .path_for(
                 mount,
                 capture_astro::apparent(target, next),
+                table,
                 Some(to),
                 next,
                 after_seconds,
             )
             .map_err(|why| format!("After flip · {why}"))
+    }
+
+    /// The regular shutter interlock checks the actual mount path. For a
+    /// moving target, check its path as well, on the same physical side.
+    pub fn moving_clearance(
+        &self,
+        mount: &MountState,
+        table: &Ephemeris,
+        now: u64,
+        seconds: f64,
+    ) -> Result<(), String> {
+        let Some(limits) = self.shared.clearance.get() else {
+            return Ok(());
+        };
+        limits.trusted(mount)?;
+        if limits.limits.pier.is_some() && mount.pier_side.is_none() {
+            return Err("Pier side unknown. Check mount limits".into());
+        }
+        limits.path_for(
+            mount,
+            (mount.ra_hours, mount.dec_degrees),
+            Some(table),
+            mount.pier_side,
+            now,
+            seconds,
+        )
     }
 
     /// A cloud retry is unattended even if a person started the run.
@@ -266,21 +300,24 @@ impl Clearance {
     fn path(
         &self,
         m: &MountState,
-        (ra, dec): (f64, f64),
+        point: (f64, f64),
+        side: Option<PierSide>,
+        now: u64,
+        seconds: f64,
+    ) -> Result<(), String> {
+        self.path_for(m, point, None, side, now, seconds)
+    }
+
+    fn path_for(
+        &self,
+        m: &MountState,
+        fixed: (f64, f64),
+        table: Option<&Ephemeris>,
         side: Option<PierSide>,
         now: u64,
         seconds: f64,
     ) -> Result<(), String> {
         let limits = &self.limits;
-        if !(0.0..24.).contains(&ra) || !(-90.0..=90.).contains(&dec) {
-            return Err("Missing or invalid mount coordinates".into());
-        }
-        if !(limits.min_declination..=limits.max_declination).contains(&dec) {
-            return Err(format!(
-                "Declination {dec:.2}° outside {} to {}°",
-                limits.min_declination, limits.max_declination
-            ));
-        }
         if !(0.0..=86400.).contains(&seconds) {
             return Err("Invalid exposure duration".into());
         }
@@ -290,7 +327,21 @@ impl Clearance {
         let mut i = 0;
         let duration = (seconds * 1000.).ceil() as u64;
         loop {
-            let ha = hour_angle(ra, zero, now.saturating_add(i));
+            let at = now.saturating_add(i);
+            let (ra, dec) = match table {
+                Some(table) => table.observed(at).map_err(|e| e.to_string())?,
+                None => fixed,
+            };
+            if !(0.0..24.).contains(&ra) || !(-90.0..=90.).contains(&dec) {
+                return Err("Missing or invalid mount coordinates".into());
+            }
+            if !(limits.min_declination..=limits.max_declination).contains(&dec) {
+                return Err(format!(
+                    "Declination {dec:.2}° outside {} to {}°",
+                    limits.min_declination, limits.max_declination
+                ));
+            }
+            let ha = hour_angle(ra, zero, at);
             let (az, alt) = horizontal_at_angle(self.site.0, ha, dec);
             let floor = limits.floor(az);
             let when = || {

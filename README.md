@@ -614,7 +614,11 @@ curl -X POST -H 'content-type: application/json' \
 - Names come from Seiza's object catalog (`objects.bin`), found where the
   star catalog is. `M 42`, `ngc7000`, `Barnard 33`, `Vega` and `veil` all
   work, and so do some popular names the catalog lacks, such as the Heart
-  Nebula. It has no planets, comets or asteroids.
+  Nebula.
+- For planets, comets and minor planets, [fetch a table](docs/moving-targets.md)
+  for the site first. For example, `psf-capture ephemeris Mars --site 40,-75`
+  sends that site to NASA/JPL. Select the result in **Mount** or **Run**.
+  Search, centering and capture then work offline.
 - Changing the name clears coordinates that came with the old one. Those
   you typed stay.
 - `GET /api/v1/targets?name=veil` gives the same list.

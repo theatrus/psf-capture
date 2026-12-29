@@ -108,6 +108,7 @@ fn the_consoles_declarations_match_the_types() {
             BacklashReport,
             FocusSweep,
             BacklashEstimate,
+            Motion,
             Target,
             CenterOn,
             PolarRequest,

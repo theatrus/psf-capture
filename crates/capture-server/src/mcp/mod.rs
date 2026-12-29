@@ -647,8 +647,8 @@ impl Mcp {
         })
     }
 
-    /// Finds targets by name in the object catalog: J2000 coordinates,
-    /// kind, size and magnitude, the likeliest first.
+    /// Search Seiza and local JPL tables by name. Keep motion, name and
+    /// J2000 coordinates together when centering or scheduling a moving body.
     #[tool(annotations(read_only_hint = true))]
     async fn search_targets(
         &self,

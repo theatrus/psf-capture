@@ -1,0 +1,7 @@
+{
+  "result": "Target body name: 1 Ceres (A801 AA)               {source: JPL#48}\nCenter body name: Earth (399)                     {source: DE441}\nCenter-site name: (user defined site below)\nStep-size       : 1 minutes\nCenter geodetic : 255.0, 32.0, 2.0                {E-lon(deg),Lat(deg),Alt(km)}\nAtmos refraction: NO (AIRLESS)\nRA format       : DEG\nTime format     : JD\nAsteroid physical parameters (km, seconds, rotational period in hours):\nDate_________JDUT, , , R.A.___(ICRF), DEC____(ICRF),  R.A.__(a-app), DEC___(a-app),\n$$SOE\n2461375.708333333, , , 116.004208671,  26.028319400,  116.422268015,  25.962381744,\n2461375.709027778, , , 116.004171007,  26.028386103,  116.422231006,  25.962448562,\n2461375.709722222, , , 116.004133317,  26.028452804,  116.422193970,  25.962515378,\n2461375.710416667, , , 116.004095599,  26.028519503,  116.422156906,  25.962582194,\n2461375.711111111, , , 116.004057854,  26.028586201,  116.422119814,  25.962649008,\n2461375.711805556, , , 116.004020082,  26.028652898,  116.422082696,  25.962715822,\n2461375.712500000, , , 116.003982283,  26.028719592,  116.422045550,  25.962782635,\n$$EOE\n",
+  "signature": {
+    "version": "1.2",
+    "source": "NASA/JPL Horizons API"
+  }
+}

@@ -59,7 +59,7 @@ impl ExposureRuns {
         let mut checks = self.run_checks(request);
         // Limit calculations expect valid coordinates, duration and site.
         if checks.errors.is_empty() {
-            match limits::resolve(&self.rig, request, now) {
+            match limits::resolve(&self.rig, &self.pointing, request, now) {
                 Ok(deadline) => checks.deadline = deadline,
                 Err(error) => checks.errors.push(error),
             }

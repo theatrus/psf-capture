@@ -1,6 +1,7 @@
 //! `psf-capture`: the daemon and its subcommands.
 
 mod bridge;
+mod ephemeris;
 mod equipment;
 mod inspect;
 mod op;
@@ -90,6 +91,8 @@ enum Command {
         #[command(subcommand)]
         command: service::ServiceCommand,
     },
+    /// Fetch site-specific positions from NASA/JPL Horizons.
+    Ephemeris(ephemeris::Args),
     /// Remeasure a saved autofocus folder or reference manifest offline.
     ReplayFocus {
         /// Folder with run.json, or the path to a JSON report.
@@ -826,6 +829,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         tracing::info!(%address, devices = rig.devices().len(), "serving");
         let mut state = AppState::new(rig.clone(), VERSION, access.clone())
             .with_catalogs(catalogs.clone())
+            .with_ephemerides(folder.join("ephemerides"))
             .with_log(log.clone())
             .with_guiding_in(folder.join("guiding"))
             .with_safety_in(folder.clone())
@@ -905,6 +909,7 @@ fn main() -> Result<()> {
         // their replies have standard output to themselves
         Command::Worker { .. }
         | Command::Mcp(_)
+        | Command::Ephemeris(_)
         | Command::ReplayFocus { .. }
         | Command::Op(_)
         | Command::Doctor(_)
@@ -929,6 +934,9 @@ fn main() -> Result<()> {
         _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
+        Command::Ephemeris(args) => {
+            tokio::runtime::Runtime::new()?.block_on(ephemeris::fetch(args))
+        }
         Command::ReplayFocus { report, steps, hfr } => {
             let result =
                 capture_focus::replay::replay(&report, steps, hfr).map_err(anyhow::Error::msg)?;

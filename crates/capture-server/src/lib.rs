@@ -291,6 +291,12 @@ impl AppState {
         }
     }
 
+    /// Read local Horizons tables at startup and on subsequent searches.
+    pub fn with_ephemerides(self, folder: PathBuf) -> Self {
+        self.pointing.load_ephemerides(folder);
+        self
+    }
+
     /// Finds targets in the object catalog in `folder`, rather than in the
     /// one installed.
     pub fn with_catalogs(mut self, folder: Option<PathBuf>) -> Self {
@@ -1131,9 +1137,27 @@ async fn targets(
     if q.name.len() > LONGEST_NAME {
         return Err(ApiError::BadRequest("No target has so long a name".into()));
     }
-    let found = tokio::task::spawn_blocking(move || s.names.search(&q.name))
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let found = tokio::task::spawn_blocking(move || {
+        let mut moving = s.pointing.search_moving(&q.name)?;
+        match s.names.search(&q.name) {
+            Ok(stars) => {
+                // An exact catalog match still outranks a partial name.
+                for target in stars {
+                    if target.name.eq_ignore_ascii_case(q.name.trim()) {
+                        moving.insert(0, target);
+                    } else {
+                        moving.push(target);
+                    }
+                }
+                moving.truncate(10);
+                Ok(moving)
+            }
+            Err(_) if !moving.is_empty() => Ok(moving),
+            Err(error) => Err(error),
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
     // most often there is no catalog, which its owner can change
     Ok(ok(found.map_err(ApiError::NotFound)?))
 }

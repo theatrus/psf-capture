@@ -23,6 +23,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+seiza-fits.workspace = true
+serde_json.workspace = true
 axum.workspace = true
 capture-driver-sim.workspace = true
 capture-imaging.workspace = true

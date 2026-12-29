@@ -2048,6 +2048,21 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
   overflow-wrap: anywhere;
 }
 
+.motion-sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.motion-sample [role='status'] {
+  display: grid;
+  text-wrap: balance;
+  gap: 0.15rem;
+}
+
 .targets {
   display: grid;
   gap: 0.25rem;

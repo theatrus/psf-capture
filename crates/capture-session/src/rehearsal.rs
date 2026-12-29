@@ -58,6 +58,7 @@ impl ExposureRuns {
         let m = mount_state(mount).ok_or_else(|| rejected("Connect the mount"))?;
         let past = ops::check_requested(
             &self.safety,
+            &self.pointing,
             Some(m.clone()),
             &request.on,
             &request.flip,
@@ -239,6 +240,7 @@ async fn attempt(ops: &mut Operations, report: &mut FlipReport) -> Result<(), Mi
     flip.park_on_failure = false;
     ops::check_requested(
         &ops.safety,
+        &ops.pointing,
         ops.mount_state(),
         &report.request.on,
         &flip,

@@ -739,6 +739,30 @@ describe('the console', () => {
     expect(screen.getByLabelText('RA (J2000)')).toHaveValue('5h 30m 00.0s');
   });
 
+  it('preserves an exact moving sample and clears it on rename', async () => {
+    const motion = { source: 'JPL Horizons · mar099', table: 'a'.repeat(64), sampled_at_ms: 1794096000000,
+      valid_from_ms: 1794096000000, valid_until_ms: 1794096360000 };
+    const mars: Target = { motion, name: 'Mars', also: '499', kind: 'Planet', ra_hours: 9.6431870463333,
+      dec_degrees: 15.930849271, magnitude: null, size_arcmin: null };
+    const fetch = stubFetch([mars]);
+    open('/mount', [{ ...camera(null, 'main'), looks_through: ['mount'] }, mount]);
+    const form = within(screen.getByRole('form', { name: 'Centre target' }));
+    const name = form.getByLabelText('Target');
+    await userEvent.type(name, 'mars');
+    await userEvent.click(await form.findByRole('button', { name: /Mars 499, JPL Horizons/ }));
+    expect(form.getByRole('status')).toHaveTextContent('Valid 11-08 00:00 – 00:06 UTC');
+    expect(form.getByLabelText('RA (J2000)')).toHaveAttribute('readonly');
+    await userEvent.click(form.getByRole('button', { name: 'Slew & centre' }));
+    const send = fetch.mock.calls.find(([url]) => url === 'api/v1/centering');
+    expect(JSON.parse(String(send?.[1]?.body))).toMatchObject({ on: {
+      name: mars.name, ra_hours: mars.ra_hours, dec_degrees: mars.dec_degrees, motion,
+    } });
+    await userEvent.clear(name);
+    expect(form.getByLabelText('RA (J2000)')).not.toHaveAttribute('readonly');
+    expect(form.getByLabelText('Dec (J2000)')).toHaveValue('');
+    expect(form.getByRole('button', { name: 'Slew & centre' })).toBeDisabled();
+  });
+
   it('finds a target by its name, and never keeps another one’s coordinates', async () => {
     const orion: Target = {
       name: 'M 42',

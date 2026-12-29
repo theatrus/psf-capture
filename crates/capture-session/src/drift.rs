@@ -78,6 +78,7 @@ mod tests {
     fn only_an_outstanding_light_on_this_pointing_can_trigger_a_correction() {
         let rig = Rig::in_memory().unwrap();
         let target = CenterOn {
+            motion: None,
             angle: None,
             name: None,
             ra_hours: 23.9999,

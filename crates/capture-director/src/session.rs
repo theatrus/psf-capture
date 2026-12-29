@@ -822,6 +822,7 @@ impl Session {
         let seconds = recipe.exposure_ms as f64 / 1000.0;
         let place = target.position_at(now_ms() + recipe.exposure_ms / 2);
         let on = CenterOn {
+            motion: None,
             angle: target.position_angle_mas.map(|a| capture_types::SkyAngle {
                 degrees: (f64::from(a) / 3_600_000.).rem_euclid(360.),
                 tolerance: 0.5,

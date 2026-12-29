@@ -11,12 +11,13 @@ publish.workspace = true
 [dependencies]
 capture-types.workspace = true
 psf-guard-director-core.workspace = true
+anyhow.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 seiza.workspace = true
 sofars.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

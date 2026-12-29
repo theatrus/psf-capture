@@ -342,6 +342,7 @@ fn on(tolerance_arcsec: f64) -> CenteringRequest {
     CenteringRequest {
         camera: id("camera"),
         on: CenterOn {
+            motion: None,
             angle: None,
             name: Some("M 42".into()),
             ra_hours: M42.0 / 15.0,

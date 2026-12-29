@@ -182,6 +182,7 @@ impl Standing {
     fn check(
         &self,
         safety: &Safety,
+        pointing: &Pointing,
         on: &CenterOn,
         flip: &MeridianFlip,
         after_seconds: f64,
@@ -196,6 +197,7 @@ impl Standing {
             .flip_clearance(
                 &self.mount,
                 target(on),
+                pointing.ephemeris(on)?.as_deref(),
                 now_ms(),
                 capture_safety::FlipWindow {
                     from: self.side,
@@ -247,13 +249,15 @@ pub(super) fn recovery_seconds(
 /// repeats this with the actual next exposure and latest timing samples.
 pub(super) fn check_requested(
     safety: &Safety,
+    pointing: &Pointing,
     mount: Option<MountState>,
     on: &CenterOn,
     flip: &MeridianFlip,
     seconds: f64,
 ) -> Result<f64, DeviceError> {
+    let on = &pointing.position_at(on, now_ms())?;
     let at = Standing::requested(mount, on, flip)?;
-    at.check(safety, on, flip, seconds)?;
+    at.check(safety, pointing, on, flip, seconds)?;
     Ok(at.past)
 }
 
@@ -295,6 +299,8 @@ pub struct Operations {
     pub(crate) tracked: bool,
     /// Where the mount said it pointed once it had been centred.
     centered_at: Option<Place>,
+    // Last measured plate centre, independent of the mount's pointing error.
+    pub(crate) solved_at: Option<Place>,
     rotation: Option<Rotation>,
     /// The side of the pier it was on then.
     pub(crate) side: Option<PierSide>,
@@ -359,6 +365,7 @@ impl Operations {
             loan,
             tracked,
             centered_at: None,
+            solved_at: None,
             rotation: None,
             side: None,
             centered_off: None,
@@ -501,6 +508,7 @@ impl Operations {
         let mount = self.mount_state();
         let mount = mount.ok_or_else(|| DeviceError::Lost("The mount is not connected".into()))?;
         let now = now_ms();
+        let on = &self.pointing.position_at(on, now)?;
         let (ra_hours, _) = apparent(target(on), now);
         let angle = angle_from(&mount, ra_hours, now);
         let angle = angle.ok_or_else(|| rejected("The mount has no site"))?;
@@ -636,6 +644,10 @@ impl Operations {
     ) -> Result<Option<bool>, Miss> {
         let mut waited = false;
         loop {
+            let on = &self
+                .pointing
+                .position_at(on, now_ms())
+                .map_err(|e| Miss::Pause(e.to_string()))?;
             let at = if requested {
                 Standing::requested(self.mount_state(), on, flip)
                     .map_err(|e| Miss::Pause(e.to_string()))?
@@ -648,7 +660,7 @@ impl Operations {
             let after =
                 || recovery_seconds(&self.rig, &self.focus, &self.camera, on, flip) + seconds;
             if due || !fits {
-                at.check(&self.safety, on, flip, after())
+                at.check(&self.safety, &self.pointing, on, flip, after())
                     .map_err(|e| Miss::Pause(e.to_string()))?;
             } else if at.astray
                 && let Some(from) = at.mount.pier_side
@@ -660,6 +672,7 @@ impl Operations {
                     .flip_clearance(
                         &at.mount,
                         target(on),
+                        self.pointing.ephemeris(on)?.as_deref(),
                         now_ms(),
                         capture_safety::FlipWindow {
                             from,
@@ -692,6 +705,10 @@ impl Operations {
                 next = next.min(left);
             }
             tell(Some(now_ms() + minutes(left).as_millis() as u64));
+            // A moving object's transit time changes during the wait.
+            if on.motion.is_some() {
+                next = next.min(0.25);
+            }
             let camera = self.rig.get(&self.camera.0).expect("checked at the start");
             tokio::select! {
                 biased;
@@ -794,7 +811,14 @@ impl Operations {
                 Some(mount) => {
                     let now = now_ms();
                     let there = j2000(mount.ra_hours, mount.dec_degrees, now);
-                    let near = separation_arcsec(there, target(on)) <= NEAR;
+                    // Once a run ends, protect the last physical field.
+                    // The body may keep moving or its table may expire.
+                    let field = if on.motion.is_some() {
+                        self.centered_at.unwrap_or_else(|| target(on))
+                    } else {
+                        target(on)
+                    };
+                    let near = separation_arcsec(there, field) <= NEAR;
                     // by its own account, as it may never have been centred
                     let angle = angle_from(&mount, mount.ra_hours, now);
                     match (angle, mount.pier_side) {
@@ -900,6 +924,7 @@ impl Operations {
 
     async fn send_to(&mut self, on: &CenterOn) -> Result<(), Miss> {
         self.centered_at = None;
+        self.solved_at = None;
         self.rotation = None;
         self.missed = None;
         let request = centering(&self.camera, on);
@@ -925,6 +950,11 @@ impl Operations {
                 return Err(Miss::Pause("Someone cancelled the centring".into()));
             }
             _ => return Err(stopped()),
+        }
+        if let Some(capture_types::CenteringResult::Solved { solution, .. }) =
+            ended.looks.last().map(|l| &l.result)
+        {
+            self.solved_at = Some((solution.ra_hours * 15., solution.dec_degrees));
         }
         if let Some(required) = on.angle {
             let Some(capture_types::CenteringResult::Solved { solution, .. }) =

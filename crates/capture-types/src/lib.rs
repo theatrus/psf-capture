@@ -1517,10 +1517,29 @@ pub struct FocusCurve {
     pub line: Vec<(f64, f64)>,
 }
 
+/// An observation from a specific, site-bound table of moving positions.
+/// The server verifies the sample, then looks up the time of each use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    /// SHA-256 of the exact response in the local ephemerides folder.
+    pub table: String,
+    pub source: String,
+    pub sampled_at_ms: u64,
+    pub valid_from_ms: u64,
+    pub valid_until_ms: u64,
+}
+
 /// Something in the sky, found by its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Target {
+    /// Present for a moving body. Keep the coordinates and name with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub motion: Option<Motion>,
     /// The name that matched, as the catalog writes it.
     pub name: String,
     /// Another name it goes by.
@@ -1541,6 +1560,10 @@ pub struct Target {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CenterOn {
+    /// Present for a moving body. Keep the coordinates and name with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub motion: Option<Motion>,
     /// Desired sky position angle from a plate solution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

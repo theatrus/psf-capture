@@ -25,7 +25,7 @@ import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { stepDraft, stepOf, type StepDraft, useRunDraft } from '../hooks/useRunDraft';
 import { filtersOf } from '../rig';
-import { targetDraft, targetOf } from '../target';
+import { coverage, positionTime, targetDraft, targetOf } from '../target';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 
@@ -313,6 +313,7 @@ function Progress({ run }: { run: ExposureRun }) {
             <dd>Every {guide.dither.every === 1 ? 'light' : `${guide.dither.every} lights`}</dd>
           </div>
         )}
+        {on?.motion && <div><dt>Position</dt><dd>{positionTime(on.motion)}<br />Valid {coverage(on.motion)}</dd></div>}
         {on && <div><dt>Target</dt><dd>{on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}</dd></div>}
         {on?.angle && <div><dt>Sky angle</dt><dd>{on.angle.degrees}° ± {on.angle.tolerance}°</dd></div>}
         {flip && <div><dt>Flip</dt><dd>{Number(flip.at_minutes.toFixed(1))} min past meridian</dd></div>}

@@ -1350,3 +1350,71 @@ test('deliver alerts and open the finished frames from the bell', async ({ page,
   await expect(page.getByRole('dialog', { name: 'Frame history' })).toBeVisible();
   expect(await notices()).toEqual(['asked', 'Alerts on', 'Equipment hold', 'Hold released', 'Run complete']);
 });
+
+test('select a moving target, cancel, then reload the sequence for a fresh solve', async ({ page, simulator, request }) => {
+  test.setTimeout(150_000);
+  await simulator.stop();
+  await simulator.start('moving');
+  const api = simulator.url + '/api/v1';
+  const get = async (path: string) => (await (await request.get(api + path)).json()).data;
+  const mount = async () => (await get('/devices')).find((d: { id: string }) => d.id === 'mount')?.state;
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const fits = async () => expect(await page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await expect.poll(async () => !!(await mount())).toBe(true);
+  if ((await mount()).parked) {
+    const reply = await request.post(api + '/devices/mount/commands', { data: { command: 'unpark' } });
+    expect(reply.ok()).toBe(true);
+  }
+  await page.goto(simulator.url + '/#/mount');
+  const form = page.getByRole('form', { name: 'Centre target' });
+  await form.getByLabel('Target', { exact: true }).fill('Rock');
+  await form.getByRole('button', { name: /Test Rock TEST, JPL Horizons/ }).click();
+  await expect(form.locator('.motion-sample')).toContainText('JPL Horizons · simulation');
+  await expect(form.getByLabel('RA (J2000)')).not.toBeEditable();
+  await form.getByLabel('Exposure (s)').fill('0.5');
+  await fits();
+  await button('Slew & centre').click();
+  await button('Cancel').click();
+  await expect.poll(async () => (await get('/centering')).stage.stage).toBe('cancelled');
+  await expect.poll(async () => (await mount()).slewing).toBe(false);
+  await page.goto(simulator.url);
+  const draft = page.getByRole('form', { name: 'New run' });
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Seconds').fill('0.5');
+  await step.getByLabel('Frames').fill('1');
+  await draft.getByLabel('Centre target', { exact: true }).check();
+  const target = draft.getByLabel('Target', { exact: true });
+  await target.fill('Rock');
+  await draft.getByRole('button', { name: /Test Rock TEST, JPL Horizons/ }).click();
+  await draft.getByLabel('Exposure (s)', { exact: true }).fill('0.5');
+  const library = page.locator('details.library').filter({ hasText: 'Saved sequences' });
+  await library.locator('summary').click();
+  await library.getByLabel('Sequence name').fill('Rock test');
+  await library.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(library.getByText('Sequence saved')).toBeVisible();
+  const saved = (await get('/sequences'))[0].request;
+  const sample = saved.center_on.motion;
+  for (const change of [{ name: 'Mars' }, { motion: { ...sample, table: 'x' } },
+    { ra_hours: saved.center_on.ra_hours + 1 }]) {
+    const refused = await request.post(api + '/exposures', {
+      data: { ...saved, center_on: { ...saved.center_on, ...change } },
+    });
+    expect(refused.ok()).toBe(false);
+  }
+  expect((await get('/centering')).stage.stage).toBe('cancelled');
+  await target.fill('Another');
+  await expect(draft.getByLabel('RA (J2000)')).toHaveValue('');
+  await library.getByRole('button', { name: 'Load' }).click();
+  await expect(draft.locator('.motion-sample')).toContainText('Valid');
+  await fits();
+  await button('Start run').click();
+  await expect(page.locator('.run-now strong')).toHaveText('Run complete', { timeout: 65_000 });
+  const center = await get('/centering');
+  expect(center.stage.stage).toBe('centered');
+  expect(center.request.on.motion.table).toBe(sample.table);
+  expect(center.request.on.motion.sampled_at_ms).toBeGreaterThan(sample.sampled_at_ms);
+  expect(center.request.on.ra_hours).toBeGreaterThan(saved.center_on.ra_hours);
+  await expect(page.getByRole('img', { name: /^Frame / })).toBeVisible();
+  await fits();
+});

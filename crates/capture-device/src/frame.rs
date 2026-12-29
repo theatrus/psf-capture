@@ -53,6 +53,19 @@ pub struct Frame {
     pub summary: FrameSummary,
 }
 
+/// A per-exposure check owned by the run. The camera owner calls it
+/// after queue and storage waits. Drivers need no knowledge of catalogs.
+pub trait MovingTarget: std::fmt::Debug + Send + Sync {
+    fn check(
+        &self,
+        mount: Option<&capture_types::MountState>,
+        start: u64,
+        seconds: f64,
+    ) -> Result<(), String>;
+    /// Actual shutter midpoint, in J2000 degrees. Never extrapolate.
+    fn at(&self, at: u64) -> Option<(f64, f64)>;
+}
+
 /// Information known at capture time. These values accompany the command
 /// to the device owner, so an intervening manual command never borrows them.
 #[derive(Debug, Clone, Default)]
@@ -63,6 +76,7 @@ pub struct Metadata {
     pub site: Option<(f64, f64)>,
     /// The requested target in J2000 degrees, independent of mount feedback.
     pub target: Option<(f64, f64)>,
+    pub moving: Option<Arc<dyn MovingTarget>>,
     /// Requested sky angle and the measured PA of the last centering solve.
     /// The latter describes the solve frame, never a solution of this light.
     pub sky_angles: Option<(f64, f64)>,

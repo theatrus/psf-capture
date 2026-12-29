@@ -1,0 +1,7 @@
+{
+  "result": "Target body name: 1P/Halley                       {source: JPL#75}\nCenter body name: Earth (399)                     {source: DE441}\nCenter-site name: (user defined site below)\nStep-size       : 1 minutes\nCenter geodetic : 295.0, 41.0, 0.0                {E-lon(deg),Lat(deg),Alt(km)}\nAtmos refraction: NO (AIRLESS)\nRA format       : DEG\nTime format     : JD\nComet physical (GM= km^3/s^2; RAD= km):\nDate_________JDUT, , , R.A.___(ICRF), DEC____(ICRF),  R.A.__(a-app), DEC___(a-app),\n$$SOE\n2461411.000000000,*,m, 123.998562611,   2.558861293,  124.358358622,   2.474576095,\n2461411.000694444,*,m, 123.998543044,   2.558863843,  124.358338840,   2.474578649,\n2461411.001388889,*,m, 123.998523479,   2.558866392,  124.358319059,   2.474581203,\n2461411.002083333,*,m, 123.998503914,   2.558868942,  124.358299279,   2.474583758,\n2461411.002777778,*,m, 123.998484350,   2.558871492,  124.358279500,   2.474586312,\n2461411.003472222,*,m, 123.998464788,   2.558874041,  124.358259723,   2.474588866,\n2461411.004166667,*,m, 123.998445226,   2.558876591,  124.358239946,   2.474591420,\n$$EOE\n",
+  "signature": {
+    "version": "1.2",
+    "source": "NASA/JPL Horizons API"
+  }
+}

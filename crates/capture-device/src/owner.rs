@@ -1161,6 +1161,19 @@ impl Owner {
                 }
                 let motion = self.shared.motion(&self.id);
                 let before = self.shared.light_path(&self.id);
+                if let Some(target) = output.metadata.as_ref().and_then(|m| m.moving.as_ref())
+                    && let DeviceCommand::Expose { seconds, .. } = &command
+                {
+                    let mount = before
+                        .iter()
+                        .find_map(|device| match device.state.as_ref()? {
+                            DeviceState::Mount(m) => Some(m),
+                            _ => None,
+                        });
+                    target
+                        .check(mount, crate::frame::now_ms(), *seconds)
+                        .map_err(DeviceError::Rejected)?;
+                }
                 if matches!(
                     command,
                     DeviceCommand::Expose {
@@ -1297,7 +1310,20 @@ impl Owner {
             job.frame.summary.guide_lost = metadata
                 .guide_lost
                 .is_some_and(|flag| flag.load(Ordering::Acquire));
-            job.frame.metadata.target = metadata.target;
+            job.frame.metadata.target = match metadata.moving {
+                Some(target) => {
+                    let midpoint =
+                        job.frame.summary.started_at_ms.saturating_add(
+                            (job.frame.summary.exposure_seconds * 500.).round() as u64,
+                        );
+                    let position = target.at(midpoint);
+                    if position.is_none() {
+                        tracing::warn!(issued, "Camera timestamp outside target coverage");
+                    }
+                    position
+                }
+                None => metadata.target,
+            };
             job.frame.metadata.sky_angles = metadata.sky_angles;
             job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
             job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);

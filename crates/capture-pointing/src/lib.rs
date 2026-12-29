@@ -27,6 +27,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+mod motion;
 mod polar;
 mod survey;
 
@@ -76,6 +77,7 @@ impl Default for Patience {
 
 /// The rig's centring. One goes at a time.
 pub struct Pointing {
+    tables: std::sync::OnceLock<capture_astro::ephemeris::Ephemerides>,
     rig: Arc<Rig>,
     alignment: Arc<Mutex<polar::State>>,
     survey: Arc<Mutex<survey::State>>,
@@ -112,6 +114,7 @@ impl Pointing {
             None
         });
         Self {
+            tables: std::sync::OnceLock::new(),
             alignment: Arc::new(Mutex::new(polar::State::restore(&rig))),
             survey: Arc::new(Mutex::new(survey::State::restore(&rig))),
             rig,
@@ -183,6 +186,7 @@ impl Pointing {
         request: &CenteringRequest,
     ) -> Result<(&DeviceHandle, &DeviceHandle), DeviceError> {
         let (id, on) = (&request.camera, &request.on);
+        self.position_at(on, now_ms())?;
         let camera = self.rig.get(&id.0);
         let Some(camera) = camera.filter(|c| c.info().class == DeviceClass::Camera) else {
             return rejected(format!("The rig has no camera {id}"));
@@ -222,7 +226,7 @@ impl Pointing {
         request: &CenteringRequest,
     ) -> Result<(&DeviceHandle, &DeviceHandle), DeviceError> {
         let (camera, mount) = self.check_target(request)?;
-        let on = &request.on;
+        let on = self.position_at(&request.on, now_ms())?;
         let now = mount_state(mount)?;
         if now.parked {
             return rejected("The mount is parked. Unpark it first");
@@ -244,6 +248,9 @@ impl Pointing {
         request: CenteringRequest,
         stops: Option<u64>,
     ) -> Result<(Centering, JoinHandle<Centering>), DeviceError> {
+        let mut request = request;
+        request.on = self.position_at(&request.on, now_ms())?;
+        let table = self.ephemeris(&request.on)?;
         let (camera, mount) = self.check(&request)?;
         if mount_state(mount)?.slewing {
             return rejected("The mount is slewing already");
@@ -288,6 +295,7 @@ impl Pointing {
         latest.centering = Some(centering.clone());
         drop(latest);
         let work = Work {
+            table,
             rig: self.rig.clone(),
             latest: self.latest.clone(),
             patience: self.patience,
@@ -446,6 +454,7 @@ fn angle(arcsec: f64) -> String {
 
 /// A centring under way.
 struct Work {
+    table: Option<Arc<capture_astro::ephemeris::Ephemeris>>,
     rig: Arc<Rig>,
     latest: Arc<Mutex<Latest>>,
     patience: Patience,
@@ -567,14 +576,15 @@ impl Work {
                 self.claim.command(wheel.id(), select).await?;
             }
         }
-        let target = (on.ra_hours * 15.0, on.dec_degrees);
+        let mut target = self.refresh_target()?;
         let mut aim = target;
         let mut before: Option<f64> = None;
         let mut turns = 0;
         for _ in 0..TRIES {
-            self.slew(aim).await?;
+            aim = self.slew(aim, target).await?;
             let (seen, off) = loop {
-                let plate = self.look(target).await?;
+                let plate = self.look().await?;
+                target = self.refresh_target()?;
                 let seen = (plate.ra_hours * 15., plate.dec_degrees);
                 let off = separation_arcsec(seen, target);
                 if off > on.tolerance_arcsec {
@@ -635,15 +645,9 @@ impl Work {
 
     /// Sends the mount to a place, and waits until it stands still there
     /// and tracks.
-    async fn slew(&mut self, aim: Place) -> Result<(), DeviceError> {
+    async fn slew(&mut self, aim: Place, previous: Place) -> Result<Place, DeviceError> {
         self.stage(CenteringStage::Slewing {});
-        let (ra_hours, dec_degrees) = apparent(aim, now_ms());
-        self.moving = true;
         let id = self.centering.mount.clone();
-        let slew = DeviceCommand::Slew {
-            ra_hours,
-            dec_degrees,
-        };
         // ASCOM equatorial slews require tracking. Send it through the
         // claim so the current position and travel limits are checked too.
         let state = mount_state(self.mount())?;
@@ -652,6 +656,17 @@ impl Work {
                 .command(&id, DeviceCommand::Tracking { enabled: true })
                 .await?;
         }
+        let aim = if self.table.is_some() {
+            corrected(aim, previous, self.refresh_target()?)
+        } else {
+            aim
+        };
+        let (ra_hours, dec_degrees) = apparent(aim, now_ms());
+        let slew = DeviceCommand::Slew {
+            ra_hours,
+            dec_degrees,
+        };
+        self.moving = true;
         let began = Instant::now();
         self.claim.command(&id, slew).await?;
         let there = arrived(self.mount(), self.patience, (ra_hours, dec_degrees));
@@ -663,17 +678,19 @@ impl Work {
         }
         self.rig
             .measured(&id, capture_types::TimedStep::SlewSettle, began.elapsed());
-        Ok(())
+        Ok(aim)
     }
 
     /// Finds where the camera points. A frame that cannot be solved is
     /// taken once more, for twice as long.
-    async fn look(&mut self, target: Place) -> Result<PlateSolution, DeviceError> {
+    async fn look(&mut self) -> Result<PlateSolution, DeviceError> {
         self.stage(CenteringStage::Looking {});
         let camera = self.centering.request.camera.clone();
         let first = self.centering.request.on.seconds;
         let mut why = String::new();
         for seconds in [first, 2.0 * first] {
+            self.refresh_target()?;
+            self.check_look(seconds)?;
             self.claim
                 .command(&camera, DeviceCommand::look(seconds))
                 .await?;
@@ -686,6 +703,7 @@ impl Work {
             let solved = tokio::time::timeout(SOLVED_WITHIN, device.solved(frame?.sequence));
             let solved = self.claim.wait(solved).await?;
             let solved = solved.unwrap_or_else(|_| Err("Solving it took too long".into()));
+            let target = self.refresh_target()?;
             let result = match &solved {
                 Ok(solution) => CenteringResult::Solved {
                     off_arcsec: separation_arcsec(

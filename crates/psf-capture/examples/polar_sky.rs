@@ -4,6 +4,9 @@ use seiza::blind::{BlindIndex, BlindParams};
 use seiza::catalog::{TileCatalog, TileSetBuilder};
 use std::path::PathBuf;
 
+#[path = "../../capture-astro/tests/support/mod.rs"]
+mod support;
+
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let folder = PathBuf::from(args.next().expect("Supply a new folder"));
@@ -11,7 +14,8 @@ fn main() -> anyhow::Result<()> {
         None => "",
         Some(flag) if flag == "--survey" => "survey",
         Some(flag) if flag == "--plan" => "plan",
-        Some(_) => anyhow::bail!("Expected --plan, --survey or just the folder"),
+        Some(flag) if flag == "--moving" => "moving",
+        Some(_) => anyhow::bail!("Expected --plan, --survey, --moving or just the folder"),
     };
     anyhow::ensure!(args.next().is_none(), "Too many arguments");
     std::fs::create_dir(&folder)?;
@@ -36,7 +40,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        "plan" => fields.push((160., 77., 26.)),
+        "plan" | "moving" => fields.push((160., 77., 26.)),
         _ => {
             for ra in [120., 140., 160.] {
                 fields.push((ra, 40., 8.));
@@ -49,10 +53,22 @@ fn main() -> anyhow::Result<()> {
             stars.add(ra + width * x, dec + 8. * y, (7. + m * 6.) as f32);
         }
     }
+    if mode == "moving" {
+        moving(&folder)?;
+    }
     let catalog = folder.join("stars-gaia.bin");
     stars.write_to(&catalog)?;
     let catalog = TileCatalog::open(&catalog)?;
     BlindIndex::build(&catalog, &BlindParams::default())
         .write_to(&folder.join("blind-gaia16.idx"))?;
+    Ok(())
+}
+
+/// A fictitious minor planet in the circumpolar field for the browser
+/// fixture only. Keep it inside the newly created test directory.
+fn moving(folder: &std::path::Path) -> anyhow::Result<()> {
+    let first = capture_device::frame::now_ms() / 60_000 * 60_000 - 120_000;
+    let bytes = support::moving(first);
+    capture_astro::ephemeris::install(&folder.join("ephemerides"), &bytes)?;
     Ok(())
 }

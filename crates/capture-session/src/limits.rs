@@ -39,13 +39,43 @@ pub(super) fn check(rig: &Rig, request: &ExposureRequest) -> Result<(), DeviceEr
 
 pub(super) fn resolve(
     rig: &Rig,
+    pointing: &capture_pointing::Pointing,
     request: &ExposureRequest,
     now: u64,
 ) -> Result<Option<RunDeadline>, DeviceError> {
-    let Some(limits) = &request.limits else {
-        return Ok(None);
-    };
     let mut deadlines = Vec::new();
+    let moving = request
+        .center_on
+        .as_ref()
+        .map(|on| pointing.ephemeris(on))
+        .transpose()?
+        .flatten();
+    if let Some(table) = moving {
+        let site = rig
+            .site()
+            .ok_or_else(|| rejected("Set the observing site"))?;
+        let floor = request
+            .limits
+            .as_ref()
+            .and_then(|l| l.min_altitude_degrees)
+            .unwrap_or(0.);
+        let setting = table
+            .sets_below(site, floor, now)
+            .map_err(|e| rejected(e.to_string()))?;
+        deadlines.push(match setting {
+            Some(at_ms) => RunDeadline {
+                at_ms,
+                reason: format!("Altitude {floor}°"),
+            },
+            None => RunDeadline {
+                at_ms: table.end(),
+                reason: "Refresh positions".into(),
+            },
+        });
+    }
+    let Some(limits) = &request.limits else {
+        return Ok(deadlines.pop());
+    };
     if let Some(at_ms) = limits.stop_at_ms {
         deadlines.push(RunDeadline {
             at_ms,
@@ -67,6 +97,7 @@ pub(super) fn resolve(
         }
         if let Some(floor) = limits.min_altitude_degrees
             && let Some(target) = &request.center_on
+            && target.motion.is_none()
             && let Some(at_ms) = sets_below(
                 (lat, lon),
                 (target.ra_hours * 15., target.dec_degrees),
