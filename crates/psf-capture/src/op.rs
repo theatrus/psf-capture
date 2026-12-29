@@ -19,6 +19,16 @@ pub struct Operations {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Check for a rig-wide equipment hold.
+    Automation,
+    /// Hold all automatic work for equipment changes.
+    Hold {
+        /// Interrupt scheduled exposures. By default each finishes.
+        #[arg(long)]
+        interrupt: bool,
+    },
+    /// Release the equipment hold. Each run stays paused.
+    Release,
     /// List saved sequences.
     List,
     /// Preview a saved sequence or file without using equipment.
@@ -132,6 +142,48 @@ impl Operations {
 
 async fn execute(daemon: &Daemon, action: Operation, json: bool) -> Result<()> {
     let run: ExposureRun = match action {
+        Operation::Automation | Operation::Hold { .. } | Operation::Release => {
+            use capture_types::AutomationState;
+            let state: AutomationState = match action {
+                Operation::Hold { interrupt } => {
+                    daemon
+                        .call(
+                            Method::POST,
+                            &["automation", "hold"],
+                            Some(serde_json::json!({"interrupt": interrupt})),
+                        )
+                        .await?
+                }
+                Operation::Release => {
+                    let current: AutomationState = daemon.get(&["automation"]).await?;
+                    let held = current.hold.context("No equipment hold")?;
+                    daemon
+                        .call(
+                            Method::POST,
+                            &["automation", "release"],
+                            Some(serde_json::json!({"since_ms": held.since_ms})),
+                        )
+                        .await?
+                }
+                _ => daemon.get(&["automation"]).await?,
+            };
+            if json {
+                print_json(&state)?;
+            } else if let Some(held) = state.hold {
+                println!(
+                    "Hold active · {}",
+                    if held.interrupt {
+                        "Stop frames"
+                    } else {
+                        "Finish frames"
+                    }
+                );
+                println!("Wait for runs and the plan to pause");
+            } else {
+                println!("Hold off · Resume paused runs separately");
+            }
+            return Ok(());
+        }
         Operation::List => {
             let list: Vec<SavedSequence> = daemon.get(&["sequences"]).await?;
             if json {

@@ -45,7 +45,15 @@ const GLANCE: Duration = Duration::from_millis(100);
 pub enum Wanted {
     Frames,
     Pause,
+    /// Hold the run and cancel only its current scheduled exposure.
+    Interrupt,
     End,
+}
+
+impl Wanted {
+    pub fn paused(self) -> bool {
+        matches!(self, Self::Pause | Self::Interrupt)
+    }
 }
 
 /// Why something was not done.

@@ -322,6 +322,30 @@ describe('the console', () => {
     expect(screen.queryByText(/Light pending/)).toBeNull();
   });
 
+  it('requires explicit release and keeps emergency Stop available in the hold panel', async () => {
+    const fetch = stubFetch([]);
+    open('/run', [camera(null, 'main')]);
+    const action = (name: string) => screen.getByRole('button', { name });
+    await userEvent.click(action('Hold all'));
+    const panel = within(screen.getByRole('dialog', { name: 'Equipment hold' }));
+    await userEvent.click(panel.getByRole('button', { name: 'Stop' }));
+    expect(fetch).toHaveBeenCalledWith('api/v1/stop', expect.objectContaining({ method: 'POST' }));
+    await userEvent.click(panel.getByRole('button', { name: 'Hold all' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/automation/hold', expect.objectContaining({
+      headers: expect.objectContaining({ 'Content-Type': 'application/json' }), body: '{"interrupt":false}',
+    }));
+    send({ type: 'automation', hold: { since_ms: 750, interrupt: false } });
+    expect(action('Start run')).toBeDisabled();
+    await userEvent.click(action('Held'));
+    await userEvent.click(action('Release'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/automation/release', expect.objectContaining({
+      headers: expect.objectContaining({ 'Content-Type': 'application/json' }), body: '{"since_ms":750}',
+    }));
+    expect(action('Start run')).toBeDisabled();
+    send({ type: 'automation', hold: null });
+    expect(action('Start run')).toBeEnabled();
+  });
+
   it('sets automatic flats per filter, checks bounds and keeps fixed steps unchanged', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['wheel', 'angle'] };

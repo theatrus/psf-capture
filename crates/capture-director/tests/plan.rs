@@ -1286,3 +1286,42 @@ async fn preview_loops_borrow_a_paused_plan_without_receipts_or_uploads() {
     );
     bench.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equipment_hold_interrupts_a_managed_light_and_restores_before_any_decision() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    (wanted[0].seconds, wanted[0].requested) = (2.5, 2);
+    let mut b = Bench::session(bench::MOUNT, all_night(), wanted, true).await;
+    let idle = b.director.hold_automation(false).unwrap();
+    refused(b.director.start(ATTENDED), "equipment hold");
+    b.director.release_automation(idle.since_ms).unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(|r| {
+        r.stage
+            == PlanStage::Working {
+                step: PlanStep::Exposing,
+            }
+    })
+    .await;
+    let held = b.director.hold_automation(true).unwrap();
+    assert_eq!(b.until(paused).await.taken, 0);
+    refused(b.director.resume(), "equipment hold");
+    // Crash between the rig journal commit and the plan's own pause.
+    b.restart_with(all_night(), |kept| {
+        kept["running"]["paused"] = json!(false);
+        kept["running"]["pause_reason"] = json!(null);
+    })
+    .await;
+    let paused_run = b.until(paused).await;
+    assert_eq!(paused_run.taken, 0);
+    assert_eq!(b.runs.automation_hold(), Some(held));
+    refused(b.director.resume(), "equipment hold");
+    b.director.release_automation(held.since_ms).unwrap();
+    assert!(paused(&b.run().unwrap()));
+    b.director.resume().unwrap();
+    b.until(|r| r.taken == 1).await;
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}

@@ -43,6 +43,9 @@
 //! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
 //! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
 //! | `POST /api/v1/guiding/stop` | End it |
+//! | `GET /api/v1/automation` | The current equipment hold, if any |
+//! | `POST /api/v1/automation/hold` | Hold all runs and the plan. Set interrupt to stop scheduled exposures |
+//! | `POST /api/v1/automation/release` | Release the hold identified by since_ms. Each run stays paused |
 //! | `GET /api/v1/sequences` | List saved sequences |
 //! | `PUT /api/v1/sequences` | Save or replace a named sequence |
 //! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
@@ -411,6 +414,9 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/guiding/darks/{id}/preview", get(guide_dark_preview))
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
+        .route("/automation", get(automation))
+        .route("/automation/hold", post(hold_automation))
+        .route("/automation/release", post(release_automation))
         .route("/sequences", get(sequences).put(save_sequence))
         .route("/sequences/{name}", axum::routing::delete(delete_sequence))
         .route("/loops", get(camera_loops).post(start_loop))
@@ -751,6 +757,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             centering: s.pointing.latest().map(Box::new),
             polar: s.pointing.polar().map(Box::new),
             exposure_runs: s.exposures.latest(),
+            automation_hold: s.exposures.automation_hold(),
             camera_loops: s.exposures.camera_loops(),
             guide_darks: Box::new(s.guider.darks()),
             sequences: s.exposures.sequences(),
@@ -1340,6 +1347,50 @@ async fn test_source(
         .test_here(source)
         .await
         .map_err(ApiError::Device)?))
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HoldAutomation {
+    /// Stop the scheduled exposures now. By default they finish first.
+    #[serde(default)]
+    interrupt: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReleaseAutomation {
+    /// The current equipment hold's since_ms.
+    since_ms: u64,
+}
+
+async fn automation(State(s): State<AppState>) -> ApiResponse<capture_types::AutomationState> {
+    ok(capture_types::AutomationState {
+        hold: s.exposures.automation_hold(),
+    })
+}
+
+async fn hold_automation(
+    State(s): State<AppState>,
+    body: Result<Json<HoldAutomation>, JsonRejection>,
+) -> ApiResult<capture_types::AutomationState> {
+    let Json(how) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let held = s
+        .director
+        .hold_automation(how.interrupt)
+        .map_err(ApiError::Device)?;
+    Ok(ok(capture_types::AutomationState { hold: Some(held) }))
+}
+
+async fn release_automation(
+    State(s): State<AppState>,
+    body: Result<Json<ReleaseAutomation>, JsonRejection>,
+) -> ApiResult<capture_types::AutomationState> {
+    let Json(current) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    s.director
+        .release_automation(current.since_ms)
+        .map_err(ApiError::Device)?;
+    Ok(ok(capture_types::AutomationState { hold: None }))
 }
 
 async fn sequences(State(s): State<AppState>) -> ApiResponse<Vec<SavedSequence>> {
@@ -2760,6 +2811,9 @@ mod tests {
             ("PUT", "/director/settings"),
             ("POST", "/director/refresh"),
             ("POST", "/director/start"),
+            ("GET", "/automation"),
+            ("POST", "/automation/hold"),
+            ("POST", "/automation/release"),
             ("POST", "/director/pause"),
             ("POST", "/director/resume"),
             ("POST", "/director/focus"),

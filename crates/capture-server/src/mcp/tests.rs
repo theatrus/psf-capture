@@ -125,6 +125,9 @@ fn tool_for(route: &str) -> &'static str {
         "POST /guiding/assistant" => "guide_assistant",
         "POST /guiding/dither" => "dither_guiding",
         "POST /guiding/stop" => "stop_guiding",
+        "GET /automation" => "automation_hold",
+        "POST /automation/hold" => "hold_automation",
+        "POST /automation/release" => "release_automation",
         "GET /sequences" => "list_sequences",
         "PUT /sequences" => "save_sequence",
         "DELETE /sequences/{name}" => "delete_sequence",
@@ -322,6 +325,26 @@ async fn an_agent_takes_a_frame_and_looks_at_it() {
     assert_eq!(rig["devices"][0]["id"], "guide");
     assert_eq!(rig["you"]["role"], "configure");
     assert_eq!(rig["daemon"]["version"], "test");
+    let held = agent.call("hold_automation", json!({})).await.unwrap();
+    assert_eq!(held["hold"]["interrupt"], false);
+    assert_eq!(
+        agent.call("automation_hold", json!({})).await.unwrap(),
+        held
+    );
+    assert!(
+        agent
+            .call("release_automation", json!({"since_ms": 0}))
+            .await
+            .is_err()
+    );
+    let released = agent
+        .call(
+            "release_automation",
+            json!({"since_ms": held["hold"]["since_ms"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(released, json!({"hold": null}));
     let none = agent.content("get_frame", json!({"camera": "guide"})).await;
     assert!(none.unwrap_err().contains("no frame yet"));
 

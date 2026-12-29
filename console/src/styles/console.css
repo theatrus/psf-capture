@@ -996,8 +996,21 @@ dd {
 }
 .review-tools strong { margin-right: auto; color: var(--color-primary); }
 .review-tools button { font-size: .85rem; }
+.hold-active { border-color: var(--color-primary); color: var(--color-primary); }
+.hold-title { align-items: center; }
+.hold-title h2 { flex: 1; font-size: 1.05rem; margin: 0; }
+.hold-dialog p, .hold-work { margin: .8rem 0; }
+.hold-work { font-size: .9rem; }
+.hold-work > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .6rem; border-block-start: 1px solid var(--color-border-secondary); padding: .6rem 0; overflow-wrap: anywhere; }
+.hold-work dd { color: var(--color-text-secondary); margin: 0; }
+.hold-link { display: block; text-align: center; }
+@container (max-width: 32rem) {
+  .run-preview:not(.reviewing):has(> .frame-info) > .review-tools { grid-column: 1 / -1; grid-row: 3; justify-content: space-between; }
+  .run-preview:not(.reviewing) > .frame-info { grid-column: 1 / -1; }
+}
 .review-caption { font-size: .85rem; color: var(--color-text-secondary); }
 .history-dialog,
+.hold-dialog,
 .check-dialog {
   width: min(27rem, 94vw);
   max-height: 80dvh;
@@ -1008,6 +1021,7 @@ dd {
   border-radius: .7rem;
 }
 .history-dialog::backdrop,
+.hold-dialog::backdrop,
 .check-dialog::backdrop { background: rgb(0 0 0 / .6); }
 .history-dialog ol { list-style: none; margin: .8rem 0; padding: 0; }
 .history-dialog li button {

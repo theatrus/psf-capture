@@ -1,18 +1,19 @@
 import { Pause, Play } from 'lucide-react';
 import { pausePlan, resumePlan, stopPlan } from '../api/client';
 import type { PlanRun } from '../api/types';
+import EquipmentHold from './EquipmentHold';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
 export default function PlanControls({ run, busy = false }: { run: PlanRun; busy?: boolean }) {
-  const { link, safety } = useRig();
+  const { link, safety, automationHold } = useRig();
   const { sending, send, error } = useSend();
   const { stage } = run.stage;
   const blocked = sending || link !== 'live' || stage === 'stopping' || stage === 'finishing';
   return (
     <div className="controls run-actions">
       <div className="row">
-        {stage === 'paused' ? (
+        {stage === 'paused' && automationHold ? <EquipmentHold toolbar /> : stage === 'paused' ? (
           <button type="button" className="primary" disabled={blocked || busy || safety?.acting}
             onClick={() => void send(resumePlan)}>
             <Play size={16} /> Resume

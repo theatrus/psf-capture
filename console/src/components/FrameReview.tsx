@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import EquipmentHold from './EquipmentHold';
 import { History, Radio, X } from 'lucide-react';
 import { getCapture, listCaptures } from '../api/client';
 import type { JournalEntry, SavedCapture } from '../api/types';
@@ -121,6 +122,7 @@ export default function FrameReview({ camera, children, showStars, onShowStars }
   return (
     <div className={reviewing ? 'run-preview reviewing' : 'run-preview'}>
       <div className="review-tools">
+        <EquipmentHold />
         {reviewing && <strong>Saved #{selected}</strong>}
         {reviewing && <button type="button" className="primary" onClick={() => choose()}><Radio size={15} /> Live</button>}
         <button type="button" aria-label="Frame history" onClick={() => openHistory(true)}><History size={15} /> History</button>

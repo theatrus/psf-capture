@@ -1069,6 +1069,10 @@ pub enum JournalRecord {
     GuidingFinished {
         guiding: Box<Guiding>,
     },
+    /// Automation was held or released.
+    Automation {
+        hold: Option<AutomationHold>,
+    },
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
     ExposureRun {
@@ -2069,6 +2073,22 @@ pub enum RunAction {
     Flip,
 }
 
+/// Whether automatic work is held for manual operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AutomationState {
+    pub hold: Option<AutomationHold>,
+}
+
+/// A rig-wide pause for manual work. Release leaves each run paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AutomationHold {
+    pub since_ms: u64,
+    /// Interrupt scheduled exposures that have not yet finished.
+    pub interrupt: bool,
+}
+
 /// An exposure run, as far as it has come. A queued `focus_next` runs
 /// once before the next light, after selecting its filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2201,6 +2221,9 @@ pub enum EventKind {
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        automation_hold: Option<AutomationHold>,
+        #[serde(default)]
         camera_loops: Vec<CameraLoop>,
         #[serde(default)]
         guide_darks: Box<GuideDarks>,
@@ -2212,6 +2235,10 @@ pub enum EventKind {
         safety: Box<SafetyState>,
         sequences: Vec<SavedSequence>,
         site_configured: bool,
+    },
+    /// The barrier to new automatic work changed.
+    Automation {
+        hold: Option<AutomationHold>,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device {

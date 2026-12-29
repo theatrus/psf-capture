@@ -334,7 +334,7 @@ impl Session {
         loop {
             match self.ops.wanted() {
                 Wanted::End => return End::Stopped("Someone stopped the plan".into()),
-                Wanted::Pause => {
+                Wanted::Pause | Wanted::Interrupt => {
                     if let Some(end) = self.manual().await {
                         return end;
                     }
@@ -377,7 +377,7 @@ impl Session {
         self.resting = true;
         self.returns = false;
         let mut wanted = self.shared.wanted.subscribe();
-        if *wanted.borrow() != Wanted::Pause {
+        if !wanted.borrow().paused() {
             return None;
         }
         let kept = self.shared.lock().kept.running.clone()?;
@@ -893,9 +893,12 @@ impl Session {
         let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
         let result = if matches!(taken, Ok(None)) {
-            Err(work::Miss::Failed(
-                "Guide star lost. Light interrupted".into(),
-            ))
+            let reason = if self.ops.wanted().paused() {
+                "Equipment hold. Light interrupted"
+            } else {
+                "Guide star lost. Light interrupted"
+            };
+            Err(work::Miss::Failed(reason.into()))
         } else {
             outcome(&taken, |_| true)
         };

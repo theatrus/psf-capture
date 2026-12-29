@@ -63,6 +63,7 @@ impl ExposureRuns {
             }
         }
         let camera = &request.camera;
+        checks.collect(self.check_automation());
         checks.collect(self.not_lent(camera));
         checks.collect(self.check_camera_loops(request));
         if runs.get(camera).is_some_and(|k| !k.run.stage.ended()) {

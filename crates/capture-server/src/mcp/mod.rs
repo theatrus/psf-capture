@@ -1124,6 +1124,34 @@ impl Mcp {
         either(self.call(&context, Method::DELETE, path, None).await)
     }
 
+    /// Read the equipment hold and its since_ms. Null when released.
+    #[tool(annotations(read_only_hint = true))]
+    async fn automation_hold(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/automation").await
+    }
+
+    /// Pause local runs and the plan. Wait for all to pause before manual work.
+    #[tool(annotations(destructive_hint = true))]
+    async fn hold_automation(
+        &self,
+        Parameters(how): Parameters<super::HoldAutomation>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/automation/hold", Some(json_of(&how)))
+            .await
+    }
+
+    /// Release the current equipment hold. Resume each run separately.
+    #[tool(annotations(destructive_hint = true))]
+    async fn release_automation(
+        &self,
+        Parameters(current): Parameters<super::ReleaseAutomation>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/automation/release", Some(json_of(&current)))
+            .await
+    }
+
     /// Read the rig's named sequences. To start one, pass its request
     /// to start_exposure_run after checking its equipment.
     #[tool(annotations(read_only_hint = true))]

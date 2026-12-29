@@ -1870,10 +1870,13 @@ needs to drive each part directly and see exactly what it reported.
   proposed frames, conditions, timing and equipment. **Step** takes one
   saved frame from pause, including the work it needs. Other operations
   have their own controls. A common schema for every operation is proposed.
-- **Automation hold.** One switch stops the session from starting anything
-  new. Work in progress finishes or is stopped, as the operator chooses.
-  Manual operations run while the hold is on. When it comes off, the
-  session re-reads the rig's state before it decides anything.
+- **[Equipment hold](../../README.md#equipment-hold).** Hold all pauses
+  local sequences and the Guard plan. Finish frames waits for the
+  current exposures. Stop frames interrupts scheduled exposures through
+  a separate cancellation signal. Manual operations, safety and emergency
+  Stop stay available. The rig journal restores the hold even if the
+  daemon stops before writing the plan's pause. Release leaves each
+  session paused. Resume checks the rig afresh.
 - **Stop.** A control on every page aborts exposures and stops all motion.
 
 Overrides are explicit, visible and temporary:

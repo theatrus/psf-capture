@@ -3,10 +3,13 @@ import { Pause, Play, StepForward } from 'lucide-react';
 import { endExposures, pauseExposures, resumeExposures, stepExposure } from '../api/client';
 import type { ExposureRun } from '../api/types';
 import { duration, runEnded, runLeft, runStage, runTaken } from '../format';
+import EquipmentHold from './EquipmentHold';
+import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
 export function RunControls({ run, busy, children }: { run: ExposureRun; busy: boolean; children?: ReactNode }) {
   const { sending, error, send } = useSend();
+  const held = !!useRig().automationHold;
   const { camera } = run.request;
   const { stage } = run.stage;
   const actions: Partial<Record<ExposureRun['stage']['stage'], string>> = {
@@ -20,17 +23,18 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
   return (
     <div className="controls run-actions">
       <div className="row">
-        {resume && (
+        {held && stage === 'paused' && <EquipmentHold toolbar />}
+        {resume && !(stage === 'paused' && held) && (
           <button
             type="button"
             className={stage === 'paused' ? 'primary' : undefined}
-            disabled={sending || (stage === 'paused' && busy)}
+            disabled={sending || held || (stage === 'paused' && busy)}
             onClick={() => void send(() => resumeExposures(camera))}
           >
             {stage === 'paused' && <Play size={16} aria-hidden="true" />}{resume}
           </button>
         )}
-        {stage === 'paused' && (
+        {stage === 'paused' && !held && (
           <button
             type="button"
             title="Take one frame and pause"

@@ -154,7 +154,7 @@ const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
 
 /** The plan being carried out, or how that ended. */
 export function RunPart({ director, toolbar = false }: { director: DirectorState; toolbar?: boolean }) {
-  const { devices, safety } = useRig();
+  const { devices, safety, automationHold } = useRig();
   const timed = devices.some(isTimed);
   const mayOperate = useMayOperate();
   const [attended, setAttended] = useState(false);
@@ -214,7 +214,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               <button
                 type="button"
                 className="primary"
-                disabled={sending || (unwatched && !attended)}
+                disabled={sending || !!automationHold || (unwatched && !attended)}
                 onClick={() =>
                   void send(async () => {
                     await startPlan({ attended: unwatched && attended });

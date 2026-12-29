@@ -72,7 +72,8 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
     next: preview.stage.stage === 'finishing' ? 'Manual' : `Preview #${preview.frames + (camera.running?.command === 'expose' ? 2 : 1)} · Unsaved`,
     tone: undefined,
   } : cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
-  const saved = next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
+  const held = rig.automationHold && !preview;
+  const saved = !held && next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
   const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save
@@ -85,11 +86,11 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
           {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
           {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
         </span>
-        <strong className={tone ?? mode} role="status">{cooling ?? now}</strong>
+        <strong className={held && !busy && mode !== 'active' ? 'paused' : tone ?? mode} role="status">{held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now}</strong>
       </div>
       <div className="run-next">
         <span>{saved === null ? 'Next' : 'Saved'}</span>
-        <strong>{saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
+        <strong>{held ? mode === 'active' ? 'Equipment hold' : 'Manual' : saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
       </div>
       {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
       {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}

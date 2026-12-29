@@ -514,6 +514,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     }
     case 'sequence_changed':
       return line(`${record.name} · ${record.request ? 'Sequence saved' : 'Sequence deleted'}`);
+    case 'automation':
+      return line(record.hold ? `Equipment hold · ${record.hold.interrupt ? 'Stop frames' : 'Finish frames'}` : 'Hold released');
     case 'exposure_run': {
       const { run } = record;
       const left = runLeft(run).frames;

@@ -1,4 +1,5 @@
 import type {
+  AutomationState,
   AutofocusRequest,
   AutofocusRun,
   OffsetCommand,
@@ -368,6 +369,20 @@ export const startPlan = (how: PlanStart) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(how),
+  });
+
+export const holdAutomation = (interrupt: boolean) =>
+  request<AutomationState>('/automation/hold', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ interrupt }),
+  });
+
+export const releaseAutomation = (since_ms: number) =>
+  request<AutomationState>('/automation/release', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ since_ms }),
   });
 
 /** The sources with their addresses. Only for who may change them. */

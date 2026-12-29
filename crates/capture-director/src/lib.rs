@@ -821,15 +821,26 @@ impl Shared {
         }
         running.bounds.get_or_insert_with(|| self.bounds());
         running.restarts += 1;
-        let (since_ms, attended, paused) = (running.since_ms, running.attended, running.paused);
-        if paused {
-            self.wanted.send_replace(Wanted::Pause);
-        }
+        let (since_ms, attended) = (running.since_ms, running.attended);
         let camera = report::camera(&self.rig, &settings).ok_or("The rig has no camera")?;
         let ops = self.runs.lend(&camera, self.wanted.subscribe());
         let ops = ops.map_err(|e| e.to_string())?;
-        let kept = self.lock().keep(|kept| kept.running = Some(running));
-        kept.map_err(|e| format!("The plan's restart could not be kept: {e}"))?;
+        // A crash can fall between persisting the rig hold and pausing
+        // this plan. Never carry an old automatic decision past a hold.
+        let mut now = self.lock();
+        if self.runs.automation_hold().is_some() {
+            running.paused = true;
+            running
+                .pause_reason
+                .get_or_insert_with(|| "Equipment hold".into());
+        }
+        let paused = running.paused;
+        if paused {
+            self.wanted.send_replace(Wanted::Pause);
+        }
+        now.keep(|kept| kept.running = Some(running))
+            .map_err(|e| format!("The plan's restart could not be kept: {e}"))?;
+        drop(now);
         if !paused {
             self.record(JournalRecord::PlanResumed {});
         }
@@ -1014,6 +1025,7 @@ impl Director {
     /// While it is not safe it waits. Something, or someone, has to know.
     pub fn start(&self, how: PlanStart) -> Result<DirectorState, DeviceError> {
         let shared = &self.shared;
+        shared.runs.check_automation()?;
         shared.paired().map_err(|e| rejected(e.to_string()))?;
         shared.folder().map_err(rejected)?;
         let settings = shared.settings();
@@ -1061,6 +1073,7 @@ impl Director {
         let started_at_ms = now_ms();
         {
             let mut now = shared.lock();
+            shared.runs.check_automation()?;
             let running = Running {
                 bounds: Some(bounds),
                 since_ms: started_at_ms,
@@ -1085,8 +1098,8 @@ impl Director {
                 frame: None,
                 focus_next: None,
             });
+            shared.wanted.send_replace(Wanted::Frames);
         }
-        shared.wanted.send_replace(Wanted::Frames);
         shared.record(JournalRecord::PlanStarted {});
         shared.publish();
         shared.carry_out(Session::new(

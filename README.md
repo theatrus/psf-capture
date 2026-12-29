@@ -152,6 +152,32 @@ clears a queued sweep. `op queue main-camera dither` queues one dither.
 Other choices are `recenter` and `flip`. `op remove-action main-camera`
 clears that slot. These controls apply to local sequences.
 
+### Equipment hold
+
+Use **Hold all** by **History** for work across the rig. Choose
+**Finish frames** to keep the current exposures or **Stop frames** to
+interrupt them. Wait for **Held** before touching equipment. If readout
+has already finished, a saved frame still counts. You can still take
+manual test frames, focus, or use **Stop**. Safety remains active.
+
+The hold survives restart. **Release hold** opens the review. Choose
+**Release**, then resume each run or Guard plan when ready. Each resume
+checks the rig again. Queued actions stay with their run.
+
+```sh
+psf-capture op hold
+psf-capture op automation
+psf-capture op hold --interrupt
+psf-capture op release
+```
+
+Use `--interrupt` for the initial hold or while waiting for scheduled
+frames to finish. `GET /api/v1/automation` returns the current hold.
+`POST /api/v1/automation/hold` takes `{"interrupt":true}` or `{}`.
+Pass the current `since_ms` to `POST /api/v1/automation/release`.
+The MCP tools are `automation_hold`, `hold_automation` and
+`release_automation`.
+
 For a JSON request, replace the name with `--file run.json` or
 `--file -` for standard input. Both Check and Run accept a request
 like this one.

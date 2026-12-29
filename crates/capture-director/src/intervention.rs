@@ -15,7 +15,7 @@ impl Now {
         let paused = self.runs();
         if paused
             && (!matches!(self.active_plan()?.stage, PlanStage::Paused { .. })
-                || *shared.wanted.borrow() != Wanted::Pause)
+                || !shared.wanted.borrow().paused())
         {
             return Err(rejected("Pause the plan first"));
         }
@@ -177,6 +177,53 @@ impl Director {
         shared.runs.start_loop(request, now.manual(shared)?)
     }
 
+    /// Serialize Hold with plan start/resume. Both the plan and every
+    /// local run must stop scheduling work, even if one store is offline.
+    pub fn hold_automation(
+        &self,
+        interrupt: bool,
+    ) -> Result<capture_types::AutomationHold, DeviceError> {
+        let shared = &self.shared;
+        let mut now = shared.lock();
+        let held = shared.runs.hold_automation(interrupt);
+        let mut saved = Ok(());
+        if now
+            .active_plan()
+            .is_ok_and(|run| !matches!(run.stage, PlanStage::Paused { .. }))
+        {
+            let interrupt = shared.runs.automation_hold().is_some_and(|h| h.interrupt);
+            shared.wanted.send_replace(if interrupt {
+                Wanted::Interrupt
+            } else {
+                Wanted::Pause
+            });
+            saved = now
+                .edit_plan(|kept| {
+                    kept.paused = true;
+                    kept.pause_reason = Some("Equipment hold".into());
+                })
+                .map(|run| run.stage = PlanStage::Pausing {});
+        }
+        drop(now);
+        shared.publish();
+        saved?;
+        held
+    }
+
+    /// Require a fresh Resume for each plan and run, including after restart.
+    pub fn release_automation(&self, since_ms: u64) -> Result<(), DeviceError> {
+        let now = self.shared.lock();
+        if now.runs()
+            && !now
+                .run
+                .as_ref()
+                .is_some_and(|run| matches!(run.stage, PlanStage::Paused { .. }))
+        {
+            return Err(rejected("Wait for the plan to pause"));
+        }
+        self.shared.runs.release_automation(since_ms)
+    }
+
     /// Finish the current frame, then release all active equipment commands.
     pub fn pause(&self) -> Result<DirectorState, DeviceError> {
         self.shared.pause_for(None)?;
@@ -191,6 +238,7 @@ impl Director {
             report::camera(&shared.rig, &settings).ok_or_else(|| rejected("Connect the camera"))?;
         shared.ready(&camera, &settings)?;
         let mut now = shared.lock();
+        shared.runs.check_automation()?;
         if !matches!(now.active_plan()?.stage, PlanStage::Paused { .. }) {
             return Err(rejected("Wait for the plan to pause"));
         }

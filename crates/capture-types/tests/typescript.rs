@@ -105,6 +105,8 @@ fn the_consoles_declarations_match_the_types() {
             CalibrationPolicy,
             PecSettings,
             GuideSettings,
+            AutomationHold,
+            AutomationState,
             GuideRequest,
             GuideDarkMode,
             GuideDarkAction,

@@ -55,7 +55,7 @@ function StartForm({
   /** How the mount was guided last. */
   guided: GuideSettings | undefined;
 }) {
-  const { siteConfigured, devices } = useRig();
+  const { siteConfigured, devices, automationHold } = useRig();
   const [draft, update] = useRunDraft(camera, last, {
     steps: last?.request.steps.map((s, key) => stepDraft(key, s)) ?? [stepDraft(0)],
     rounds: String(last?.request.rounds ?? 1),
@@ -136,7 +136,7 @@ function StartForm({
         aria-label={active ? "Edit draft" : "New run"}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!active && complete && !sending && !busy) void send(() => startExposures(request));
+          if (!active && complete && !sending && !busy && !automationHold) void send(() => startExposures(request));
         }}
       >
         <ol className="run-steps">
@@ -256,7 +256,7 @@ function StartForm({
           </div>
           {!active && <div className="row run-start">
             <CheckRun request={request} disabled={sending || !complete} />
-            <button type="submit" className="primary" disabled={sending || !complete || busy}>Start run</button>
+            <button type="submit" className="primary" disabled={sending || !complete || busy || !!automationHold}>Start run</button>
           </div>}
         </div>
         {error && (

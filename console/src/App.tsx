@@ -89,7 +89,7 @@ function RunDraftProvider({ children }: { children: ReactNode }) {
 }
 
 function Console() {
-  const { link, loaded, session, run, liveError } = useRig();
+  const { link, loaded, session, run, liveError, automationHold } = useRig();
   const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
   const setup = SETUP.find(({ to }) => to === '/' + page);
@@ -140,6 +140,7 @@ function Console() {
         {mayOperate && <StopButton />}
       </header>
       <div className="app-notices">
+        {automationHold && page !== 'run' && <Link className="notice notice-warning hold-link" to="/run">Equipment hold · View Run</Link>}
         {link === 'reconnecting' && loaded && (
           <p className="notice notice-warning" role="alert">
             Connection lost. Data may be outdated.

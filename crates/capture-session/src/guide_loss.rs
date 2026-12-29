@@ -116,6 +116,10 @@ impl Operations {
         metadata: Option<Metadata>,
         settings: Option<capture_types::ExposureSettings>,
     ) -> Result<Option<FrameSummary>, DeviceError> {
+        let mut wanted = self.wanted.clone();
+        if *wanted.borrow() != Wanted::Frames {
+            return Ok(None);
+        }
         let command = DeviceCommand::Expose {
             settings,
             seconds,
@@ -133,28 +137,41 @@ impl Operations {
         let cancel = Interrupt::default();
         let affected = Arc::new(AtomicBool::new(false));
         let mut metadata = metadata.unwrap_or_default();
+        metadata.cancel_light = Some(cancel.clone());
         if active.is_some() {
-            metadata.cancel_light = Some(cancel.clone());
             metadata.guide_lost = Some(affected.clone());
         }
         let taken =
             self.focus
                 .command_with_metadata(&self.camera, command, self.stops, Some(metadata));
         tokio::pin!(taken);
-        let result = if let Some((session, policy)) = active {
-            let grace = Duration::from_secs_f64(policy.after_seconds);
+        let loss = async {
+            if let Some((session, policy)) = active {
+                let grace = Duration::from_secs_f64(policy.after_seconds);
+                (self.guider.lost(session, grace).await, policy.interrupt)
+            } else {
+                std::future::pending().await
+            }
+        };
+        tokio::pin!(loss);
+        let mut monitoring = active.is_some();
+        // Keep listening for a hold after a non-interrupting guide loss.
+        // A completed frame wins over a concurrent request to interrupt.
+        let result = loop {
             tokio::select! {
                 biased;
-                frame=&mut taken=>frame,
-                loss=self.guider.lost(session,grace)=>{
-                    self.protection.pending=Some(loss);
-                    affected.store(true,Ordering::Release);
-                    if policy.interrupt {cancel.raise();}
-                    taken.await
+                frame = &mut taken => break frame,
+                () = async { let _ = wanted.wait_for(|w| *w == Wanted::Interrupt).await; } => {
+                    cancel.raise();
+                    break taken.await;
+                }
+                (loss, stop) = &mut loss, if monitoring => {
+                    monitoring = false;
+                    self.protection.pending = Some(loss);
+                    affected.store(true, Ordering::Release);
+                    if stop {cancel.raise();}
                 }
             }
-        } else {
-            taken.await
         };
         match result {
             Ok(Some(frame)) => {

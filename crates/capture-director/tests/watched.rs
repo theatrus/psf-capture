@@ -78,6 +78,7 @@ async fn a_manual_pause_does_not_suspend_weather_protection() {
         .until(|r| matches!(r.stage, PlanStage::Paused { .. }))
         .await;
     assert_eq!(run.taken, 1);
+    let hold = bench.director.hold_automation(false).unwrap();
     server.sky().safe = false;
     tokio::time::timeout(Duration::from_secs(20), async {
         while !bench.mount().parked {
@@ -86,6 +87,8 @@ async fn a_manual_pause_does_not_suspend_weather_protection() {
     })
     .await
     .unwrap();
+    assert!(bench.director.resume().is_err());
+    bench.director.release_automation(hold.since_ms).unwrap();
     assert!(bench.director.resume().is_err());
     assert!(matches!(
         bench.run().unwrap().stage,

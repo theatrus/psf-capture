@@ -51,6 +51,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use turns::Turns;
 
+mod automation;
 mod check;
 mod drift;
 mod flats;
@@ -126,6 +127,7 @@ pub struct ExposureRuns {
     runs: Arc<Mutex<Runs>>,
     loops: looping::Loops,
     pulse: Arc<tokio::sync::Semaphore>,
+    automation: Mutex<Option<capture_types::AutomationHold>>,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
     rehearsal: Mutex<Option<watch::Sender<Wanted>>>,
     clock: limits::Clock,
@@ -191,6 +193,7 @@ impl ExposureRuns {
             loops: Default::default(),
             pulse: Arc::new(tokio::sync::Semaphore::new(1)),
             library: Mutex::new(library),
+            automation: Mutex::new(automation::restore(&rig)),
             rehearsal: Mutex::new(None),
             clock: Arc::new(now_ms),
             rig,
@@ -496,7 +499,13 @@ impl ExposureRuns {
             ExposureStage::Paused { .. } => Err(rejected("The run is paused already")),
             _ => {
                 kept.run.stage = ExposureStage::Pausing {};
-                kept.wanted.send_replace(Wanted::Pause);
+                kept.wanted.send_if_modified(|wanted| {
+                    if *wanted != Wanted::Frames {
+                        return false;
+                    }
+                    *wanted = Wanted::Pause;
+                    true
+                });
                 Ok(false)
             }
         })
@@ -516,6 +525,7 @@ impl ExposureRuns {
 
     fn continue_run(&self, camera: &DeviceId, single: bool) -> Result<ExposureRun, DeviceError> {
         self.change(camera, |kept| {
+            self.check_automation()?;
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
             if single && !paused {
                 return Err(rejected("Pause the run before stepping"));
@@ -1149,7 +1159,7 @@ impl Worker {
             (None, _, _) => ExposureStage::Done {},
             (_, _, Some(stage)) => stage,
             (_, Wanted::End, _) => ExposureStage::Ended {},
-            (_, Wanted::Pause, _) => ExposureStage::Paused { reason: None },
+            (_, Wanted::Pause | Wanted::Interrupt, _) => ExposureStage::Paused { reason: None },
             (Some(next), Wanted::Frames, None) => {
                 if kept.run.stage != (ExposureStage::Running {}) {
                     kept.run.stage = ExposureStage::Running {};

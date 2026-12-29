@@ -3871,3 +3871,130 @@ async fn a_run_holds_for_different_ra_settings_then_starts_its_own_guide_model()
     bench.no_guiding().await;
     bench.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equipment_hold_stops_both_cameras_and_survives_a_restart() {
+    let mut b = bench(true, 0, &SOON).await;
+    let scheduled = request(vec![step(None, 12., 2)], 1);
+    for name in ["camera", "guide"] {
+        b.runs
+            .start(ExposureRequest {
+                camera: id(name),
+                ..scheduled.clone()
+            })
+            .unwrap();
+    }
+    b.until(|_| {
+        ["camera", "guide"].iter().all(|name| {
+            matches!(
+                b.rig.get(name).unwrap().snapshot().running,
+                Some(DeviceCommand::Expose { .. })
+            )
+        })
+    })
+    .await;
+    let hold = b.runs.hold_automation(false).unwrap();
+    assert!(!hold.interrupt);
+    refused(b.runs.release_automation(hold.since_ms), "pause");
+    refused(b.runs.resume(&id("guide")), "equipment hold");
+    let stop = b.runs.hold_automation(true).unwrap();
+    assert!(stop.interrupt);
+    assert_eq!(stop.since_ms, hold.since_ms);
+    let held = b.until(|_| {
+        b.runs
+            .latest()
+            .iter()
+            .all(|run| matches!(run.stage, ExposureStage::Paused { .. }))
+    });
+    tokio::time::timeout(Duration::from_secs(5), held)
+        .await
+        .unwrap();
+    for name in ["camera", "guide"] {
+        assert_eq!(b.run(name).unwrap().taken, [0]);
+        assert_eq!(b.rig.get(name).unwrap().stops_by_people(), 0);
+    }
+    assert!(b.files().is_empty());
+    b.restart_runs();
+    assert_eq!(b.runs.automation_hold(), Some(stop));
+    refused(b.runs.release_automation(hold.since_ms + 1), "current");
+    refused(b.runs.resume(&id("camera")), "equipment hold");
+    refused(b.runs.step(&id("camera")), "equipment hold");
+    b.runs.end(&id("guide")).unwrap();
+    refused(
+        b.runs.start(ExposureRequest {
+            camera: id("guide"),
+            ..scheduled.clone()
+        }),
+        "equipment hold",
+    );
+    b.command("camera", DeviceCommand::look(0.05)).await;
+    b.runs.release_automation(hold.since_ms).unwrap();
+    b.restart_runs();
+    assert_eq!(b.runs.automation_hold(), None);
+    assert_eq!(b.paused().await.0.taken, [0]);
+    b.runs.end(&id("camera")).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equipment_hold_finishes_exactly_one_frame_and_preserves_queued_focus() {
+    let b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    b.runs.start(request(vec![step(None, 0.5, 2)], 1)).unwrap();
+    b.until(|_| {
+        matches!(
+            b.rig.get("camera").unwrap().snapshot().running,
+            Some(DeviceCommand::Expose { .. })
+        )
+    })
+    .await;
+    let focus = AutofocusRequest {
+        seconds: 2.5,
+        ..sweep()
+    };
+    b.runs.queue_focus(focus.clone()).unwrap();
+    let hold = b.runs.hold_automation(false).unwrap();
+    let held = b.paused().await.0;
+    assert_eq!(held.taken, [1]);
+    assert_eq!(held.focus_next, Some(focus));
+    b.runs.release_automation(hold.since_ms).unwrap();
+    assert!(matches!(
+        b.run("camera").unwrap().stage,
+        ExposureStage::Paused { .. }
+    ));
+    b.runs.resume(&camera).unwrap();
+    let done = b
+        .until(|r| r.stage.ended() || matches!(r.stage, ExposureStage::Paused { .. }))
+        .await;
+    assert_eq!(done.taken, [2], "{:?}", done.stage);
+    assert!(done.focus_next.is_none());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equipment_hold_keeps_a_tracking_rig_protected_and_resume_checks_weather_again() {
+    let b = bench(true, 0, &SOON).await;
+    let server = fake::Server::start().await;
+    b.safety.begin();
+    b.safety.set(server.weather(SafetyResponse::Park)).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while b.safety.forbids().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    b.start_paused(request(vec![step(None, 0.5, 2)], 1)).await;
+    let hold = b.runs.hold_automation(false).unwrap();
+    server.sky().safe = false;
+    tokio::time::timeout(PATIENCE, async {
+        while !matches!(b.rig.get("mount").unwrap().snapshot().state, Some(DeviceState::Mount(m)) if m.parked) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    fake::at_rest(&b.safety).await;
+    b.runs.release_automation(hold.since_ms).unwrap();
+    assert!(b.runs.resume(&id("camera")).is_err());
+    assert_eq!(b.paused().await.0.taken, [0]);
+    b.rig.shutdown(Duration::from_secs(5));
+}
