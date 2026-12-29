@@ -48,6 +48,8 @@ pub(crate) struct Kept {
     /// same one lets PSF Guard see that it is the same rig.
     pub(crate) profile_id: Option<Uuid>,
     pub(crate) pairing: Option<Pairing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) live: Vec<capture_types::LiveGrant>,
     pub(crate) settings: DirectorSettings,
     /// A confirmed discrepancy needs a fresh coordinator reading, even after restart.
     pub(crate) clock_wrong: bool,

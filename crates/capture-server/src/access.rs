@@ -85,6 +85,7 @@ struct Attempts {
 
 /// Decides who may do what. See the module.
 pub struct Access {
+    live: Option<crate::live::Viewer>,
     /// The folder with both files; none for a daemon that keeps nothing.
     folder: Option<PathBuf>,
     /// Whether to trust everyone while there are no accounts.
@@ -194,10 +195,21 @@ impl Access {
         Ok(access)
     }
 
+    /// Constructed only after the outbound channel accepts a request.
+    /// Never read an identity or a role out of forwarded HTTP headers.
+    pub(crate) fn from_live(viewer: crate::live::Viewer) -> Self {
+        Self {
+            live: Some(viewer),
+            trusts_loopback: false,
+            ..Self::loopback()
+        }
+    }
+
     /// Trusts this computer, and has no accounts.
     pub fn loopback() -> Self {
         Self {
             folder: None,
+            live: None,
             trusts_loopback: true,
             address: None,
             cookie: "psf_capture".into(),
@@ -245,10 +257,14 @@ impl Access {
 
     /// Resolve role, account and label together, even during a token change.
     fn identity(&self, headers: &HeaderMap) -> Result<(Session, Option<String>), ApiError> {
+        if let Some(viewer) = &self.live {
+            return Ok((viewer.session()?, None));
+        }
         let known = self.accounts()?;
         if known.accounts.is_empty() {
             return Ok((
                 Session {
+                    live: None,
                     accounts: false,
                     name: None,
                     role: (self.trusts_loopback && names_loopback(headers))
@@ -269,6 +285,7 @@ impl Access {
             });
             return Ok((
                 Session {
+                    live: None,
                     accounts: true,
                     role: grant.as_ref().map(|(_, role)| *role),
                     name: grant.map(|(name, _)| name),
@@ -290,6 +307,7 @@ impl Access {
         });
         Ok((
             Session {
+                live: None,
                 accounts: true,
                 name: account.map(|a| a.name.clone()),
                 role: account.map(|a| a.role),
@@ -318,7 +336,9 @@ impl Access {
                 ..
             } if role >= needs => Ok(CommandActor {
                 account: name,
-                source: if mcp {
+                source: if self.live.is_some() {
+                    CommandSource::Live
+                } else if mcp {
                     CommandSource::Mcp
                 } else if token_label.is_some() {
                     CommandSource::Api
@@ -491,6 +511,7 @@ impl Access {
         }
         tracing::info!(name = account.name, role = ?account.role, "signed in");
         let session = Session {
+            live: None,
             accounts: true,
             name: Some(account.name),
             role: Some(account.role),

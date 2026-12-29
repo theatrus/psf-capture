@@ -289,3 +289,31 @@ impl std::fmt::Debug for DirectorPairing {
             .finish_non_exhaustive()
     }
 }
+
+/// A PSF Guard login allowed to use this rig. Only view and operate are
+/// valid. Access can never exceed the user's current Guard role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct LiveGrant {
+    pub username: String,
+    pub role: crate::Role,
+}
+
+/// Scoped to one pairing. Only a local configurator may see or edit it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct LiveAccess {
+    pub client_id: String,
+    pub users: Vec<LiveGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LiveStatus {
+    pub access: Option<LiveAccess>,
+    pub url: Option<String>,
+    pub connected: bool,
+    pub problem: Option<String>,
+}

@@ -739,6 +739,7 @@ pub enum CommandSource {
     Console,
     Api,
     Mcp,
+    Live,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2035,6 +2036,10 @@ pub struct SignedInDevice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Session {
+    /// Signed in at PSF Guard. Local sign-in and pairing stay on the rig.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub live: Option<bool>,
     /// Whether the daemon has accounts. Without any, it trusts its own
     /// computer.
     pub accounts: bool,

@@ -163,7 +163,10 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 6] = [
+const FOR_PEOPLE: [&str; 8] = [
+    // Remote access belongs to the local configurator.
+    "GET /live",
+    "PUT /live",
     "GET /session/devices",
     "DELETE /session/devices/{id}",
     "POST /session",

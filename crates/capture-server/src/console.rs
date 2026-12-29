@@ -15,16 +15,23 @@ const NOT_BUILT: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\
 <code>npm run build</code> in <code>console/</code>, then build the daemon again. \
 The API is at <code>/api/v1</code>.</p></html>";
 
-pub async fn asset(uri: Uri) -> Response {
+pub(crate) fn resource(uri: &Uri) -> Option<(&'static str, &'static [u8])> {
     let path = match uri.path().trim_start_matches('/') {
         "" => "index.html",
         path => path,
     };
-    let (content_type, bytes) = match ASSETS.iter().find(|(name, ..)| *name == path) {
+    Some(match ASSETS.iter().find(|(name, ..)| *name == path) {
         Some(&(_, content_type, bytes)) => (content_type, bytes),
         None if path == "index.html" => ("text/html; charset=utf-8", NOT_BUILT.as_bytes()),
-        None => return ApiError::NotFound(format!("No page {:?}", uri.path())).into_response(),
+        None => return None,
+    })
+}
+
+pub async fn asset(uri: Uri) -> Response {
+    let Some((content_type, bytes)) = resource(&uri) else {
+        return ApiError::NotFound(format!("No page {:?}", uri.path())).into_response();
     };
+    let path = uri.path().trim_start_matches('/');
     // Vite names each file under assets/ by its content; the page itself
     // keeps its name, so a browser must ask for it again.
     let cache = if path.starts_with("assets/") {

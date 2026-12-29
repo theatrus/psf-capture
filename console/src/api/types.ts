@@ -433,7 +433,7 @@ at_ms: number, device: DeviceId | null, record: JournalRecord, };
 /**
  * How an action reached the rig. The origin is assigned by the daemon.
  */
-export type CommandSource = "automatic" | "console" | "api" | "mcp";
+export type CommandSource = "automatic" | "console" | "api" | "mcp" | "live";
 
 export type CommandActor = { source: CommandSource, account: string | null,
 /**
@@ -1176,6 +1176,10 @@ export type Role = "view" | "operate" | "configure";
  */
 export type Session = {
 /**
+ * Signed in at PSF Guard. Local sign-in and pairing stay on the rig.
+ */
+live?: boolean,
+/**
  * Whether the daemon has accounts. Without any, it trusts its own
  * computer.
  */
@@ -1549,6 +1553,19 @@ problem: string | null,
  * What it has been told of the rig's equipment.
  */
 report: EquipmentReport, };
+
+/**
+ * A PSF Guard login allowed to use this rig. Only view and operate are
+ * valid. Access can never exceed the user's current Guard role.
+ */
+export type LiveGrant = { username: string, role: Role, };
+
+/**
+ * Scoped to one pairing. Only a local configurator may see or edit it.
+ */
+export type LiveAccess = { client_id: string, users: Array<LiveGrant>, };
+
+export type LiveStatus = { access: LiveAccess | null, url: string | null, connected: boolean, problem: string | null, };
 
 /**
  * Whether PSF Guard plans for the equipment the rig has.

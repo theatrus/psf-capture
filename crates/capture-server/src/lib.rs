@@ -53,6 +53,8 @@
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
 //! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
 //! | `POST /api/v1/setup/discover` | Find available drivers for Setup. Configure role only |
+//! | `GET /api/v1/live` | Live connection and grants. Configure role only |
+//! | `PUT /api/v1/live` | Replace Live grants for this pairing. Local configure session only |
 //! | `POST /api/v1/setup/dialog` | Open the installed driver's setup dialog on the rig. Configure role only |
 //! | `GET /api/v1/director` | Whether the rig is paired with PSF Guard, and what that plans |
 //! | `POST /api/v1/director/pair` | Pair it, with a code from PSF Guard; needs the configure role |
@@ -141,6 +143,7 @@ pub mod access;
 pub mod accounts;
 mod captures;
 mod console;
+pub mod live;
 pub mod log;
 mod mcp;
 mod preview;
@@ -191,6 +194,7 @@ pub struct AppState {
     guider: Arc<Guider>,
     exposures: Arc<ExposureRuns>,
     director: Director,
+    live: live::Link,
     safety: Safety,
     names: Arc<Names>,
     access: Arc<Access>,
@@ -217,6 +221,7 @@ impl AppState {
         let exposures = Arc::new(exposures);
         Self {
             director: Director::new(rig.clone(), exposures.clone()),
+            live: live::Link::default(),
             exposures,
             safety,
             focus,
@@ -363,8 +368,8 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 
-pub fn router(state: AppState) -> Router {
-    let api = Router::new()
+fn rig_api(state: &AppState) -> Router<AppState> {
+    Router::new()
         .route("/health", get(health))
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
@@ -426,6 +431,7 @@ pub fn router(state: AppState) -> Router {
             get(safety_settings).put(set_safety_settings),
         )
         .route("/safety/test", post(test_source))
+        .route("/live", get(live::status).put(live::update))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
         .route("/setup/dialog", post(driver_dialog))
@@ -436,6 +442,10 @@ pub fn router(state: AppState) -> Router {
         .route("/events", get(events))
         .fallback(|| async { ApiError::NotFound("No such route".into()) })
         .layer(middleware::from_fn_with_state(state.clone(), allowed_only))
+}
+
+pub fn router(state: AppState) -> Router {
+    let api = rig_api(&state)
         // outside the check above, or nobody could sign in
         .route("/session", get(session).post(sign_in).delete(sign_out))
         .route("/session/pairing", post(pairing))
@@ -1125,6 +1135,15 @@ async fn answer_for_source(
     headers: HeaderMap,
     body: Result<Json<SafetyOverride>, JsonRejection>,
 ) -> ApiResult<SafetyState> {
+    require_console(&headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .answer_for(&wanted)
+        .map_err(ApiError::Device)?))
+}
+
+fn require_console(headers: &HeaderMap) -> Result<(), ApiError> {
     let actor = capture_device::operator::current();
     // A signed-in browser has a local session. On a rig without accounts,
     // require the same-origin POST made by its loopback console. The site
@@ -1138,14 +1157,10 @@ async fn answer_for_source(
         || (actor.account.is_none() && !local_browser)
     {
         return Err(ApiError::Forbidden(
-            "Use the rig console for a safety override".into(),
+            "Use the rig console for this action".into(),
         ));
     }
-    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    Ok(ok(s
-        .safety
-        .answer_for(&wanted)
-        .map_err(ApiError::Device)?))
+    Ok(())
 }
 
 async fn close_roof(State(s): State<AppState>) -> ApiResult<SafetyState> {
@@ -1441,6 +1456,7 @@ pub async fn serve(
     // before a plan goes on that has to ask it
     safety.begin();
     director.begin();
+    let _live = live::start(state.clone());
     axum::serve(Lasting(listener), router(state))
         .with_graceful_shutdown(async move {
             shutdown.await;

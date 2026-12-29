@@ -85,6 +85,7 @@ http-body-util = "0.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 dirs = "7"
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "0.9.1"

@@ -57,6 +57,18 @@ struct Cli {
 enum Command {
     /// Runs the daemon.
     Run(Box<RunArgs>),
+    /// Serve the Live relay beside PSF Guard.
+    LiveRelay {
+        /// PSF Guard's private base URL.
+        #[arg(long)]
+        guard: String,
+        /// The public PSF Guard URL used by rigs and browsers.
+        #[arg(long)]
+        public_url: String,
+        /// Loopback listener for the reverse proxy.
+        #[arg(long, default_value = "127.0.0.1:7341")]
+        listen: SocketAddr,
+    },
     /// Measures and solves frames for the daemon, which starts it.
     #[command(hide = true)]
     Worker {
@@ -913,6 +925,15 @@ fn main() -> Result<()> {
             worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
                 .context("The daemon's end of the pipe failed")
         }
+        Command::LiveRelay {
+            guard,
+            public_url,
+            listen,
+        } => tokio::runtime::Runtime::new()?.block_on(capture_server::live::serve(
+            listen,
+            &guard,
+            &public_url,
+        )),
         Command::Run(args) => {
             let ran = tokio::runtime::Runtime::new()?.block_on(run(*args, log));
             ran.inspect_err(|e| tracing::error!("the daemon ends: {e:#}"))

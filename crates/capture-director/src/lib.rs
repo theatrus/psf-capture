@@ -41,7 +41,9 @@ mod client;
 mod guard;
 mod intervention;
 mod kept;
+mod live;
 use capture_astro::night;
+pub use live::LiveTarget;
 mod plan;
 mod report;
 mod session;
@@ -1147,6 +1149,7 @@ impl Director {
             let (of, old) = ((pairing.catalog_id, pairing.rig_id), now.kept.work.clone());
             let another = now.kept.work_of != Some(of);
             now.keep(|kept| {
+                kept.live.clear();
                 kept.pairing = Some(pairing);
                 kept.work_of = Some(of);
                 if another {
@@ -1181,7 +1184,11 @@ impl Director {
             if now.kept.pairing.is_none() {
                 return Err(rejected("The rig is not paired with a PSF Guard"));
             }
-            now.keep(|kept| kept.pairing = None).map_err(|e| {
+            now.keep(|kept| {
+                kept.pairing = None;
+                kept.live.clear();
+            })
+            .map_err(|e| {
                 DeviceError::Failed(format!(
                     "The rig is still paired, since that could not be kept: {e}"
                 ))
