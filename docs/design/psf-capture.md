@@ -2444,8 +2444,16 @@ refuses to listen anywhere but loopback.
   someone on that network could read the password or the cookie. A
   certificate the daemon made itself would show a warning on every phone.
   An HTTPS proxy, a VPN or, later, PSF Guard's tunnel covers the rest.
-- **Still to do:** a real phone; a list of signed-in devices, to end one
-  without a new password; the account behind each command in the journal.
+- **Sign-ins.** A browser can list and revoke its account's other
+  sessions by an independent random handle. The daemon stores a coarse
+  browser and platform label. Revocation wakes open event streams.
+  A token cannot list sessions or sign out a person.
+- **Attribution.** Direct commands carry the account and optional token
+  label through the hardware queue. Higher-level controls record the
+  accepted action separately from automatic work. A private router
+  extension identifies MCP calls. The journal holds no authentication
+  headers, pairing codes or session IDs. Older commands remain unattributed.
+- **Outstanding field check.** Pair and revoke a physical phone.
 
 #### Agents: the MCP server as built
 

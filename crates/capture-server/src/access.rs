@@ -22,7 +22,7 @@
 use crate::ApiError;
 use crate::accounts::{self, Account, Accounts};
 use axum::http::{HeaderMap, HeaderValue, header};
-use capture_types::{PairingCode, Role, Session};
+use capture_types::{PairingCode, Role, Session, SignedInDevice};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
@@ -43,6 +43,11 @@ const PAIRING_LENGTH: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Serialize, Deserialize)]
 struct SessionRecord {
+    /// Public handle, generated independently of the sign-in secret.
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    client: String,
     /// The SHA-256 of the cookie's secret.
     secret: String,
     account: String,
@@ -90,6 +95,7 @@ pub struct Access {
     cookie: String,
     known: Mutex<Known>,
     sessions: Mutex<Sessions>,
+    changed: tokio::sync::watch::Sender<()>,
     pairings: Mutex<Vec<Pairing>>,
     attempts: Mutex<Attempts>,
 }
@@ -128,16 +134,60 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Only coarse names are kept. A User-Agent can contain private text.
+fn client_name(headers: &HeaderMap) -> String {
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let family = |names: &[(&str, &'static str)]| {
+        names
+            .iter()
+            .find(|(key, _)| agent.contains(key))
+            .map(|(_, name)| *name)
+    };
+    let browser = family(&[
+        ("Edg", "Edge"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("Chrome/", "Chrome"),
+        ("CriOS/", "Chrome"),
+        ("Safari/", "Safari"),
+    ])
+    .unwrap_or("Browser");
+    match family(&[
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Windows", "Windows"),
+        ("Macintosh", "Mac"),
+        ("Linux", "Linux"),
+    ]) {
+        Some(platform) => format!("{browser} · {platform}"),
+        None => browser.into(),
+    }
+}
+
 impl Access {
     /// Access for a daemon that serves `address`, with its files in
     /// `folder`.
     pub fn new(folder: &Path, address: SocketAddr) -> anyhow::Result<Self> {
+        let path = folder.join(SESSIONS_FILE);
+        let mut sessions: Sessions = accounts::read_json(&path)?;
+        // Preserve pre-upgrade sessions. Never expose a cookie digest as an ID.
+        if sessions.sessions.iter().any(|s| s.id.is_empty()) {
+            for device in sessions.sessions.iter_mut().filter(|s| s.id.is_empty()) {
+                device.id = secret();
+                device.client = "Browser".into();
+            }
+            accounts::write_json(&path, &sessions)?;
+        }
         let access = Self {
             folder: Some(folder.into()),
             trusts_loopback: address.ip().is_loopback(),
             address: Some(address),
             cookie: format!("psf_capture_{}", address.port()),
-            sessions: Mutex::new(accounts::read_json(&folder.join(SESSIONS_FILE))?),
+            sessions: Mutex::new(sessions),
             ..Self::loopback()
         };
         drop(access.known()?);
@@ -153,6 +203,7 @@ impl Access {
             cookie: "psf_capture".into(),
             known: Mutex::default(),
             sessions: Mutex::default(),
+            changed: tokio::sync::watch::Sender::new(()),
             pairings: Mutex::default(),
             attempts: Mutex::new(Attempts {
                 left: ATTEMPT_BURST,
@@ -189,13 +240,22 @@ impl Access {
     /// Who sent a request with these headers, and their role if they are
     /// signed in.
     pub fn session(&self, headers: &HeaderMap) -> Result<Session, ApiError> {
+        self.identity(headers).map(|(session, _)| session)
+    }
+
+    /// Resolve role, account and label together, even during a token change.
+    fn identity(&self, headers: &HeaderMap) -> Result<(Session, Option<String>), ApiError> {
         let known = self.accounts()?;
         if known.accounts.is_empty() {
-            return Ok(Session {
-                accounts: false,
-                name: None,
-                role: (self.trusts_loopback && names_loopback(headers)).then_some(Role::Configure),
-            });
+            return Ok((
+                Session {
+                    accounts: false,
+                    name: None,
+                    role: (self.trusts_loopback && names_loopback(headers))
+                        .then_some(Role::Configure),
+                },
+                None,
+            ));
         }
         if let Some(token) = bearer(headers) {
             // a wrong one is not made up for by a cookie
@@ -207,11 +267,14 @@ impl Access {
                 let account = known.accounts.get(&token.account)?;
                 Some((account.name.clone(), account.role.min(token.role)))
             });
-            return Ok(Session {
-                accounts: true,
-                role: grant.as_ref().map(|(_, role)| *role),
-                name: grant.map(|(name, _)| name),
-            });
+            return Ok((
+                Session {
+                    accounts: true,
+                    role: grant.as_ref().map(|(_, role)| *role),
+                    name: grant.map(|(name, _)| name),
+                },
+                token.map(|t| t.label.clone()),
+            ));
         }
         let account = self.secret(headers).and_then(|secret| {
             let secret = sha256(secret);
@@ -225,19 +288,45 @@ impl Access {
                 .get(&session.account)
                 .filter(|a| sha256(a.password_hash()) == session.password)
         });
-        Ok(Session {
-            accounts: true,
-            name: account.map(|a| a.name.clone()),
-            role: account.map(|a| a.role),
-        })
+        Ok((
+            Session {
+                accounts: true,
+                name: account.map(|a| a.name.clone()),
+                role: account.map(|a| a.role),
+            },
+            None,
+        ))
     }
 
     /// Refuses a request whose sender may not do what `needs` allows.
     pub fn check(&self, headers: &HeaderMap, needs: Role) -> Result<(), ApiError> {
-        match self.session(headers)? {
+        self.actor(headers, needs, false).map(drop)
+    }
+
+    pub fn actor(
+        &self,
+        headers: &HeaderMap,
+        needs: Role,
+        mcp: bool,
+    ) -> Result<capture_types::CommandActor, ApiError> {
+        use capture_types::{CommandActor, CommandSource};
+        let (session, token_label) = self.identity(headers)?;
+        match session {
             Session {
-                role: Some(role), ..
-            } if role >= needs => Ok(()),
+                name,
+                role: Some(role),
+                ..
+            } if role >= needs => Ok(CommandActor {
+                account: name,
+                source: if mcp {
+                    CommandSource::Mcp
+                } else if token_label.is_some() {
+                    CommandSource::Api
+                } else {
+                    CommandSource::Console
+                },
+                token_label,
+            }),
             Session { role: Some(_), .. } => Err(ApiError::Forbidden(
                 match needs {
                     Role::Configure => "Your account may not change the rig's equipment",
@@ -391,6 +480,8 @@ impl Access {
                 sessions.sessions.remove(oldest);
             }
             sessions.sessions.push(SessionRecord {
+                id: self::secret(),
+                client: client_name(headers),
                 secret: sha256(&secret),
                 account: account.name.clone(),
                 password: sha256(account.password_hash()),
@@ -407,6 +498,76 @@ impl Access {
         (session, self.cookie(&secret, SESSION_LENGTH, headers))
     }
 
+    /// Browser-only personal settings, including for a view-only account.
+    /// Check membership under the same locks used for the requested change.
+    pub fn browsers(
+        &self,
+        headers: &HeaderMap,
+        revoke: Option<&str>,
+    ) -> Result<Vec<SignedInDevice>, ApiError> {
+        if bearer(headers).is_some() {
+            return Err(ApiError::Forbidden("Use a signed-in browser".into()));
+        }
+        let signed_out = || ApiError::SignedOut("Sign in first".into());
+        let cookie = sha256(self.secret(headers).ok_or_else(signed_out)?);
+        let known = self.accounts()?;
+        let mut sessions = lock(&self.sessions);
+        let at = now();
+        let account = sessions
+            .sessions
+            .iter()
+            .find(|s| s.secret == cookie && s.ends_at > at)
+            .and_then(|s| {
+                known
+                    .accounts
+                    .get(&s.account)
+                    .filter(|a| sha256(a.password_hash()) == s.password)
+            })
+            .ok_or_else(signed_out)?;
+        let proof = sha256(account.password_hash());
+        let own =
+            |s: &SessionRecord| s.account == account.name && s.password == proof && s.ends_at > at;
+        if let Some(id) = revoke {
+            let index = sessions
+                .sessions
+                .iter()
+                .position(|s| s.id == id && own(s))
+                .ok_or_else(|| ApiError::NotFound("Session ended".into()))?;
+            if sessions.sessions[index].secret == cookie {
+                return Err(ApiError::BadRequest("Use Sign out for this device".into()));
+            }
+            let removed = sessions.sessions.remove(index);
+            if let Some(folder) = &self.folder
+                && let Err(e) = accounts::write_json(&folder.join(SESSIONS_FILE), &*sessions)
+            {
+                sessions.sessions.insert(index, removed);
+                tracing::error!(error = format!("{e:#}"), "revoking session");
+                return Err(ApiError::Internal("Could not save sign-ins".into()));
+            }
+            self.changed.send_replace(());
+        }
+        Ok(sessions
+            .sessions
+            .iter()
+            .rev()
+            .filter(|s| own(s))
+            .map(|s| SignedInDevice {
+                id: s.id.clone(),
+                client: s.client.clone(),
+                current: s.secret == cookie,
+                started_at_ms: s
+                    .ends_at
+                    .saturating_sub(SESSION_LENGTH.as_secs())
+                    .saturating_mul(1000),
+                ends_at_ms: s.ends_at.saturating_mul(1000),
+            })
+            .collect())
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
     /// Ends the session of a request. Returns the cookie that clears it.
     pub fn sign_out(&self, headers: &HeaderMap) -> HeaderValue {
         if let Some(secret) = self.secret(headers).map(sha256) {
@@ -419,6 +580,7 @@ impl Access {
 
     /// A session that cannot be written still holds until the daemon ends.
     fn keep(&self, sessions: &Sessions) {
+        self.changed.send_replace(());
         if let Some(folder) = &self.folder
             && let Err(e) = accounts::write_json(&folder.join(SESSIONS_FILE), sessions)
         {
@@ -595,6 +757,59 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_cannot_see_or_revoke_another_accounts_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let addr = "0.0.0.0:7340".parse().unwrap();
+        write(folder, |accounts| {
+            for name in ["ada", "bo"] {
+                accounts
+                    .add(Account::new(name, Role::Configure, PASSWORD).unwrap())
+                    .unwrap();
+            }
+        });
+        let access = Access::new(folder, addr).unwrap();
+        let my = sign_in(&access);
+        let second = sign_in(&access);
+        let (_, other) = access
+            .sign_in(
+                "bo",
+                PASSWORD,
+                &headers(&[("user-agent", "iPhone Safari/9.1 private-value")]),
+            )
+            .unwrap();
+        let other = headers(&[("cookie", other.to_str().unwrap().split(';').next().unwrap())]);
+        let list = access.browsers(&other, None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].client, "Safari · iPhone");
+        assert!(matches!(
+            access.browsers(&my, Some(&list[0].id)),
+            Err(ApiError::NotFound(_))
+        ));
+        // Recreate a pre-upgrade file without public IDs or browser labels.
+        let path = folder.join(SESSIONS_FILE);
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for device in old["sessions"].as_array_mut().unwrap() {
+            let object = device.as_object_mut().unwrap();
+            object.remove("id");
+            object.remove("client");
+        }
+        accounts::write_json(&path, &old).unwrap();
+        let upgraded = Access::new(folder, addr).unwrap();
+        let devices = upgraded.browsers(&my, None).unwrap();
+        assert_eq!(devices.len(), 2);
+        let remote = devices.iter().find(|d| !d.current).unwrap();
+        assert!(!remote.id.is_empty());
+        let back = Access::new(folder, addr).unwrap();
+        assert_eq!(back.browsers(&my, Some(&remote.id)).unwrap().len(), 1);
+        let back = Access::new(folder, addr).unwrap();
+        assert!(back.check(&my, Role::Configure).is_ok());
+        assert!(back.check(&other, Role::Configure).is_ok());
+        assert!(back.check(&second, Role::View).is_err());
+    }
+
+    #[test]
     fn a_token_does_what_its_account_may_or_less() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
@@ -614,6 +829,13 @@ mod tests {
         let access = Access::new(folder, "0.0.0.0:7340".parse().unwrap()).unwrap();
         let sent = |token: &str| headers(&[("authorization", &format!("Bearer {token}"))]);
         access.check(&sent(&full), Role::Operate).unwrap();
+        assert!(matches!(
+            access.browsers(&sent(&full), None),
+            Err(ApiError::Forbidden(_))
+        ));
+        let actor = access.actor(&sent(&full), Role::Operate, false).unwrap();
+        assert_eq!(actor.source, capture_types::CommandSource::Api);
+        assert_eq!(actor.token_label.as_deref(), Some("agent"));
         access.check(&sent(&less), Role::View).unwrap();
         assert!(matches!(
             access.check(&sent(&less), Role::Operate),

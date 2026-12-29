@@ -612,6 +612,7 @@ async fn the_mount_flips_when_the_target_has_crossed() {
         .filter_map(|r| match r {
             JournalRecord::CommandIssued {
                 command: DeviceCommand::Rotate { degrees },
+                ..
             } => Some(*degrees),
             _ => None,
         })

@@ -1139,9 +1139,11 @@ async fn warm_up_starts_after_parking_and_finishes_with_the_cooler_off() {
         .filter_map(|r| match r {
             JournalRecord::CommandIssued {
                 command: DeviceCommand::Cool { target_c },
+                ..
             } => Some(Some(target_c)),
             JournalRecord::CommandIssued {
                 command: DeviceCommand::CoolerOff {},
+                ..
             } => Some(None),
             _ => None,
         })
@@ -1168,7 +1170,7 @@ async fn warm_up_yields_to_stop_and_to_a_new_weather_alarm() {
             let camera=bench.rig.get("camera").unwrap();
             bench.until("cooler off",|_|matches!(camera.snapshot().state,Some(DeviceState::Camera(c)) if c.cooler.unwrap().target_c.is_none())).await;
         }).await.unwrap();
-        assert!(!bench.story().iter().any(|r|matches!(r,JournalRecord::CommandIssued{command:DeviceCommand::Cool{target_c}} if *target_c>0)));
+        assert!(!bench.story().iter().any(|r|matches!(r,JournalRecord::CommandIssued{command:DeviceCommand::Cool{target_c},..} if *target_c>0)));
     }
 }
 

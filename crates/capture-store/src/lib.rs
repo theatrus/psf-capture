@@ -447,6 +447,7 @@ mod tests {
                 Some(&focuser),
                 JournalRecord::CommandIssued {
                     command: DeviceCommand::MoveFocuser { position: 10 },
+                    actor: None,
                 },
             )
             .unwrap();

@@ -55,6 +55,14 @@ group('format', () => {
     ).toBe('Sent · Slew · RA 5 h · Dec -5°');
     const dark = { command: 'expose', seconds: 300, image_type: 'dark', save: true } as const;
     expect(describe({ kind: 'command_issued', command: dark }).text).toBe('Sent · Dark · 300 s');
+    const actor = { source: 'mcp' as const, account: 'ada', token_label: 'planner' };
+    expect(describe({ kind: 'command_issued', command: dark, actor }).text)
+      .toBe('ada · planner · MCP · Dark · 300 s');
+    expect(describe({ kind: 'manual_action', actor, method: 'POST', route: '/exposures/{camera}/pause' }).text)
+      .toBe('ada · planner · MCP · Pause Run');
+    expect(describe({ kind: 'command_issued', command: dark,
+      actor: { source: 'automatic', account: null, token_label: null } }).text)
+      .toBe('Automatic · Dark · 300 s');
     expect(describe({ kind: 'command_issued', command: { ...dark, save: false } }).text).toBe(
       'Sent · Dark · 300 s · Unsaved',
     );

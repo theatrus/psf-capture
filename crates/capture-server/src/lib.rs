@@ -11,6 +11,8 @@
 //! | `POST /api/v1/session` | Sign in, with a password or a pairing code |
 //! | `POST /api/v1/session/pairing` | Make a code that signs another device in |
 //! | `DELETE /api/v1/session` | Sign out |
+//! | `GET /api/v1/session/devices` | List this account's signed-in browsers |
+//! | `DELETE /api/v1/session/devices/{id}` | End one other browser session |
 //! | `GET /api/v1/health` | Version, uptime and device count |
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
@@ -414,7 +416,11 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), allowed_only))
         // outside the check above, or nobody could sign in
         .route("/session", get(session).post(sign_in).delete(sign_out))
-        .route("/session/pairing", post(pairing));
+        .route("/session/pairing", post(pairing))
+        // Every signed-in person manages only their own browsers. API
+        // tokens cannot list or revoke them, regardless of their role.
+        .route("/session/devices", get(signed_in_devices))
+        .route("/session/devices/{id}", axum::routing::delete(end_session));
     let tools = mcp::service(state.clone(), api.clone().with_state(state.clone()));
     // each call is a POST, and its tool asks for the role it needs
     let tools = any_service(tools).layer(middleware::from_fn_with_state(state.clone(), known_only));
@@ -426,6 +432,10 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Only the in-process MCP router can attach this extension.
+#[derive(Clone, Copy)]
+struct FromMcp;
+
 /// Lets a request through if its sender's role allows it. A route added
 /// later is covered without asking.
 async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -> Response {
@@ -434,10 +444,34 @@ async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -
     } else {
         Role::Operate
     };
-    match s.access.check(request.headers(), needs) {
-        Ok(()) => next.run(request).await,
-        Err(e) => e.into_response(),
+    let mcp = request.extensions().get::<FromMcp>().is_some();
+    let actor = match s.access.actor(request.headers(), needs, mcp) {
+        Ok(actor) => actor,
+        Err(e) => return e.into_response(),
+    };
+    if request.method().is_safe() {
+        return next.run(request).await;
     }
+    let method = request.method().to_string();
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|path| path.as_str().trim_start_matches("/api/v1").to_string());
+    let answer = capture_device::operator::run(actor.clone(), next.run(request)).await;
+    // Direct hardware commands already have a durable issued record. For
+    // higher-level starts and controls, record only accepted actions.
+    if answer.status().is_success()
+        && let Some(route) = route
+        && route != "/devices/{id}/commands"
+        && let Err(e) = s.rig.record(capture_types::JournalRecord::ManualAction {
+            actor,
+            method,
+            route,
+        })
+    {
+        tracing::error!(error=%e,"recording the operator's action");
+    }
+    answer
 }
 
 async fn known_only(State(s): State<AppState>, request: Request, next: Next) -> Response {
@@ -445,6 +479,23 @@ async fn known_only(State(s): State<AppState>, request: Request, next: Next) -> 
         Ok(()) => next.run(request).await,
         Err(e) => e.into_response(),
     }
+}
+
+async fn signed_in_devices(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let devices = s.access.browsers(&headers, None)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ok(devices)).into_response())
+}
+
+async fn end_session(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let devices = s.access.browsers(&headers, Some(&id))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ok(devices)).into_response())
 }
 
 async fn session(State(s): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
@@ -648,8 +699,12 @@ async fn events(
     let mut stopping = s.stopping.subscribe();
     let stop = async move {
         let signed_out = async {
+            let mut changes = s.access.changes();
             while s.access.check(&headers, Role::View).is_ok() {
-                tokio::time::sleep(SESSION_LOOK).await;
+                tokio::select! {
+                    _ = changes.changed() => {}
+                    () = tokio::time::sleep(SESSION_LOOK) => {}
+                }
             }
         };
         tokio::select! {
@@ -698,10 +753,13 @@ async fn command(
     // in a task of its own: a client that goes away does not take back a
     // command that is running, so it does not take back one that waits
     let (focus, id) = (s.focus.clone(), device.id().clone());
-    tokio::spawn(async move { focus.command(&id, command).await })
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?
-        .map_err(ApiError::Device)?;
+    tokio::spawn(capture_device::operator::run(
+        capture_device::operator::current(),
+        async move { focus.command(&id, command).await },
+    ))
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::Device)?;
     Ok(ok(device.summary()))
 }
 
@@ -1377,8 +1435,20 @@ mod tests {
         assert_eq!(v["data"]["verdict"]["is"], "unsafe");
         let (_, v) = call(&app, "GET", path, None).await;
         assert_eq!(v["data"]["sources"][0]["name"], "Weather");
-        let (_, v) = call(&app, "GET", "/api/v1/journal?limit=1", None).await;
-        assert_eq!(v["data"][0]["record"]["kind"], "safety_changed");
+        let (_, v) = call(&app, "GET", "/api/v1/journal?limit=5", None).await;
+        let entries = v["data"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["record"]["kind"] == "safety_changed")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["record"]["kind"] == "manual_action"
+                    && e["record"]["route"] == "/safety/settings"
+                    && e["record"]["actor"]["source"] == "console")
+        );
 
         let mine = json!({"source": "Weather", "minutes": 5});
         let (_, v) = call(&app, "POST", "/api/v1/safety/override", Some(mine)).await;
@@ -1764,7 +1834,8 @@ mod tests {
                 matches!(
                     &e.record,
                     capture_types::JournalRecord::CommandIssued {
-                        command: DeviceCommand::Abort {}
+                        command: DeviceCommand::Abort {},
+                        ..
                     }
                 )
             });
@@ -2294,6 +2365,8 @@ mod tests {
             ("POST", "/exposures/guide/end"),
             ("POST", "/devices/guide/commands"),
             ("POST", "/session/pairing"),
+            ("GET", "/session/devices"),
+            ("DELETE", "/session/devices/unknown"),
             ("GET", "/director"),
             ("POST", "/director/pair"),
             ("POST", "/director/unpair"),
@@ -2343,6 +2416,21 @@ mod tests {
                 let (status, ..) = send("POST", path, &cookie, body).await;
                 assert_eq!(status, commands, "{name} {path}");
             }
+            if name == "ada" {
+                let records = rig.journal().recent_of("command_issued", 10).unwrap();
+                let records = serde_json::to_value(&records).unwrap();
+                assert!(
+                    records.as_array().unwrap().iter().any(
+                        |entry| entry["record"]["command"]["command"] == "expose"
+                            && entry["record"]["actor"]
+                                == json!({"source":"console","account":"ada","token_label":null})
+                    )
+                );
+                let action = rig.journal().last_of("manual_action").unwrap().unwrap();
+                let action = serde_json::to_value(action.record).unwrap();
+                assert_eq!(action["actor"]["account"], "ada");
+                assert_eq!(action["route"], "/stop");
+            }
             // who runs the rig may not change what it is tied to
             for (method, path) in [
                 ("POST", "/director/pair"),
@@ -2369,10 +2457,60 @@ mod tests {
             let code = json!({"code": made["data"]["code"]});
             let (status, paired, _) = send("POST", "/session", "", Some(code.clone())).await;
             assert_eq!(status, StatusCode::OK);
-            let (status, ..) = send("POST", "/stop", &paired.unwrap(), None).await;
+            let paired = paired.unwrap();
+            let (status, ..) = send("POST", "/stop", &paired, None).await;
             assert_eq!(status, commands, "{name}, paired");
             let (status, ..) = send("POST", "/session", "", Some(code)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
+            // Each account, including a viewer, can end only its own
+            // secondary sign-ins. An open stream must close promptly.
+            let (status, _, listed) = send("GET", "/session/devices", &cookie, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(listed.headers()["cache-control"], "no-store");
+            let bytes = listed.into_body().collect().await.unwrap().to_bytes();
+            let devices: Value = serde_json::from_slice(&bytes).unwrap();
+            let devices = devices["data"].as_array().unwrap();
+            assert_eq!(devices.len(), 2);
+            let this = &devices[1];
+            let other = &devices[0];
+            assert_eq!(
+                (this["current"].as_bool(), other["current"].as_bool()),
+                (Some(true), Some(false))
+            );
+            let public = String::from_utf8_lossy(&bytes);
+            for private in [&cookie, &paired] {
+                let secret = private.split_once('=').unwrap().1;
+                assert!(!public.contains(secret) && !public.contains(&access::sha256(secret)));
+            }
+            let (_, _, open) = send("GET", "/events", &paired, None).await;
+            let mut open = open.into_body();
+            open.frame().await.unwrap().unwrap();
+            let path =
+                |which: &Value| format!("/session/devices/{}", which["id"].as_str().unwrap());
+            assert_eq!(
+                send("DELETE", &path(this), &cookie, None).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                send("DELETE", &path(other), &cookie, None).await.0,
+                StatusCode::OK
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(2), open.collect())
+                .await
+                .expect("a revoked browser's stream stayed open")
+                .unwrap();
+            assert_eq!(
+                send("GET", "/devices", &paired, None).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                send("DELETE", &path(other), &cookie, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                send("GET", "/devices", &cookie, None).await.0,
+                StatusCode::OK
+            );
             // an open event stream ends with its session
             let (_, _, stream) = send("GET", "/events", &cookie, None).await;
             assert_eq!(stream.status(), StatusCode::OK);

@@ -106,7 +106,10 @@ export class RigStore {
     clearTimeout(this.retry);
     clearTimeout(this.silence);
     this.source?.removeEventListener('heartbeat', this.heard);
-    this.source?.close();
+    if (this.source) {
+      this.source.onopen = this.source.onerror = this.source.onmessage = null;
+      this.source.close();
+    }
     this.source = null;
   }
 
@@ -130,12 +133,21 @@ export class RigStore {
    *  stream alone cannot tell a refusal from a daemon that is away. */
   private connect() {
     this.open();
+    this.checkSession();
+  }
+
+  private checkSession() {
     const asked = ++this.asked;
     getSession().then(
       (session) => {
         if (asked !== this.asked) return;
-        this.set({ session });
-        if (session.role === null) this.close();
+        if (session.role === null) {
+          this.close();
+          this.version = 0;
+          this.set({ ...EMPTY, session });
+        } else {
+          this.set({ session });
+        }
       },
       () => {
         // No answer. The stream's own retries come back here.
@@ -159,6 +171,9 @@ export class RigStore {
     source.onerror = () => {
       clearTimeout(this.silence);
       this.set({ link: 'reconnecting' });
+      // Revocation closes the stream. Confirm immediately instead of
+      // leaving a cached image visible through browser retries.
+      if (this.state.session?.accounts) this.checkSession();
       // An answer that is not a stream, such as a proxy's 502, ends the
       // browser's own retries.
       if (source.readyState === EventSource.CLOSED) {
@@ -185,6 +200,7 @@ export class RigStore {
     }
     const slept = this.hiddenAt !== null && Date.now() - this.hiddenAt > SLEPT_MS;
     this.hiddenAt = null;
+    if (this.state.session?.role === null) return;
     if (slept) {
       this.set({ link: 'reconnecting' });
       this.connect();
@@ -255,7 +271,9 @@ export class RigStore {
    *  come from the journal itself. */
   private async loadJournal() {
     try {
-      this.addEntries(await getJournal(100));
+      const source = this.source;
+      const entries = await getJournal(100);
+      if (source && source === this.source) this.addEntries(entries);
     } catch {
       // The next snapshot tries again.
     }

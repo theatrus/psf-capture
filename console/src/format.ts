@@ -7,7 +7,7 @@ import type {
   ExposureRun,
   ExposureStage,
   ExposureStep,
-  GuideStage, JournalRecord,
+  GuideStage, JournalRecord, CommandActor,
 } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -283,6 +283,22 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
 export const guideDistance = (pixels: number, scale: number | null): string =>
   `${(pixels * (scale ?? 1)).toFixed(2)}${scale ? '″' : ' px'}`.replace('-', '−');
 
+function actorName(actor: CommandActor) {
+  if (actor.source === 'automatic') return 'Automatic';
+  const name = [actor.account ?? 'Local', actor.token_label].filter(Boolean).join(' · ');
+  return actor.source === 'mcp' ? name + ' · MCP' : name;
+}
+
+function actionName(route: string, method: string) {
+  const parts = route.split('/').filter(part => part && !part.startsWith('{'));
+  const section = parts.shift() ?? '';
+  const name = section === 'exposures' ? 'Run' : section === 'director' ? 'Plan' : words(section);
+  const verb = method === 'DELETE' ? 'Remove' : parts.length ? words(parts.join(' ')) :
+    method === 'PUT' ? 'Save' : ['Run', 'Autofocus', 'Guiding', 'Centering'].includes(name) ? 'Start' : '';
+  return [verb, name].filter(Boolean).join(' ');
+}
+
+
 /** One journal record as a line, and whether it needs attention. */
 export function describe(record: JournalRecord): { text: string; attention: boolean } {
   const line = (text: string, attention = false) => ({ text, attention });
@@ -361,8 +377,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       );
     case 'device_added':
       return line(`Added ${record.name}`);
+    case 'manual_action':
+      return line(actorName(record.actor) + ' · ' + actionName(record.route, record.method));
     case 'command_issued':
-      return line(`Sent · ${commandText(record.command)}`);
+      return line((record.actor ? actorName(record.actor) : 'Sent') + ' · ' + commandText(record.command));
     case 'command_finished': {
       const { outcome, issued } = record;
       return outcome.result === 'done'

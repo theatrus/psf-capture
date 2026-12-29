@@ -159,7 +159,9 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 4] = [
+const FOR_PEOPLE: [&str; 6] = [
+    "GET /session/devices",
+    "DELETE /session/devices/{id}",
     "POST /session",
     "POST /session/pairing",
     "DELETE /session",
@@ -416,5 +418,13 @@ async fn an_agent_may_do_what_its_token_may() {
     let operator = with(Some(&full));
     operator.call("command_device", expose).await.unwrap();
     operator.call("get_log", json!({})).await.unwrap();
+    let entry = rig.journal().last_of("command_issued").unwrap().unwrap();
+    let record = serde_json::to_value(entry.record).unwrap();
+    assert_eq!(
+        record["actor"],
+        json!({"source":"mcp","account":"ada","token_label":"agent"})
+    );
+    let text = record.to_string();
+    assert!(!text.contains(&full) && !text.contains(&crate::access::sha256(&full)));
     rig.shutdown(Duration::from_secs(1));
 }

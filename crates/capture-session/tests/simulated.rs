@@ -3157,7 +3157,8 @@ async fn cloud_hold_checks_the_roof_and_horizon_before_any_unpark() {
             .any(|e| matches!(
                 e.record,
                 JournalRecord::CommandIssued {
-                    command: DeviceCommand::Unpark {}
+                    command: DeviceCommand::Unpark {},
+                    ..
                 }
             ))
     );

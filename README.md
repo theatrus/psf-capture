@@ -230,6 +230,13 @@ phone, sign in on another device, such as the rig's own computer, choose
 **Pair phone** at the foot of Devices, and scan the code it shows with
 the phone's camera. The code works once, within 5 minutes.
 
+To disconnect one browser, open **Setup → Devices → Sign-ins**, find its
+browser and sign-in time, then **Sign out → Confirm**. Other sessions
+stay open. Each account sees only its own devices. API tokens cannot
+manage them. **Journal** shows the account and token label for manual
+commands, marks MCP requests and labels automatic commands separately.
+Entries from older releases keep their original wording.
+
 The computer's firewall may ask once whether to let it through. The
 connection is not encrypted, so use a network you trust, or put an HTTPS
 proxy or a VPN in front.

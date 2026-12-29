@@ -39,7 +39,10 @@ async fn send(
     path: &str,
     body: Option<Value>,
 ) -> Result<(StatusCode, Bytes), String> {
-    let mut request = Request::builder().method(method).uri(path);
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(crate::FromMcp);
     if let Some(headers) = request.headers_mut() {
         *headers = caller.0;
         if body.is_some() {

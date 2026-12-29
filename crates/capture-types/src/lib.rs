@@ -700,6 +700,27 @@ pub struct JournalEntry {
     pub record: JournalRecord,
 }
 
+/// How an action reached the rig. The origin is assigned by the daemon.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CommandSource {
+    #[default]
+    Automatic,
+    Console,
+    Api,
+    Mcp,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CommandActor {
+    pub source: CommandSource,
+    pub account: Option<String>,
+    /// The token's display label, never its value, digest or ID.
+    pub token_label: Option<String>,
+}
+
 /// What a watchdog ends of a mount's motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -840,6 +861,17 @@ pub enum JournalRecord {
     /// if the write fails, the command is not sent.
     CommandIssued {
         command: DeviceCommand,
+        /// Older journal entries have no attribution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        actor: Option<CommandActor>,
+    },
+    /// A high-level operation accepted by the daemon. The route is an
+    /// internal template, never a URL supplied by the caller.
+    ManualAction {
+        actor: CommandActor,
+        method: String,
+        route: String,
     },
     /// How the command written at `issued` ended.
     CommandFinished {
@@ -1928,6 +1960,17 @@ pub enum Role {
     Operate,
     /// Change its equipment.
     Configure,
+}
+
+/// The signed-in account's own browsers. `id` is independent of the cookie.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SignedInDevice {
+    pub id: String,
+    pub client: String,
+    pub current: bool,
+    pub started_at_ms: u64,
+    pub ends_at_ms: u64,
 }
 
 /// Who a client is to the daemon.

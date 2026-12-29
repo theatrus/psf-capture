@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useRig, useRigStore } from '../hooks/useRig';
+import SignIns from './SignIns';
 import AddPhone from './AddPhone';
 
 /** Who is signed in, and the way out. Nothing on a daemon without accounts. */
 export default function AccountLine() {
   const store = useRigStore();
   const { session } = useRig();
-  const [adding, setAdding] = useState(false);
+  const [panel, setPanel] = useState<'pair' | 'sessions' | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!session?.name) return null;
   return (
@@ -16,7 +17,9 @@ export default function AccountLine() {
         {session.role === 'view' && ' · View only'}
       </span>
       <div className="row">
-        <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+        <button type="button" aria-expanded={panel === 'sessions'}
+          onClick={() => setPanel(panel === 'sessions' ? null : 'sessions')}>Sign-ins</button>
+        <button type="button" aria-expanded={panel === 'pair'} onClick={() => setPanel(panel === 'pair' ? null : 'pair')}>
           Pair phone
         </button>
         <button
@@ -34,7 +37,8 @@ export default function AccountLine() {
           {error}
         </p>
       )}
-      {adding && <AddPhone name={session.name} onClose={() => setAdding(false)} />}
+      {panel === 'sessions' && <SignIns key={session.name} />}
+      {panel === 'pair' && <AddPhone name={session.name} onClose={() => setPanel(null)} />}
     </footer>
   );
 }

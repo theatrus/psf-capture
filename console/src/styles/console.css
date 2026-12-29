@@ -1423,6 +1423,24 @@ dd {
   margin-top: 1rem;
 }
 
+.sign-ins {
+  width: 100%;
+  border-top: 1px solid var(--color-border-primary);
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-block: 0.65rem;
+  gap: 0.5rem 1rem;
+}
+
+.session-row + .session-row {
+  border-top: 1px solid var(--color-border-primary);
+}
+
 .add-phone {
   display: grid;
   justify-items: center;

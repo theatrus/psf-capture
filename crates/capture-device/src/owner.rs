@@ -145,6 +145,7 @@ impl Shared {
 
 #[derive(Default)]
 struct Output {
+    actor: Option<Box<capture_types::CommandActor>>,
     folder: Option<String>,
     metadata: Option<Box<Metadata>>,
     guiding: Option<Arc<Window>>,
@@ -544,7 +545,10 @@ impl DeviceHandle {
         deadline
     }
 
-    fn send(&self, command: DeviceCommand, output: Output) -> Result<Sent, DeviceError> {
+    fn send(&self, command: DeviceCommand, mut output: Output) -> Result<Sent, DeviceError> {
+        if !command.routine() {
+            output.actor = Some(Box::new(crate::operator::current()));
+        }
         self.may(&command)?;
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
@@ -932,6 +936,7 @@ impl Owner {
             Some(&self.id),
             JournalRecord::CommandIssued {
                 command: command.clone(),
+                actor: output.actor.as_deref().cloned(),
             },
         ) {
             Ok(entry) => entry.seq,

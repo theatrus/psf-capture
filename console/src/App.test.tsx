@@ -2020,6 +2020,30 @@ describe('the console', () => {
     expect(FakeEventSource.last.readyState).toBe(FakeEventSource.CLOSED);
   });
 
+  it('ends one other sign-in and keeps the current console live', async () => {
+    const fetch = stubDaemon({ accounts: true, name: 'ada', role: 'view' });
+    open('/devices', [focuser]);
+    const button = await screen.findByRole('button', {name:'Sign-ins'});
+    const mine = { id: 'a', client: 'Firefox · Linux', current: true, started_at_ms: 1000 };
+    const phone = { ...mine, id:'b', current:false, client:'Safari · iPhone' };
+    const answer = (data: unknown) =>
+      fetch.mockResolvedValue({ json: () => Promise.resolve({ success: true, data, error: null } as never) });
+    answer([phone,mine]);
+    await userEvent.click(button);
+    const panel = within(await screen.findByRole('region',{name:'Sign-ins'}));
+    expect(panel.getByText('This device')).toBeVisible();
+    expect(panel.queryByRole('button',{name:/Firefox/})).toBeNull();
+    await userEvent.click(panel.getByRole('button',{name:/Sign out Safari/}));
+    await userEvent.click(panel.getByRole('button',{name:'Cancel'}));
+    await userEvent.click(panel.getByRole('button',{name:/Sign out Safari/}));
+    answer([mine]);
+    await userEvent.click(panel.getByRole('button',{name:'Confirm'}));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/session/devices/b',{method:'DELETE'});
+    expect(panel.queryByText(/Safari/)).toBeNull();
+    expect(panel.getByText(/Firefox/)).toBeVisible();
+    expect(FakeEventSource.last.readyState).toBe(FakeEventSource.OPEN);
+  });
+
   it('shows a code that a camera reads as the link to this rig', async () => {
     const fetch = stubDaemon({ accounts: true, name: 'ada', role: 'operate' });
     const code = '0123456789abcdef'.repeat(2);

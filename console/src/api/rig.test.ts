@@ -95,6 +95,28 @@ describe('RigStore', () => {
     expect(store.getState().link).toBe('live');
   });
 
+  it('drops the preview and journal as soon as a remote sign-out closes the stream', async () => {
+    stop();
+    stubFetch({accounts:true, name:'ada', role:'operate'});
+    store = new RigStore();
+    stop = store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const browser = FakeEventSource.last;
+    browser.open();
+    stubFetch([entry(1)]);
+    browser.send({version:2, type:'snapshot',devices:[camera(frame(2))]});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().journal).toHaveLength(1);
+    stubFetch({accounts:true, name:null, role:null});
+    browser.fail(FakeEventSource.CONNECTING);
+    await vi.advanceTimersByTimeAsync(0);
+    browser.send({version:3, type:'journal',entry:entry(3)});
+    expect(browser.readyState).toBe(FakeEventSource.CLOSED);
+    expect(store.getState().journal).toEqual([]);
+    expect(store.getState().devices).toEqual([]);
+    expect(store.getState().session?.role).toBeNull();
+  });
+
   it('stops trying once the daemon says the session has ended', async () => {
     stubFetch({ accounts: true, name: null, role: null });
     FakeEventSource.last.fail(FakeEventSource.CLOSED);

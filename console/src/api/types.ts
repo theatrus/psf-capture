@@ -416,6 +416,17 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
+/**
+ * How an action reached the rig. The origin is assigned by the daemon.
+ */
+export type CommandSource = "automatic" | "console" | "api" | "mcp";
+
+export type CommandActor = { source: CommandSource, account: string | null,
+/**
+ * The token's display label, never its value, digest or ID.
+ */
+token_label: string | null, };
+
 export type JournalRecord = { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
@@ -436,7 +447,11 @@ problem: string | null, } | { "kind": "watchdog_closed",
 /**
  * Why it could not. It goes on trying for an hour.
  */
-problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, frame?: FrameSummary,
+problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand,
+/**
+ * Older journal entries have no attribution.
+ */
+actor?: CommandActor, } | { "kind": "manual_action", actor: CommandActor, method: string, route: string, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, frame?: FrameSummary,
 /**
  * The file, inside the image folder.
  */
@@ -1129,6 +1144,11 @@ name: string | null,
  * None until signed in.
  */
 role: Role | null, };
+
+/**
+ * The signed-in account's own browsers. `id` is independent of the cookie.
+ */
+export type SignedInDevice = { id: string, client: string, current: boolean, started_at_ms: number, ends_at_ms: number, };
 
 /**
  * A request to sign in, with a password or with a [`PairingCode`].

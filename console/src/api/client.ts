@@ -33,6 +33,7 @@ import type {
   SafetyState,
   SafetyTest,
   Session,
+  SignedInDevice,
   Setup,
   SetupState,
   SignIn,
@@ -99,6 +100,9 @@ export const EVENTS_URL = `${API}/events`;
 
 /** Who this browser is to the daemon. */
 export const getSession = () => request<Session>(SESSION);
+export const listSessions = () => request<SignedInDevice[]>('/session/devices');
+export const endSession = (id: string) =>
+  request<SignedInDevice[]>('/session/devices/' + encodeURIComponent(id), { method: 'DELETE' });
 
 export const signIn = (who: SignIn) =>
   request<Session>(SESSION, {
