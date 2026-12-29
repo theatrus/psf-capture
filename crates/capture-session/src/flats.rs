@@ -217,6 +217,7 @@ impl Worker {
                 None,
                 Some(metadata),
                 step.settings,
+                &[],
             )
             .await?
             .ok_or_else(|| Miss::Pause("Flat interrupted".into()))?;

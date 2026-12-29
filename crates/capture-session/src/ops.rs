@@ -874,12 +874,12 @@ impl Operations {
     }
 
     /// Focuses, if that is due before a light.
-    pub async fn focus(&mut self) -> Result<(), Miss> {
+    pub async fn focus(&mut self, holds: &[capture_types::PolicyHold]) -> Result<(), Miss> {
         if let Some(request) = self.after_flip.clone() {
             return self.focus_once(request).await;
         }
         self.focus
-            .ready(&self.camera, self.stops)
+            .ready_for_run(&self.camera, self.stops, holds)
             .await
             .map_err(|error| match error {
                 DeviceError::Aborted(reason) if !self.stopped_by_a_person() => Miss::Pause(reason),

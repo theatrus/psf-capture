@@ -44,6 +44,8 @@
 //! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
 //! | `POST /api/v1/guiding/stop` | End it |
 //! | `GET /api/v1/automation` | The current equipment hold, if any |
+//! | `POST /api/v1/automation/policies` | Pause one automatic rule for this run |
+//! | `POST /api/v1/automation/policies/release` | Resume one paused rule by ID |
 //! | `POST /api/v1/automation/hold` | Hold all runs and the plan. Set interrupt to stop scheduled exposures |
 //! | `POST /api/v1/automation/release` | Release the hold identified by since_ms. Each run stays paused |
 //! | `GET /api/v1/sequences` | List saved sequences |
@@ -417,6 +419,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/automation", get(automation))
+        .route("/automation/policies", post(pause_policy))
+        .route("/automation/policies/release", post(release_policy))
         .route("/automation/hold", post(hold_automation))
         .route("/automation/release", post(release_automation))
         .route("/sequences", get(sequences).put(save_sequence))
@@ -1383,6 +1387,28 @@ struct HoldAutomation {
 struct ReleaseAutomation {
     /// The current equipment hold's since_ms.
     since_ms: u64,
+}
+
+async fn pause_policy(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::PausePolicy>, JsonRejection>,
+) -> ApiResult<Vec<capture_types::PolicyHold>> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .pause_policy(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn release_policy(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::ReleasePolicy>, JsonRejection>,
+) -> ApiResult<Vec<capture_types::PolicyHold>> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .release_policy(request)
+        .map_err(ApiError::Device)?))
 }
 
 async fn automation(State(s): State<AppState>) -> ApiResponse<capture_types::AutomationState> {
@@ -2833,6 +2859,8 @@ mod tests {
             ("POST", "/director/refresh"),
             ("POST", "/director/start"),
             ("GET", "/automation"),
+            ("POST", "/automation/policies"),
+            ("POST", "/automation/policies/release"),
             ("POST", "/automation/hold"),
             ("POST", "/automation/release"),
             ("POST", "/director/pause"),

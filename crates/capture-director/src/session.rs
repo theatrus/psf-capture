@@ -84,6 +84,7 @@ pub(crate) struct Session {
     pub(crate) shared: Arc<Shared>,
     pub(crate) ops: Operations,
     clouds: cloud::Watch,
+    drift: capture_session::Drift,
     pub(crate) settings: DirectorSettings,
     pub(crate) site: Site,
     pub(crate) night: Night,
@@ -162,6 +163,7 @@ impl Session {
             .started_at_ms;
         Self {
             shared,
+            drift: capture_session::Drift::new(ops.camera().saved_solves()),
             clouds: cloud::Watch::new(settings.cloud_guard, stamp, now_ms)
                 .with_site(site.latitude_degrees, site.longitude_degrees),
             ops,
@@ -226,6 +228,15 @@ impl Session {
 
     fn step(&self, step: PlanStep) {
         self.stage(PlanStage::Working { step });
+    }
+
+    fn policy_holds(&self) -> Vec<capture_types::PolicyHold> {
+        self.shared
+            .lock()
+            .run
+            .as_ref()
+            .map(|r| r.policy_holds.clone())
+            .unwrap_or_default()
     }
 
     fn times(&mut self) -> (u64, u64) {
@@ -858,11 +869,16 @@ impl Session {
             .shared
             .queued()
             .is_some_and(|q| q.action == PlanAction::Recenter);
-        let there = same && !due && !recenter && !self.ops.astray();
+        let holds = self.policy_holds();
+        let drift = same
+            && self.drift.correction_due(&self.shared.rig, &on)
+            && !capture_types::RunPolicy::Drift.paused(&holds, now_ms());
+        let there = same && !due && !recenter && !drift && !self.ops.astray();
         if there && self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
         }
-        let can_dither = self.settings.guide.is_some() || self.settings.mount_dither.is_some();
+        let can_dither = (self.settings.guide.is_some() || self.settings.mount_dither.is_some())
+            && !capture_types::RunPolicy::Dither.paused(&holds, now_ms());
         let undithered = self.undithered.get(&recipe.filter_id).copied();
         let local = LocalState {
             previous_pointing: there.then(|| PointingContext {
@@ -934,6 +950,7 @@ impl Session {
                 name,
                 Some(metadata),
                 Some(settings),
+                &self.policy_holds(),
             )
             .await;
         if let Err(DeviceError::Storage(reason)) = &taken {
@@ -963,6 +980,7 @@ impl Session {
             return Ok(false);
         };
         self.failures = 0;
+        self.drift.captured(&saved);
         *self.undithered.entry(recipe.filter_id).or_default() += 1;
         self.shared
             .taken(&capture, goal_id, &target.name, saved.capture_id);
@@ -1011,6 +1029,9 @@ impl Session {
             };
             let began = Instant::now();
             let went = if self.ops.wanted() != Wanted::Frames
+                || (!manual
+                    && matches!(command.operation, Operation::Dither)
+                    && capture_types::RunPolicy::Dither.paused(&self.policy_holds(), now_ms()))
                 || (flip_requested
                     && matches!(command.operation, Operation::Center { .. })
                     && !manual)
@@ -1075,6 +1096,7 @@ impl Session {
                 self.undithered.clear();
                 let flip = self.settings.flip.as_ref();
                 self.ops.center(on, flip).await?;
+                self.drift.centered();
                 self.on = Some((target.id.clone(), on.clone()));
                 Ok(self.ops.wanted() == Wanted::Frames)
             }
@@ -1153,7 +1175,7 @@ impl Session {
                 return Err(trouble);
             }
         } else if self.ops.wanted() == Wanted::Frames
-            && let Err(trouble) = self.ops.focus().await
+            && let Err(trouble) = self.ops.focus(&self.policy_holds()).await
         {
             if !self.ops.overruled()
                 && let Miss::Pause(reason) = &trouble
@@ -1171,6 +1193,13 @@ impl Session {
         self.safe()?;
         if self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
+        }
+        // A solve can arrive during a filter change, guiding or autofocus.
+        // Replan before reserving a light at a displaced pointing.
+        if self.drift.correction_due(&self.shared.rig, on)
+            && !capture_types::RunPolicy::Drift.paused(&self.policy_holds(), now_ms())
+        {
+            return Ok(false);
         }
         if let Err(e) = self.ops.camera().may(&capture_types::DeviceCommand::look(
             recipe.exposure_ms as f64 / 1000.,

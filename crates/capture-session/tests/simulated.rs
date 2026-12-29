@@ -4165,3 +4165,164 @@ async fn mount_dither_requires_known_tracking_and_valid_exclusive_settings() {
     refused(b.runs.start(open_loop(1, 0.1)), "tracking");
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+fn pause_rule(b: &Bench, policy: RunPolicy) -> PausePolicy {
+    PausePolicy {
+        run: PolicyRun {
+            camera: id("camera"),
+            plan: false,
+            started_at_ms: b.run("camera").unwrap().started_at_ms,
+        },
+        policy,
+        seconds: 600,
+        reason: Some("  Test change  ".into()),
+    }
+}
+
+#[tokio::test]
+async fn policy_pause_suppresses_both_focus_checks_but_keeps_manual_work_and_the_saved_rule() {
+    use capture_session::policy::Edit;
+    let b = bench(false, 0, &SOON).await;
+    let camera = id("camera");
+    let triggers = AutofocusTriggers {
+        request: sweep(),
+        filter: true,
+        degrees: None,
+        minutes: None,
+        hfr_percent: None,
+    };
+    b.focus.set_triggers(triggers.clone()).unwrap();
+    b.start_paused(request(
+        vec![step(Some("L"), 5., 2), step(Some("Ha"), 5., 2)],
+        1,
+    ))
+    .await;
+    let q = pause_rule(&b, RunPolicy::Filter);
+    let holds = b.runs.local_policy(&Edit::Pause(q.clone())).unwrap();
+    let focus_count = || {
+        b.rig
+            .journal()
+            .recent_of("autofocus_finished", 20)
+            .unwrap()
+            .len()
+    };
+    b.runs.step(&camera).unwrap();
+    assert_eq!(b.paused().await.0.taken, [1, 0]);
+    assert_eq!(focus_count(), 0);
+    b.runs.queue_focus(sweep()).unwrap();
+    b.runs.step(&camera).unwrap();
+    assert_eq!(b.paused().await.0.taken, [2, 0]);
+    assert_eq!(focus_count(), 1);
+    b.runs
+        .local_policy(&Edit::Resume(ReleasePolicy {
+            run: q.run,
+            id: holds[0].id.clone(),
+        }))
+        .unwrap();
+    b.runs.resume(&camera).unwrap();
+    let ended = b.until(|r| r.stage.ended()).await;
+    assert_eq!(ended.taken, [2, 2]);
+    assert_eq!(focus_count(), 2);
+    assert_eq!(b.focus.triggers(), [triggers]);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn policy_pause_is_scoped_timed_and_volatile() {
+    use capture_session::policy::Edit;
+    let mut b = bench(false, 0, &SOON).await;
+    b.start_paused(open_loop(1, 0.1)).await;
+    let hold = pause_rule(&b, RunPolicy::Dither);
+    let edit = |q| b.runs.local_policy(&Edit::Pause(q));
+    for seconds in [0, 43_201, u32::MAX] {
+        refused(
+            edit(PausePolicy {
+                seconds,
+                ..hold.clone()
+            }),
+            "12 h",
+        );
+    }
+    refused(
+        edit(PausePolicy {
+            reason: Some("x".repeat(121)),
+            ..hold.clone()
+        }),
+        "120",
+    );
+    refused(edit(pause_rule(&b, RunPolicy::Drift)), "off");
+    refused(edit(pause_rule(&b, RunPolicy::Autofocus)), "off");
+    refused(
+        edit(PausePolicy {
+            run: PolicyRun {
+                started_at_ms: 0,
+                ..hold.run.clone()
+            },
+            ..hold.clone()
+        }),
+        "Run changed",
+    );
+    let first = edit(hold.clone()).unwrap()[0].clone();
+    refused(edit(hold.clone()), "already");
+    assert_eq!(first.reason.as_deref(), Some("Test change"));
+    assert_eq!(first.until_ms - first.since_ms, 600_000);
+    assert!(RunPolicy::Dither.paused(std::slice::from_ref(&first), first.until_ms - 1));
+    assert!(!RunPolicy::Dither.paused(std::slice::from_ref(&first), first.until_ms));
+    let release = ReleasePolicy {
+        run: hold.run.clone(),
+        id: first.id,
+    };
+    b.runs.local_policy(&Edit::Resume(release.clone())).unwrap();
+    let second = edit(hold.clone()).unwrap();
+    refused(b.runs.local_policy(&Edit::Expire(release)), "ended");
+    let camera = id("camera");
+    for n in 1..=2 {
+        b.runs.step(&camera).unwrap();
+        let run = b.paused().await.0;
+        assert_eq!(run.policy_holds, second);
+        assert_eq!(run.taken, [n]);
+    }
+    assert_eq!(b.story(), ["light", "light"]);
+    b.runs.queue_action(&camera, RunAction::Dither).unwrap();
+    b.runs.step(&camera).unwrap();
+    assert_eq!(b.paused().await.0.taken, [3]);
+    assert_eq!(b.story(), ["light", "light", "shift", "light"]);
+    b.restart_runs();
+    assert!(b.run("camera").unwrap().policy_holds.is_empty());
+    b.runs.resume(&camera).unwrap();
+    let run = b.until(|r| r.stage.ended()).await;
+    assert_eq!(run.taken, [4]);
+    assert_eq!(
+        b.story(),
+        ["light", "light", "shift", "light", "shift", "light"]
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn policy_pause_still_measures_drift_and_keeps_the_initial_and_requested_center() {
+    use capture_session::policy::Edit;
+    let b = bench(true, 0, &SOON).await;
+    b.drift.store(200, Ordering::SeqCst);
+    let camera = id("camera");
+    b.start_paused(target(vec![step(None, 0.35, 6)])).await;
+    b.runs
+        .local_policy(&Edit::Pause(pause_rule(&b, RunPolicy::Drift)))
+        .unwrap();
+    b.runs.resume(&camera).unwrap();
+    b.until(|r| r.taken[0] >= 3).await;
+    assert_eq!(b.centerings().len(), 1);
+    assert!(
+        !b.rig
+            .journal()
+            .recent_of("pointing_drift", 5)
+            .unwrap()
+            .is_empty()
+    );
+    b.runs.queue_action(&camera, RunAction::Recenter).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [6]);
+    assert!(done.policy_holds.is_empty());
+    assert_eq!(b.centerings().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}

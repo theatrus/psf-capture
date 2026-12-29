@@ -115,6 +115,7 @@ impl Operations {
         object: Option<String>,
         metadata: Option<Metadata>,
         settings: Option<capture_types::ExposureSettings>,
+        holds: &[capture_types::PolicyHold],
     ) -> Result<Option<FrameSummary>, DeviceError> {
         let mut wanted = self.wanted.clone();
         if *wanted.borrow() != Wanted::Frames {
@@ -143,7 +144,7 @@ impl Operations {
         }
         let taken =
             self.focus
-                .command_with_metadata(&self.camera, command, self.stops, Some(metadata));
+                .command_for_run(&self.camera, command, self.stops, Some(metadata), holds);
         tokio::pin!(taken);
         let loss = async {
             if let Some((session, policy)) = active {

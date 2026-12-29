@@ -1141,6 +1141,15 @@ dd {
   border-bottom: 1px solid var(--color-row-divider);
 }
 
+.run-rules { padding-bottom: .75rem; border-bottom: 1px solid var(--color-row-divider); }
+.run-rules form { padding-top: .5rem; }
+.run-rules .equal-fields { grid-template-columns: minmax(0, 1fr) 6.5rem; }
+.run-rules form input { width: 100%; }
+.paused-rule { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
+.paused-rule > div { min-width: 0; overflow-wrap: anywhere; }
+.paused-rule strong { color: var(--color-primary); }
+.paused-rule p { font-size: .85rem; color: var(--color-text-secondary); }
+
 .run-focus .focus-actions button { flex: 1; }
 .run-focus .focus-result { color: var(--color-text-secondary); font-size: 0.875rem; }
 .run-focus .focus-result:hover { color: var(--color-primary); }

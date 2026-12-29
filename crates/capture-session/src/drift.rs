@@ -7,14 +7,14 @@ use capture_types::{CenterOn, FrameSolve, FrameSummary, JournalRecord};
 use std::collections::BTreeSet;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
-pub(super) struct Drift {
+pub struct Drift {
     solves: Receiver<(u64, FrameSolve)>,
     pending: BTreeSet<u64>,
     displaced: bool,
 }
 
 impl Drift {
-    pub(super) fn new(solves: Receiver<(u64, FrameSolve)>) -> Self {
+    pub fn new(solves: Receiver<(u64, FrameSolve)>) -> Self {
         Self {
             solves,
             pending: BTreeSet::new(),
@@ -22,7 +22,7 @@ impl Drift {
         }
     }
 
-    pub(super) fn captured(&mut self, frame: &FrameSummary) {
+    pub fn captured(&mut self, frame: &FrameSummary) {
         if !frame.mount_moved
             && let Some(id) = frame.capture_id
         {
@@ -32,12 +32,12 @@ impl Drift {
 
     /// Discard outstanding work from the previous pointing, including
     /// solutions that arrive after this correction.
-    pub(super) fn centered(&mut self) {
+    pub fn centered(&mut self) {
         self.pending.clear();
         self.displaced = false;
     }
 
-    pub(super) fn correction_due(&mut self, rig: &Rig, target: &CenterOn) -> bool {
+    pub fn correction_due(&mut self, rig: &Rig, target: &CenterOn) -> bool {
         loop {
             let (issued, solve) = match self.solves.try_recv() {
                 Ok(solved) => solved,

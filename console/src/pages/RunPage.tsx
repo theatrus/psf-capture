@@ -12,6 +12,7 @@ import FrameViewer from '../components/FrameViewer';
 import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
+import RunRules from '../components/RunRules';
 import RunActions, { PlanActions } from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
@@ -196,6 +197,8 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
       {planned && plan.run && <PlanActions key={plan.run.started_at_ms} camera={camera} run={plan.run} settings={plan.settings} />}
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
+      {planned && plan.run && <RunRules key={`plan-${plan.run.started_at_ms}`} camera={camera.id} run={plan.run} settings={plan.settings} />}
+      {active && <RunRules key={`run-${run.started_at_ms}`} camera={camera.id} run={run} settings={run.request} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (

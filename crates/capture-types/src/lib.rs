@@ -18,6 +18,7 @@ mod metrics;
 mod mount_limits;
 mod offsets;
 mod polar;
+mod policy;
 mod report;
 mod rotation;
 mod safety;
@@ -34,6 +35,7 @@ pub use metrics::*;
 pub use mount_limits::*;
 pub use offsets::*;
 pub use polar::*;
+pub use policy::*;
 pub use report::*;
 pub use rotation::*;
 pub use safety::*;
@@ -806,6 +808,16 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    PolicyPaused {
+        run: PolicyRun,
+        hold: PolicyHold,
+    },
+    PolicyResumed {
+        run: PolicyRun,
+        policy: RunPolicy,
+        expired: bool,
+        actor: CommandActor,
+    },
     /// A quality hold was entered, retried or released. Kept per camera.
     CloudChanged {
         camera: DeviceId,
@@ -2131,6 +2143,10 @@ pub struct AutomationHold {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExposureRun {
+    /// Temporary limits on supporting work. Never restored after a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<crate::PolicyHold>>", optional))]
+    pub policy_holds: Vec<crate::PolicyHold>,
     /// Return to manual control after the next saved frame.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -2524,6 +2540,7 @@ mod tests {
             count,
         };
         let mut run = ExposureRun {
+            policy_holds: vec![],
             single: false,
             lights_since_dither: None,
             cloud: None,

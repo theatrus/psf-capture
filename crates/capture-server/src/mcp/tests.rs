@@ -126,6 +126,8 @@ fn tool_for(route: &str) -> &'static str {
         "POST /guiding/dither" => "dither_guiding",
         "POST /guiding/stop" => "stop_guiding",
         "GET /automation" => "automation_hold",
+        "POST /automation/policies" => "pause_policy",
+        "POST /automation/policies/release" => "release_policy",
         "POST /automation/hold" => "hold_automation",
         "POST /automation/release" => "release_automation",
         "GET /sequences" => "list_sequences",

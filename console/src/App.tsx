@@ -8,18 +8,18 @@ import SafetyBanner from './components/SafetyBanner';
 import StopButton from './components/StopButton';
 import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
-import DevicesPage from './pages/DevicesPage';
-import FocusPage from './pages/FocusPage';
 import RunPage from './pages/RunPage';
-import JournalPage from './pages/JournalPage';
-import MountPage from './pages/MountPage';
 import PairPage from './pages/PairPage';
 import PlanPage from './pages/PlanPage';
 import SafetyPage from './pages/SafetyPage';
-import SetupPage from './pages/SetupPage';
 import SignInPage from './pages/SignInPage';
 
+const DevicesPage = lazy(() => import('./pages/DevicesPage'));
+const FocusPage = lazy(() => import('./pages/FocusPage'));
 const GuidingPage = lazy(() => import('./pages/GuidingPage'));
+const JournalPage = lazy(() => import('./pages/JournalPage'));
+const MountPage = lazy(() => import('./pages/MountPage'));
+const SetupPage = lazy(() => import('./pages/SetupPage'));
 
 const SETUP = [
   { to: '/devices', label: 'Devices', icon: Cpu },
@@ -160,20 +160,22 @@ function Console() {
               <Crashed what="This page" error={error} action="Retry" onAction={retry} />
             )}
           >
-            <Routes>
-              <Route path="/devices" element={<DevicesPage />} />
-              <Route path="/run/:camera?" element={<RunPage />} />
-              <Route path="/image/:camera?" element={<RunPage initial="manual" />} />
-              <Route path="/mount" element={<MountPage />} />
-              <Route path="/focus" element={<FocusPage />} />
-              <Route path="/guiding" element={<Suspense fallback={<p className="empty">Loading…</p>}><GuidingPage /></Suspense>} />
-              <Route path="/plan" element={<PlanPage />} />
-              <Route path="/runs/:camera?" element={<RunPage />} />
-              <Route path="/safety" element={<SafetyPage />} />
-              <Route path="/journal" element={<JournalPage />} />
-              <Route path="/setup" element={<SetupPage />} />
-              <Route path="*" element={<Navigate to="/run" replace />} />
-            </Routes>
+            <Suspense fallback={<p className="empty">Loading…</p>}>
+              <Routes>
+                <Route path="/devices" element={<DevicesPage />} />
+                <Route path="/run/:camera?" element={<RunPage />} />
+                <Route path="/image/:camera?" element={<RunPage initial="manual" />} />
+                <Route path="/mount" element={<MountPage />} />
+                <Route path="/focus" element={<FocusPage />} />
+                <Route path="/guiding" element={<GuidingPage />} />
+                <Route path="/plan" element={<PlanPage />} />
+                <Route path="/runs/:camera?" element={<RunPage />} />
+                <Route path="/safety" element={<SafetyPage />} />
+                <Route path="/journal" element={<JournalPage />} />
+                <Route path="/setup" element={<SetupPage />} />
+                <Route path="*" element={<Navigate to="/run" replace />} />
+              </Routes>
+            </Suspense>
           </ErrorBoundary>
         </main>
       </RunDraftProvider>

@@ -54,12 +54,14 @@ use turns::Turns;
 mod automation;
 mod check;
 mod drift;
+pub use drift::Drift;
 mod flats;
 mod limits;
 mod looping;
 mod meridian;
 mod mount_dither;
 mod ops;
+pub mod policy;
 mod pulse;
 pub use pulse::PulseTest;
 mod rehearsal;
@@ -302,6 +304,7 @@ impl ExposureRuns {
             started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
         });
         let run = ExposureRun {
+            policy_holds: vec![],
             single: false,
             lights_since_dither: has_dither(&request).then_some(0),
             cloud: None,
@@ -571,6 +574,7 @@ impl ExposureRuns {
             if paused {
                 reconcile(&self.rig, &mut kept.run)
                     .map_err(|e| DeviceError::Storage(e.to_string()))?;
+                kept.run.policy_holds.clear();
                 kept.run.focus_next = None;
                 kept.run.action_next = None;
             }
@@ -878,6 +882,7 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
             continue;
         }
         let mut run = *run;
+        run.policy_holds.clear();
         run.single = false;
         if run.lights_since_dither.is_none() && has_dither(&run.request) {
             run.lights_since_dither = Some(0);
@@ -1015,6 +1020,7 @@ impl Worker {
                         kept.run.stage = ExposureStage::Limited {
                             reason: "Cloud budget spent".into(),
                         };
+                        kept.run.policy_holds.clear();
                         kept.run.focus_next = None;
                         kept.run.action_next = None;
                         true
@@ -1105,6 +1111,7 @@ impl Worker {
                 _ => paused(reason),
             };
             if kept.run.stage.ended() {
+                kept.run.policy_holds.clear();
                 kept.run.focus_next = None;
                 kept.run.action_next = None;
             }
@@ -1189,6 +1196,7 @@ impl Worker {
         tracing::info!(camera = %self.camera, ?stage, "exposure run");
         if stage.ended() {
             kept.run.cloud = None;
+            kept.run.policy_holds.clear();
             kept.run.focus_next = None;
             kept.run.action_next = None;
         }
@@ -1213,13 +1221,25 @@ impl Worker {
         self.ops.wait(wait).await
     }
 
+    fn policy_holds(&self) -> Vec<capture_types::PolicyHold> {
+        lock(&self.runs)[&self.camera].run.policy_holds.clone()
+    }
+
+    fn drift_due(&mut self, on: &CenterOn) -> bool {
+        self.drift.correction_due(&self.rig, on)
+            && !capture_types::RunPolicy::Drift
+                .paused(&self.policy_holds(), capture_device::frame::now_ms())
+    }
+
     /// Consume the request and publish the active stage in one turn.
     /// A scheduled dither and a button press at the same boundary share a move.
     fn begin_dither(&self, every: Option<u32>) -> Option<bool> {
         let mut runs = lock(&self.runs);
         let kept = runs.get_mut(&self.camera).expect("a run is never removed");
         let manual = !kept.light_started && kept.run.action_next == Some(RunAction::Dither);
-        let due = every.is_some_and(|n| kept.run.lights_since_dither.unwrap_or(0) >= n);
+        let due = every.is_some_and(|n| kept.run.lights_since_dither.unwrap_or(0) >= n)
+            && !capture_types::RunPolicy::Dither
+                .paused(&kept.run.policy_holds, capture_device::frame::now_ms());
         if *kept.wanted.borrow() != Wanted::Frames || !(manual || due) {
             return None;
         }
@@ -1331,9 +1351,7 @@ impl Worker {
             self.safe()?;
             let manual =
                 self.consume(RunAction::Recenter) || (due && self.consume(RunAction::Flip));
-            let drift = on
-                .as_ref()
-                .is_some_and(|on| self.drift.correction_due(&self.rig, on));
+            let drift = on.as_ref().is_some_and(|on| self.drift_due(on));
             if let Some(on) = &on
                 && (manual || drift || due || !centred && self.ops.astray())
             {
@@ -1397,17 +1415,14 @@ impl Worker {
             if let Some(request) = focus {
                 self.ops.focus_once(request).await?;
             } else if self.ops.wanted() == Wanted::Frames {
-                self.ops.focus().await?;
+                self.ops.focus(&self.policy_holds()).await?;
             }
             // A pause or end during a sweep must not start another exposure.
             if self.ops.wanted() != Wanted::Frames {
                 return Ok(false);
             }
             // A solve may have arrived while we focused or settled.
-            if on
-                .as_ref()
-                .is_some_and(|on| self.drift.correction_due(&self.rig, on))
-            {
+            if on.as_ref().is_some_and(|on| self.drift_due(on)) {
                 continue;
             }
             let Some((on, flip)) = flip else {
@@ -1508,12 +1523,14 @@ impl Worker {
         });
         let listener = self.clouds.listen(&self.ops);
         let object = target.as_ref().and_then(|on| on.name.clone());
+        let holds = self.policy_holds();
         let taken = self.ops.expose(
             step.seconds,
             step.image_type,
             object,
             metadata,
             step.settings,
+            &holds,
         );
         let Some(frame) = taken.await? else {
             return Ok(false);

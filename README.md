@@ -152,6 +152,26 @@ clears a queued sweep. `op queue main-camera dither` queues one dither.
 Other choices are `recenter` and `flip`. `op remove-action main-camera`
 clears that slot. These controls apply to local sequences.
 
+### Pause rules
+
+In **Run**, open **Pause rules**. Choose a rule, set **Minutes**, and
+optionally add a reason. Select **Pause rule**. Use **Resume** next to
+the countdown to restore it early. The pause ends with the run or a
+daemon restart. Reloading the browser keeps it.
+
+You can pause automatic focus, individual focus triggers, dithering or
+drift correction in a local sequence or Guard plan. Pausing a rule leaves
+work in progress alone. It preserves manual requests, safety checks,
+initial centering and required meridian flips. Drift is still measured.
+After the pause, outstanding drift or a due dither can trigger before
+the next light.
+
+Use `POST /api/v1/automation/policies` with `run` (camera, plan boolean
+and started_at_ms), `policy`, `seconds` (1–43200) and an optional
+`reason`. Use the same `run` and the pause's `id` from `policy_holds`
+with `POST /api/v1/automation/policies/release`. The MCP tools are
+`pause_policy` and `release_policy`.
+
 ### Equipment hold
 
 Use **Hold all** by **History** for work across the rig. Choose
@@ -419,6 +439,8 @@ The console is a React app in `console/`. It works on phones and desktops.
   respect Safety. They stop guiding started by the run and wait for you
   to stop any other guider. **History** shows the exposure, gain, offset,
   binning and readout for matching darks.
+- **[Pause rules](#pause-rules)** temporarily disables a rule. The run
+  continues unless you also choose **Pause**.
 - **Focus next** queues one autofocus sweep before the next light, after
   the filter change. **AF settings** changes this sweep only. **Remove AF**
   withdraws a queued sweep. **Cancel AF** restores the previous position.

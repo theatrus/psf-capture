@@ -1906,7 +1906,7 @@ Overrides are explicit, visible and temporary:
 | Pause at next boundary | The session finishes the current exposure, then waits. | When resumed. |
 | Skip target | The session asks the core for other work. | After one decision. |
 | Run now (autofocus, recenter, dither, flip) | Starts the operation at the next boundary, whatever the policy says. | After it runs. |
-| Suspend a policy | Turns one policy off, such as autofocus on temperature. | After a set time or at the end of the night. |
+| [Pause rules](../../README.md#pause-rules) | Run shows the owner, reason and countdown for each paused AF trigger, automatic dither or drift correction. Manual actions stay available. | On release, expiry, run end or daemon restart. |
 | Take a device | The operator holds one device; the session continues if it does not need it. | When released or after a set time. |
 | Safety override | Ignores one safety source. | After a set time; never survives a restart. |
 

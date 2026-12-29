@@ -28,6 +28,10 @@ pub struct DirectorState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanRun {
+    /// Temporary limits on supporting work. Never restored after a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<crate::PolicyHold>>", optional))]
+    pub policy_holds: Vec<crate::PolicyHold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cloud: Option<Box<crate::CloudHold>>,

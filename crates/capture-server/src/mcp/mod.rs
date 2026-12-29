@@ -1141,6 +1141,33 @@ impl Mcp {
             .await
     }
 
+    /// Pause one automatic focus, dither or drift rule for this run for up to 12 hours.
+    /// Safety, required operations and manual interventions remain active.
+    #[tool(annotations(destructive_hint = true))]
+    async fn pause_policy(
+        &self,
+        Parameters(request): Parameters<capture_types::PausePolicy>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/automation/policies", Some(json_of(&request)))
+            .await
+    }
+
+    /// Release one policy pause by its run and pause ID.
+    #[tool(annotations(destructive_hint = true))]
+    async fn release_policy(
+        &self,
+        Parameters(request): Parameters<capture_types::ReleasePolicy>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(
+            &context,
+            "/automation/policies/release",
+            Some(json_of(&request)),
+        )
+        .await
+    }
+
     /// Release the current equipment hold. Resume each run separately.
     #[tool(annotations(destructive_hint = true))]
     async fn release_automation(

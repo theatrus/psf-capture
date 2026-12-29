@@ -463,7 +463,7 @@ export type CommandActor = { source: CommandSource, account: string | null,
  */
 token_label: string | null, };
 
-export type JournalRecord = { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "policy_paused", run: PolicyRun, hold: PolicyHold, } | { "kind": "policy_resumed", run: PolicyRun, policy: RunPolicy, expired: boolean, actor: CommandActor, } | { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
@@ -882,6 +882,27 @@ settle_seconds: number,
  * has not settled by then.
  */
 settle_within_seconds: number, };
+
+/**
+ * Only optional work can be suspended.
+ */
+export type RunPolicy = "autofocus" | "filter" | "temperature" | "elapsed" | "hfr" | "dither" | "drift";
+
+export type PolicyRun = { camera: DeviceId, plan: boolean, started_at_ms: number, };
+
+export type PausePolicy = { run: PolicyRun, policy: RunPolicy,
+/**
+ * 1 to 43200 seconds. Ends earlier if the run or daemon stops.
+ */
+seconds: number, reason?: string, };
+
+export type ReleasePolicy = { run: PolicyRun,
+/**
+ * Identify the precise pause, including when a rule was paused again.
+ */
+id: string, };
+
+export type PolicyHold = { id: string, policy: RunPolicy, since_ms: number, until_ms: number, actor: CommandActor, reason?: string, };
 
 /**
  * A rig-wide pause for manual work. Release leaves each run paused.
@@ -1313,6 +1334,10 @@ export type RunAction = "recenter" | "dither" | "flip";
  */
 export type ExposureRun = {
 /**
+ * Temporary limits on supporting work. Never restored after a restart.
+ */
+policy_holds?: Array<PolicyHold>,
+/**
  * Return to manual control after the next saved frame.
  */
 single?: boolean,
@@ -1722,7 +1747,11 @@ uploads: FrameUploads, };
 /**
  * The rig carrying out its plan, for one night.
  */
-export type PlanRun = { cloud?: CloudHold,
+export type PlanRun = {
+/**
+ * Temporary limits on supporting work. Never restored after a restart.
+ */
+policy_holds?: Array<PolicyHold>, cloud?: CloudHold,
 /**
  * In milliseconds since the Unix epoch.
  */

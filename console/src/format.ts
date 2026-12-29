@@ -8,7 +8,7 @@ import type {
   ExposureRun,
   ExposureStage,
   ExposureStep,
-  GuideStage, JournalRecord, CommandActor,
+  GuideStage, JournalRecord, CommandActor, RunPolicy,
 } from './api/types';
 
 const two = (n: number) => String(n).padStart(2, '0');
@@ -301,7 +301,12 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
 export const guideDistance = (pixels: number, scale: number | null): string =>
   `${(pixels * (scale ?? 1)).toFixed(2)}${scale ? '″' : ' px'}`.replace('-', '−');
 
-function actorName(actor: CommandActor) {
+export const ruleNames: Record<RunPolicy, string> = {
+  autofocus: 'Autofocus', filter: 'Filter AF', temperature: 'Temp AF', elapsed: 'Timed AF',
+  hfr: 'HFR AF', dither: 'Dither', drift: 'Drift correction',
+};
+
+export function actorName(actor: CommandActor) {
   if (actor.source === 'automatic') return 'Automatic';
   const name = [actor.account ?? 'Local', actor.token_label].filter(Boolean).join(' · ');
   if (actor.source === 'live') return name + ' · Live';
@@ -370,6 +375,13 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(record.reason ? `Plan paused · ${record.reason}` : 'Plan paused');
     case 'plan_resumed':
       return line('Plan resumed');
+    case 'policy_paused': {
+      const h = record.hold;
+      return line([`${ruleNames[h.policy]} paused until ${new Date(h.until_ms).toLocaleTimeString()}`,
+        record.run.camera, actorName(h.actor), h.reason].filter(Boolean).join(' · '));
+    }
+    case 'policy_resumed':
+      return line(`${ruleNames[record.policy]} resumed · ${record.run.camera} · ${record.expired ? 'Timer' : actorName(record.actor)}`);
     case 'plan_action':
       return line(`${words(record.action)} · ${record.detail}`);
     case 'plan_ended':

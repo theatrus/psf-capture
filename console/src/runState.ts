@@ -27,7 +27,8 @@ function describe(run: ExposureRun, step: ExposureStep, number: number, inFlight
   if (step.image_type !== 'light') return label;
   const interval = run.request.mount_dither?.every ?? run.request.guide?.dither?.every;
   const lights = (run.lights_since_dither ?? 0) + (inFlight?.image_type === 'light' ? 1 : 0);
-  const due = interval && lights >= interval && run.stage.stage !== 'dithering';
+  const muted = run.policy_holds?.some(h => h.policy === 'dither');
+  const due = !muted && interval && lights >= interval && run.stage.stage !== 'dithering';
   const action = run.action_next;
   return [action && action !== 'dither' && words(action), (due || action === 'dither') && 'Dither',
     run.focus_next && 'Autofocus', label].filter(Boolean).join(' → ');

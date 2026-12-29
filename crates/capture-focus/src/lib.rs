@@ -229,6 +229,15 @@ impl Autofocus {
     /// that the light itself does not have to wait for it. Fails if someone
     /// has aborted the camera since its [`DeviceHandle::stops`] was `stops`.
     pub async fn ready(&self, id: &DeviceId, stops: u64) -> Result<(), DeviceError> {
+        self.ready_for_run(id, stops, &[]).await
+    }
+
+    pub async fn ready_for_run(
+        &self,
+        id: &DeviceId,
+        stops: u64,
+        holds: &[capture_types::PolicyHold],
+    ) -> Result<(), DeviceError> {
         let (Some(device), Some(gate)) = (self.rig.get(&id.0), self.gates.get(id)) else {
             return Ok(());
         };
@@ -236,7 +245,7 @@ impl Autofocus {
             return Ok(());
         }
         let mut measured = gate.lock().await;
-        self.focus_first(device, &mut measured, stops).await
+        self.focus_first(device, &mut measured, stops, holds).await
     }
 
     /// As [`Autofocus::command`], unless someone has aborted the device
@@ -270,6 +279,19 @@ impl Autofocus {
         stops: u64,
         metadata: Option<capture_device::Metadata>,
     ) -> Result<Option<FrameSummary>, DeviceError> {
+        self.command_for_run(id, command, stops, metadata, &[])
+            .await
+    }
+
+    /// Repeat the trigger check at dispatch with this run's active pauses.
+    pub async fn command_for_run(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+        stops: u64,
+        metadata: Option<capture_device::Metadata>,
+        holds: &[capture_types::PolicyHold],
+    ) -> Result<Option<FrameSummary>, DeviceError> {
         let Some(device) = self.rig.get(&id.0) else {
             return Err(DeviceError::Rejected(format!("The rig has no device {id}")));
         };
@@ -298,7 +320,8 @@ impl Autofocus {
 
         let ready = async {
             let mut measured = gate.lock().await;
-            self.focus_first(device, &mut measured, stops).await?;
+            self.focus_first(device, &mut measured, stops, holds)
+                .await?;
             Ok(measured)
         };
         let mut closing = self.closing.subscribe();
@@ -335,6 +358,7 @@ impl Autofocus {
         camera: &DeviceHandle,
         measured: &mut broadcast::Receiver<FrameAnalysis>,
         stops: u64,
+        holds: &[capture_types::PolicyHold],
     ) -> Result<(), DeviceError> {
         let id = camera.id();
         // what is under way may change what is due, and a run needs all of
@@ -354,9 +378,26 @@ impl Autofocus {
             return Err(stopped());
         }
         // it may have been changed during the wait
-        let Some(triggers) = self.triggers_of(id) else {
+        let Some(mut triggers) = self.triggers_of(id) else {
             return Ok(());
         };
+        // Apply only to this decision. Offset anchors and absolute filter
+        // moves below are still required, even with all triggers paused.
+        use capture_types::RunPolicy::*;
+        let at = now_ms();
+        let all = Autofocus.paused(holds, at);
+        if all || Temperature.paused(holds, at) {
+            triggers.degrees = None;
+        }
+        if all || Elapsed.paused(holds, at) {
+            triggers.minutes = None;
+        }
+        if all || Hfr.paused(holds, at) {
+            triggers.hfr_percent = None;
+        }
+        if all || Filter.paused(holds, at) {
+            triggers.filter = false;
+        }
         let focuser = self.rig.behind(id, DeviceClass::Focuser);
         let state = focuser.and_then(|f| focuser_state(&self.rig, f.id()).ok());
         let conditions = Conditions {

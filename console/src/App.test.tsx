@@ -151,7 +151,7 @@ describe('the console', () => {
   it('sends a device its command and shows why one failed', async () => {
     const fetch = stubFetch([]);
     open('/devices', [camera(null), focuser]);
-    const card = within(screen.getByRole('article', { name: 'EAF' }));
+    const card = within(await screen.findByRole('article', { name: 'EAF' }));
     await userEvent.click(card.getByRole('button', { name: '+100' }));
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/devices/focuser/commands',
@@ -170,8 +170,8 @@ describe('the console', () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'focuser'] };
     open('/focus', [camera(null), main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
+    expect(await screen.findByText('Cancelled. Position 5000.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Camera')).toBeNull(); // only one has a focuser
-    expect(screen.getByText('Cancelled. Position 5000.')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Autofocus' }));
     expect(fetch).toHaveBeenLastCalledWith(
       'api/v1/autofocus',
@@ -246,7 +246,7 @@ describe('the console', () => {
       state: { class: 'filter_wheel', slots: ['L', 'Ha', 'OIII'], current: 2, moving: false },
     };
     open('/focus', [main, focuser, wheel]);
-    await userEvent.click(screen.getByText('Filter offsets'));
+    await userEvent.click(await screen.findByText('Filter offsets'));
     await userEvent.selectOptions(screen.getByLabelText('Pairs'), '3');
     await userEvent.click(screen.getByRole('button', { name: 'Measure' }));
     const request = { camera: 'main', seconds: 2, step: 100, side: 4, save: true };
@@ -285,7 +285,7 @@ describe('the console', () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['focuser'] };
     open('/focus', [main, focuser], focusRun({ stage: 'cancelled', position: 5000 }));
-    const form = within(screen.getByRole('form', { name: 'Refocus triggers' }));
+    const form = within(await screen.findByRole('form', { name: 'Refocus triggers' }));
     const save = form.getByRole('button', { name: 'Save' });
     expect(save).toBeDisabled(); // nothing to change yet
     expect(form.queryByLabelText('Filter change')).toBeNull(); // no wheel

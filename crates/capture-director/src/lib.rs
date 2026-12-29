@@ -42,6 +42,7 @@ mod guard;
 mod intervention;
 mod kept;
 mod live;
+mod policy;
 use capture_astro::night;
 pub use live::LiveTarget;
 mod plan;
@@ -127,6 +128,7 @@ struct Shared {
     /// Another frame waits to be sent.
     sends: Notify,
     closing: watch::Sender<bool>,
+    policy_timers: Mutex<Vec<policy::Timer>>,
 }
 
 struct Now {
@@ -659,6 +661,7 @@ impl Shared {
         let Some(run) = now.run.as_mut() else { return };
         (run.stage, run.frame, run.focus_next) = (stage, None, None);
         run.action_next = None;
+        run.policy_holds.clear();
         run.target = None;
         run.cloud = None;
         let taken = run.taken;
@@ -768,6 +771,7 @@ impl Shared {
         }
         if let Some(running) = running {
             self.lock().run = Some(PlanRun {
+                policy_holds: vec![],
                 cloud: None,
                 started_at_ms: running.since_ms,
                 stage: if running.paused {
@@ -975,6 +979,7 @@ impl Director {
                 changed: Notify::new(),
                 sends: Notify::new(),
                 closing: watch::Sender::new(false),
+                policy_timers: Mutex::default(),
             }),
         }
     }
@@ -1099,6 +1104,7 @@ impl Director {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
             })?;
             now.run = Some(PlanRun {
+                policy_holds: vec![],
                 cloud: None,
                 started_at_ms,
                 stage: PlanStage::Working {

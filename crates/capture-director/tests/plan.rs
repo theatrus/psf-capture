@@ -1643,3 +1643,87 @@ async fn guard_action_dither_can_precede_the_cadence_and_pause_on_lost_tracking(
     b.until(|r| r.stage.ended()).await;
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 4;
+    wanted[0].seconds = 0.55;
+    let b = Bench::new(all_night(), wanted).await;
+    b.director
+        .set(DirectorSettings {
+            mount_dither: Some(MountDither {
+                every: 1,
+                radius_ms: 100,
+                settle_seconds: 0.1,
+                ra_only: true,
+            }),
+            ..b.director.state().settings
+        })
+        .unwrap();
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    b.director.pause().unwrap();
+    let paused = b.until(paused).await;
+    let q = PausePolicy {
+        run: PolicyRun {
+            camera: id("camera"),
+            plan: true,
+            started_at_ms: paused.started_at_ms,
+        },
+        policy: RunPolicy::Dither,
+        seconds: 1,
+        reason: None,
+    };
+    let actor = CommandActor {
+        source: CommandSource::Live,
+        account: Some("Observer".into()),
+        token_label: None,
+    };
+    let held = capture_device::operator::run(actor.clone(), async {
+        b.director.pause_policy(q.clone()).unwrap()
+    })
+    .await;
+    assert_eq!(held[0].actor, actor);
+    let expires = ReleasePolicy {
+        run: q.run.clone(),
+        id: held[0].id.clone(),
+    };
+    b.until(|r| r.policy_holds.is_empty()).await;
+    assert!(
+        b.story()
+            .iter()
+            .any(|e| matches!(e, JournalRecord::PolicyResumed { expired: true, .. }))
+    );
+    let held = b
+        .director
+        .pause_policy(PausePolicy { seconds: 300, ..q })
+        .unwrap();
+    refused(b.director.release_policy(expires), "ended");
+    b.director.resume().unwrap();
+    b.until(|r| {
+        r.taken == 2
+            && r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Exposing,
+                }
+    })
+    .await;
+    assert_eq!(b.director.state().run.unwrap().policy_holds, held);
+    b.director.queue_action(change(PlanAction::Dither)).unwrap();
+    let waiting = b.until(waits_for_judgement).await;
+    assert_eq!(waiting.taken, 4);
+    assert_eq!(
+        b.story()
+            .iter()
+            .filter(|ev| matches!(ev, JournalRecord::MountDithered { .. }))
+            .count(),
+        1
+    );
+    b.director.stop().unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert!(done.policy_holds.is_empty());
+    b.rig.shutdown(Duration::from_secs(5));
+}

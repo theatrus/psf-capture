@@ -20,6 +20,7 @@ capture-types.workspace = true
 tokio.workspace = true
 tomoshibi.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

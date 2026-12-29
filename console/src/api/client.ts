@@ -1,5 +1,6 @@
 import type {
   AutomationState,
+  PausePolicy, ReleasePolicy, PolicyHold,
   AutofocusRequest,
   AutofocusRun,
   OffsetCommand,
@@ -372,6 +373,14 @@ export const startPlan = (how: PlanStart) =>
     body: JSON.stringify(how),
   });
 
+export const pausePolicy = (input: PausePolicy) =>
+  request<PolicyHold[]>('/automation/policies', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+export const releasePolicy = (input: ReleasePolicy) =>
+  request<PolicyHold[]>('/automation/policies/release', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
 export const holdAutomation = (interrupt: boolean) =>
   request<AutomationState>('/automation/hold', {
     method: 'POST',
