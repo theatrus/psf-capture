@@ -65,6 +65,15 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await button('Set').click();
   await expect(button('Resume')).toBeInViewport({ ratio: 1 });
   await expect(page.getByText(/^Gain 42/)).toBeVisible();
+  if (page.viewportSize()!.width < 600) {
+    await expect.poll(() => page.evaluate(() => {
+      const top = document.querySelector('.app-main')!.getBoundingClientRect().top;
+      const picker = document.querySelector('.run-toolbar .camera-picker')!.getBoundingClientRect();
+      const status = document.querySelector('.run-status')!.getBoundingClientRect();
+      return picker.bottom <= top + 1 && Math.abs(status.top - top) <= 1;
+    })).toBeTruthy();
+    await expect(current).toBeInViewport({ ratio: 1 });
+  }
   await page.getByLabel('Seconds', { exact: true }).fill('1');
   await button('Test frame').click();
   await expect(button('Resume')).toBeDisabled();

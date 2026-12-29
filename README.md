@@ -854,6 +854,15 @@ rig with it on the Plan page:
 - **Pause** finishes the current light and opens **Manual**. Take a test
   frame, adjust equipment or use **Focus now**. Manual frames stay outside
   the plan. **Focus next** queues one sweep on the next light's filter.
+  Under **Next light**, queue **Recenter**, **Dither** or **Flip**.
+  Flip waits for the configured crossing and applies only to that target.
+  **Skip target** tries another target once. If none is available, the
+  planner waits once and looks again. Use **Remove** or **Cancel skip**
+  to withdraw pending work. The queue survives a pause and restart.
+  The API accepts `POST /api/v1/director/action` with
+  `{"action":"recenter"}` or `{"action":"dither"}`. For `"flip"` and
+  `"skip_target"`, include `"target_id"` from `run.target.id`.
+  Use `DELETE /api/v1/director/action` to withdraw it.
   **Resume** checks the rig, safety and remaining work. Monitoring, tracking
   limits and dawn shutdown stay active while paused.
 - **Stop plan** lets the frame under way finish, and leaves the mount

@@ -4,7 +4,7 @@
 //! to. The file is readable by its owner only.
 
 use crate::night::Night;
-use capture_types::{AutofocusRequest, DirectorSettings};
+use capture_types::{AutofocusRequest, DirectorSettings, PlanChange, PlanTarget};
 use psf_guard_director_core::visibility::Site;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -88,6 +88,10 @@ pub(crate) struct Running {
     pub(crate) pause_reason: Option<String>,
     #[serde(default)]
     pub(crate) focus_next: Option<AutofocusRequest>,
+    #[serde(default)]
+    pub(crate) target: Option<PlanTarget>,
+    #[serde(default)]
+    pub(crate) action_next: Option<PlanChange>,
 }
 
 fn yes() -> bool {

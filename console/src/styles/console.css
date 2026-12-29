@@ -874,6 +874,8 @@ dd {
   align-content: start;
 }
 
+.run-status { display: contents; }
+
 .run-toolbar {
   grid-column: 1 / -1;
   display: grid;
@@ -1256,15 +1258,25 @@ dd {
 
 @container page (max-width: 51.99rem) {
   .run-workspace { gap: 0.75rem; }
+  .run-sidebar { gap: .75rem; padding: .75rem; }
+  .run-preview { gap: .5rem; }
+  .run-preview:not(.reviewing) > .frame-info { padding-block: .25rem; }
   @media (min-height: 42rem) {
-    /* Let the camera picker scroll away. Pause and Resume stay in reach
-       while editing focus or equipment below the preview. */
-    .run-toolbar:has(.run-actions) {
+    /* Only stick the status and actions. Camera names and selectors
+       can each have different heights. */
+    .run-toolbar:has(.run-actions) { display: contents; }
+    .run-status:has(.run-actions) {
       position: sticky;
-      top: calc(-1 * var(--control-height) - 0.25rem);
+      top: calc(-1 * var(--gutter));
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .65rem 1rem;
+      align-items: center;
       background: var(--color-bg-primary);
       z-index: 2;
-      padding-bottom: .5rem;
+      margin-top: -.5rem;
+      padding-block: .5rem;
+      border-bottom: 1px solid var(--color-border-primary);
     }
   }
   .run-toolbar .camera-picker {
@@ -1280,11 +1292,11 @@ dd {
   .quick-frame .row > button:only-child { flex: 1; }
 
   @container page (min-width: 22rem) {
-    .run-toolbar:has(> .quick-frame .row > button:only-child) > strong {
+    .run-toolbar:has(.quick-frame .row > button:only-child) > strong {
       grid-column: 1;
       grid-row: 1;
     }
-    .run-toolbar:has(> strong) > .quick-frame:has(.row > button:only-child) {
+    .run-toolbar:has(> strong) .quick-frame:has(.row > button:only-child) {
       grid-column: 2;
       grid-row: 1;
       justify-self: end;

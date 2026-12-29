@@ -49,9 +49,10 @@ function planState(run: PlanRun): RunState {
   const { text, tone } = planStage(stage);
   const name = frame && `${frame.target} · ${frame.filter} · ${frame.seconds} s`;
   const exposing = stage.stage === 'working' && stage.step === 'exposing';
+  const before = [run.action_next && words(run.action_next.action), run.focus_next && 'Autofocus'].filter(Boolean);
   const next = stage.stage === 'stopping' || stage.stage === 'finishing' ? 'End plan'
     : stage.stage === 'pausing' ? 'Manual'
-    : run.focus_next ? 'Autofocus → Next light'
+    : before.length ? [...before, 'Next light'].join(' → ')
     : !exposing && name ? name : 'Check plan';
   return { now: exposing && name ? `Exposing · ${name}` : text, next, tone };
 }

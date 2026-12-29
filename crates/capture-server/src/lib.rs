@@ -78,6 +78,8 @@
 //! | `POST /api/v1/director/start` | Carry the plan out, for one night. Unless a safety source watches the rig, `attended` has to say that someone stays with it |
 //! | `POST /api/v1/director/pause` | Pause after the active frame |
 //! | `POST /api/v1/director/resume` | Check the rig and resume the plan |
+//! | `POST /api/v1/director/action` | Queue a dither, recenter, timed flip or target skip |
+//! | `DELETE /api/v1/director/action` | Withdraw the pending plan action |
 //! | `POST /api/v1/director/focus` | Queue autofocus before the next managed light |
 //! | `DELETE /api/v1/director/focus` | Remove the queued plan focus |
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
@@ -446,6 +448,10 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route(
             "/director/focus",
             post(queue_plan_focus).delete(remove_plan_focus),
+        )
+        .route(
+            "/director/action",
+            post(queue_plan_action).delete(remove_plan_action),
         )
         .route("/director/stop", post(stop_plan))
         .route("/safety", get(safety))
@@ -1234,6 +1240,21 @@ async fn pause_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
 
 async fn resume_plan(State(s): State<AppState>) -> ApiResult<DirectorState> {
     Ok(ok(s.director.resume().map_err(ApiError::Device)?))
+}
+
+async fn queue_plan_action(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::PlanChange>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    let Json(change) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .queue_action(change)
+        .map_err(ApiError::Device)?))
+}
+
+async fn remove_plan_action(State(s): State<AppState>) -> ApiResult<DirectorState> {
+    Ok(ok(s.director.remove_action().map_err(ApiError::Device)?))
 }
 
 async fn queue_plan_focus(
@@ -2816,6 +2837,8 @@ mod tests {
             ("POST", "/automation/release"),
             ("POST", "/director/pause"),
             ("POST", "/director/resume"),
+            ("POST", "/director/action"),
+            ("DELETE", "/director/action"),
             ("POST", "/director/focus"),
             ("DELETE", "/director/focus"),
             ("POST", "/director/stop"),

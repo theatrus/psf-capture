@@ -77,15 +77,19 @@ cargo build --locked -p psf-capture --example polar_sky
 python tools/check_guard_plan.py --guard /path/to/psf-guard-cli --out target/guard-plan.json
 ```
 
+Add `--browsers` with the console's Playwright dependencies and browsers
+installed. Desktop and phone checks queue Skip target, reload the console,
+cancel Skip, queue Recenter and remove it. Each leaves the original run paused.
+
 Use a new output file each time. The command starts two loopback servers
 with a disposable account, catalog, registry and synthetic sky. It uses a
 simulated iOptron worker and Capture's camera, wheel and focuser simulators.
 It never asks for a personal Guard address or access token.
 
 1. Activate a three-light objective and wait for all three uploads.
-2. Pause, restart both processes and verify the same paused run, ledger and files.
+2. Pause, queue Recenter, restart both processes and verify the same paused run, queued action, ledger and files.
 3. Grade two lights accepted and one rejected in Guard. Refresh Capture,
-   resume and accept one replacement. Verify that Capture removed the
+   resume, check that the action ran and accept one replacement. Verify that Capture removed the
    previous assignment and its ledger after handing the work back.
 4. Restart Guard again. Confirm four unique files, three accepted, one
    rejected and no more work. Check each file's byte count, digest,

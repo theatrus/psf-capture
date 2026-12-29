@@ -370,6 +370,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(record.reason ? `Plan paused · ${record.reason}` : 'Plan paused');
     case 'plan_resumed':
       return line('Plan resumed');
+    case 'plan_action':
+      return line(`${words(record.action)} · ${record.detail}`);
     case 'plan_ended':
       return line(`Plan ended · ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
     case 'plan_frame':

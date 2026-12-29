@@ -12,6 +12,7 @@ import type {
   DirectorPairing,
   DirectorSettings,
   DirectorState,
+  PlanChange,
   ExposureRequest,
   RunAction,
   RunCheck,
@@ -428,6 +429,11 @@ export const drillSafety = (wanted: SafetyDrill) =>
 /** Stops that, once the frame under way is done. */
 export const pausePlan = () => request<DirectorState>('/director/pause', { method: 'POST' });
 export const resumePlan = () => request<DirectorState>('/director/resume', { method: 'POST' });
+export const queuePlanAction = (change: PlanChange) =>
+  request<DirectorState>('/director/action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  });
+export const removePlanAction = () => request<DirectorState>('/director/action', { method: 'DELETE' });
 export const queuePlanFocus = (sweep: AutofocusRequest) =>
   request<DirectorState>('/director/focus', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sweep),

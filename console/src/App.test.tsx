@@ -1879,6 +1879,39 @@ describe('the console', () => {
   });
   const role = (role: Session['role']) => ({ accounts: false, name: null, role });
 
+  it('ties a planned skip to the displayed target and allows a pending skip to be withdrawn', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('operate'));
+    const main = { ...camera(frame(1), 'main'), looks_through: ['mount', 'focuser'] };
+    open('/runs', [main, mount, focuser]);
+    const target = { id: 'target-a', name: 'M 31' };
+    const skip = { action: 'skip_target' as const, target_id: target.id };
+    const update = (queued = false) => send({ type: 'director', director: director({
+      run: {
+        started_at_ms: 1, taken: 1, stage: { stage: 'working', step: 'exposing' },
+        frame: { goal_id: 'a', target: target.name, filter: 'Ha', seconds: 120 }, target,
+        action_next: queued ? skip : undefined,
+      },
+    }) });
+    update();
+    const button = (name: string) => screen.getByRole('button', { name });
+    const skipButton = await screen.findByRole('button', { name: 'Skip target' });
+    expect(skipButton).toHaveAttribute('title', 'Skip M 31 once');
+    expect(screen.queryByRole('button', { name: 'Dither' })).toBeNull();
+    expect(button('Recenter')).toBeEnabled();
+    await user.click(skipButton);
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/action',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(skip) }));
+    update(true);
+    expect(screen.getByText('Skip target → Next light')).toBeVisible();
+    await user.click(button('Cancel skip'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/action', { method: 'DELETE' });
+    update();
+    await user.click(button('Recenter'));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/action',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'recenter' }) }));
+  });
+
   it('keeps managed plan interventions on Run and manual exposures out of progress', async () => {
     const user = userEvent.setup();
     const fetch = stubFetch(role('operate'));

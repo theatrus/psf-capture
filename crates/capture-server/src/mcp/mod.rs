@@ -1426,6 +1426,27 @@ impl Mcp {
         self.post(&context, "/director/resume", None).await
     }
 
+    /// Queue a plan action. For flip or skip_target pass the target_id
+    /// returned as run.target.id. A skip affects only the next decision.
+    #[tool(annotations(destructive_hint = true))]
+    async fn queue_plan_action(
+        &self,
+        Parameters(change): Parameters<capture_types::PlanChange>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/director/action", Some(json_of(&change)))
+            .await
+    }
+
+    /// Withdraw a plan action before it starts.
+    #[tool(annotations(destructive_hint = false))]
+    async fn remove_plan_action(&self, context: RequestContext<RoleServer>) -> Answer {
+        either(
+            self.call(&context, Method::DELETE, "/director/action".into(), None)
+                .await,
+        )
+    }
+
     /// Focus once before the next managed light, on its filter.
     #[tool(annotations(destructive_hint = false))]
     async fn queue_plan_focus(

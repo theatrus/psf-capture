@@ -890,6 +890,10 @@ pub enum JournalRecord {
     },
     /// The plan goes on after a pause or a daemon restart.
     PlanResumed {},
+    PlanAction {
+        action: PlanAction,
+        detail: String,
+    },
     /// It ended, after so many frames.
     PlanEnded {
         reason: String,

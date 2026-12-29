@@ -242,9 +242,25 @@ impl Work {
     }
 
     /// What PSF Guard's planner says is next.
-    pub(crate) fn next(&self, now_ms: u64, dawn_ms: u64) -> Result<Decision> {
+    pub(crate) fn next(
+        &self,
+        now_ms: u64,
+        dawn_ms: u64,
+        skip_target: Option<&str>,
+    ) -> Result<Decision> {
         let state = self.state(now_ms, dawn_ms);
-        Ok(self.ledger().evaluate_geometry(state, &self.constraints)?)
+        let mut deferred = Vec::new();
+        if let Some(target) = skip_target {
+            // A target can have several filters and several goals.
+            for goal in &self.assignment().goals {
+                if self.goal(&goal.id)?.target.id == target {
+                    deferred.push(goal.id.clone());
+                }
+            }
+        }
+        Ok(self
+            .ledger()
+            .evaluate_except(state, &self.constraints, deferred)?)
     }
 
     /// Begins to get ready for a frame. False if the planner would rather

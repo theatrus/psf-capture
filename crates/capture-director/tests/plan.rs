@@ -1366,3 +1366,280 @@ async fn guard_can_dither_without_opening_the_guide_camera() {
     b.until(|r| r.stage.ended()).await;
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+fn at_first_light(r: &PlanRun) -> bool {
+    r.taken == 0
+        && r.stage
+            == PlanStage::Working {
+                step: PlanStep::Exposing,
+            }
+}
+
+fn change(action: PlanAction) -> PlanChange {
+    PlanChange {
+        action,
+        target_id: matches!(action, PlanAction::SkipTarget | PlanAction::Flip)
+            .then(|| "target-first".into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skip_target_defers_one_decision_and_preserves_the_exact_plan_after_restart() {
+    let mut wanted = goals();
+    wanted[0].seconds = 0.6;
+    let mut b = Bench::new(all_night(), wanted).await;
+    refused(
+        b.director.queue_action(change(PlanAction::Recenter)),
+        "No active plan",
+    );
+    b.director.start(ATTENDED).unwrap();
+    let run = b.until(at_first_light).await;
+    assert_eq!(run.target.as_ref().unwrap().id, "target-first");
+    let skip = change(PlanAction::SkipTarget);
+    refused(
+        b.director.queue_action(PlanChange {
+            target_id: Some("target-old".into()),
+            ..skip.clone()
+        }),
+        "Target changed",
+    );
+    refused(
+        b.director.queue_action(change(PlanAction::Dither)),
+        "Enable guiding",
+    );
+    refused(
+        b.director.queue_action(change(PlanAction::Flip)),
+        "flip time",
+    );
+    b.director.queue_action(skip.clone()).unwrap();
+    refused(
+        b.director.queue_action(change(PlanAction::Recenter)),
+        "Remove",
+    );
+    b.director.pause().unwrap();
+    let run = b.until(paused).await;
+    assert_eq!(run.taken, 1);
+    b.director.remove_action().unwrap();
+    refused(b.director.remove_action(), "No action");
+    b.director.queue_action(skip.clone()).unwrap();
+    b.restart(all_night()).await;
+    let run = b.until(paused).await;
+    assert_eq!(run.action_next, Some(skip));
+    assert_eq!(run.target.unwrap().name, "M81");
+    b.director.resume().unwrap();
+    let run = b.until(waits_for_judgement).await;
+    assert_eq!(run.action_next, None);
+    assert_eq!(run.taken, 3);
+    assert_eq!(frames(&b.story()), ["first", "second", "first"]);
+    b.heard(|said| said.saved("first") == 2 && said.saved("second") == 1)
+        .await;
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skip_target_with_no_other_work_is_one_wait_without_losing_a_light() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].seconds = 0.5;
+    let b = Bench::new(all_night(), wanted).await;
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    b.director
+        .queue_action(change(PlanAction::SkipTarget))
+        .unwrap();
+    b.until(waits_for_judgement).await;
+    let story = b.story();
+    assert_eq!(frames(&story), ["first", "first"]);
+    assert_eq!(story.iter().filter(|r|matches!(r, JournalRecord::PlanAction{ action:PlanAction::SkipTarget,detail } if detail=="No alternate target")).count(),1);
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guard_action_shares_scheduled_dither_and_recenters_once() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 4;
+    wanted[0].seconds = 0.5;
+    let b = Bench::new(all_night(), wanted).await;
+    let settings = DirectorSettings {
+        mount_dither: Some(MountDither {
+            every: 1,
+            radius_ms: 100,
+            settle_seconds: 0.3,
+            ra_only: true,
+        }),
+        ..b.director.state().settings
+    };
+    b.director.set(settings).unwrap();
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    b.director.queue_action(change(PlanAction::Dither)).unwrap();
+    let moving = b
+        .until(|r| {
+            r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Dithering,
+                }
+        })
+        .await;
+    assert_eq!(moving.action_next, None);
+    refused(
+        b.director.queue_action(change(PlanAction::Dither)),
+        "Already dithering",
+    );
+    b.until(|r| {
+        r.taken == 1
+            && r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Exposing,
+                }
+    })
+    .await;
+    b.director
+        .queue_action(change(PlanAction::Recenter))
+        .unwrap();
+    b.until(waits_for_judgement).await;
+    let order: Vec<_> = b
+        .story()
+        .iter()
+        .filter_map(|s| match s {
+            JournalRecord::PlanFrame { .. } => Some("light"),
+            JournalRecord::CenteringFinished { .. } => Some("center"),
+            JournalRecord::MountDithered { .. } => Some("shift"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "center", "light", "shift", "light", "center", "light", "shift", "light"
+        ]
+    );
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_action_can_withdraw_a_flip_and_wait_for_the_configured_crossing() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].seconds = 0.6;
+    wanted[0].requested = 3;
+    let now = now_ms();
+    let (ra, _) = capture_astro::apparent(wanted[0].place, now);
+    let mount = MountState {
+        parked: false,
+        tracking: true,
+        pier_side: Some(PierSide::West),
+        sidereal_zero_ms: Some(capture_astro::sidereal_zero(
+            (ra - 9. / 3600.).rem_euclid(24.),
+            now,
+        )),
+        ..bench::MOUNT
+    };
+    let b = Bench::with(mount, all_night(), wanted).await;
+    b.director
+        .set(DirectorSettings {
+            flip: Some(MeridianFlip {
+                at_minutes: 1. / 60.,
+                track_until_minutes: Some(-1. / 60.),
+                refocus: false,
+                park_on_failure: true,
+            }),
+            ..b.director.state().settings
+        })
+        .unwrap();
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    let flip = change(PlanAction::Flip);
+    b.director.queue_action(flip.clone()).unwrap();
+    let waits = |r: &PlanRun| matches!(r.stage, PlanStage::AwaitingFlip { .. });
+    let waiting = b.until(waits).await;
+    assert_eq!(waiting.action_next, Some(flip.clone()));
+    b.director.remove_action().unwrap();
+    b.until(|r| {
+        r.taken == 1
+            && r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Exposing,
+                }
+    })
+    .await;
+    assert_eq!(b.mount().pier_side, Some(PierSide::West));
+    b.director.queue_action(flip).unwrap();
+    b.until(waits).await;
+    let done = b.until(waits_for_judgement).await;
+    assert_eq!(done.action_next, None);
+    assert_eq!(b.mount().pier_side, Some(PierSide::East));
+    assert_eq!(frames(&b.story()), ["first", "first", "first"]);
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guard_action_dither_can_precede_the_cadence_and_pause_on_lost_tracking() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].seconds = 0.6;
+    let b = Bench::new(all_night(), wanted).await;
+    b.director
+        .set(DirectorSettings {
+            mount_dither: Some(MountDither {
+                every: 8,
+                radius_ms: 100,
+                settle_seconds: 1.5,
+                ra_only: true,
+            }),
+            ..b.director.state().settings
+        })
+        .unwrap();
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    b.director.queue_action(change(PlanAction::Dither)).unwrap();
+    b.until(|r| {
+        r.stage
+            == PlanStage::Working {
+                step: PlanStep::Dithering,
+            }
+            && b.rig.get("guide").unwrap().summary().held_by.as_deref() == Some("Mount dither")
+    })
+    .await;
+    b.rig
+        .get("mount")
+        .unwrap()
+        .command(DeviceCommand::Tracking { enabled: false })
+        .await
+        .unwrap();
+    let stopped = b.until(paused).await;
+    assert_eq!(stopped.taken, 1);
+    assert_eq!(stopped.action_next, None);
+    b.director.resume().unwrap();
+    let done = b.until(waits_for_judgement).await;
+    assert_eq!(done.taken, 2);
+    let story = b.story();
+    assert_eq!(
+        story
+            .iter()
+            .filter(|r| matches!(
+                r,
+                JournalRecord::CommandIssued {
+                    command: DeviceCommand::PulseGuide { .. },
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}

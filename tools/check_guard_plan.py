@@ -8,6 +8,7 @@ live in a new temporary directory. There is no mode for a live observatory.
 import argparse
 import hashlib
 import json
+import os
 import platform
 import secrets
 import socket
@@ -466,7 +467,29 @@ def delivered(c, sent):
     until(ready, done, "Plan upload")
 
 
-def check(tmp, stack, guard, capture, sky):
+def check_console(c, started):
+    console = ROOT / "console"
+    subprocess.run(
+        [
+            "node",
+            "node_modules/@playwright/test/cli.js",
+            "test",
+            "guard-plan.spec.ts",
+            "--workers=1",
+            "--reporter=line",
+        ],
+        env={
+            **os.environ,
+            "PSF_TEST_PLAN_URL": c.origin,
+            "PSF_TEST_PLAN_STARTED": str(started),
+        },
+        cwd=console,
+        check=True,
+    )
+    require(check_pause(c) == started, "Console left the paused run")
+
+
+def check(tmp, stack, guard, capture, sky, browsers=False):
     # Local midnight at this synthetic longitude. No dependency on the
     # operator's timezone, the season, an installed catalog or a live rig.
     longitude = round((180.0 - time.time() / 240) % 360 - 180, 4)
@@ -481,6 +504,10 @@ def check(tmp, stack, guard, capture, sky):
 
     c("/director/pause", {})
     started = check_pause(c)
+    if browsers:
+        check_console(c, started)
+    change = {"action": "recenter"}
+    require(c("/director/action", change)["run"]["action_next"] == change, "Recenter queue")
     [ledger] = (tmp / "capture" / "plans").glob("*.ledger")
     old_files = [ledger, ledger.with_suffix(".json")]
     require(all(f.exists() for f in old_files), "Missing recovery files")
@@ -489,6 +516,7 @@ def check(tmp, stack, guard, capture, sky):
     gs = restart_guard()
     restart_rig()
     require(check_pause(c) == started, "Different run after restart")
+    require(c("/director")["run"].get("action_next") == change, "Lost queued recenter")
     require(all(f.exists() for f in old_files), "Paused ledger discarded")
     c("/director/refresh", {})
     require(
@@ -508,6 +536,7 @@ def check(tmp, stack, guard, capture, sky):
     )
     c("/director/resume", {})
     delivered(c, 1)
+    require("action_next" not in c("/director")["run"], "Recenter still queued")
     progress(g, path, 4, 2, 1)
     grade(g, endpoint, g(endpoint))
     complete = progress(g, path, 4, 3, 1)
@@ -556,6 +585,7 @@ def main():
     )
     parser.add_argument("--bin", type=Path, default=BIN, help="Capture build directory")
     parser.add_argument("--out", type=Path, help="New JSON file for the results")
+    parser.add_argument("--browsers", action="store_true", help="Exercise the paused plan on desktop and phone with Playwright")
     args = parser.parse_args()
     capture = (args.bin / ("psf-capture" + SUFFIX)).resolve(strict=True)
     sky = (args.bin / "examples" / ("polar_sky" + SUFFIX)).resolve(strict=True)
@@ -567,7 +597,7 @@ def main():
     ]
     print(*versions, sep=" · ")
     with isolated_folder(args.bin.resolve()) as folder, ExitStack() as stack:
-        result = check(folder, stack, guard, capture, sky)
+        result = check(folder, stack, guard, capture, sky, args.browsers)
     report = dict(
         simulated=True,
         versions=versions,

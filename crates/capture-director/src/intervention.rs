@@ -6,8 +6,8 @@ use crate::kept::Running;
 use capture_device::{DeviceError, frame::now_ms};
 use capture_session::Wanted;
 use capture_types::{
-    AutofocusRequest, Connection, DeviceId, DeviceState, DirectorState, JournalRecord, PlanRun,
-    PlanStage, PlanStep,
+    AutofocusRequest, Connection, DeviceClass, DeviceId, DeviceState, DirectorState, JournalRecord,
+    PlanAction, PlanChange, PlanRun, PlanStage, PlanStep, PlanTarget,
 };
 
 impl Now {
@@ -32,7 +32,7 @@ impl Now {
             .ok_or_else(|| rejected("No active plan"))
     }
 
-    /// Do not acknowledge a pause or focus change before it is durable.
+    /// Do not acknowledge an intervention before it is durable.
     fn edit_plan(
         &mut self,
         change: impl FnOnce(&mut Running),
@@ -45,10 +45,14 @@ impl Now {
             .ok_or_else(|| rejected("No active plan"))?;
         change(&mut kept);
         let request = kept.focus_next.clone();
+        let action = kept.action_next.clone();
+        let target = kept.target.clone();
         self.keep(|state| state.running = Some(kept))
             .map_err(|e| DeviceError::Failed(format!("Cannot save the plan change: {e}")))?;
         let run = self.run.as_mut().expect("checked above");
         run.focus_next = request;
+        run.action_next = action;
+        run.target = target;
         Ok(run)
     }
 }
@@ -71,6 +75,58 @@ impl Shared {
         drop(now);
         self.publish();
         Ok(())
+    }
+
+    pub(crate) fn show_target(&self, id: &str, name: &str) -> Result<(), DeviceError> {
+        let mut now = self.lock();
+        let target = PlanTarget {
+            id: id.into(),
+            name: name.into(),
+        };
+        if now.active_plan()?.target.as_ref() != Some(&target) {
+            now.edit_plan(|kept| kept.target = Some(target))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn queued(&self) -> Option<PlanChange> {
+        self.lock()
+            .run
+            .as_ref()
+            .and_then(|run| run.action_next.clone())
+    }
+
+    pub(crate) fn action_note(&self, action: PlanAction, detail: impl Into<String>) {
+        self.record(JournalRecord::PlanAction {
+            action,
+            detail: detail.into(),
+        });
+    }
+
+    /// Claim and withdraw share the lock with Pause. A new request cannot
+    /// be consumed by a late result for a different action.
+    pub(crate) fn take_action(
+        &self,
+        action: PlanAction,
+    ) -> Result<Option<PlanChange>, DeviceError> {
+        let mut now = self.lock();
+        if *self.wanted.borrow() != Wanted::Frames {
+            return Ok(None);
+        }
+        let Some(change) = now
+            .active_plan()?
+            .action_next
+            .as_ref()
+            .filter(|q| q.action == action)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        now.edit_plan(|kept| kept.action_next = None)?;
+        drop(now);
+        self.action_note(action, "Started");
+        self.publish();
+        Ok(Some(change))
     }
 
     /// Take the request exactly once, only when the selected filter is ready.
@@ -259,6 +315,115 @@ impl Director {
         shared.wanted.send_replace(Wanted::Frames);
         drop(now);
         shared.record(JournalRecord::PlanResumed {});
+        shared.publish();
+        Ok(shared.state())
+    }
+
+    pub fn queue_action(&self, change: PlanChange) -> Result<DirectorState, DeviceError> {
+        let shared = &self.shared;
+        let mut now = shared.lock();
+        let run = now.active_plan()?;
+        if run.action_next.is_some() {
+            return Err(rejected("Remove the queued action first"));
+        }
+        let action = change.action;
+        match action {
+            PlanAction::SkipTarget | PlanAction::Flip => {
+                let target = run
+                    .target
+                    .as_ref()
+                    .ok_or_else(|| rejected("Wait for a target"))?;
+                if change.target_id.as_deref() != Some(&target.id) {
+                    return Err(rejected("Target changed. Check the plan"));
+                }
+            }
+            _ if change.target_id.is_some() => {
+                return Err(rejected("Omit the target for this action"));
+            }
+            _ => {}
+        }
+        let settings = &now.kept.settings;
+        let camera = report::camera(&shared.rig, settings)
+            .ok_or_else(|| rejected("Choose the plan camera"))?;
+        match action {
+            PlanAction::Dither => {
+                if matches!(
+                    run.stage,
+                    PlanStage::Working {
+                        step: PlanStep::Dithering
+                    }
+                ) {
+                    return Err(rejected("Already dithering"));
+                }
+                if let Some(dither) = settings.mount_dither {
+                    shared.runs.check_mount_dither(
+                        &camera,
+                        dither,
+                        settings.guide.is_some(),
+                        true,
+                    )?;
+                } else if let Some(guide) = settings.guide.as_ref() {
+                    shared.runs.check_guiding(&camera, guide)?;
+                } else {
+                    return Err(rejected("Enable guiding or mount dither"));
+                }
+            }
+            PlanAction::Flip => {
+                let flip = settings
+                    .flip
+                    .as_ref()
+                    .ok_or_else(|| rejected("Set a flip time first"))?;
+                shared.runs.check_flip(&camera, flip)?;
+                let state = shared
+                    .rig
+                    .behind(&camera, DeviceClass::Mount)
+                    .and_then(|m| m.summary().state);
+                let Some(DeviceState::Mount(mount)) = state else {
+                    return Err(rejected("Connect the mount"));
+                };
+                if mount.slewing
+                    || mount.parked
+                    || !mount.tracking
+                    || mount.pier_side.is_none()
+                    || mount.sidereal_zero_ms.is_none()
+                {
+                    return Err(rejected("Check tracking and pier side"));
+                }
+            }
+            PlanAction::Recenter
+                if matches!(
+                    run.stage,
+                    PlanStage::Working {
+                        step: PlanStep::Centering
+                    }
+                ) =>
+            {
+                return Err(rejected("Already centring"));
+            }
+            _ => {}
+        }
+        now.edit_plan(|kept| kept.action_next = Some(change))?;
+        drop(now);
+        shared.action_note(action, "Queued");
+        shared.publish();
+        Ok(shared.state())
+    }
+
+    pub fn remove_action(&self) -> Result<DirectorState, DeviceError> {
+        let shared = &self.shared;
+        let mut now = shared.lock();
+        let action = now
+            .active_plan()?
+            .action_next
+            .as_ref()
+            .ok_or_else(|| rejected("No action queued"))?
+            .action;
+        now.edit_plan(|kept| kept.action_next = None)?;
+        if action == PlanAction::Flip {
+            shared.wanted.send_modify(|_| {});
+        }
+        drop(now);
+        shared.action_note(action, "Removed");
         shared.publish();
         Ok(shared.state())
     }

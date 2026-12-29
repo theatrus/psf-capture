@@ -42,6 +42,54 @@ pub struct PlanRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub focus_next: Option<AutofocusRequest>,
+    /// The last selected target remains available during manual work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target: Option<PlanTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub action_next: Option<PlanChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanTarget {
+    pub id: String,
+    pub name: String,
+}
+
+/// One intervention at a managed exposure boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanAction {
+    Recenter,
+    Dither,
+    Flip,
+    SkipTarget,
+}
+
+impl From<crate::RunAction> for PlanAction {
+    fn from(action: crate::RunAction) -> Self {
+        match action {
+            crate::RunAction::Recenter => Self::Recenter,
+            crate::RunAction::Dither => Self::Dither,
+            crate::RunAction::Flip => Self::Flip,
+        }
+    }
+}
+
+/// Flip and Skip target apply to the displayed target only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PlanChange {
+    pub action: PlanAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

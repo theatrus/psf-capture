@@ -20,8 +20,8 @@ use capture_device::DeviceError;
 use capture_device::frame::now_ms;
 use capture_session::{Miss, Operations, Wanted, cloud};
 use capture_types::{
-    CenterOn, DeviceState, DirectorSettings, ExposureSettings, ImageType, JournalRecord, PlanFrame,
-    PlanStage, PlanStep, SafetyVerdict,
+    CenterOn, DeviceState, DirectorSettings, ExposureSettings, ImageType, JournalRecord,
+    PlanAction, PlanFrame, PlanStage, PlanStep, SafetyVerdict,
 };
 use psf_guard_director_core::Decision;
 use psf_guard_director_core::preparation::{Estimates, Next, Operation};
@@ -541,8 +541,22 @@ impl Session {
             return Ok(None);
         }
         let (now, dawn) = self.times();
-        let next = work.next(now, dawn);
-        let reason = match self.wrote(next)? {
+        let skipped = self.shared.take_action(PlanAction::SkipTarget)?;
+        let skip = skipped.as_ref().and_then(|q| q.target_id.as_deref());
+        if self.ops.wanted() != Wanted::Frames {
+            return Ok(None);
+        }
+        let next = self.wrote(work.next(now, dawn, skip))?;
+        if skip.is_some() {
+            let note = match &next {
+                Decision::Acquire { goal_id, .. } => {
+                    format!("Selected {}", self.wrote(work.goal(goal_id))?.target.name)
+                }
+                _ => "No alternate target".into(),
+            };
+            self.shared.action_note(PlanAction::SkipTarget, note);
+        }
+        let reason = match next {
             Decision::Acquire { goal_id, .. } => {
                 self.resting = false;
                 if !self.frame(&work, &goal_id).await? && self.ops.wanted() == Wanted::Frames {
@@ -565,7 +579,12 @@ impl Session {
             self.ops.park(true).await?;
             self.resting = true;
         }
-        self.idle(why(&reason), None).await?;
+        let message = if skip.is_some() {
+            "No alternate target".into()
+        } else {
+            why(&reason)
+        };
+        self.idle(message, None).await?;
         Ok(None)
     }
 
@@ -766,6 +785,7 @@ impl Session {
             filter: self.shared.filter_name(&recipe.filter_id),
             seconds,
         };
+        self.shared.show_target(&target.id, &target.name)?;
         self.shared.change_run(|run| run.frame = Some(frame));
         if let Some(policy) = self.settings.cooling {
             let shared = self.shared.clone();
@@ -786,6 +806,19 @@ impl Session {
         }
         self.step(PlanStep::Preparing);
         let flip = self.settings.flip.clone();
+        let mut requested = false;
+        if let Some(change) = self
+            .shared
+            .queued()
+            .filter(|q| q.action == PlanAction::Flip)
+        {
+            if change.target_id.as_deref() == Some(&target.id) {
+                requested = true;
+            } else if self.shared.take_action(PlanAction::Flip)?.is_some() {
+                self.shared
+                    .action_note(PlanAction::Flip, "Removed. Target changed");
+            }
+        }
         let mut due = false;
         if let Some(flip) = &flip {
             let shared = self.shared.clone();
@@ -798,7 +831,19 @@ impl Session {
                 };
                 shared.change_run(|run| run.stage = stage);
             };
-            match self.ops.await_flip(&on, flip, seconds, &tell).await? {
+            let waiting = self
+                .ops
+                .wait_for_flip(&on, flip, seconds, requested, &tell)
+                .await;
+            if requested
+                && let Err(Miss::Pause(reason)) = &waiting
+                && self.ops.wanted() == Wanted::Frames
+                && !self.ops.overruled()
+            {
+                self.shared.pause_for(Some(reason.clone()))?;
+                return Ok(false);
+            }
+            match waiting? {
                 Some(flips) => due = flips,
                 None => return Ok(false),
             }
@@ -809,7 +854,11 @@ impl Session {
                 && was.angle == on.angle
                 && separation_arcsec(place(was), place(&on)) <= DRIFTED
         });
-        let there = same && !due && !self.ops.astray();
+        let recenter = self
+            .shared
+            .queued()
+            .is_some_and(|q| q.action == PlanAction::Recenter);
+        let there = same && !due && !recenter && !self.ops.astray();
         if there && self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
         }
@@ -834,9 +883,13 @@ impl Session {
             self.idle(reason, None).await?;
             return Ok(false);
         }
-        let ready = self.get_ready(work, &id, (&target, &recipe), &on).await;
+        let ready = self
+            .get_ready(work, &id, (&target, &recipe), &on, requested && due)
+            .await;
         let ready = match ready {
-            Ok(true) if self.ops.wanted() == Wanted::Frames => self.see_to_it(&recipe, &on).await,
+            Ok(true) if self.ops.wanted() == Wanted::Frames && self.shared.queued().is_none() => {
+                self.see_to_it(&recipe, &on).await
+            }
             Ok(true) => Ok(false),
             other => other,
         };
@@ -844,7 +897,10 @@ impl Session {
             self.limits_changed = true;
             Err(Miss::Pause("Site or limits changed".into()))
         } else {
-            ready.map(|ready| ready && self.ops.wanted() == Wanted::Frames)
+            // A late change during filter selection or focus needs another decision.
+            ready.map(|ready| {
+                ready && self.ops.wanted() == Wanted::Frames && self.shared.queued().is_none()
+            })
         };
         if !matches!(ready, Ok(true)) {
             // one whose end nobody knows stays open, and ends this work
@@ -922,6 +978,7 @@ impl Session {
         id: &str,
         what: (&Target, &Recipe),
         on: &CenterOn,
+        flip_requested: bool,
     ) -> Result<bool, Miss> {
         loop {
             if self.ops.wanted() != Wanted::Frames {
@@ -931,21 +988,70 @@ impl Session {
             let next = work.advance(id, times);
             let command = match self.wrote(next)? {
                 Next::Run(command) => command,
-                Next::ReadyToReserve { .. } => return Ok(true),
+                Next::ReadyToReserve { .. } => {
+                    if self.shared.take_action(PlanAction::Dither)?.is_some() {
+                        let went = self.operate(&Operation::Dither, what.0, on).await;
+                        return self.intervention_result(went, true);
+                    }
+                    return Ok(true);
+                }
                 Next::InFlight { .. } | Next::Decision(_) => return Ok(false),
             };
+            let manual = match &command.operation {
+                Operation::Center { .. } => self
+                    .shared
+                    .take_action(if flip_requested {
+                        PlanAction::Flip
+                    } else {
+                        PlanAction::Recenter
+                    })?
+                    .is_some(),
+                Operation::Dither => self.shared.take_action(PlanAction::Dither)?.is_some(),
+                _ => false,
+            };
             let began = Instant::now();
-            let went = self.operate(&command.operation, what.0, on).await;
+            let went = if self.ops.wanted() != Wanted::Frames
+                || (flip_requested
+                    && matches!(command.operation, Operation::Center { .. })
+                    && !manual)
+            {
+                Ok(false)
+            } else {
+                self.operate(&command.operation, what.0, on).await
+            };
             let went = self.judged(went);
             let elapsed = began.elapsed().as_millis() as u64;
             let (now, _) = self.times();
             let ended = outcome(&went, |went| *went);
             let told = work.completed(&command, now, elapsed, ended);
             self.wrote(told)?;
-            if !went? {
+            if !self.intervention_result(
+                went,
+                manual
+                    || matches!(command.operation, Operation::Dither)
+                        && self.settings.mount_dither.is_some(),
+            )? {
                 return Ok(false);
             }
         }
+    }
+
+    /// An uncertain pulse or an operator's failed request needs inspection.
+    /// The ledger has already received the actual result.
+    fn intervention_result(&self, result: Result<bool, Miss>, hold: bool) -> Result<bool, Miss> {
+        if hold
+            && self.ops.wanted() == Wanted::Frames
+            && !self.ops.overruled()
+            && let Err(e) = &result
+        {
+            let reason = match e {
+                Miss::Pause(reason) => reason.clone(),
+                Miss::Failed(e) => e.to_string(),
+            };
+            self.shared.pause_for(Some(reason))?;
+            return Ok(false);
+        }
+        result
     }
 
     async fn operate(

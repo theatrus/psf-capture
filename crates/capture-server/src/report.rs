@@ -179,7 +179,7 @@ pub(super) async fn inspect(State(s): State<AppState>) -> ApiResponse<RigReport>
             taken: u64::from(run.taken),
             total: None,
             focus_next: run.focus_next.is_some(),
-            action_next: None,
+            action_next: run.action_next.map(|change| change.action),
         });
     }
     for run in s.exposures.latest() {
@@ -190,7 +190,7 @@ pub(super) async fn inspect(State(s): State<AppState>) -> ApiResponse<RigReport>
             taken: run.taken.iter().copied().map(u64::from).sum(),
             total: Some(run.request.frames()),
             focus_next: run.focus_next.is_some(),
-            action_next: run.action_next,
+            action_next: run.action_next.map(Into::into),
         });
     }
     let time = SystemTime::now()

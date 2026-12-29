@@ -1245,6 +1245,16 @@ above until dawn.
   plan on failure. The pause and pending sweep survive a restart with
   recovery enabled. Resume checks equipment, safety, work and available
   time before selecting a target again.
+- **[Next light](https://github.com/theatrus/psf-capture/issues/52).**
+  Recenter and Dither share an automatic move when one is due. A requested
+  flip waits for the crossing and keeps tracking limits in force. A target
+  change cancels that request. Skip target asks the
+  [Director ledger](../../integrations/director-ledger/README.md)
+  to withhold all goals for the displayed target for one decision.
+  A night with no other option waits once. Both planning and reservation
+  use the reduced selection. The grant and its stored counts stay intact.
+  Pause and restart preserve pending actions. Each request and withdrawal
+  appears in the journal.
 - **The work.** PSF Guard gives a rig one workload at a time. Its program and
   its ledger are in `plans` in the data folder, and `director.json` says how
   far PSF Guard has come with it. The request's identifier is on the disk

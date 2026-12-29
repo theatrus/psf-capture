@@ -29,7 +29,7 @@ export type SourceReport = {
  */
 source: number, kind: SafetyKind, enabled: boolean, network: NetworkLink | null, phase: SafetyPhase, permits: boolean, overridden: boolean, drill: boolean, };
 
-export type RunReport = { plan: boolean, camera: DeviceId | null, stage: string, taken: number, total: number | null, focus_next: boolean, action_next: RunAction | null, };
+export type RunReport = { plan: boolean, camera: DeviceId | null, stage: string, taken: number, total: number | null, focus_next: boolean, action_next: PlanAction | null, };
 
 export type Finding = { severity: Severity, subject: string, action: string, };
 
@@ -471,7 +471,7 @@ problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -1738,7 +1738,23 @@ frame: PlanFrame | null,
 /**
  * Run only once, on the filter of the next managed light.
  */
-focus_next?: AutofocusRequest, };
+focus_next?: AutofocusRequest,
+/**
+ * The last selected target remains available during manual work.
+ */
+target?: PlanTarget, action_next?: PlanChange, };
+
+export type PlanTarget = { id: string, name: string, };
+
+/**
+ * One intervention at a managed exposure boundary.
+ */
+export type PlanAction = "recenter" | "dither" | "flip" | "skip_target";
+
+/**
+ * Flip and Skip target apply to the displayed target only.
+ */
+export type PlanChange = { action: PlanAction, target_id?: string, };
 
 export type PlanFrame = { goal_id: string, target: string, filter: string, seconds: number, };
 

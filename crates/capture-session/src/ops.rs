@@ -126,7 +126,7 @@ fn minutes(minutes: f64) -> Duration {
 
 /// A manual flip may wait for the configured crossing. Require a known
 /// side and a mount already near this target, including after a pause.
-pub(crate) fn requested_flip(
+pub fn requested_flip(
     mount: Option<&MountState>,
     on: &CenterOn,
     flip: &MeridianFlip,
@@ -514,7 +514,7 @@ impl Operations {
         self.wait_for_flip(on, flip, seconds, false, tell).await
     }
 
-    pub(crate) async fn wait_for_flip(
+    pub async fn wait_for_flip(
         &mut self,
         on: &CenterOn,
         flip: &MeridianFlip,

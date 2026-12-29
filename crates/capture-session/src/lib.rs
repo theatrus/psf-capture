@@ -65,7 +65,7 @@ pub use pulse::PulseTest;
 mod rehearsal;
 mod turns;
 
-pub use ops::{Miss, Operations, Wanted, cloud};
+pub use ops::{Miss, Operations, Wanted, cloud, requested_flip};
 
 /// The longest exposure, in seconds.
 const LONGEST: f64 = 3600.0;

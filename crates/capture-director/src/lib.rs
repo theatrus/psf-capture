@@ -658,6 +658,8 @@ impl Shared {
         let mut now = self.lock();
         let Some(run) = now.run.as_mut() else { return };
         (run.stage, run.frame, run.focus_next) = (stage, None, None);
+        run.action_next = None;
+        run.target = None;
         run.cloud = None;
         let taken = run.taken;
         if let Err(e) = now.keep(|kept| kept.running = None) {
@@ -777,6 +779,8 @@ impl Shared {
                     }
                 },
                 focus_next: running.focus_next,
+                target: running.target,
+                action_next: running.action_next,
                 taken: running.taken,
                 frame: None,
             });
@@ -1088,6 +1092,8 @@ impl Director {
                 paused: false,
                 pause_reason: None,
                 focus_next: None,
+                target: None,
+                action_next: None,
             };
             now.keep(|kept| kept.running = Some(running)).map_err(|e| {
                 DeviceError::Failed(format!("The plan's start could not be kept: {e}"))
@@ -1101,6 +1107,8 @@ impl Director {
                 taken: 0,
                 frame: None,
                 focus_next: None,
+                target: None,
+                action_next: None,
             });
             shared.wanted.send_replace(Wanted::Frames);
         }

@@ -152,6 +152,8 @@ fn tool_for(route: &str) -> &'static str {
         "POST /director/start" => "start_plan",
         "POST /director/pause" => "pause_plan",
         "POST /director/resume" => "resume_plan",
+        "POST /director/action" => "queue_plan_action",
+        "DELETE /director/action" => "remove_plan_action",
         "POST /director/focus" => "queue_plan_focus",
         "DELETE /director/focus" => "remove_plan_focus",
         "POST /director/stop" => "stop_plan",

@@ -2340,18 +2340,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sofars",
+ "ts-rs",
 ]
 
 [[package]]
 name = "psf-guard-director-ledger"
 version = "0.1.0"
-source = "git+https://github.com/theatrus/psf-guard?rev=c6259517469a74be75f67a84f6141b2e4f74d030#c6259517469a74be75f67a84f6141b2e4f74d030"
 dependencies = [
  "psf-guard-director-core",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
+ "ts-rs",
  "uuid",
 ]
 
@@ -3813,6 +3815,7 @@ checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
 dependencies = [
  "thiserror",
  "ts-rs-macros",
+ "uuid",
 ]
 
 [[package]]

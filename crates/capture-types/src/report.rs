@@ -1,6 +1,6 @@
 //! A support snapshot. No setup paths, target names, user names,
 //! equipment addresses, credentials or free-form driver errors.
-use super::{Backend, DeviceClass, DeviceId, NetworkLink, RunAction, SafetyKind, SafetyPhase};
+use super::{Backend, DeviceClass, DeviceId, NetworkLink, PlanAction, SafetyKind, SafetyPhase};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub struct RunReport {
     pub taken: u64,
     pub total: Option<u64>,
     pub focus_next: bool,
-    pub action_next: Option<RunAction>,
+    pub action_next: Option<PlanAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

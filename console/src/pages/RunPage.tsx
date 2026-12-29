@@ -12,7 +12,7 @@ import FrameViewer from '../components/FrameViewer';
 import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
-import RunActions from '../components/RunActions';
+import RunActions, { PlanActions } from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
@@ -81,29 +81,31 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   return (
     <div className="run-toolbar">
       {picker}
-      <div className="run-now">
-        <span>
-          {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
-          {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
-        </span>
-        <strong className={held && !busy && mode !== 'active' ? 'paused' : tone ?? mode} role="status">{held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now}</strong>
+      <div className="run-status">
+        <div className="run-now">
+          <span>
+            {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
+            {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
+          </span>
+          <strong className={held && !busy && mode !== 'active' ? 'paused' : tone ?? mode} role="status">{held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now}</strong>
+        </div>
+        <div className="run-next">
+          <span>{saved === null ? 'Next' : 'Saved'}</span>
+          <strong>{held ? mode === 'active' ? 'Equipment hold' : 'Manual' : saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
+        </div>
+        {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
+        {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
+        {!preview && !aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
+          <TestFrame key={camera.id} camera={camera} blocked={busy} />
+        )}
+        {!preview && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
+        {!preview && active && mayOperate && (
+          <RunControls key={camera.id} run={run} busy={busy}>
+            {!focusing && <AbortControl device={camera} />}
+          </RunControls>
+        )}
+        {active && <RunProgress run={run} elapsed={elapsed} />}
       </div>
-      <div className="run-next">
-        <span>{saved === null ? 'Next' : 'Saved'}</span>
-        <strong>{held ? mode === 'active' ? 'Equipment hold' : 'Manual' : saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
-      </div>
-      {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
-      {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
-      {!preview && !aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
-        <TestFrame key={camera.id} camera={camera} blocked={busy} />
-      )}
-      {!preview && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
-      {!preview && active && mayOperate && (
-        <RunControls key={camera.id} run={run} busy={busy}>
-          {!focusing && <AbortControl device={camera} />}
-        </RunControls>
-      )}
-      {active && <RunProgress run={run} elapsed={elapsed} />}
     </div>
   );
 }
@@ -192,6 +194,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       )}
       {safety?.rehearsal && <FlipResult report={safety.rehearsal} compact />}
       {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
+      {planned && plan.run && <PlanActions key={plan.run.started_at_ms} camera={camera} run={plan.run} settings={plan.settings} />}
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
