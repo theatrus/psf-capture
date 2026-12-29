@@ -510,3 +510,160 @@ async fn each_side_of_the_pier_has_its_calibration() {
     assert!((turn - 180.0).abs() < 5.0, "{turn}");
     bench.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_axis_focus_hold_pauses_resumes_and_keeps_the_session() {
+    let bench = bench().await;
+    let mut off_axis = request();
+    off_axis.settings.off_axis = true;
+    off_axis.settings.settle_within_seconds = 2;
+    bench.guider.start(off_axis).unwrap();
+    let guiding = bench.settled(0).await;
+    assert_eq!(guiding.stage, GuideStage::Guiding {});
+
+    let hold = bench
+        .guider
+        .hold_for_focus(&id("camera"))
+        .await
+        .unwrap()
+        .expect("off-axis guiding is held");
+    let paused = bench
+        .until(|g| matches!(g.stage, GuideStage::Focusing {}))
+        .await;
+    assert!(matches!(paused.stage, GuideStage::Focusing {}));
+
+    hold.resume().await.unwrap();
+    let resumed = bench
+        .until(|g| matches!(g.stage, GuideStage::Guiding {}))
+        .await;
+    assert_eq!(resumed.started_at_ms, guiding.started_at_ms);
+
+    // A non-off-axis session is not held.
+    bench.guider.stop();
+    bench.over().await;
+    let mut scope_request = request();
+    scope_request.settings.off_axis = false;
+    bench.guider.start(scope_request).unwrap();
+    bench.settled(0).await;
+    let none = bench.guider.hold_for_focus(&id("camera")).await.unwrap();
+    assert!(none.is_none());
+    bench.guider.stop();
+    bench.over().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_hold_cancelled_or_stopped_autofocus_does_not_restart_guiding() {
+    let bench = bench().await;
+    let mut request = request();
+    request.settings.off_axis = true;
+    request.settings.settle_within_seconds = 2;
+    bench.guider.start(request).unwrap();
+    bench.settled(0).await;
+
+    // Cancellation path: autofocus code resumes the hold. Guiding continues.
+    let hold = bench
+        .guider
+        .hold_for_focus(&id("camera"))
+        .await
+        .unwrap()
+        .unwrap();
+    bench
+        .until(|g| matches!(g.stage, GuideStage::Focusing {}))
+        .await;
+    hold.resume().await.unwrap();
+    let resumed = bench
+        .until(|g| matches!(g.stage, GuideStage::Guiding {}))
+        .await;
+    assert!(matches!(resumed.stage, GuideStage::Guiding {}));
+
+    // Stop path: dropping the hold without resuming ends the paused guiding
+    // and must not start a new session.
+    let hold = bench
+        .guider
+        .hold_for_focus(&id("camera"))
+        .await
+        .unwrap()
+        .unwrap();
+    bench
+        .until(|g| matches!(g.stage, GuideStage::Focusing {}))
+        .await;
+    drop(hold);
+    let ended = bench.over().await;
+    assert!(ended.ended());
+    let after = bench.guider.latest().unwrap();
+    assert!(after.stage.ended());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_hold_never_restarts_guiding_that_operator_stopped() {
+    let bench = bench().await;
+    let mut request = request();
+    request.settings.off_axis = true;
+    request.settings.settle_within_seconds = 2;
+    bench.guider.start(request).unwrap();
+    let guiding = bench.settled(0).await;
+
+    let hold = bench
+        .guider
+        .hold_for_focus(&id("camera"))
+        .await
+        .unwrap()
+        .unwrap();
+    bench
+        .until(|g| matches!(g.stage, GuideStage::Focusing {}))
+        .await;
+
+    // Operator stops guiding while autofocus is holding it.
+    bench.guider.stop();
+    let err = hold.resume().await.unwrap_err();
+    assert!(
+        err.to_string().contains("stopped") || err.to_string().contains("Stopped"),
+        "{err}"
+    );
+    let ended = bench.over().await;
+    assert!(ended.ended());
+    // No new guiding session was started.
+    let latest = bench.guider.latest().unwrap();
+    assert_eq!(latest.started_at_ms, guiding.started_at_ms);
+    assert!(latest.stage.ended());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_hold_reports_lost_star_after_autofocus() {
+    let bench = bench().await;
+    let mut request = request();
+    request.settings.off_axis = true;
+    request.settings.settle_within_seconds = 1;
+    bench.guider.start(request).unwrap();
+    let guiding = bench.settled(0).await;
+
+    let hold = bench
+        .guider
+        .hold_for_focus(&id("camera"))
+        .await
+        .unwrap()
+        .unwrap();
+    bench
+        .until(|g| matches!(g.stage, GuideStage::Focusing {}))
+        .await;
+    // Lose the guide star before resuming.
+    bench.sky.lock().unwrap().clouds = true;
+    let err = hold.resume().await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("lost")
+            || msg.contains("settle")
+            || msg.contains("Stopped")
+            || msg.contains("timeout"),
+        "{msg}"
+    );
+    // The guider was not restarted as a new session.
+    let latest = bench.guider.latest().unwrap();
+    assert_eq!(latest.started_at_ms, guiding.started_at_ms);
+    bench.guider.stop();
+    bench.over().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
