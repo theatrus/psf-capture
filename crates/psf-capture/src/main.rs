@@ -830,15 +830,16 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     if let Err(error) = capture_device::images::reconcile(&journal, &images) {
         tracing::error!(%error, "saved frames need review");
     }
-    journal.append(
+    let boot = journal.append(
         None,
         JournalRecord::Started {
             version: VERSION.into(),
         },
     )?;
     let keeper = Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
+    let mut boundary = (boot.seq, boot.at_ms);
     let parts = Parts {
-        journal,
+        journal: journal.clone(),
         images: Some(images),
         analysts: Some(analysts(catalogs.clone())?),
         sky: true,
@@ -927,6 +928,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             // Match the built-in iOptron sky and its horizon checks.
             state = state.with_site(40., -75.);
         }
+        let checkpoints = state.begin_checkpoint(&setup, boundary.0, boundary.1)?;
         let (changed, stop) = (equipment.changed(), stop.clone());
         let (why, end) = tokio::sync::oneshot::channel();
         capture_server::serve(listener.clone(), state, async move {
@@ -942,9 +944,16 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             true => JournalRecord::Stopping {},
             false => JournalRecord::SetupChanged {},
         };
-        if let Err(e) = rig.record(ending) {
-            tracing::error!(error = %e, "journal");
-        }
+        let recorded = match rig.record(ending) {
+            Ok(entry) => {
+                boundary = (entry.seq, entry.at_ms);
+                true
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "journal");
+                false
+            }
+        };
         if !stops {
             equipment.keep_cold(&setup, workers.as_ref());
         }
@@ -957,11 +966,20 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             // only now, since the mount had to be let go of first
             done.notify_one();
             watched.await?;
+            if recorded && stuck.is_empty() {
+                checkpoints.closed(&journal)?;
+            }
             if let Some(file) = &quit_file {
                 // whoever put it there waits for that
                 let _ = std::fs::remove_file(file);
             }
             return Ok(());
+        }
+        if !recorded {
+            anyhow::bail!("Could not record the setup change");
+        }
+        if stuck.is_empty() {
+            checkpoints.closed(&journal)?;
         }
     }
 }

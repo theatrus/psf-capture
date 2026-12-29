@@ -9,6 +9,8 @@
 //! for operations, captures and autofocus runs, come with the features
 //! that write them.
 
+mod checkpoint;
+
 use capture_types::{DeviceId, FrameAnalysis, FrameSolve, JournalEntry, JournalRecord};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use std::path::Path;
@@ -20,6 +22,10 @@ const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("The checkpoint belongs to a different or closed rig session")]
+    StaleSession,
+    #[error("This rig checkpoint requires a newer Capture version")]
+    NewerCheckpoint,
     #[error("This exposure has no pending write")]
     NoWrite,
     #[error("journal database: {0}")]
@@ -73,6 +79,20 @@ impl Journal {
                  kind TEXT NOT NULL,
                  record TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS rig_checkpoint (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 session TEXT NOT NULL,
+                 current TEXT NOT NULL,
+                 pending TEXT
+             );
+             CREATE TABLE IF NOT EXISTS damaged_checkpoints (
+                 id INTEGER PRIMARY KEY,
+                 found_ms INTEGER NOT NULL,
+                 current TEXT NOT NULL,
+                 pending TEXT
+             );
+             CREATE INDEX IF NOT EXISTS command_outcome ON journal(json_extract(record, '$.issued'))
+                 WHERE kind = 'command_finished';
              CREATE INDEX IF NOT EXISTS latest_run_camera ON journal(
                  json_extract(record, '$.run.request.camera'), seq)
                  WHERE kind = 'exposure_run';

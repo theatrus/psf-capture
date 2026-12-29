@@ -1,0 +1,513 @@
+//! One replaceable rig sample plus the unreviewed origin of a restart.
+//! Rotation is a single FULL synchronous SQLite transaction. A delayed
+//! sample from a former owner cannot overwrite a new or closed session.
+
+use super::{Journal, StoreError};
+use capture_types::{JournalRecord, RecoveryPoint, RigAction, RigCheckpoint, Unfinished};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+const VERSION: u16 = 1;
+const MAX_UNFINISHED: usize = 64;
+
+fn encode(point: &RigCheckpoint) -> Result<String, StoreError> {
+    if point.version != VERSION {
+        return Err(StoreError::NewerCheckpoint);
+    }
+    serde_json::to_string(point).map_err(|source| StoreError::Decode {
+        seq: point.through,
+        source,
+    })
+}
+
+/// A pre-checkpoint journal can still identify a session and unresolved
+/// commands. It cannot attest which equipment occupied a device ID.
+fn legacy(db: &Connection, before: u64) -> Result<Option<RigCheckpoint>, StoreError> {
+    let first: Option<(u64, u64)> = db.query_row(
+        "SELECT seq, at_ms FROM journal WHERE kind = 'started' AND seq < ?1 ORDER BY seq DESC LIMIT 1",
+        [before as i64], |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+    ).optional()?;
+    let Some((first_seq, started_ms)) = first else {
+        return Ok(None);
+    };
+    let (through, at_ms): (u64, u64) = db.query_row(
+        "SELECT seq, at_ms FROM journal WHERE seq < ?1 ORDER BY seq DESC LIMIT 1",
+        [before as i64],
+        |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+    )?;
+    let clean: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM journal WHERE kind = 'stopping' AND seq BETWEEN ?1 AND ?2)",
+        params![first_seq as i64, through as i64],
+        |row| row.get(0),
+    )?;
+    Ok(Some(RigCheckpoint {
+        version: 0,
+        session: format!("journal-{first_seq}"),
+        setup: String::new(),
+        first_seq,
+        started_ms,
+        through,
+        at_ms,
+        clean,
+        devices: vec![],
+        shutters: vec![],
+        runs: vec![],
+        plan: None,
+    }))
+}
+
+/// Receipts can arrive after the last heartbeat or during image recovery.
+/// Only an intent belongs to the old interval. Its completion can be newer.
+fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished>, StoreError> {
+    // The unary + removes SQLite's INTEGER affinity from i.seq. Otherwise the
+    // planner scans every outcome and receipt per intent instead of using
+    // the two JSON expression indexes.
+    let mut query = db.prepare(
+        "SELECT i.seq, i.at_ms, i.device, i.record FROM journal i
+         LEFT JOIN journal f ON f.kind='command_finished'
+              AND json_extract(f.record,'$.issued')=+i.seq AND f.device=i.device
+         WHERE i.kind='command_issued' AND i.seq >= ?1 AND i.seq < ?2
+           AND (f.seq IS NULL OR json_extract(f.record,'$.outcome.result') IN ('uncertain','lost')
+                OR (json_extract(f.record,'$.outcome.result')='done'
+                    AND json_extract(i.record,'$.command.command')='expose'
+                    AND json_extract(i.record,'$.command.save')=1))
+           AND NOT EXISTS (SELECT 1 FROM journal s WHERE s.kind='frame_saved'
+               AND json_extract(s.record,'$.issued')=+i.seq AND s.device=i.device)
+         UNION ALL
+         SELECT o.seq, o.at_ms, o.device, o.record FROM journal o
+         WHERE o.kind='roof_opening' AND o.seq >= ?1 AND o.seq < ?2
+           AND NOT EXISTS (SELECT 1 FROM journal c WHERE c.kind='roof_checked'
+               AND c.seq>o.seq AND json_extract(c.record,'$.roof')=json_extract(o.record,'$.roof'))
+         ORDER BY 1 DESC LIMIT ?3",
+    )?;
+    let mut rows = query.query(params![
+        first as i64,
+        before as i64,
+        MAX_UNFINISHED as i64 + 1
+    ])?;
+    let mut actions = Vec::new();
+    while let Some(row) = rows.next()? {
+        let issued = row.get::<_, i64>(0)? as u64;
+        let body: String = row.get(3)?;
+        let record = serde_json::from_str(&body).map_err(|source| StoreError::Decode {
+            seq: issued,
+            source,
+        })?;
+        let (device, action) = match record {
+            JournalRecord::CommandIssued { command, .. } => {
+                (row.get(2)?, RigAction::from(&command))
+            }
+            JournalRecord::RoofOpening { roof, .. } => (roof, RigAction::OpenRoof),
+            _ => continue,
+        };
+        actions.push(Unfinished {
+            issued,
+            at_ms: row.get::<_, i64>(1)? as u64,
+            device,
+            action,
+        });
+    }
+    Ok(actions)
+}
+
+fn newer(raw: &str, key: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.pointer(key)?.as_u64())
+        .is_some_and(|version| version > u64::from(VERSION))
+}
+
+type Stored = (String, String, Option<String>);
+
+fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoint>, StoreError> {
+    let raw: Option<Stored> = db
+        .query_row(
+            "SELECT session, current, pending FROM rig_checkpoint WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let mut incident = None;
+    let mut damaged = false;
+    if let Some((session, current, prior)) = raw {
+        if newer(&current, "/version")
+            || prior
+                .as_deref()
+                .is_some_and(|p| newer(p, "/previous/version"))
+        {
+            return Err(StoreError::NewerCheckpoint);
+        }
+        let current_point = serde_json::from_str::<RigCheckpoint>(&current)
+            .ok()
+            .filter(|p| p.session == session && p.version == VERSION && p.first_seq <= p.through);
+        if let Some(point) = &current_point
+            && (point.first_seq >= sample.first_seq || session == sample.session)
+        {
+            return Err(StoreError::StaleSession);
+        }
+        let old = prior
+            .as_ref()
+            .and_then(|p| serde_json::from_str::<RecoveryPoint>(p).ok());
+        damaged = current_point.is_none() || (prior.is_some() && old.is_none());
+        if damaged {
+            db.execute(
+                "INSERT INTO damaged_checkpoints (found_ms, current, pending)
+                        VALUES (?1, ?2, ?3)",
+                params![sample.at_ms as i64, current, prior],
+            )?;
+        }
+        incident = old.or_else(|| {
+            current_point.map(|previous| RecoveryPoint {
+                previous,
+                restarts: 0,
+                interrupted: Vec::new(),
+                incomplete: false,
+            })
+        });
+    }
+    if incident.is_none()
+        && let Some(previous) = legacy(db, sample.first_seq)?
+    {
+        incident = Some(RecoveryPoint {
+            previous,
+            restarts: 0,
+            interrupted: Vec::new(),
+            incomplete: true,
+        });
+    }
+    if damaged && incident.is_none() {
+        let mut previous = sample.clone();
+        previous.version = 0;
+        previous.session = "unknown".into();
+        previous.setup.clear();
+        previous.first_seq = 0;
+        previous.started_ms = 0;
+        previous.through = 0;
+        previous.at_ms = 0;
+        previous.devices.clear();
+        previous.shutters.clear();
+        previous.runs.clear();
+        previous.plan = None;
+        incident = Some(RecoveryPoint {
+            previous,
+            restarts: 0,
+            interrupted: Vec::new(),
+            incomplete: true,
+        });
+    }
+    let Some(mut point) = incident else {
+        return Ok(None);
+    };
+    point.restarts = point.restarts.saturating_add(1);
+    let mut missed = unfinished(db, point.previous.first_seq, sample.first_seq)?;
+    point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
+    missed.truncate(MAX_UNFINISHED);
+    point.interrupted = missed;
+    Ok(Some(point))
+}
+
+impl Journal {
+    /// Read the last session and reserve a new one in the same commit.
+    /// `first_seq` is the startup or setup boundary before device commands.
+    pub fn begin_checkpoint(
+        &self,
+        start: &RigCheckpoint,
+    ) -> Result<Option<RecoveryPoint>, StoreError> {
+        if start.clean
+            || start.session.is_empty()
+            || start.first_seq == 0
+            || start.first_seq > start.through
+        {
+            return Err(StoreError::StaleSession);
+        }
+        let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let incident = pending(&tx, start)?;
+        let previous = incident
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|source| StoreError::Decode {
+                seq: start.through,
+                source,
+            })?;
+        tx.execute(
+            "INSERT INTO rig_checkpoint (id, session, current, pending)
+                    VALUES (1, ?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET
+                    session=excluded.session, current=excluded.current, pending=excluded.pending",
+            params![start.session, encode(start)?, previous],
+        )?;
+        tx.commit()?;
+        Ok(incident)
+    }
+
+    /// Replace a heartbeat from this session. Acknowledging a restart and
+    /// recording the checked equipment always succeed or fail together.
+    pub fn save_checkpoint(&self, point: &RigCheckpoint, resolved: bool) -> Result<(), StoreError> {
+        let data = encode(point)?;
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = db.execute(
+            "UPDATE rig_checkpoint SET current=?1,
+                    pending=CASE WHEN ?2 THEN NULL ELSE pending END
+                 WHERE id=1 AND session=?3 AND json_extract(current,'$.clean')=0
+                   AND json_extract(current,'$.first_seq')=?4
+                   AND json_extract(current,'$.through')<=?5",
+            params![
+                data,
+                resolved,
+                point.session,
+                point.first_seq as i64,
+                point.through as i64
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::StaleSession);
+        }
+        Ok(())
+    }
+
+    /// For local diagnostics. Read the current heartbeat without opening
+    /// a new session or acknowledging an interrupted operation.
+    pub fn last_checkpoint(&self) -> Result<Option<RigCheckpoint>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let data: Option<String> = db
+            .query_row("SELECT current FROM rig_checkpoint WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        data.map(|data| {
+            serde_json::from_str(&data).map_err(|source| StoreError::Decode { seq: 0, source })
+        })
+        .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capture_types::{CommandActor, DeviceCommand, DeviceId, Outcome};
+
+    fn start(db: &Journal) -> RigCheckpoint {
+        let row = db
+            .append(
+                None,
+                JournalRecord::Started {
+                    version: "test".into(),
+                },
+            )
+            .unwrap();
+        RigCheckpoint {
+            version: 1,
+            session: row.seq.to_string(),
+            setup: "west".into(),
+            first_seq: row.seq,
+            started_ms: row.at_ms,
+            through: row.seq,
+            at_ms: row.at_ms,
+            clean: false,
+            devices: vec![],
+            shutters: vec![],
+            runs: vec![],
+            plan: None,
+        }
+    }
+
+    fn issue(db: &Journal, camera: &DeviceId) -> u64 {
+        db.append(
+            Some(camera),
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::look(1.),
+                actor: None,
+            },
+        )
+        .unwrap()
+        .seq
+    }
+
+    #[test]
+    fn a_second_crash_keeps_the_original_evidence_and_rejects_delayed_writers() {
+        let db = Journal::in_memory().unwrap();
+        let mut one = start(&db);
+        assert_eq!(db.begin_checkpoint(&one).unwrap(), None);
+        let camera = DeviceId::new("main");
+        let first = issue(&db, &camera);
+        one.through = first;
+        db.save_checkpoint(&one, false).unwrap();
+        let two = start(&db);
+        let before = db.begin_checkpoint(&two).unwrap().unwrap();
+        assert_eq!(before.previous, one);
+        assert_eq!(before.interrupted[0].issued, first);
+        assert_eq!(before.restarts, 1);
+        assert!(matches!(
+            db.save_checkpoint(&one, true),
+            Err(StoreError::StaleSession)
+        ));
+        let second = issue(&db, &DeviceId::new("guide"));
+        let mut three = start(&db);
+        let again = db.begin_checkpoint(&three).unwrap().unwrap();
+        assert_eq!(again.previous, one);
+        assert_eq!(again.restarts, 2);
+        assert_eq!(
+            again
+                .interrupted
+                .iter()
+                .map(|i| i.issued)
+                .collect::<Vec<_>>(),
+            [second, first]
+        );
+        db.save_checkpoint(&three, true).unwrap();
+        three.clean = true;
+        db.save_checkpoint(&three, false).unwrap();
+        three.clean = false;
+        assert!(matches!(
+            db.save_checkpoint(&three, false),
+            Err(StoreError::StaleSession)
+        ));
+        let four = start(&db);
+        let clean = db.begin_checkpoint(&four).unwrap().unwrap();
+        assert!(clean.previous.clean);
+        assert!(clean.interrupted.is_empty());
+        assert_eq!(clean.restarts, 1);
+        assert_eq!(db.last_checkpoint().unwrap(), Some(four));
+    }
+
+    #[test]
+    fn classify_unfinished_commands_after_receipts_are_recovered() {
+        let db = Journal::in_memory().unwrap();
+        db.begin_checkpoint(&start(&db)).unwrap();
+        let camera = DeviceId::new("camera");
+        let saved = issue(&db, &camera);
+        let missing = issue(&db, &camera);
+        for outcome in [
+            Outcome::Done,
+            Outcome::Aborted {
+                reason: "operator".into(),
+            },
+            Outcome::Uncertain {
+                reason: "lost reply".into(),
+            },
+        ] {
+            let issued = issue(&db, &camera);
+            db.append(
+                Some(&camera),
+                JournalRecord::CommandFinished {
+                    issued,
+                    outcome,
+                    measurements: None,
+                },
+            )
+            .unwrap();
+        }
+        let roof = db
+            .append(
+                None,
+                JournalRecord::RoofOpening {
+                    roof: "Roof".into(),
+                    actor: CommandActor::default(),
+                },
+            )
+            .unwrap()
+            .seq;
+        let mut next = start(&db);
+        // Simulate a prepared image recovered after the old daemon died.
+        next.through = db
+            .append(
+                Some(&camera),
+                JournalRecord::FrameSaved {
+                    issued: saved,
+                    frame: None,
+                    file: "one.fits".into(),
+                    bytes: 64,
+                    sha256: "1234".into(),
+                },
+            )
+            .unwrap()
+            .seq;
+        let point = db.begin_checkpoint(&next).unwrap().unwrap();
+        assert_eq!(point.interrupted.len(), 3);
+        assert_eq!(point.interrupted[0].action, RigAction::OpenRoof);
+        assert_eq!(point.interrupted[0].issued, roof);
+        assert_eq!(point.interrupted[1].action, RigAction::Expose);
+        assert_eq!(point.interrupted[2].issued, missing);
+        assert!(!point.interrupted.iter().any(|i| i.issued == saved));
+    }
+
+    #[test]
+    fn an_acknowledged_save_without_a_receipt_is_still_unfinished() {
+        let db = Journal::in_memory().unwrap();
+        db.begin_checkpoint(&start(&db)).unwrap();
+        let camera = DeviceId::new("main");
+        let mut command = DeviceCommand::look(2.);
+        if let DeviceCommand::Expose { save, .. } = &mut command {
+            *save = true;
+        }
+        let issued = db
+            .append(
+                Some(&camera),
+                JournalRecord::CommandIssued {
+                    command,
+                    actor: None,
+                },
+            )
+            .unwrap()
+            .seq;
+        db.append(
+            Some(&camera),
+            JournalRecord::CommandFinished {
+                issued,
+                outcome: Outcome::Done,
+                measurements: None,
+            },
+        )
+        .unwrap();
+        let point = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert_eq!(point.interrupted.len(), 1);
+        assert_eq!(point.interrupted[0].issued, issued);
+    }
+
+    #[test]
+    fn remember_legacy_commands_and_do_not_guess_an_equipment_identity() {
+        let db = Journal::in_memory().unwrap();
+        let old = start(&db);
+        let issued = issue(&db, &DeviceId::new("main"));
+        let point = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert_eq!(point.previous.first_seq, old.first_seq);
+        assert_eq!(point.previous.setup, "");
+        assert_eq!(point.interrupted[0].issued, issued);
+        assert!(!point.previous.clean);
+        assert!(point.incomplete);
+    }
+
+    #[test]
+    fn quarantine_a_broken_sample_and_keep_future_versions_untouched() {
+        let db = Journal::in_memory().unwrap();
+        db.begin_checkpoint(&start(&db)).unwrap();
+        db.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE rig_checkpoint SET current='broken'", [])
+            .unwrap();
+        let second = start(&db);
+        assert!(db.begin_checkpoint(&second).unwrap().unwrap().incomplete);
+        let count: i64 = db
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM damaged_checkpoints", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        db.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE rig_checkpoint SET current=json_set(current,'$.version',109)",
+                [],
+            )
+            .unwrap();
+        let three = start(&db);
+        assert!(matches!(
+            db.begin_checkpoint(&three),
+            Err(StoreError::NewerCheckpoint)
+        ));
+        assert_eq!(db.last_checkpoint().unwrap().unwrap().version, 109);
+    }
+}

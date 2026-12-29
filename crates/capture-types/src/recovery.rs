@@ -1,0 +1,199 @@
+//! Persisted evidence for a restart. No field is an instruction to drive
+//! hardware. Commands and actual file receipts remain in the journal.
+use crate::{
+    Backend, CoverPosition, DeviceClass, DeviceId, ExposureStage, LampState, PlanStage,
+    PositionState, RoofState,
+};
+use serde::{Deserialize, Serialize};
+
+/// Only readings that matter when identifying or checking a device.
+/// No credentials, power revisions, lease owners or cached pixels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "class", rename_all = "snake_case")]
+pub enum EquipmentReading {
+    Camera {
+        model: Option<String>,
+        gain: Option<i32>,
+        offset: Option<i32>,
+        temperature_c: Option<f64>,
+        target_c: Option<i32>,
+    },
+    Mount {
+        model: Option<String>,
+        ra_hours: f64,
+        dec_degrees: f64,
+        position_state: PositionState,
+        tracking: bool,
+        parked: bool,
+        slewing: bool,
+    },
+    Focuser {
+        position: i32,
+        moving: bool,
+    },
+    FilterWheel {
+        slot: Option<u32>,
+        filter: Option<String>,
+        moving: bool,
+    },
+    Rotator {
+        degrees: f64,
+        moving: bool,
+    },
+    CoverCalibrator {
+        cover: CoverPosition,
+        lamp: LampState,
+        brightness: Option<u32>,
+    },
+    Switch {
+        channels: Vec<OutputReading>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct OutputReading {
+    pub id: u16,
+    pub name: String,
+    pub value: Option<f64>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EquipmentMark {
+    pub id: DeviceId,
+    pub name: String,
+    pub class: DeviceClass,
+    pub backend: Backend,
+    pub connected: bool,
+    pub observed_ms: Option<u64>,
+    pub reading: Option<EquipmentReading>,
+    pub operation: Option<RigAction>,
+    pub owner: Option<String>,
+    pub since_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ShutterMark {
+    pub name: String,
+    pub observed_ms: Option<u64>,
+    pub state: Option<RoofState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunMark {
+    pub camera: DeviceId,
+    pub started_at_ms: u64,
+    pub stage: ExposureStage,
+    pub saved: u64,
+    pub next_step: Option<u32>,
+    pub tracking: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanMark {
+    pub started_at_ms: u64,
+    pub stage: PlanStage,
+    pub target: Option<String>,
+    pub saved: u64,
+}
+
+/// One coherent, bounded sample. The journal may be ahead of this sample.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RigCheckpoint {
+    pub version: u16,
+    pub session: String,
+    pub setup: String,
+    pub first_seq: u64,
+    pub started_ms: u64,
+    pub through: u64,
+    pub at_ms: u64,
+    pub clean: bool,
+    pub devices: Vec<EquipmentMark>,
+    pub shutters: Vec<ShutterMark>,
+    pub runs: Vec<RunMark>,
+    pub plan: Option<PlanMark>,
+}
+
+/// A description only. Arguments and permissions never survive as commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RigAction {
+    Power,
+    Cover,
+    Lamp,
+    Rotate,
+    Slew,
+    Abort,
+    Tracking,
+    Park,
+    Unpark,
+    FindHome,
+    SetHome,
+    ConfirmPosition,
+    PulseGuide,
+    RetrySave,
+    Expose,
+    SetCamera,
+    Cool,
+    CoolerOff,
+    MoveFocuser,
+    SelectFilter,
+    OpenRoof,
+}
+
+impl From<&crate::DeviceCommand> for RigAction {
+    fn from(cmd: &crate::DeviceCommand) -> Self {
+        use crate::DeviceCommand as C;
+        match cmd {
+            C::Power { .. } => Self::Power,
+            C::Cover { .. } => Self::Cover,
+            C::Lamp { .. } => Self::Lamp,
+            C::Rotate { .. } => Self::Rotate,
+            C::Slew { .. } => Self::Slew,
+            C::Abort { .. } => Self::Abort,
+            C::Tracking { .. } => Self::Tracking,
+            C::Park { .. } => Self::Park,
+            C::Unpark { .. } => Self::Unpark,
+            C::FindHome { .. } => Self::FindHome,
+            C::SetHome { .. } => Self::SetHome,
+            C::ConfirmPosition { .. } => Self::ConfirmPosition,
+            C::PulseGuide { .. } => Self::PulseGuide,
+            C::RetrySave { .. } => Self::RetrySave,
+            C::Expose { .. } => Self::Expose,
+            C::SetCamera { .. } => Self::SetCamera,
+            C::Cool { .. } => Self::Cool,
+            C::CoolerOff { .. } => Self::CoolerOff,
+            C::MoveFocuser { .. } => Self::MoveFocuser,
+            C::SelectFilter { .. } => Self::SelectFilter,
+        }
+    }
+}
+
+/// An issued operation without conclusive completion evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Unfinished {
+    pub issued: u64,
+    pub at_ms: u64,
+    pub device: String,
+    pub action: RigAction,
+}
+
+/// The last unresolved checkpoint survives another process loss.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecoveryPoint {
+    pub previous: RigCheckpoint,
+    pub restarts: u32,
+    /// A missing or unreadable sample cannot establish equipment identity.
+    pub incomplete: bool,
+    pub interrupted: Vec<Unfinished>,
+}

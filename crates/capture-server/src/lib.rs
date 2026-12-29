@@ -185,6 +185,8 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 pub mod access;
 pub mod accounts;
 mod alerts;
+mod checkpoint;
+pub use checkpoint::Checkpoints;
 mod captures;
 mod console;
 pub mod live;
@@ -247,6 +249,7 @@ pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
     alerts: alerts::Delivery,
+    checkpoints: Option<Checkpoints>,
     previews: preview::Pool,
     stacks: captures::stack::Cache,
     reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
@@ -294,6 +297,7 @@ impl AppState {
             access: access.into(),
             equipment: None,
             alerts: alerts::Delivery::default(),
+            checkpoints: None,
             previews: preview::Pool::new(None),
             stacks: captures::stack::Cache::default(),
             reviewed: Arc::default(),
@@ -2124,6 +2128,7 @@ pub async fn serve(
     let (director, safety) = (state.director.clone(), state.safety.clone());
     // before a plan goes on that has to ask it
     let _alerts = state.alerts.start(&state.rig);
+    let checkpoints = checkpoint::watch(&state);
     exposures.watch_safety_hooks();
     safety.begin();
     director.begin();
@@ -2142,6 +2147,9 @@ pub async fn serve(
             safety.finish_opening().await;
         })
         .await?;
+    if let Some(sampler) = checkpoints {
+        sampler.await.map_err(std::io::Error::other)?;
+    }
     // its devices are about to go
     let _ = tokio::time::timeout(GUIDING_END, guider.ended()).await;
     Ok(())

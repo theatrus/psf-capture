@@ -2615,6 +2615,46 @@ export type SafetyStep = "warming" | "stopping" | "parking" | "opening" | "closi
 export type RoofCheck = { roof: string, weather: Array<string>, parked: Array<string>, simulated: boolean, confirmation: string, expires_ms: number, };
 
 /**
+ * A description only. Arguments and permissions never survive as commands.
+ */
+export type RigAction = "power" | "cover" | "lamp" | "rotate" | "slew" | "abort" | "tracking" | "park" | "unpark" | "find_home" | "set_home" | "confirm_position" | "pulse_guide" | "retry_save" | "expose" | "set_camera" | "cool" | "cooler_off" | "move_focuser" | "select_filter" | "open_roof";
+
+export type OutputReading = { id: number, name: string, value: number | null, enabled: boolean | null, };
+
+/**
+ * Only readings that matter when identifying or checking a device.
+ * No credentials, power revisions, lease owners or cached pixels.
+ */
+export type EquipmentReading = { "class": "camera", model: string | null, gain: number | null, offset: number | null, temperature_c: number | null, target_c: number | null, } | { "class": "mount", model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, tracking: boolean, parked: boolean, slewing: boolean, } | { "class": "focuser", position: number, moving: boolean, } | { "class": "filter_wheel", slot: number | null, filter: string | null, moving: boolean, } | { "class": "rotator", degrees: number, moving: boolean, } | { "class": "cover_calibrator", cover: CoverPosition, lamp: LampState, brightness: number | null, } | { "class": "switch", channels: Array<OutputReading>, };
+
+export type EquipmentMark = { id: DeviceId, name: string, class: DeviceClass, backend: Backend, connected: boolean, observed_ms: number | null, reading: EquipmentReading | null, operation: RigAction | null, owner: string | null, since_ms: number | null, };
+
+export type ShutterMark = { name: string, observed_ms: number | null, state: RoofState | null, };
+
+export type RunMark = { camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
+
+export type PlanMark = { started_at_ms: number, stage: PlanStage, target: string | null, saved: number, };
+
+/**
+ * One coherent, bounded sample. The journal may be ahead of this sample.
+ */
+export type RigCheckpoint = { version: number, session: string, setup: string, first_seq: number, started_ms: number, through: number, at_ms: number, clean: boolean, devices: Array<EquipmentMark>, shutters: Array<ShutterMark>, runs: Array<RunMark>, plan: PlanMark | null, };
+
+/**
+ * An issued operation without conclusive completion evidence.
+ */
+export type Unfinished = { issued: number, at_ms: number, device: string, action: RigAction, };
+
+/**
+ * The last unresolved checkpoint survives another process loss.
+ */
+export type RecoveryPoint = { previous: RigCheckpoint, restarts: number,
+/**
+ * A missing or unreadable sample cannot establish equipment identity.
+ */
+incomplete: boolean, interrupted: Array<Unfinished>, };
+
+/**
  * Has a source count as unsafe until the rig has done what it asks for.
  */
 export type SafetyDrill = {
