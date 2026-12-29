@@ -321,6 +321,7 @@ impl IntoResponse for ApiError {
                     DeviceError::Failed(_) => StatusCode::BAD_GATEWAY,
                     DeviceError::Lost(_) => StatusCode::SERVICE_UNAVAILABLE,
                     DeviceError::Uncertain(_) => StatusCode::GATEWAY_TIMEOUT,
+                    DeviceError::Storage(_) => StatusCode::INSUFFICIENT_STORAGE,
                 };
                 (status, e.kind(), e.to_string())
             }

@@ -14,7 +14,7 @@ pub mod sky;
 pub mod solver;
 pub mod worker;
 
-use capture_device::images::{Exposure, Images, Saved};
+use capture_device::images::{Exposure, Images, Saved, Stage};
 use capture_types::{DeviceId, ImageType};
 use chrono::{Local, NaiveDateTime, TimeDelta};
 use seiza_fits::{ImagePart, ImageSamples, long_path, sync_file, write_images_to};
@@ -36,6 +36,8 @@ pub enum SaveError {
         path: PathBuf,
         error: std::io::Error,
     },
+    #[error("The journal could not prepare the file: {0}")]
+    Journal(String),
     #[error("the file could not be written: {0}")]
     Fits(#[from] seiza_fits::FitsError),
 }
@@ -64,7 +66,7 @@ impl ImageFolder {
         &self.folder
     }
 
-    fn write(&self, exposure: &Exposure) -> Result<Saved, SaveError> {
+    fn write(&self, exposure: &Exposure, stage: &mut Stage<'_>) -> Result<Saved, SaveError> {
         let started = header::started(exposure).with_timezone(&Local);
         let started = started.naive_local();
         let folder = match exposure.folder {
@@ -84,7 +86,7 @@ impl ImageFolder {
             },
             headers: &headers,
         };
-        self.place(&folder, &stem, "fits", |out| {
+        self.place(&folder, &stem, "fits", stage, |out| {
             Ok(write_images_to(out, &[image])?)
         })
     }
@@ -96,6 +98,7 @@ impl ImageFolder {
         inside: &str,
         stem: &str,
         extension: &str,
+        stage: &mut Stage<'_>,
         write: impl FnOnce(&mut dyn Write) -> Result<(), SaveError>,
     ) -> Result<Saved, SaveError> {
         let folder = self.folder.join(inside);
@@ -109,6 +112,13 @@ impl ImageFolder {
             .suffix(".part")
             .tempfile_in(folder)
             .map_err(at(folder))?;
+        let temp = file
+            .path()
+            .file_name()
+            .expect("temporary name")
+            .to_string_lossy();
+        let temporary = format!("{inside}/{temp}");
+        stage(&temporary, None).map_err(SaveError::Journal)?;
         let (bytes, sha256) = {
             let mut out = Hashed::new(BufWriter::with_capacity(1 << 20, file.as_file_mut()));
             write(&mut out)?;
@@ -123,17 +133,28 @@ impl ImageFolder {
                 _ => format!("{stem}_{copy}.{extension}"),
             };
             let path = folder.join(&name);
+            if path.try_exists().map_err(at(&path))? {
+                continue;
+            }
+            let saved = Saved {
+                file: format!("{inside}/{name}"),
+                bytes,
+                sha256: sha256.clone(),
+            };
+            // A power failure after this point leaves a verified part or a
+            // complete final file. Preserve both if publication is uncertain.
+            sync_folder(folder);
+            stage(&temporary, Some(&saved)).map_err(SaveError::Journal)?;
             match file.persist_noclobber(&path) {
                 Ok(_) => {
                     sync_folder(folder);
-                    return Ok(Saved {
-                        file: format!("{inside}/{name}"),
-                        bytes,
-                        sha256,
-                    });
+                    return Ok(saved);
                 }
                 Err(e) if path.exists() => file = e.file,
-                Err(e) => return Err(at(&path)(e.error)),
+                Err(e) => {
+                    let _ = e.file.keep();
+                    return Err(at(&path)(e.error));
+                }
             }
         }
         let taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
@@ -191,7 +212,16 @@ impl Images for ImageFolder {
     }
 
     fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
-        self.write(exposure).map_err(|e| e.to_string())
+        self.write(exposure, &mut |_, _| Ok(()))
+            .map_err(|e| e.to_string())
+    }
+
+    fn save_tracked(&self, exposure: &Exposure, stage: &mut Stage<'_>) -> Result<Saved, String> {
+        self.write(exposure, stage).map_err(|e| e.to_string())
+    }
+
+    fn recover(&self, temporary: &str, saved: &Saved, issued: u64) -> Result<(), String> {
+        review::recover(&self.folder, temporary, saved, issued)
     }
 
     fn load(&self, saved: &Saved, issued: u64) -> Result<capture_device::Frame, String> {
@@ -215,7 +245,7 @@ impl Images for ImageFolder {
 
     fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String> {
         let (stem, extension) = name.rsplit_once('.').unwrap_or((name, "txt"));
-        self.place(folder, stem, extension, |out| {
+        self.place(folder, stem, extension, &mut |_, _| Ok(()), |out| {
             out.write_all(bytes).map_err(at(Path::new(name)))
         })
         .map_err(|e| e.to_string())

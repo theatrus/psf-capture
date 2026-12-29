@@ -282,6 +282,10 @@ impl ExposureRuns {
                 "{camera} already has a run. End that one first"
             )));
         }
+        // A run stamp must be unique even with a coarse observing clock.
+        let started_at_ms = runs.get(&camera).map_or(started_at_ms, |previous| {
+            started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
+        });
         let run = ExposureRun {
             started_at_ms,
             deadline,
@@ -485,6 +489,8 @@ impl ExposureRuns {
                 self.not_lent(camera)?;
                 // the equipment may have changed since
                 self.check(&kept.run.request)?;
+                reconcile(&self.rig, &mut kept.run)
+                    .map_err(|e| DeviceError::Storage(e.to_string()))?;
             }
             kept.run.stage = ExposureStage::Running {};
             kept.wanted.send_replace(Wanted::Frames);
@@ -501,6 +507,8 @@ impl ExposureRuns {
             // nobody works on a paused run
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
             if paused {
+                reconcile(&self.rig, &mut kept.run)
+                    .map_err(|e| DeviceError::Storage(e.to_string()))?;
                 kept.run.focus_next = None;
                 kept.run.action_next = None;
             }
@@ -631,6 +639,7 @@ impl ExposureRuns {
     }
 
     fn check(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
+        self.rig.storage_clear(&request.camera)?;
         self.check_settings(request)?;
         if needs_the_sky(request)
             && let Some(why) = self.safety.forbids()
@@ -714,6 +723,28 @@ fn paused(reason: impl Into<String>) -> ExposureStage {
     }
 }
 
+fn count(run: &ExposureRun) -> u64 {
+    run.taken.iter().map(|&n| u64::from(n)).sum()
+}
+
+/// A frame can finish before the run's next checkpoint or after its
+/// timeout. Only advance over contiguous receipts from this run.
+fn reconcile(rig: &Rig, run: &mut ExposureRun) -> Result<(), StoreError> {
+    let mut total = count(run);
+    for position in rig
+        .journal()
+        .saved_positions(&run.request.camera, run.started_at_ms, total)?
+    {
+        if position != total + 1 {
+            break;
+        }
+        let Some(index) = run.next_step() else { break };
+        run.taken[index] += 1;
+        total = position;
+    }
+    Ok(())
+}
+
 /// Each camera's last run in the journal.
 fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
     let mut runs = Runs::new();
@@ -721,7 +752,11 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
         let JournalRecord::ExposureRun { run } = entry.record else {
             continue;
         };
+        if runs.contains_key(&run.request.camera) {
+            continue;
+        }
         let mut run = *run;
+        reconcile(rig, &mut run)?;
         if !run.stage.ended() && !matches!(run.stage, ExposureStage::Paused { .. }) {
             run.stage = paused("The daemon stopped during the run");
         }
@@ -734,6 +769,32 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
         });
     }
     Ok(runs)
+}
+
+fn refresh_late(rig: &Rig, runs: &Mutex<Runs>, camera: &DeviceId, stamp: u64) {
+    let mut runs = lock(runs);
+    let Some(kept) = runs.get_mut(camera) else {
+        return;
+    };
+    let run = &mut kept.run;
+    if run.started_at_ms != stamp
+        || !matches!(
+            run.stage,
+            ExposureStage::Paused { .. } | ExposureStage::Ended { .. }
+        )
+    {
+        return;
+    }
+    let before = count(run);
+    if let Err(e) = reconcile(rig, run) {
+        tracing::error!(error=%e,"checking delayed frame");
+    } else if before != count(run) {
+        if matches!(run.stage, ExposureStage::Paused { .. }) {
+            run.stage = paused("Frame saved");
+        }
+        record(rig, run);
+        publish(rig, run);
+    }
 }
 
 /// What a run is to do beside its steps.
@@ -798,6 +859,11 @@ impl Worker {
         let mut failures = 0;
         while let Some((index, step)) = self.next() {
             let taken = self.take(&step).await;
+            if matches!(&taken, Err(Miss::Pause(_)))
+                && self.rig.storage_clear(&self.camera).is_err()
+            {
+                return self.pause("Save pending. Check the image folder".into());
+            }
             if taken.is_err() && self.ops.overruled() {
                 if step.image_type == ImageType::Light {
                     let now = self.ops.safety().forbids();
@@ -845,9 +911,13 @@ impl Worker {
     }
 
     fn pause(&self, reason: String) {
+        let mut events = self.rig.bus().subscribe(None).receiver;
         tracing::warn!(camera = %self.camera, reason, "the exposure run paused");
         self.update(|kept| {
             kept.light_started = false;
+            if let Err(e) = reconcile(&self.rig, &mut kept.run) {
+                tracing::error!(error=%e,"checking delayed frame");
+            }
             kept.run.stage = match *kept.wanted.borrow() {
                 Wanted::End => ExposureStage::Ended {},
                 _ => paused(reason),
@@ -857,6 +927,33 @@ impl Worker {
                 kept.run.action_next = None;
             }
             true
+        });
+        // No equipment hold while the disk catches up. Subscribe before
+        // checking the receipt so a fast writer cannot race the pause.
+        let camera = self.camera.clone();
+        let rig = self.rig.clone();
+        let runs = self.runs.clone();
+        let mut closing = self.closing.clone();
+        let stamp = lock(&runs)[&camera].run.started_at_ms;
+        if rig.storage_clear(&camera).is_ok() {
+            refresh_late(&rig, &runs, &camera, stamp);
+            return;
+        }
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = closing.wait_for(|closed|*closed) => return,
+                    event = events.recv() => match event {
+                        Ok(event) if !matches!(event.kind, EventKind::Journal {..}) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        _ => {}
+                    }
+                }
+                if rig.storage_clear(&camera).is_ok() {
+                    refresh_late(&rig, &runs, &camera, stamp);
+                    return;
+                }
+            }
         });
     }
 
@@ -1112,8 +1209,16 @@ impl Worker {
             return Ok(false);
         }
         let target = self.plan().on.filter(|_| light);
-        let metadata = target.as_ref().map(|on| capture_device::Metadata {
-            target: Some((on.ra_hours * 15., on.dec_degrees)),
+        let position = {
+            let runs = lock(&self.runs);
+            let run = &runs[&self.camera].run;
+            (run.started_at_ms, count(run) + 1)
+        };
+        let metadata = Some(capture_device::Metadata {
+            run_frame: Some(position),
+            target: target
+                .as_ref()
+                .map(|on| (on.ra_hours * 15., on.dec_degrees)),
             ..Default::default()
         });
         let object = target.and_then(|on| on.name);

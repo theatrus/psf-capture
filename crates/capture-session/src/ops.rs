@@ -55,6 +55,7 @@ impl From<DeviceError> for Miss {
     fn from(e: DeviceError) -> Self {
         match e {
             DeviceError::Aborted(_) => stopped(),
+            DeviceError::Storage(reason) => Self::Pause(reason),
             e => Self::Failed(e),
         }
     }

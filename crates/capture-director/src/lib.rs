@@ -613,6 +613,10 @@ impl Shared {
                 sha256,
             });
         }
+        self.count_frame();
+    }
+
+    fn count_frame(&self) {
         self.change_run(|run| run.taken += 1);
         let mut now = self.lock();
         let taken = now.run.as_ref().map_or(0, |run| run.taken);
@@ -645,7 +649,7 @@ impl Shared {
     /// until [`Shared::go_on`] says what becomes of it.
     fn reopen(&self) {
         let now = self.lock();
-        let (folder, held, running) = (
+        let (folder, held, mut running) = (
             now.folder.clone(),
             now.kept.work.clone(),
             now.kept.running.clone(),
@@ -655,6 +659,12 @@ impl Shared {
         let held = held.filter(|held| held.standing == Standing::Started);
         if let Some((folder, held)) = folder.zip(held) {
             let opened = Work::open(&folder, held.id, now_ms()).and_then(|work| {
+                if camera
+                    .as_ref()
+                    .is_some_and(|camera| self.rig.storage_clear(camera).is_err())
+                {
+                    return Ok((work, None));
+                }
                 let frame = work.recover(camera.as_ref(), &self.saved(), now_ms());
                 frame.map(|frame| (work, frame)).map_err(|e| e.to_string())
             });
@@ -662,6 +672,13 @@ impl Shared {
                 Ok((work, frame)) => {
                     if let Some(frame) = frame {
                         self.have(frame);
+                        if let Some(running) = &mut running {
+                            running.taken += 1;
+                            if let Err(e) = self.lock().keep(|k| k.running = Some(running.clone()))
+                            {
+                                tracing::error!(error=%e,"counting recovered frame");
+                            }
+                        }
                     }
                     self.lock().work = Some(Arc::new(work));
                 }
@@ -753,6 +770,7 @@ impl Shared {
 
     /// Whether the rig can begin a plan's frames with `camera`.
     fn ready(&self, camera: &DeviceId, settings: &DirectorSettings) -> Result<(), DeviceError> {
+        self.rig.storage_clear(camera)?;
         if self.rig.behind(camera, DeviceClass::Mount).is_none() {
             return Err(rejected(format!("{camera} has no mount to point it")));
         }

@@ -718,6 +718,9 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     let images = images.open(&folder)?;
     tracing::info!(folder = %images.folder().display(), "images");
     let journal = Arc::new(journal);
+    if let Err(error) = capture_device::images::reconcile(&journal, &images) {
+        tracing::error!(%error, "saved frames need review");
+    }
     journal.append(
         None,
         JournalRecord::Started {

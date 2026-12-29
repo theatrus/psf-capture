@@ -35,6 +35,7 @@ pub struct Metadata {
     /// The requested target in J2000 degrees, independent of mount feedback.
     pub target: Option<(f64, f64)>,
     pub plan_capture_id: Option<String>,
+    pub run_frame: Option<(u64, u64)>,
     /// A calibration identifier only when supplied by the producer.
     pub calibration_id: Option<String>,
     /// Half-flux radius measured on this raw frame before file creation.
@@ -99,6 +100,7 @@ impl Frame {
             metadata: Metadata::default(),
             summary: FrameSummary {
                 plan_capture_id: None,
+                run_frame: None,
                 guide_rms_arcsec: None,
                 bayer: shot.sensor.bayer.map(str::to_owned),
                 object: None,

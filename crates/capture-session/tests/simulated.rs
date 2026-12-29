@@ -791,11 +791,15 @@ async fn a_restart_finds_it_paused_where_it_was() {
     };
     let (run, reason) = bench.paused().await;
     assert!(reason.unwrap().contains("daemon stopped"));
-    assert_eq!(run.taken, left.taken);
+    // The camera may have finished one more frame after the run task
+    // closed. The on-disk receipts are authoritative.
+    assert!((left.taken[0]..=left.taken[0] + 1).contains(&run.taken[0]));
+    assert_eq!(run.taken[0] as usize, bench.files().len());
     bench.runs.resume(&id("camera")).unwrap();
     let run = bench.until(|run| run.stage.ended()).await;
     assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4]));
 
+    assert_eq!(bench.files().len(), 4);
     // and one that is over stays so
     let again = ExposureRuns::new(
         bench.rig.clone(),

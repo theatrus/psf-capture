@@ -407,6 +407,10 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub plan_capture_id: Option<String>,
+    /// Start of the local run and the one-based frame number across rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub run_frame: Option<(u64, u64)>,
     /// RMS over the settled guide samples during this exposure, in arcseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -764,6 +768,12 @@ pub enum JournalRecord {
         bytes: u64,
         /// The file's SHA-256, in hex.
         sha256: String,
+    },
+    /// The temporary file had no verified receipt. It must not be counted.
+    FrameInterrupted {
+        issued: u64,
+        temporary: String,
+        reason: String,
     },
     /// The device's connection changed.
     ConnectionChanged { connection: Connection },

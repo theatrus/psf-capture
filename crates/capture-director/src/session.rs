@@ -94,6 +94,7 @@ pub(crate) struct Session {
     held: bool,
     /// The ledger failed, so this work cannot go on.
     broken: bool,
+    pending_save: Option<Arc<Work>>,
     /// The target the mount was centred on, and where that was.
     on: Option<(String, CenterOn)>,
     /// The lights through each filter since the last dither.
@@ -162,6 +163,7 @@ impl Session {
             attended,
             held: false,
             broken: false,
+            pending_save: None,
             on: None,
             undithered: BTreeMap::new(),
             failures: 0,
@@ -316,6 +318,9 @@ impl Session {
         });
         self.shared.record(JournalRecord::PlanPaused { reason });
         loop {
+            if let Err(e) = self.reconcile_save() {
+                return Some(End::Stopped(e));
+            }
             let (now, dawn) = self.times();
             if now >= dawn {
                 if self.ops.wanted() == Wanted::End {
@@ -335,6 +340,9 @@ impl Session {
                 () = tokio::time::sleep(Duration::from_millis((dawn-now).min(1000))) => {}
             }
         }
+        if let Err(e) = self.reconcile_save() {
+            return Some(End::Stopped(e));
+        }
         if self.ops.wanted() == Wanted::Frames {
             self.ops.after_manual_work();
             self.resting = false;
@@ -346,6 +354,24 @@ impl Session {
             let _ = self.shared.look().await;
         }
         None
+    }
+
+    /// A late managed light still belongs to its reservation. Recovery
+    /// consumes that reservation once before we ask for more work.
+    fn reconcile_save(&mut self) -> Result<(), String> {
+        let camera = self.ops.camera().id();
+        if self.pending_save.is_none() || self.shared.rig.storage_clear(camera).is_err() {
+            return Ok(());
+        }
+        if let Some(work) = self.pending_save.take()
+            && let Some(frame) = work
+                .recover(Some(camera), &self.shared.saved(), now_ms())
+                .map_err(|e| e.to_string())?
+        {
+            self.shared.have(frame);
+            self.shared.count_frame();
+        }
+        Ok(())
     }
 
     /// Waits before another try.
@@ -705,6 +731,15 @@ impl Session {
             .ops
             .expose(seconds, ImageType::Light, name, Some(metadata))
             .await;
+        if let Err(DeviceError::Storage(reason)) = &taken {
+            // Leave the reservation open until the writer reports a
+            // receipt, including when the daemon stops during the hold.
+            if self.ops.wanted() == Wanted::Frames {
+                self.shared.pause_for(Some(reason.clone()))?;
+            }
+            self.pending_save = Some(work.clone());
+            return Ok(false);
+        }
         let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
         let recorded = work.exposed(&capture, elapsed, outcome(&taken, |_| true));

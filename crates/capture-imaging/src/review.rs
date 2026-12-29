@@ -7,11 +7,77 @@ use seiza_fits::{FitsImage, Pixels};
 use std::path::{Component, Path};
 
 pub(super) fn load(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
+    if !saved.file.ends_with(".fits") {
+        return Err("Invalid capture file".into());
+    }
+    read(root, saved, issued)
+}
+
+/// Verify both names under the configured image folder. Never replace
+/// another frame, even after an interrupted rename.
+pub(super) fn recover(
+    root: &Path,
+    temporary: &str,
+    saved: &Saved,
+    issued: u64,
+) -> Result<(), String> {
+    let part = Path::new(temporary);
+    let final_path = Path::new(&saved.file);
+    if part.parent() != final_path.parent()
+        || !part
+            .file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|n| n.starts_with(".saving-") && n.ends_with(".part"))
+        || !saved.file.ends_with(".fits")
+        || !final_path
+            .components()
+            .all(|p| matches!(p, Component::Normal(_)))
+    {
+        return Err("Invalid staged capture path".into());
+    }
+    let final_name = root.join(final_path);
+    if !final_name.try_exists().map_err(|e| e.to_string())? {
+        read(
+            root,
+            &Saved {
+                file: temporary.into(),
+                ..saved.clone()
+            },
+            issued,
+        )?;
+        let source = root.join(part);
+        if source
+            .symlink_metadata()
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Invalid staged file".into());
+        }
+        // A hard link publishes the original bytes without clobbering a
+        // concurrent writer. Some shares do not support links.
+        if std::fs::hard_link(&source, &final_name).is_err() {
+            let folder = final_name.parent().ok_or("Missing parent folder")?;
+            let mut copy = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+            let mut original = std::fs::File::open(&source).map_err(|e| e.to_string())?;
+            std::io::copy(&mut original, &mut copy).map_err(|e| e.to_string())?;
+            seiza_fits::sync_file(copy.as_file()).map_err(|e| e.to_string())?;
+            copy.persist_noclobber(&final_name)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(folder) = final_name.parent() {
+            super::sync_folder(folder);
+        }
+    }
+    load(root, saved, issued)?;
+    Ok(())
+}
+
+fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
     let file = Path::new(&saved.file);
     if !file
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
-        || !saved.file.ends_with(".fits")
     {
         return Err("Invalid capture file".into());
     }

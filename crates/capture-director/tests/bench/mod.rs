@@ -150,7 +150,9 @@ impl Analyst for Solves {
     }
 }
 
+mod storage;
 pub struct Bench {
+    pub disk: Arc<storage::Disk>,
     pub guard: Guard,
     pub rig: Arc<Rig>,
     pub runs: Arc<ExposureRuns>,
@@ -243,7 +245,10 @@ impl Bench {
         }
         let images = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let folder: Arc<dyn Images> = Arc::new(ImageFolder::open(images.path(), 0).unwrap());
+        let disk = Arc::new(storage::Disk::new(
+            ImageFolder::open(images.path(), 0).unwrap(),
+        ));
+        let folder: Arc<dyn Images> = disk.clone();
         let shift = Shift::default();
         let seen = shift.clone();
         let guide = SimCamera::new(320, 240)
@@ -320,6 +325,7 @@ impl Bench {
         assert!(state.plan.is_some(), "{state:?}");
         Self {
             guard,
+            disk,
             rig,
             runs,
             safety,

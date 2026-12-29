@@ -10,6 +10,8 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
+#[path = "storage.rs"]
+mod storage;
 use crate::Metadata;
 use crate::analysis::{Analysts, Desk, Finding, InProcess, Job};
 use crate::bus::EventBus;
@@ -397,7 +399,7 @@ impl DeviceHandle {
         let mut changes = self.snapshot.clone();
         let running = changes.borrow().running.clone();
         let Some(running) = running else { return };
-        let most = self.config.command_deadline + running.duration();
+        let most = self.deadline(&running);
         let idle = changes.wait_for(|s| s.running.is_none());
         let _ = tokio::time::timeout(most, idle).await;
     }
@@ -502,11 +504,21 @@ impl DeviceHandle {
         self.answer(sent).await.map(drop)
     }
 
+    fn deadline(&self, command: &DeviceCommand) -> Duration {
+        let mut deadline = self.config.command_deadline + command.duration();
+        if matches!(command, DeviceCommand::Expose { save: true, .. })
+            && let Some(images) = &self.board.shared.images
+        {
+            deadline += images.write_deadline() * 2;
+        }
+        deadline
+    }
+
     fn send(&self, command: DeviceCommand, output: Output) -> Result<Sent, DeviceError> {
         self.may(&command)?;
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
-        let deadline = self.config.command_deadline + command.duration();
+        let deadline = self.deadline(&command);
         let (reply, answer) = oneshot::channel();
         if matches!(command, DeviceCommand::Abort {}) {
             self.interrupt.raise();
@@ -598,7 +610,7 @@ pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
         Err(DeviceError::Lost(reason)) => Outcome::Lost {
             reason: reason.clone(),
         },
-        Err(DeviceError::Uncertain(reason)) => Outcome::Uncertain {
+        Err(DeviceError::Uncertain(reason) | DeviceError::Storage(reason)) => Outcome::Uncertain {
             reason: reason.clone(),
         },
     }
@@ -703,6 +715,7 @@ struct Owner {
     blocked: bool,
     /// Enriched summary kept alongside the driver's newest frame.
     saved: Option<FrameSummary>,
+    late: Option<mpsc::Receiver<Result<FrameSummary, DeviceError>>>,
     /// A camera's desk, where its frames are measured.
     desk: Option<Desk>,
     /// A frame to leave there once it has been published.
@@ -761,6 +774,7 @@ fn spawn(
         shared,
         blocked: false,
         saved: None,
+        late: None,
         desk,
         unmeasured: None,
     };
@@ -799,6 +813,22 @@ impl Owner {
                 }) => {
                     if matches!(command, DeviceCommand::Abort {}) {
                         self.interrupt.lower();
+                    }
+                    // This is the last serialized boundary before the
+                    // shutter. An older run task may have already sent
+                    // the same position when it was cancelled.
+                    if let Some(position) = output.metadata.as_ref().and_then(|m| m.run_frame) {
+                        match self.shared.journal.run_receipt(&self.id, position) {
+                            Ok(Some(frame)) => {
+                                let _ = reply.send(Ok(Some(frame)));
+                                continue;
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(DeviceError::Storage(e.to_string())));
+                                continue;
+                            }
+                            Ok(None) => {}
+                        }
                     }
                     let result = self.execute(command, output).map(|()| {
                         self.unmeasured
@@ -876,7 +906,7 @@ impl Owner {
                 };
                 let images = self.shared.images.clone().filter(|_| save);
                 match &images {
-                    Some(images) => images.ready().map_err(DeviceError::Rejected)?,
+                    Some(images) => self.storage_ready(images.clone())?,
                     None if save => {
                         return Err(DeviceError::Rejected(
                             "This rig has no folder to save images in".into(),
@@ -905,7 +935,7 @@ impl Owner {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
                 };
-                self.keep(images.as_deref(), issued, before, output, object, motion)
+                self.keep(images, issued, before, output, object, motion)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -971,7 +1001,7 @@ impl Owner {
     /// be measured. A frame that could not be saved can still be seen.
     fn keep(
         &mut self,
-        images: Option<&dyn Images>,
+        images: Option<Arc<dyn Images>>,
         issued: u64,
         before: Vec<DeviceSummary>,
         output: Output,
@@ -991,6 +1021,7 @@ impl Owner {
             object,
         };
         if let Some(metadata) = output.metadata {
+            job.frame.summary.run_frame = metadata.run_frame;
             job.frame.metadata.target = metadata.target;
             job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
             job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);
@@ -1040,37 +1071,6 @@ impl Owner {
         saved.map(drop)
     }
 
-    /// Save a frame and journal its identity before publishing it.
-    fn save(&self, images: &dyn Images, job: &mut Job, issued: u64) -> Result<(), DeviceError> {
-        let saved = images
-            .save(&Exposure {
-                camera: &self.id,
-                frame: &job.frame,
-                before: &job.before,
-                after: &job.after,
-                folder: job.folder.as_deref(),
-                object: job.object.as_deref(),
-            })
-            .map_err(|e| {
-                DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
-            })?;
-        job.frame.summary.capture_id = Some(issued);
-        job.frame.summary.file = Some(saved.file.clone());
-        if let Err(e) = self.shared.record(
-            Some(&self.id),
-            JournalRecord::FrameSaved {
-                issued,
-                frame: Some(Box::new(job.frame.summary.clone())),
-                file: saved.file.clone(),
-                bytes: saved.bytes,
-                sha256: saved.sha256,
-            },
-        ) {
-            tracing::error!(device = %self.id, error = %e, "journal");
-        }
-        Ok(())
-    }
-
     fn enrich(&self, frame: &mut FrameSummary) {
         if let Some(kept) = &self.saved
             && kept.sequence == frame.sequence
@@ -1109,6 +1109,7 @@ impl Owner {
 
     /// Reads the state, publishes it, and journals a connection change.
     fn refresh(&mut self) {
+        self.check_late_save();
         let mut read = self.driver.state();
         let board = self.board.clone();
         let findings = board.lock();
@@ -1122,9 +1123,7 @@ impl Owner {
         if let Some(mut frame) = self.driver.frame() {
             self.enrich(&mut frame.summary);
             self.frame.send_if_modified(|kept| {
-                let newer = kept
-                    .as_ref()
-                    .is_none_or(|k| k.summary.sequence != frame.summary.sequence);
+                let newer = kept.as_ref().is_none_or(|k| k.summary != frame.summary);
                 if newer {
                     *kept = Some(frame);
                 }
@@ -2010,7 +2009,7 @@ mod tests {
         // no exposure is spent on a frame that could not be kept
         images.full.store(true, Ordering::SeqCst);
         let refused = camera.command(save.clone()).await;
-        assert!(matches!(refused, Err(DeviceError::Rejected(_))));
+        assert!(matches!(refused, Err(DeviceError::Storage(_))));
         assert_eq!(newest().0, 3);
         rig.shutdown(Duration::from_secs(1));
 

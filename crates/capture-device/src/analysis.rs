@@ -44,6 +44,7 @@ pub(crate) enum Finding {
 }
 
 /// A frame and what was around it, as [`Exposure`] has them.
+#[derive(Clone)]
 pub(crate) struct Job {
     pub camera: DeviceId,
     pub frame: Frame,

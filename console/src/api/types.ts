@@ -197,6 +197,10 @@ capture_id?: number,
  */
 plan_capture_id?: string,
 /**
+ * Start of the local run and the one-based frame number across rounds.
+ */
+run_frame?: [number, number],
+/**
  * RMS over the settled guide samples during this exposure, in arcseconds.
  */
 guide_rms_arcsec?: number, bayer?: string, object?: string, filter?: string,
@@ -386,7 +390,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
+sha256: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */

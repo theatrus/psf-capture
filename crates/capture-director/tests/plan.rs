@@ -94,6 +94,139 @@ async fn a_plan_is_carried_out_told_and_sent() {
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
+async fn wait_for_disk(check: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_plan_save_is_held_and_sent_once() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 1;
+    let bench = Bench::new(all_night(), wanted).await;
+    let finish = bench.disk.stall();
+    bench.director.start(ATTENDED).unwrap();
+    let run = bench
+        .until(
+            |r| matches!(&r.stage,PlanStage::Paused{reason:Some(why)} if why.contains("timed out")),
+        )
+        .await;
+    assert_eq!(run.taken, 0);
+    assert!(bench.guard.said().images.is_empty());
+    assert!(bench.director.resume().is_err());
+    let journal = bench.rig.journal();
+    wait_for_disk(|| {
+        journal
+            .pending_frames()
+            .unwrap()
+            .first()
+            .is_some_and(|p| p.prepared.is_some())
+    })
+    .await;
+    let pending = journal.pending_frames().unwrap().pop().unwrap();
+    assert!(journal.capture(pending.issued).unwrap().is_none());
+    finish.send(()).unwrap();
+    bench
+        .until(|r| r.taken == 1 && matches!(r.stage, PlanStage::Paused { .. }))
+        .await;
+    bench.heard(|s| s.images.len() == 1).await;
+    let JournalRecord::FrameSaved { file, .. } =
+        journal.capture(pending.issued).unwrap().unwrap().record
+    else {
+        panic!()
+    };
+    let path = bench.rig.images().unwrap().path(&file).unwrap();
+    assert_eq!(bench.guard.said().images[0].1, std::fs::read(path).unwrap());
+    bench.director.resume().unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 1);
+    assert_eq!(frames(&bench.story()).len(), 1);
+    assert_eq!(
+        journal
+            .captures(Some(&id("camera")), None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_local_save_counts_once_across_pause_and_restart() {
+    let mut bench = Bench::new(all_night(), goals()).await;
+    let camera = id("camera");
+    let request = json!({"camera":"camera","steps":[{"count":1,"seconds":0.1},{"count":1,"seconds":0.1,"image_type":"dark"}]});
+    bench.disk.full.store(true, Ordering::SeqCst);
+    bench
+        .runs
+        .start(serde_json::from_value(request).unwrap())
+        .unwrap();
+    wait_for_disk(||bench.runs.latest().iter().any(|r|matches!(&r.stage,ExposureStage::Paused{reason:Some(why)} if why.contains("Disk full")))).await;
+    assert!(!bench.rig.journal().writing(&camera).unwrap());
+    assert!(
+        bench
+            .rig
+            .journal()
+            .captures(Some(&camera), None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    bench.disk.full.store(false, Ordering::SeqCst);
+    let finish = bench.disk.stall();
+    bench.runs.resume(&camera).unwrap();
+    wait_for_disk(|| {
+        bench
+            .runs
+            .latest()
+            .iter()
+            .any(|r| matches!(r.stage, ExposureStage::Paused { .. }))
+    })
+    .await;
+    assert_eq!(bench.runs.latest()[0].taken, [0, 0]);
+    assert!(bench.runs.resume(&camera).is_err());
+    assert!(matches!(
+        bench
+            .rig
+            .get("camera")
+            .unwrap()
+            .command(DeviceCommand::Expose {
+                seconds: 0.1,
+                image_type: ImageType::Dark,
+                save: true,
+                object: None
+            })
+            .await,
+        Err(DeviceError::Storage(_))
+    ));
+    finish.send(()).unwrap();
+    wait_for_disk(|| !bench.rig.journal().writing(&camera).unwrap()).await;
+    wait_for_disk(|| bench.runs.latest()[0].taken == [1, 0]).await;
+    bench.restart(all_night()).await;
+    assert_eq!(bench.runs.latest()[0].taken, [1, 0]);
+    bench.runs.resume(&camera).unwrap();
+    wait_for_disk(|| bench.runs.latest().iter().any(|r| r.stage.ended())).await;
+    assert_eq!(bench.runs.latest()[0].taken, [1, 1]);
+    assert_eq!(
+        bench
+            .rig
+            .journal()
+            .captures(Some(&camera), None, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(bench.guard.said().images.is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fits_headers_follow_the_exact_exposure() {
     use sha2::{Digest, Sha256};
@@ -390,7 +523,8 @@ async fn a_restart_ends_the_run_if_the_rig_is_set_so_and_keeps_its_work() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     bench.restart(all_night()).await;
     let run = bench.run().unwrap();
-    assert_eq!(run.taken, 1);
+    // The receipt written during shutdown counts in both the console and PSF Guard.
+    assert_eq!(run.taken, 2);
     assert!(
         matches!(&run.stage, PlanStage::Stopped { reason } if reason.contains("daemon")),
         "{run:?}"

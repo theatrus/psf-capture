@@ -20,6 +20,8 @@ const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error("This exposure has no pending write")]
+    NoWrite,
     #[error("journal database: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("journal entry {seq} does not read back: {source}")]
@@ -28,6 +30,15 @@ pub enum StoreError {
         "the journal was written by a newer PSF Capture (schema {0}, this one writes {SCHEMA_VERSION})"
     )]
     NewerSchema(i64),
+}
+
+/// A reserved write. `prepared` is set only once the complete bytes and
+/// checksum have been flushed. Only a final frame_saved is a receipt.
+pub struct PendingFrame {
+    pub issued: u64,
+    pub camera: DeviceId,
+    pub temporary: String,
+    pub prepared: Option<JournalRecord>,
 }
 
 pub struct Journal {
@@ -66,6 +77,20 @@ impl Journal {
              CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
              CREATE INDEX IF NOT EXISTS saved_id ON journal (json_extract(record,'$.issued'))
                  WHERE kind = 'frame_saved';
+             CREATE INDEX IF NOT EXISTS saved_run ON journal (device, json_extract(record,'$.frame.run_frame[0]'))
+                 WHERE kind = 'frame_saved';
+             CREATE TABLE IF NOT EXISTS frame_writes (
+                 issued INTEGER PRIMARY KEY,
+                 camera TEXT UNIQUE NOT NULL,
+                 temporary TEXT NOT NULL DEFAULT '',
+                 prepared TEXT
+             );
+             CREATE TRIGGER IF NOT EXISTS finish_write AFTER INSERT ON journal
+                 WHEN NEW.kind IN ('frame_saved', 'frame_interrupted')
+                 BEGIN
+                    DELETE FROM frame_writes WHERE issued = json_extract(NEW.record,'$.issued')
+                        AND camera = NEW.device;
+                 END;
              CREATE TABLE IF NOT EXISTS frame_findings (
                  issued INTEGER PRIMARY KEY,
                  analysis TEXT,
@@ -143,6 +168,110 @@ impl Journal {
                 [issued as i64],
             )?
             .pop())
+    }
+
+    /// Reserve one writer per camera. A deadline cannot release this slot.
+    pub fn begin_frame(&self, camera: &DeviceId, issued: u64) -> Result<(), StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.execute(
+            "INSERT INTO frame_writes (issued, camera) VALUES (?1, ?2)",
+            params![issued as i64, camera.0],
+        )?;
+        Ok(())
+    }
+
+    /// Journal the temporary name before writing and the receipt before publication.
+    pub fn stage_frame(
+        &self,
+        issued: u64,
+        temporary: &str,
+        receipt: Option<&JournalRecord>,
+    ) -> Result<(), StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let prepared =
+            receipt.map(|r| serde_json::to_string(r).expect("journal records serialize"));
+        if db.execute(
+            "UPDATE frame_writes SET temporary=?1, prepared=?2 WHERE issued=?3",
+            params![temporary, prepared, issued as i64],
+        )? != 1
+        {
+            return Err(StoreError::NoWrite);
+        }
+        Ok(())
+    }
+
+    pub fn writing(&self, camera: &DeviceId) -> Result<bool, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM frame_writes WHERE camera=?1)",
+            [&camera.0],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn pending_frames(&self) -> Result<Vec<PendingFrame>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = db
+            .prepare("SELECT issued,camera,temporary,prepared FROM frame_writes ORDER BY issued")?;
+        let mut rows = stmt.query([])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            let issued = row.get::<_, i64>(0)? as u64;
+            let prepared = row
+                .get::<_, Option<String>>(3)?
+                .map(|body| {
+                    serde_json::from_str(&body).map_err(|source| StoreError::Decode {
+                        seq: issued,
+                        source,
+                    })
+                })
+                .transpose()?;
+            result.push(PendingFrame {
+                issued,
+                camera: DeviceId(row.get(1)?),
+                temporary: row.get(2)?,
+                prepared,
+            });
+        }
+        Ok(result)
+    }
+
+    /// The owner checks again when a queued exposure reaches the camera.
+    /// A previous worker may have finished since the run task resumed.
+    pub fn run_receipt(
+        &self,
+        camera: &DeviceId,
+        (started, position): (u64, u64),
+    ) -> Result<Option<capture_types::FrameSummary>, StoreError> {
+        let entries = self.read("SELECT seq, at_ms, device, record FROM journal
+            WHERE kind='frame_saved' AND device=?1 AND json_extract(record,'$.frame.run_frame[0]')=?2
+            AND json_extract(record,'$.frame.run_frame[1]')=?3 LIMIT 1",
+            params![camera.0, started as i64, position as i64])?;
+        Ok(entries.into_iter().find_map(|entry| match entry.record {
+            JournalRecord::FrameSaved { frame, .. } => frame.map(|f| *f),
+            _ => None,
+        }))
+    }
+
+    /// Read only the positions belonging to this run, including a write
+    /// committed after a timeout or just before the daemon stopped.
+    pub fn saved_positions(
+        &self,
+        camera: &DeviceId,
+        started: u64,
+        after: u64,
+    ) -> Result<Vec<u64>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = db.prepare(
+            "SELECT DISTINCT json_extract(record,'$.frame.run_frame[1]') AS position
+            FROM journal WHERE kind='frame_saved' AND device=?1
+            AND json_extract(record,'$.frame.run_frame[0]')=?2
+            AND json_extract(record,'$.frame.run_frame[1]')>?3 ORDER BY position",
+        )?;
+        let rows = stmt.query_map(params![camera.0, started as i64, after as i64], |r| {
+            Ok(r.get::<_, i64>(0)? as u64)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// A solver can finish well after another exposure. Keep both results

@@ -351,6 +351,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`Done (#${issued})`)
         : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, outcome.result !== 'aborted');
     }
+    case 'frame_interrupted':
+      return line(`Save interrupted (#${record.issued}) · ${record.reason}`, true);
     case 'frame_saved':
       return line(`Saved ${record.file} (#${record.issued})${record.frame?.mount_moved ? ' · Mount moved' : ''}`, !!record.frame?.mount_moved);
     case 'pointing_drift':
