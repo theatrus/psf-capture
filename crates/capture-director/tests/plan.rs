@@ -919,12 +919,15 @@ async fn a_plan_goes_on_when_the_daemon_is_back() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_is_back_after_dawn_parks_the_mount() {
-    let mut bench = under_way(until_dawn(4_000)).await;
-    bench.director.close();
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut bench = under_way(all_night()).await;
     assert!(!bench.mount().parked);
-    // it does not take the next night for its own
-    bench.restart(all_night()).await;
+    // Simulate the absence only after the first light. Daemon setup and
+    // slewing cannot eat into the mock night on a slow host.
+    bench
+        .restart_with(all_night(), |kept| {
+            kept["running"]["tonight"][0]["dawn_ms"] = json!(now_ms() - 1_000);
+        })
+        .await;
     let run = bench.until(|run| run.stage.ended()).await;
     assert!(matches!(run.stage, PlanStage::Done { .. }), "{run:?}");
     assert!(bench.mount().parked);
@@ -1379,12 +1382,26 @@ async fn guard_can_dither_without_opening_the_guide_camera() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-fn at_first_light(r: &PlanRun) -> bool {
-    r.taken == 0
-        && r.stage
-            == PlanStage::Working {
-                step: PlanStep::Exposing,
-            }
+/// The plan announces Exposing before admission. A reservation at that
+/// point can still (correctly) prevent the first frame from starting.
+async fn first_light_in_progress(b: &Bench) -> PlanRun {
+    let camera = b.rig.get("camera").unwrap();
+    b.until(|r| {
+        r.taken == 0
+            && r.stage
+                == PlanStage::Working {
+                    step: PlanStep::Exposing,
+                }
+            && matches!(
+                camera.snapshot().running,
+                Some(DeviceCommand::Expose {
+                    save: true,
+                    image_type: ImageType::Light,
+                    ..
+                })
+            )
+    })
+    .await
 }
 
 fn change(action: PlanAction) -> PlanChange {
@@ -1405,7 +1422,7 @@ async fn skip_target_defers_one_decision_and_preserves_the_exact_plan_after_rest
         "No active plan",
     );
     b.director.start(ATTENDED).unwrap();
-    let run = b.until(at_first_light).await;
+    let run = first_light_in_progress(&b).await;
     assert_eq!(run.target.as_ref().unwrap().id, "target-first");
     let skip = change(PlanAction::SkipTarget);
     refused(
@@ -1457,7 +1474,7 @@ async fn skip_target_with_no_other_work_is_one_wait_without_losing_a_light() {
     wanted[0].seconds = 0.5;
     let b = Bench::new(all_night(), wanted).await;
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     b.director
         .queue_action(change(PlanAction::SkipTarget))
         .unwrap();
@@ -1489,7 +1506,7 @@ async fn guard_action_shares_scheduled_dither_and_recenters_once() {
     b.director.set(settings).unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     b.director.queue_action(change(PlanAction::Dither)).unwrap();
     let moving = b
         .until(|r| {
@@ -1569,7 +1586,7 @@ async fn guard_action_can_withdraw_a_flip_and_wait_for_the_configured_crossing()
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     let flip = change(PlanAction::Flip);
     b.director.queue_action(flip.clone()).unwrap();
     let waits = |r: &PlanRun| matches!(r.stage, PlanStage::AwaitingFlip { .. });
@@ -1615,7 +1632,7 @@ async fn guard_action_dither_can_precede_the_cadence_and_pause_on_lost_tracking(
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     b.director.queue_action(change(PlanAction::Dither)).unwrap();
     b.until(|r| {
         r.stage
@@ -1676,7 +1693,7 @@ async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     b.director.pause().unwrap();
     let paused = b.until(paused).await;
     let q = PausePolicy {
@@ -1749,7 +1766,7 @@ async fn reservation_pauses_a_guard_plan_at_a_light_boundary_and_needs_resume() 
     let b = Bench::new(all_night(), wanted).await;
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(at_first_light).await;
+    first_light_in_progress(&b).await;
     let operator = CommandActor {
         source: CommandSource::Console,
         account: Some("Observer".into()),
@@ -1935,7 +1952,9 @@ async fn routine_failure_needs_operator_and_cannot_be_retried_as_a_light() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn routine_wait_cannot_hold_up_parking_at_dawn() {
-    let b = Bench::new(until_dawn(4_000), goals()).await;
+    // Allow the simulated target slew to settle even under load.
+    // The 60 s routine must still be interrupted well before completion.
+    let b = Bench::new(until_dawn(10_000), goals()).await;
     attach_routine(
         &b,
         vec![RoutineHook::AfterNewTarget],
