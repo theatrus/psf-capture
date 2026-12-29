@@ -1,0 +1,70 @@
+import { expect, test as base } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+
+type Simulator = { url: string; start(): Promise<void>; stop(): Promise<void> };
+
+async function port() {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  server.close();
+  await once(server, 'close');
+  if (!address || typeof address === 'string') throw new Error('Missing port');
+  return address.port;
+}
+
+export const test = base.extend<{ simulator: Simulator }>({
+  simulator: async ({ request }, runTest, info) => {
+    const address = '127.0.0.1:' + await port();
+    const url = 'http://' + address;
+    const exe = process.platform === 'win32' ? 'psf-capture.exe' : 'psf-capture';
+    const target = process.env.CARGO_TARGET_DIR ? resolve('..', process.env.CARGO_TARGET_DIR) : resolve('../target');
+    const data = await mkdtemp(resolve(tmpdir(), 'psf-browser-'));
+    const log: Buffer[] = [];
+    let child: ChildProcess | undefined;
+    const alive = () => child && child.exitCode === null && child.signalCode === null;
+    const simulator = {
+      url,
+      async start() {
+        if (alive()) throw new Error('Simulator already running');
+        child = spawn(resolve(target, 'debug', exe), [
+          'run', '--simulate', '--listen', address, '--data-dir', data,
+        ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
+        child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));
+        await once(child, 'spawn');
+        await expect.poll(async () => {
+          if (!alive()) throw new Error(Buffer.concat(log).toString());
+          try {
+            const response = await request.get(url + '/api/v1/devices', { timeout: 1500 });
+            return response.ok() && alive();
+          } catch {
+            return false;
+          }
+        }).toBeTruthy();
+      },
+      async stop() {
+        if (!child || !alive()) return;
+        const exited = once(child, 'exit');
+        child.kill('SIGKILL');
+        await exited;
+      },
+    };
+    try {
+      await simulator.start();
+      await runTest(simulator);
+    } finally {
+      await simulator.stop();
+      if (info.status !== info.expectedStatus) {
+        await info.attach('daemon.log', { body: Buffer.concat(log), contentType: 'text/plain' });
+      }
+      await rm(data, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+});

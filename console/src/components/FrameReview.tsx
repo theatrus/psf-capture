@@ -118,7 +118,7 @@ export default function FrameReview({ camera, children, showStars, onShowStars }
     openHistory(false);
   };
   return (
-    <div className="run-preview">
+    <div className={reviewing ? 'run-preview reviewing' : 'run-preview'}>
       <div className="review-tools">
         {reviewing && <strong>Saved #{selected}</strong>}
         {reviewing && <button type="button" className="primary" onClick={() => choose()}><Radio size={15} /> Live</button>}

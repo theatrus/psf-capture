@@ -891,6 +891,33 @@ dd {
   flex-grow: 1;
 }
 
+/* Keep the frame facts and History aligned without taking a row from
+   the image. A saved capture carries a separate Live control above it. */
+.run-preview:not(.reviewing):has(> .frame-info) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(auto, 1fr) auto;
+  align-items: start;
+}
+
+.run-preview:not(.reviewing) > .frame-viewer {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-self: stretch;
+}
+
+.run-preview:not(.reviewing) > .review-tools {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+.run-preview:not(.reviewing) > .frame-info {
+  grid-column: 1;
+  grid-row: 2;
+  padding-block: .5rem;
+  border-top: none;
+}
+
 .review-tools {
   display: flex;
   align-items: center;
@@ -1138,6 +1165,17 @@ dd {
 
 @container page (max-width: 51.99rem) {
   .run-workspace { gap: 0.75rem; }
+  @media (min-height: 42rem) {
+    /* Let the camera picker scroll away. Pause and Resume stay in reach
+       while editing focus or equipment below the preview. */
+    .run-toolbar:has(.run-actions) {
+      position: sticky;
+      top: calc(-1 * var(--control-height) - 0.25rem);
+      background: var(--color-bg-primary);
+      z-index: 2;
+      padding-bottom: .5rem;
+    }
+  }
   .run-toolbar .camera-picker {
     display: flex;
     align-items: center;
@@ -1148,6 +1186,12 @@ dd {
   .run-actions button { padding-inline: 0.6rem; }
   .quick-frame { max-width: none; }
   .quick-frame .row { justify-content: space-between; }
+}
+
+@media (max-width: 55rem) and (min-height: 42rem) {
+  .app-main:has(.run-toolbar .run-actions) {
+    scroll-padding-top: 11rem;
+  }
 }
 
 .capture-settings {

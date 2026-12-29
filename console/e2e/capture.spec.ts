@@ -1,0 +1,78 @@
+import { expect } from '@playwright/test';
+import { test } from './simulator';
+
+test('intervene between lights and recover the paused run after a restart', async ({ page, simulator }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(simulator.url);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const current = page.locator('.run-now strong');
+  const next = page.locator('.run-next strong');
+  const progress = page.getByRole('progressbar', { name: 'Frames taken' });
+  const image = page.getByRole('img', { name: /^Frame / });
+  const noOverflow = async () => {
+    const extra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(extra).toBeLessThanOrEqual(1);
+  };
+  await expect(button('Test frame')).toBeEnabled();
+  await expect(current).toHaveText('Ready');
+  await noOverflow();
+  await button('Test frame').click();
+  await expect(image).toBeVisible();
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await button('100%').click();
+  await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
+  await button('Fit').click();
+
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Seconds').fill('5');
+  await step.getByLabel('Frames').fill('2');
+  await button('Start run').click();
+  await expect(current).toContainText('Exposing');
+  await expect(progress).toHaveJSProperty('value', 0);
+  await page.getByText('AF settings', { exact: false }).click();
+  await page.getByLabel('AF seconds').fill('0.25');
+  await button('Focus next').click();
+  await expect(button('Pause')).toBeInViewport({ ratio: 1 });
+  await expect(next).toContainText('Autofocus');
+  await button('Pause').click();
+  await expect(button('Resume')).toBeEnabled();
+  await expect(current).toContainText('Paused');
+  await expect(progress).toHaveJSProperty('value', 1);
+  await expect(page.getByText('AF queued')).toBeVisible();
+  await noOverflow();
+
+  await page.getByLabel(/^Gain /).fill('42');
+  await button('Set').click();
+  await expect(button('Resume')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText(/^Gain 42/)).toBeVisible();
+  await page.getByLabel('Seconds', { exact: true }).fill('1');
+  await button('Test frame').click();
+  await expect(button('Resume')).toBeDisabled();
+  await expect(button('Resume')).toBeEnabled();
+  await expect(progress).toHaveJSProperty('value', 1);
+  await button('Frame history').click();
+  const saved = page.getByRole('dialog').getByRole('button', { name: /#/ });
+  await expect(saved).toHaveCount(1);
+  await saved.click();
+  await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await expect(image).toBeVisible();
+
+  await simulator.stop();
+  await expect(page.getByText(/Connection lost/)).toBeVisible();
+  await simulator.start();
+  await expect(page.getByText(/Connection lost/)).toHaveCount(0);
+  await expect(button('Resume')).toBeEnabled();
+  await expect(progress).toHaveJSProperty('value', 1);
+  await expect(page.getByText('AF queued')).toBeVisible();
+  await button('Resume').click();
+  await expect(current).toContainText('Autofocus');
+  await expect(current).toContainText('Exposing', { timeout: 60_000 });
+  await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await button('Live').click();
+  await expect(current).toHaveText('Run complete');
+  await expect(image).toBeVisible();
+  await expect(progress).toHaveJSProperty('value', 2);
+  await noOverflow();
+  expect(errors).toEqual([]);
+});

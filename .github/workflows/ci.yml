@@ -131,6 +131,39 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p capture-server --locked
 
+  browsers:
+    name: Chromium and WebKit
+    # Use a disposable runner for Playwright's system packages.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: npm ci && npm run build
+        working-directory: console
+      - run: cargo build -p psf-capture --locked
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: console
+      - run: npm run test:browser
+        working-directory: console
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-failures
+          path: console/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
   docs:
     name: Docs
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}

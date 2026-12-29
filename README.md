@@ -243,6 +243,17 @@ the console's types after changing `capture-types` with the following command.
 UPDATE_TYPES=1 cargo test -p capture-types --features ts
 ```
 
+Run the browser checks from a checkout with the console built. Each test
+starts its own simulated daemon on loopback and uses a temporary data
+folder. CI keeps a screenshot, trace and daemon log on failure.
+
+```sh
+cargo build -p psf-capture --locked
+cd console
+npx playwright install chromium webkit
+npm run test:browser
+```
+
 Each exposure is saved as a 16-bit FITS file, unless **Save** is off or
 the command says `"save": false`. The files go in `images` in the data
 folder, or where `--images` says, one folder a night:

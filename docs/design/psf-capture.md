@@ -2442,8 +2442,11 @@ on a rig that is somewhere else.
   another call waited, and a daemon that restarted.
 - **Still to do:** a rig that really is elsewhere; an agent for a whole
   night and the account or token behind each command in the journal.
-- **Still to do.** Check a real phone, test Chromium and WebKit in CI and
-  implement the automation hold.
+- **Browser checks.** CI runs Chromium and WebKit with desktop and phone
+  viewports against the served console and a simulated rig. It checks a
+  test frame, native zoom, an active run, a queued sweep, paused equipment
+  changes, saved-frame review and recovery across a daemon restart.
+  A physical phone remains part of field acceptance.
 
 #### Frames on the disk
 
