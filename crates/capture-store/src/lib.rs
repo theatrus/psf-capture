@@ -75,6 +75,8 @@ impl Journal {
              );
              CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
              CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
+             CREATE INDEX IF NOT EXISTS focus_files ON journal (json_extract(record,'$.change.run'),seq)
+                 WHERE kind = 'focus_files';
              CREATE INDEX IF NOT EXISTS routine_id ON journal (json_extract(record,'$.run.id'),seq)
                  WHERE kind = 'routine_progress';
              CREATE INDEX IF NOT EXISTS session_routine ON journal
@@ -147,7 +149,8 @@ impl Journal {
         )
     }
 
-    /// Saved frames for one camera or the whole rig. The page cursor
+    /// Saved frames for one camera or the whole rig. A confirmed cleanup
+    /// hides retired frames here and keeps their journal receipts. The page cursor
     /// is the journal sequence of the save, as for the journal itself.
     pub fn captures(
         &self,
@@ -157,7 +160,11 @@ impl Journal {
     ) -> Result<Vec<JournalEntry>, StoreError> {
         self.read(
             "SELECT seq, at_ms, device, record FROM journal WHERE kind = 'frame_saved'
-             AND (?1 IS NULL OR device = ?1) AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+             AND (?1 IS NULL OR device = ?1) AND seq < ?2
+             AND json_extract(record,'$.issued') NOT IN (
+                SELECT gone.value FROM journal j, json_each(j.record,'$.change.removed') gone
+                WHERE j.kind='focus_files' AND gone.type='integer'
+             ) ORDER BY seq DESC LIMIT ?3",
             params![
                 camera.map(|c| &c.0),
                 before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64,
@@ -385,6 +392,49 @@ impl Journal {
              )",
             [],
         )
+    }
+
+    /// Only terminal sweeps with a dedicated folder enter the storage index.
+    pub fn focus_reports(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq,at_ms,device,record FROM journal
+             WHERE kind='autofocus_finished' AND seq < ?1 AND json_extract(record,'$.run.folder') IS NOT NULL
+             ORDER BY seq DESC LIMIT ?2",
+            params![before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64,limit as i64],
+        )
+    }
+
+    /// File receipts must belong to this camera and the exact interval in
+    /// which the autofocus claim was held. Check folder and type separately.
+    pub fn focus_receipts(
+        &self,
+        report: u64,
+        camera: &DeviceId,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq,at_ms,device,record FROM journal WHERE kind='frame_saved'
+             AND device=?2 AND seq<?1 AND seq>(
+                 SELECT max(seq) FROM journal WHERE kind='autofocus_started'
+                 AND seq<?1 AND json_extract(record,'$.request.camera')=?2
+             ) ORDER BY seq",
+            params![report as i64, camera.0],
+        )
+    }
+
+    /// Most recent protection or cleanup state. The report ID is unique
+    /// even if two runs share a wall clock time.
+    pub fn focus_file_change(&self, report: u64) -> Result<Option<JournalEntry>, StoreError> {
+        Ok(self
+            .read(
+                "SELECT seq,at_ms,device,record FROM journal WHERE kind='focus_files'
+             AND json_extract(record,'$.change.run')=?1 ORDER BY seq DESC LIMIT 1",
+                [report as i64],
+            )?
+            .pop())
     }
 
     /// Last command sent to this device. Use the device index so an old

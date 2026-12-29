@@ -1986,6 +1986,46 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
   margin-top: 0.35rem;
 }
 
+.focus-storage {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.focus-storage > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.focus-storage[open] > summary { margin-bottom: .5rem; }
+.focus-storage .row { align-items: center; }
+.focus-storage .storage-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  padding-block: .75rem;
+  border-top: 1px solid var(--color-border-secondary);
+  overflow-wrap: anywhere;
+  font-size: .9rem;
+}
+.focus-storage .storage-row:not(:has(input)) { grid-template-columns: minmax(0, 1fr); }
+.focus-storage .storage-row > div, .storage-preview { display: grid; gap: .35rem; }
+.focus-storage .storage-row p { color: var(--color-text-secondary); }
+.focus-storage .storage-row .command-error { color: var(--color-status-bad); }
+.focus-storage .storage-row > input {
+  margin: 0;
+  width: 1.2rem;
+  height: 1.2rem;
+}
+.storage-preview { scroll-margin-block: .75rem; }
+.focus-storage[open] > .row { margin-bottom: .5rem; }
+.storage-preview ul { overflow-wrap: anywhere; margin: .4rem 0; padding-inline-start: 1rem; }
+
+@container page (min-width: 52rem) {
+  .focus:has(.focus-settings):has(.report) .focus-settings { grid-row: 1 / span 3; }
+  .focus:has(.focus-settings):has(.report) .focus-storage { grid-column: 1; grid-row: 2; }
+}
+
 .focus-folder {
   overflow-wrap: anywhere;
 }

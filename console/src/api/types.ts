@@ -556,7 +556,7 @@ sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: stri
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "focus_adjusted", camera: DeviceId, position: number, steps: number, temperature_c: number, initial: boolean, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "polar_alignment", polar: PolarAlignment, } | { "kind": "pointing_survey", survey: PointingSurvey, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "focus_files", change: FocusFileChange, } | { "kind": "focus_adjusted", camera: DeviceId, position: number, steps: number, temperature_c: number, initial: boolean, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "polar_alignment", polar: PolarAlignment, } | { "kind": "pointing_survey", survey: PointingSurvey, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
 /**
  * How far, in the guide camera's pixels.
  */
@@ -597,6 +597,32 @@ side: number,
  * given.
  */
 save: boolean, };
+
+export type FocusFileCommand = { "action": "protect", run: number, protected: boolean, } | { "action": "preview", runs: Array<number>, } | { "action": "remove", preview: string, };
+
+export type FocusFileChange = { camera: DeviceId,
+/**
+ * Sequence of the terminal autofocus report.
+ */
+run: number, protected: boolean,
+/**
+ * Cumulative capture IDs retired for this run.
+ */
+removed: Array<number>, removed_bytes: number,
+/**
+ * A crash between intent and confirmation always blocks another deletion.
+ */
+pending: boolean, problem: string | null, };
+
+export type FocusFiles = { id: number, camera: DeviceId, started_at_ms: number, folder: string, frames: number, bytes: number, protected: boolean, removed: number, blocked: string | null, problem: string | null, };
+
+export type FocusFilePage = { runs: Array<FocusFiles>, before: number | null, };
+
+export type FocusCleanup = { preview: string | null, expires_at_ms: number | null, runs: Array<FocusFiles>,
+/**
+ * Frames in the preview, or files actually removed on confirmation.
+ */
+frames: number, bytes: number, };
 
 /**
  * A verified focus measurement. The hash covers equipment and optics,

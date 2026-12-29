@@ -14,6 +14,8 @@ mod cloud;
 mod director;
 mod flat;
 mod flip;
+mod focus_files;
+pub use focus_files::*;
 mod guide_darks;
 mod metrics;
 mod mount_limits;
@@ -1057,6 +1059,10 @@ pub enum JournalRecord {
     /// A run ended. This is its report.
     AutofocusFinished {
         run: Box<AutofocusRun>,
+    },
+    /// Protection or a confirmed cleanup of one archived focus run.
+    FocusFiles {
+        change: FocusFileChange,
     },
     /// A temperature move reached its target, before a sweep or between lights.
     FocusAdjusted {

@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[path = "simulated/files.rs"]
+mod files;
 #[path = "simulated/thermal.rs"]
 mod thermal;
 

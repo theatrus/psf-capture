@@ -264,6 +264,18 @@ struct LogArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct FocusFileArgs {
+    command: capture_types::FocusFileCommand,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FocusFilePageArgs {
+    before: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct OffsetArgs {
     command: capture_types::OffsetCommand,
 }
@@ -1005,6 +1017,34 @@ impl Mcp {
         context: RequestContext<RoleServer>,
     ) -> Answer {
         self.post(&context, "/autofocus/offsets", Some(json_of(&args.command)))
+            .await
+    }
+
+    /// List focus runs, recorded FITS sizes and protection. Use the page's
+    /// before cursor for older runs. IDs are journal sequences.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_focus_files(
+        &self,
+        Parameters(args): Parameters<FocusFilePageArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = args.before.map_or_else(
+            || "/autofocus/files".to_string(),
+            |b| format!("/autofocus/files?before={b}"),
+        );
+        self.get(&context, &path).await
+    }
+
+    /// Configure only. Protect a focus run, or preview removal for up to 20
+    /// run IDs. Show the preview and obtain explicit confirmation before
+    /// using its one-use token to permanently remove those focus frames.
+    #[tool(annotations(destructive_hint = true))]
+    async fn manage_focus_files(
+        &self,
+        Parameters(args): Parameters<FocusFileArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/autofocus/files", Some(json_of(&args.command)))
             .await
     }
 

@@ -79,3 +79,32 @@ keep the original approved FITS frames locally and supply the associated
 reference measurements, including sparse and failed points. Record the
 source version, equipment, tolerances and differences in
 [#22](https://github.com/theatrus/psf-capture/issues/22).
+
+## Manage focus files
+
+Open **Setup → Focus → Focus files**. The journal supplies recorded
+counts and bytes. New reports include the Seiza detector version,
+defocus profile, fit limits, per-frame metadata and write receipts.
+Reports from earlier versions can still be replayed.
+
+- **Protect** keeps a sweep across restarts. Choose **Unprotect** to
+  make a complete sweep eligible again. Nothing expires automatically.
+- Select up to 20 sweeps. **Preview** checks the report against the
+  completed run and each FITS file against its journal receipt. Capture
+  uses Seiza to open verified files. Missing or changed files, links,
+  partial runs and uncertain writes block cleanup.
+- Review the listed folders and total bytes. **Cancel** leaves every
+  file in place. **Remove frames** permanently removes just the listed
+  sweeps' verified FITS frames. Keep a separate copy for replay. Reports,
+  journal receipts, manual images and lights stay in place.
+- A locked file stops cleanup. Close the reader, refresh and preview
+  the remaining files. **Check files** after an interrupted journal
+  update means the last removal could not be confirmed. Inspect the
+  folder before relying on the count. Capture leaves the run blocked.
+
+The read-only API is `GET /api/v1/autofocus/files`. Use the page's
+`before` cursor for older records. Configure users can POST `protect`,
+`preview` and `remove` to the same route. Use journal run IDs for
+selection. Removal requires the preview's one-use token. A change in
+protection, another preview, restart or five minutes invalidates it.
+The MCP tools are `list_focus_files` and `manage_focus_files`.

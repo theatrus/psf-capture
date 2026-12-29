@@ -748,6 +748,13 @@ curl -X PUT -H 'content-type: application/json' \
   light can still go ahead at the old focus. **Stop** refuses the light.
 - The settings are kept across restarts.
 
+Open **Setup → Focus → Focus files** to review recorded FITS sizes.
+Choose **Protect** to keep a sweep. To free space, select completed
+sweeps, choose **Preview**, check the folders and choose **Remove frames**.
+Removal is permanent. The journal and reports stay available. Keep a
+copy for [replay](docs/focus-replay.md) before removing images.
+Only Configure users can change protection or remove frames.
+
 To measure focuser backlash, pause the run and use **Setup → Focus**.
 
 1. Run **Autofocus** near best focus. Check the curve and set the

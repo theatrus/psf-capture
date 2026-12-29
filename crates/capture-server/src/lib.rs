@@ -24,6 +24,8 @@
 //! | `POST /api/v1/autofocus` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/autofocus/backlash` | Measure paired focuser sweeps and restore the starting position |
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
+//! | `GET /api/v1/autofocus/files` | List focus folders, recorded sizes and protection. Page with before |
+//! | `POST /api/v1/autofocus/files` | Protect, preview or remove verified focus frames. Configure only |
 //! | `GET /api/v1/autofocus/offsets` | Filter references, paired samples and estimates |
 //! | `POST /api/v1/autofocus/offsets` | Measure, enable, disable or clear filter offsets |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
@@ -434,6 +436,10 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/devices/{id}/frames/{frame}", get(frame))
         .route("/autofocus", get(autofocus).post(start_autofocus))
         .route("/autofocus/backlash", post(measure_backlash))
+        .route(
+            "/autofocus/files",
+            get(focus_files).post(manage_focus_files),
+        )
         .route(
             "/autofocus/offsets",
             get(filter_offsets).post(change_offsets),
@@ -1014,6 +1020,32 @@ async fn cancel_autofocus(State(s): State<AppState>) -> ApiResult<()> {
         )));
     }
     Ok(ok(()))
+}
+
+async fn focus_files(
+    State(s): State<AppState>,
+    query: Result<Query<JournalQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<capture_types::FocusFilePage> {
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let files = tokio::task::spawn_blocking(move || s.focus.focus_files(q.before))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::Device)?;
+    Ok(ok(files))
+}
+
+async fn manage_focus_files(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::FocusFileCommand>, JsonRejection>,
+) -> ApiResult<capture_types::FocusCleanup> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(action) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let result = tokio::task::spawn_blocking(move || s.focus.manage_files(action))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(ApiError::Device)?;
+    Ok(ok(result))
 }
 
 async fn filter_offsets(
@@ -3116,6 +3148,8 @@ mod tests {
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
             ("PUT", "/autofocus/triggers"),
+            ("GET", "/autofocus/files"),
+            ("POST", "/autofocus/files"),
             ("POST", "/autofocus/offsets"),
             ("GET", "/targets?name=M42"),
             ("GET", "/centering"),
@@ -3210,6 +3244,21 @@ mod tests {
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
             assert_eq!(status, StatusCode::OK);
             let cookie = cookie.unwrap();
+            assert_eq!(
+                send("GET", "/autofocus/files", &cookie, None).await.0,
+                StatusCode::OK
+            );
+            for action in [
+                json!({"action":"protect","run":1,"protected":false}),
+                json!({"action":"remove","preview":"invalid"}),
+            ] {
+                assert_eq!(
+                    send("POST", "/autofocus/files", &cookie, Some(action))
+                        .await
+                        .0,
+                    StatusCode::FORBIDDEN
+                );
+            }
             for action in ["enable", "resume"] {
                 assert_eq!(
                     send(

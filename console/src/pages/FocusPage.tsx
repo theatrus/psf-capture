@@ -4,6 +4,7 @@ import type { AutofocusRun, DeviceSummary } from '../api/types';
 import FocusChart, { FocusTable } from '../components/FocusChart';
 import Backlash, { BacklashResults, Suggestions } from '../components/Backlash';
 import FocusTriggers from '../components/FocusTriggers';
+import FocusStorage from '../components/FocusStorage';
 import OffsetSettings from '../components/OffsetSettings';
 import { planEnded } from '../plan';
 import FocusFields from '../components/FocusFields';
@@ -161,13 +162,17 @@ export default function FocusPage() {
   const focusers = devices.filter((d) => d.class === 'focuser').map((d) => d.id);
   const cameras = devices.filter((d) => d.class === 'camera' && d.looks_through.some((id) => focusers.includes(id)));
   if (!cameras.length && !autofocus) {
-    return <p className="empty">{loaded ? 'No camera with focuser' : 'Connecting…'}</p>;
+    return <div className="workspace focus">
+      <p className="empty">{loaded ? 'No camera with focuser' : 'Connecting…'}</p>
+      {loaded && <FocusStorage />}
+    </div>;
   }
   const running = autofocus && !focusEnded(autofocus.stage);
   return (
     <div className="workspace focus">
       {mayOperate && (running ? <Cancel /> : cameras.length > 0 && <StartForm cameras={cameras} />)}
       {autofocus ? <Report run={autofocus} /> : !mayOperate && <p className="empty">No focus data</p>}
+      <FocusStorage />
     </div>
   );
 }

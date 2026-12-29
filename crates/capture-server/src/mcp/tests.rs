@@ -110,6 +110,8 @@ fn tool_for(route: &str) -> &'static str {
         | "GET /exposures" => "get_activity",
         "POST /autofocus" => "start_autofocus",
         "POST /autofocus/backlash" => "measure_backlash",
+        "GET /autofocus/files" => "list_focus_files",
+        "POST /autofocus/files" => "manage_focus_files",
         "POST /autofocus/offsets" => "set_filter_offsets",
         "POST /autofocus/cancel" => "cancel_autofocus",
         "PUT /autofocus/triggers" => "set_autofocus_triggers",

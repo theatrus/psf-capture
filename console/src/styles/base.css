@@ -136,6 +136,17 @@ button[aria-pressed='true'] {
   color: var(--state-on-fg);
 }
 
+button.danger:not(:disabled) {
+  border-color: var(--color-error);
+  background: var(--color-status-bad-bg);
+  color: var(--color-status-bad);
+}
+
+button.danger:hover:not(:disabled) {
+  border-color: var(--color-status-bad);
+  color: var(--color-text-strong);
+}
+
 button.primary:not(:disabled) {
   border-color: var(--state-on-fill);
   background: var(--state-on-fill);

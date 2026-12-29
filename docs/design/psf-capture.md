@@ -2299,8 +2299,12 @@ Focus page or the API.
 - **[Replay](../focus-replay.md).** A read-only command compares recorded
   FITS frames and fitted positions with a saved run or an external reference.
   CI covers synthetic FITS and the measured points of one real report.
-- **Still to do** are approved real-frame replays against Hocus Focus and
-  [retention](https://github.com/theatrus/psf-capture/issues/62).
+- **Focus files.** Review recorded frame counts and bytes per sweep.
+  A Configure user can protect evidence or preview up to 20 completed
+  sweeps. A one-use confirmation covers only the verified files and
+  expires after five minutes. Keep the journal and reports. See
+  [retention checks](../focus-replay.md#manage-focus-files).
+- **Still to do** are approved real-frame replays against Hocus Focus.
 
 ## The console
 

@@ -516,6 +516,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
           : 'Refocus triggers off',
       );
     }
+    case 'focus_files': {
+      const c = record.change;
+      const label = c.pending ? 'Cleanup started' : c.problem ?? (c.protected ? 'Protected' :
+        c.removed.length ? `${c.removed.length} frames removed` : 'Unprotected');
+      return line(`Focus #${c.run} · ${label}`, !!c.problem);
+    }
     case 'focus_adjusted':
       return line(`${record.initial ? 'Focus reference' : 'Temp move'} · ${record.camera} · ${record.temperature_c.toFixed(1)} °C · ${record.steps > 0 ? '+' : ''}${record.steps} → ${record.position}`);
     case 'autofocus_skipped':

@@ -5,6 +5,7 @@ import type {
   BacklashRequest,
   AutofocusRun,
   OffsetCommand,
+  FocusFilePage, FocusFileCommand, FocusCleanup,
   AutofocusTriggers,
   Centering,
   CenteringRequest,
@@ -188,6 +189,15 @@ export const measureBacklash = (wanted: BacklashRequest) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const focusFiles = (before?: number) =>
+  request<FocusFilePage>(before == null ? '/autofocus/files' : `/autofocus/files?before=${before}`);
+
+export const manageFocusFiles = (command: FocusFileCommand) =>
+  request<FocusCleanup>('/autofocus/files', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(command),
   });
 
 export const setOffsets = (wanted: OffsetCommand) =>

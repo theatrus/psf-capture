@@ -24,6 +24,7 @@
 
 mod advice;
 mod backlash;
+mod files;
 mod offsets;
 mod quality;
 pub mod replay;
@@ -83,6 +84,7 @@ const PAST_RUNS: usize = 32;
 pub struct Autofocus {
     rig: Arc<Rig>,
     latest: Arc<Mutex<Latest>>,
+    file_preview: Mutex<Option<files::Preview>>,
     /// Where the lights of each camera with a focuser wait for focus, one
     /// at a time, and hear how the ones before were measured.
     gates: HashMap<DeviceId, tokio::sync::Mutex<broadcast::Receiver<FrameAnalysis>>>,
@@ -141,6 +143,7 @@ impl Autofocus {
         let gates = cameras.map(|c| (c.id().clone(), tokio::sync::Mutex::new(c.analyses())));
         Self {
             gates: gates.collect(),
+            file_preview: Mutex::new(None),
             rig,
             latest: Arc::new(Mutex::new(Latest {
                 run,
