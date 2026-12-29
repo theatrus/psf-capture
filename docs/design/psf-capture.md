@@ -2758,15 +2758,22 @@ happens in a process of its own, while the camera takes its next frame.
   takes longer than 10 s, plus 1 s for each megapixel, is killed. The next
   frame starts a new one. A frame is not tried twice, since it may be the
   cause.
-- **It ends with the daemon**, because its input does. On Windows it runs
-  at a lower priority than the daemon.
+- **It ends with the daemon**, because its input does. Windows starts
+  each worker below normal priority. On Linux the worker increases its nice
+  value by ten before processing frames.
 - **Measured** in a release build, with 61-megapixel frames saved one
   after another: an exposure of no length was done, and saved, every
   0.25 s, against 2.4 s before. Of six frames, the first and the last
   were measured, then still with the guider's star finder.
-- **Still to do:** previews in the worker; measurements in the FITS
-  header, which is now written before they exist; a lower priority on
-  Linux.
+- **Previews** use a separate pair of workers started on demand. Each
+  request takes a slot before loading a saved frame or holding live pixels.
+  Camera, History, guide-star and dark views use Seiza for the stretch and
+  Bayer phase. A native tile carries its pixels, a one-pixel border on a
+  colour sensor and at most 262,144 samples for the full-frame stretch.
+  A deadline or crash ends that request. A new request replaces the
+  worker, independently of the camera's analysis process.
+- **Measurements** made after saving go to the journal with their frame
+  ID. The file is already hashed and may already be with Guard.
 
 #### Measuring stars
 

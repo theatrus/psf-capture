@@ -17,23 +17,33 @@ use std::sync::Arc;
 /// The mean of each `factor` × `factor` block. Blocks at the right and
 /// bottom edges may be cut short, so no pixel is left out.
 pub fn bin(frame: &Frame, factor: usize) -> (usize, usize, Cow<'_, [u16]>) {
+    bin_pixels(frame.width, frame.height, &frame.pixels, factor)
+}
+
+/// As [bin], for a worker with a raw pixel buffer and no device state.
+pub fn bin_pixels(
+    source_width: usize,
+    source_height: usize,
+    pixels: &[u16],
+    factor: usize,
+) -> (usize, usize, Cow<'_, [u16]>) {
     if factor <= 1 {
-        return (frame.width, frame.height, Cow::Borrowed(&frame.pixels));
+        return (source_width, source_height, Cow::Borrowed(pixels));
     }
-    let width = frame.width.div_ceil(factor);
-    let height = frame.height.div_ceil(factor);
+    let width = source_width.div_ceil(factor);
+    let height = source_height.div_ceil(factor);
     let mut out = Vec::with_capacity(width * height);
     let mut sums = vec![0u64; width];
-    for rows in frame.pixels.chunks(frame.width * factor) {
+    for rows in pixels.chunks(source_width * factor) {
         sums.fill(0);
-        for row in rows.chunks(frame.width) {
+        for row in rows.chunks(source_width) {
             for (sum, block) in sums.iter_mut().zip(row.chunks(factor)) {
                 *sum += block.iter().map(|&p| u64::from(p)).sum::<u64>();
             }
         }
-        let tall = rows.len() / frame.width;
+        let tall = rows.len() / source_width;
         out.extend(sums.iter().enumerate().map(|(x, &sum)| {
-            let wide = factor.min(frame.width - x * factor);
+            let wide = factor.min(source_width - x * factor);
             (sum / (wide * tall) as u64) as u16
         }));
     }

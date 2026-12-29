@@ -841,6 +841,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         let rig = Arc::new(rig);
         tracing::info!(%address, devices = rig.devices().len(), "serving");
         let mut state = AppState::new(rig.clone(), VERSION, access.clone())
+            .with_preview_workers(std::env::current_exe()?)
             .with_catalogs(catalogs.clone())
             .with_ephemerides(folder.join("ephemerides"))
             .with_log(log.clone())
@@ -961,8 +962,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Worker { catalogs } => {
-            worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
-                .context("The daemon's end of the pipe failed")
+            worker::run(catalogs).context("The daemon's end of the pipe failed")
         }
         Command::LiveRelay {
             guard,

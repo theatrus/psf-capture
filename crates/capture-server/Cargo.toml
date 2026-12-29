@@ -14,6 +14,7 @@ capture-device.workspace = true
 capture-director.workspace = true
 capture-focus.workspace = true
 capture-guide.workspace = true
+capture-imaging.workspace = true
 capture-pointing.workspace = true
 capture-safety.workspace = true
 capture-session.workspace = true
@@ -27,8 +28,6 @@ image.workspace = true
 rand.workspace = true
 rmcp = { workspace = true, features = ["macros", "schemars", "server", "transport-streamable-http-server"] }
 schemars.workspace = true
-seiza-fits.workspace = true
-seiza-stretch.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -44,7 +43,6 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 capture-driver-sim.workspace = true
-capture-imaging.workspace = true
 capture-store.workspace = true
 http-body-util.workspace = true
 seiza.workspace = true

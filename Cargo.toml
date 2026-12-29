@@ -123,6 +123,8 @@ base64 = "0.22"
 quick-xml = "0.42"
 flate2 = "1.1"
 tempfile = "3"
+bytemuck = "1"
+rustix = { version = "1", features = ["process"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [workspace.lints.rust]

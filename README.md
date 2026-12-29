@@ -611,6 +611,10 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
   or move the conflicting file aside and restart.
 - Its stars are found afterwards, while the camera takes the next frame.
   When frames come faster than that, some are saved but not measured.
+- The daemon starts up to two separate preview workers on demand. A busy
+  preview or failed tile leaves the solver, guider and camera free. Zoom
+  tiles use the same Seiza stretch as the overview. **Retry** requests a
+  fresh preview after an error.
 
 Seiza’s Hocus Focus 4 detector measures star count, half-flux radius
 (HFR), HFR spread, background and noise. **Setup → Optics → Star detection**
@@ -1234,7 +1238,7 @@ what it missed.
 | `capture-types` | Devices, their state, commands, the journal's records, events and health, shared with the console. TypeScript declarations behind the `ts` feature. |
 | `capture-device` | The driver trait, the six results of a device call, the owner thread that alone commands each device and has each frame saved, the claim that keeps devices for one operation, focuser backlash compensation, and the rig's event bus. |
 | `capture-store` | The journal. |
-| `capture-imaging` | Seiza FITS and XISF files, plus the worker that measures and solves frames during capture. |
+| `capture-imaging` | Seiza FITS and XISF files, analysis, plate solving and preview workers. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
 | `capture-pointing` | Centering, rotation, polar alignment and pointing surveys. |

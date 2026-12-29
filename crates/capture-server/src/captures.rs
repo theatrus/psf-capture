@@ -114,7 +114,7 @@ pub(super) async fn image(
 ) -> Result<Response, ApiError> {
     let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let saved = Capture::find(&s, id)?;
-    let permit = super::preview_permit(&s).await?;
+    let permit = s.previews.acquire().await;
     // Recheck the file for a new overview. Tiles of that capture can
     // share the already verified pixels, even when requested together.
     let mut reviewed = s.reviewed.lock().await;

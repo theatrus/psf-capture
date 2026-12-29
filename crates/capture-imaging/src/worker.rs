@@ -1,21 +1,24 @@
-//! The analysis worker: a process that measures frames and solves them, so
+//! Workers for analysis and preview rendering live in separate processes, so
 //! one that crashes, hangs or takes seconds stays out of the daemon.
 //!
 //! The daemon starts one for each camera, at its first frame, by running
-//! its own program as `psf-capture worker`. A worker that dies is replaced
-//! at the next frame, and so is one that misses its deadline, which is
-//! killed. The frame it had is not tried again, since it may be why.
+//! its own program as `psf-capture worker`. Preview requests have their
+//! own small pool and send pixels with each request. An exit is recovered
+//! on the next request. A worker past its deadline is killed. Its request
+//! is not tried automatically, since it may be the cause.
 //!
 //! They talk over the worker's standard input and output, in requests and
 //! replies of JSON, each with its length in front, as four little-endian
 //! bytes. The pixels of a frame to measure follow their request, also
 //! little-endian. A request to solve is about the frame that was measured
-//! last. The worker ends when its input does, so none outlives the daemon.
+//! last. A preview reply gives a length followed by JPEG or PNG bytes.
+//! The worker ends when its input does, so none outlives the daemon.
 
 mod scale;
 
 use self::scale::MeasuredScale;
 use crate::header;
+use crate::preview::{Render, View};
 use crate::solver::{Hint, Solver};
 use capture_astro::separation_arcsec;
 use capture_device::images::Exposure;
@@ -33,7 +36,10 @@ use std::time::Duration;
 /// The longest header or reply, in bytes.
 const MAX_JSON: usize = 1 << 20;
 /// The largest frame, in pixels, as regain's largest.
-const MAX_PIXELS: usize = 512 * 1024 * 1024 / 2;
+pub(crate) const MAX_PIXELS: usize = 512 * 1024 * 1024 / 2;
+// Room for the largest RGB tile with PNG or JPEG overhead.
+const MAX_PREVIEW: usize = 24 * 1024 * 1024;
+#[cfg(target_endian = "big")]
 const CHUNK: usize = 1 << 20;
 
 /// How long a worker may take to measure a frame, start-up included. A
@@ -70,6 +76,7 @@ enum Request {
     },
     /// Solves the frame measured last.
     Solve(Hint),
+    Preview(Render),
 }
 
 /// Measures and solves frames in a worker process.
@@ -117,7 +124,7 @@ impl Worker {
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(Error::other("the worker has no pipes"));
         };
-        tracing::debug!(process = child.id(), "analysis worker started");
+        tracing::debug!(process = child.id(), "image worker started");
         Ok(Running {
             child: Arc::new(Mutex::new(child)),
             input,
@@ -148,18 +155,20 @@ fn lock(child: &Mutex<Child>) -> std::sync::MutexGuard<'_, Child> {
 }
 
 impl Running {
-    /// Sends a request, with the pixels that belong to it, and reads the
-    /// reply.
-    fn ask<T: DeserializeOwned>(&mut self, request: &Request, pixels: &[u16]) -> Result<T> {
+    fn send(&mut self, request: &Request, pixels: &[u16]) -> Result<()> {
         write_json(&mut self.input, request)?;
-        let mut bytes = Vec::with_capacity(CHUNK);
-        for pixels in pixels.chunks(CHUNK / 2) {
-            bytes.clear();
-            bytes.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
-            self.input.write_all(&bytes)?;
+        #[cfg(target_endian = "little")]
+        self.input.write_all(bytemuck::cast_slice(pixels))?;
+        #[cfg(target_endian = "big")]
+        {
+            let mut bytes = Vec::with_capacity(CHUNK);
+            for pixels in pixels.chunks(CHUNK / 2) {
+                bytes.clear();
+                bytes.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
+                self.input.write_all(&bytes)?;
+            }
         }
-        self.input.flush()?;
-        read_json(&mut self.output)?.ok_or_else(|| ErrorKind::UnexpectedEof.into())
+        self.input.flush()
     }
 }
 
@@ -179,12 +188,13 @@ impl Worker {
 
     /// Has a running worker answer one request, and keeps the worker if it
     /// did.
-    fn ask<T: DeserializeOwned>(
+    fn ask<T>(
         &mut self,
         mut running: Running,
         request: &Request,
         pixels: &[u16],
         within: Duration,
+        read: impl FnOnce(&mut ChildStdout) -> Result<std::result::Result<T, String>>,
     ) -> std::result::Result<T, String> {
         // the pipes have no deadline of their own, but they end with the
         // worker
@@ -197,7 +207,9 @@ impl Worker {
             }
             late
         });
-        let answer = running.ask(request, pixels);
+        let answer = running
+            .send(request, pixels)
+            .and_then(|_| read(&mut running.output));
         drop(finished);
         let late = watch.join().unwrap_or(false);
         match answer {
@@ -206,25 +218,67 @@ impl Worker {
                 result
             }
             _ if late => Err(format!(
-                "The analysis worker did not finish within {:.0} s",
+                "The image worker did not finish within {:.0} s",
                 within.as_secs_f64()
             )),
-            Ok(_) => Err("The analysis worker ended".into()),
-            Err(e) => Err(format!("The analysis worker ended early: {e}")),
+            Ok(_) => Err("The image worker ended".into()),
+            Err(e) => Err(format!("The image worker ended early: {e}")),
         }
     }
 }
 
-impl Analyst for Worker {
-    fn analyse(&mut self, frame: &Frame) -> std::result::Result<FrameStats, String> {
+impl Worker {
+    fn acquire(&mut self) -> std::result::Result<Running, String> {
         // one that died since the last frame is not this frame's fault
         let alive = self.process().is_some();
-        let running = match self.running.take().filter(|_| alive) {
-            Some(running) => running,
+        match self.running.take().filter(|_| alive) {
+            Some(running) => Ok(running),
             None => self
                 .start()
-                .map_err(|e| format!("The analysis worker could not start: {e}"))?,
-        };
+                .map_err(|e| format!("The image worker could not start: {e}")),
+        }
+    }
+
+    /// Render without touching the frame an analysis worker has measured.
+    pub fn preview(
+        &mut self,
+        frame: &Frame,
+        view: View,
+        max_side: usize,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let render = Render::new(frame, view, max_side);
+        let layout = render.layout()?;
+        let running = self.acquire()?;
+        self.ask(
+            running,
+            &Request::Preview(render),
+            &layout.pixels(frame),
+            self.within(frame),
+            read_preview,
+        )
+    }
+}
+
+fn reply<T: DeserializeOwned>(output: &mut ChildStdout) -> Result<std::result::Result<T, String>> {
+    read_json(output)?.ok_or_else(|| ErrorKind::UnexpectedEof.into())
+}
+
+fn read_preview(output: &mut impl Read) -> Result<std::result::Result<Vec<u8>, String>> {
+    let size: std::result::Result<usize, String> =
+        read_json(output)?.ok_or(ErrorKind::UnexpectedEof)?;
+    let length = match size {
+        Err(reason) => return Ok(Err(reason)),
+        Ok(n @ 1..=MAX_PREVIEW) => n,
+        Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "invalid preview length")),
+    };
+    let mut bytes = vec![0; length];
+    output.read_exact(&mut bytes)?;
+    Ok(Ok(bytes))
+}
+
+impl Analyst for Worker {
+    fn analyse(&mut self, frame: &Frame) -> std::result::Result<FrameStats, String> {
+        let running = self.acquire()?;
         let request = Request::Measure {
             width: frame.width,
             height: frame.height,
@@ -233,7 +287,7 @@ impl Analyst for Worker {
             star_profile: frame.metadata.optics.star_profile.unwrap_or_default(),
         };
         let within = self.within(frame);
-        self.ask(running, &request, &frame.pixels, within)
+        self.ask(running, &request, &frame.pixels, within, reply)
     }
 
     fn solve(&mut self, exposure: &Exposure) -> std::result::Result<PlateSolution, String> {
@@ -254,7 +308,8 @@ impl Analyst for Worker {
             .take()
             .ok_or("The analysis worker ended before the solve")?;
         let within = self.within(frame) + hint.limit();
-        let mut solution: PlateSolution = self.ask(running, &Request::Solve(hint), &[], within)?;
+        let mut solution: PlateSolution =
+            self.ask(running, &Request::Solve(hint), &[], within, reply)?;
         self.scale = MeasuredScale::new(exposure.camera, frame, solution.scale_arcsec);
         let center = (solution.ra_hours * 15.0, solution.dec_degrees);
         // a lost position guides no solve, but how far off it is tells
@@ -263,6 +318,16 @@ impl Analyst for Worker {
             header::reported(exposure).map(|at| separation_arcsec(at, center));
         Ok(solution)
     }
+}
+
+/// Entry point for an image worker. Set the priority before starting
+/// any processing threads. The in-process protocol tests use [serve].
+pub fn run(catalogs: Option<PathBuf>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = rustix::process::nice(10) {
+        tracing::warn!(%error, "could not lower image worker priority");
+    }
+    serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
 }
 
 /// The worker's side: answers each request on `input` until it ends.
@@ -303,6 +368,18 @@ pub fn serve(
                 )?;
                 last = Some((width, height, pixels));
             }
+            Request::Preview(render) => {
+                let layout = render
+                    .layout()
+                    .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+                let pixels = read_pixels(&mut input, layout.count())?;
+                let bytes = layout.encode(&pixels, &render);
+                let length = bytes.as_ref().map(Vec::len).map_err(|e| e.to_string());
+                write_json(&mut output, &length)?;
+                if let Ok(data) = bytes {
+                    output.write_all(&data)?;
+                }
+            }
             Request::Solve(hint) => {
                 let answer = match last.take() {
                     Some((width, height, pixels)) => solver.solve(width, height, pixels, &hint),
@@ -316,6 +393,14 @@ pub fn serve(
     Ok(())
 }
 
+#[cfg(target_endian = "little")]
+fn read_pixels(input: &mut impl Read, count: usize) -> Result<Vec<u16>> {
+    let mut pixels = vec![0_u16; count];
+    input.read_exact(bytemuck::cast_slice_mut(&mut pixels))?;
+    Ok(pixels)
+}
+
+#[cfg(target_endian = "big")]
 fn read_pixels(input: &mut impl Read, count: usize) -> Result<Vec<u16>> {
     let mut pixels = Vec::with_capacity(count);
     let mut bytes = vec![0; CHUNK];
@@ -355,6 +440,22 @@ fn read_json<T: DeserializeOwned>(input: &mut impl Read) -> Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_and_oversized_preview_replies_are_rejected() {
+        for size in [0, MAX_PREVIEW + 1, usize::MAX, 4] {
+            let mut wire = Vec::new();
+            write_json(&mut wire, &Ok::<_, String>(size)).unwrap();
+            wire.extend([0, 1, 2]);
+            assert!(read_preview(&mut wire.as_slice()).is_err());
+        }
+        let mut wire = Vec::new();
+        write_json(&mut wire, &Err::<usize, _>("cannot encode")).unwrap();
+        assert_eq!(
+            read_preview(&mut wire.as_slice()).unwrap(),
+            Err("cannot encode".into())
+        );
+    }
 
     #[test]
     fn frames_go_through_the_pipe_and_back() {

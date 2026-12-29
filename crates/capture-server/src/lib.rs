@@ -239,7 +239,7 @@ pub trait Equipment: Send + Sync {
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
-    previews: Arc<tokio::sync::Semaphore>,
+    previews: preview::Pool,
     reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
@@ -284,7 +284,7 @@ impl AppState {
             version,
             access: access.into(),
             equipment: None,
-            previews: Arc::new(tokio::sync::Semaphore::new(2)),
+            previews: preview::Pool::new(None),
             reviewed: Arc::default(),
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
@@ -294,6 +294,12 @@ impl AppState {
     /// Read local Horizons tables at startup and on subsequent searches.
     pub fn with_ephemerides(self, folder: PathBuf) -> Self {
         self.pointing.load_ephemerides(folder);
+        self
+    }
+
+    /// Render previews in separate processes started on first use.
+    pub fn with_preview_workers(mut self, program: PathBuf) -> Self {
+        self.previews = preview::Pool::new(Some(program));
         self
     }
 
@@ -1298,7 +1304,7 @@ async fn guide_dark_preview(
     query: Result<Query<preview::View>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let permit = preview_permit(&s).await?;
+    let permit = s.previews.acquire().await;
     let (frame, permit) = tokio::task::spawn_blocking(move || (s.guider.dark_frame(id), permit))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1330,14 +1336,14 @@ async fn guide_star(
     Path(camera): Path<DeviceId>,
 ) -> ApiResult<capture_types::GuideView> {
     find(&s, &camera.0)?;
-    let permit = preview_permit(&s).await?;
+    let permit = s.previews.acquire().await;
     let inspection = s
         .guider
         .inspect(&camera)
         .ok_or_else(|| ApiError::NotFound("Take a light or start Loop".into()))?;
     let view = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        preview::guide_view(camera, inspection)
+        let mut renderer = permit;
+        preview::guide_view(&mut renderer, camera, inspection)
     })
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -1898,7 +1904,7 @@ async fn frame(
     query: Result<Query<preview::View>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(view) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let permit = preview_permit(&s).await?;
+    let permit = s.previews.acquire().await;
     let device = find(&s, &id)?;
     let frame = device
         .frame()
@@ -1916,32 +1922,22 @@ async fn frame(
     Ok(response)
 }
 
-async fn preview_permit(s: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-    s.previews
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))
-}
-
 async fn preview_response(
     frame: capture_device::Frame,
     view: preview::View,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    mut renderer: tokio::sync::OwnedMutexGuard<preview::Renderer>,
 ) -> Result<Response, ApiError> {
-    let region = view.region(&frame)?;
-    let mime = if region.is_some() {
+    view.check(&frame).map_err(ApiError::BadRequest)?;
+    let mime = if view.is_tile() {
         "image/png"
     } else {
         "image/jpeg"
     };
-    let data = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        view.render(&frame, region)
-    })
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .map_err(|e| ApiError::Internal(format!("The preview could not be made: {e}")))?;
+    let data =
+        tokio::task::spawn_blocking(move || renderer.render(&frame, view, preview::MAX_SIDE))
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
+            .map_err(|e| ApiError::Internal(format!("The preview could not be made: {e}")))?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),

@@ -9,11 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 capture-astro.workspace = true
 capture-device.workspace = true
 capture-types.workspace = true
 chrono.workspace = true
 fs4.workspace = true
+image.workspace = true
+seiza-stretch.workspace = true
 seiza.workspace = true
 seiza-fits.workspace = true
 seiza-xisf.workspace = true
@@ -23,6 +26,9 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

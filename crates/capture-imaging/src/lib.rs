@@ -5,10 +5,11 @@
 //! is whole, whatever happened to the daemon or the power, and no file is
 //! ever replaced.
 //!
-//! [`worker`] measures and solves frames in a process of its own. Previews
-//! and the upload queue will join them here.
+//! [`worker`] measures and solves frames in a process of its own. Separate
+//! workers render [`preview`] overviews and native tiles on demand.
 
 mod header;
+pub mod preview;
 mod review;
 pub mod sky;
 pub mod solver;

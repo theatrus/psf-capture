@@ -325,3 +325,60 @@ fn a_worker_solves_the_frame_it_measured() {
     assert!(solve_frame(&mut start(), None, &binned).is_err());
     right(&solve_frame(&mut start(), Some(truth), &binned).unwrap());
 }
+
+#[test]
+fn previews_match_in_process_and_recover_without_interrupting_analysis() {
+    use capture_imaging::preview::{MAX_SIDE, View};
+    let mut frame = sky();
+    frame.sensor.bayer = Some("GRBG");
+    let mut analyst = worker(PROGRAM, &["worker"], Duration::from_secs(30));
+    let mut renderer = worker(PROGRAM, &["worker"], Duration::from_secs(30));
+    let stats = analyst.analyse(&frame).unwrap();
+    let measuring = analyst.process().unwrap();
+    assert!(
+        renderer
+            .preview(&frame, View::tile(300, 1, 50, 50, false), MAX_SIDE)
+            .is_err()
+    );
+    assert!(renderer.process().is_none());
+    for view in [
+        View::default(),
+        View::tile(1, 7, 100, 85, true),
+        View::tile(295, 231, 25, 9, false),
+    ] {
+        let here = view.render(&frame, 128).unwrap();
+        let bytes = renderer.preview(&frame, view, 128).unwrap();
+        assert_eq!(here.len(), bytes.len());
+        assert!(here == bytes);
+    }
+    let pid = renderer.process().unwrap();
+    assert_ne!(pid, measuring);
+    #[cfg(target_os = "linux")]
+    {
+        let nice = |pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            stat.rsplit_once(')')
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(16)
+                .unwrap()
+                .parse::<i32>()
+                .unwrap()
+        };
+        let base = nice(std::process::id());
+        for child in [pid, measuring] {
+            assert_eq!(nice(child), (base + 10).min(19));
+        }
+    }
+    kill(pid);
+    let started = Instant::now();
+    while renderer.process().is_some() {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(renderer.preview(&frame, View::default(), MAX_SIDE).is_ok());
+    assert_ne!(renderer.process(), Some(pid));
+    assert_eq!(analyst.process(), Some(measuring));
+    assert_eq!(analyst.analyse(&frame).unwrap(), stats);
+}
