@@ -125,7 +125,7 @@ pub(super) fn verify(
     issued: u64,
     camera: &DeviceId,
     expected: Option<&FrameSummary>,
-) -> Result<FrameSummary, FileProblem> {
+) -> Result<Frame, FileProblem> {
     let format = ImageFormat::of_capture(&saved.file).ok_or(FileProblem::Invalid)?;
     let fits = checked(root, saved, format)?;
     if fits
@@ -134,9 +134,8 @@ pub(super) fn verify(
     {
         return Err(FileProblem::Mismatch);
     }
-    let actual = frame(fits, saved, issued)
-        .map_err(|_| FileProblem::Invalid)?
-        .summary;
+    let image = frame(fits, saved, issued).map_err(|_| FileProblem::Invalid)?;
+    let actual = &image.summary;
     if let Some(want) = expected
         && (want.width != actual.width
             || want.height != actual.height
@@ -149,7 +148,7 @@ pub(super) fn verify(
     {
         return Err(FileProblem::Mismatch);
     }
-    Ok(actual)
+    Ok(image)
 }
 
 fn frame(fits: FitsImage, saved: &Saved, issued: u64) -> Result<Frame, String> {

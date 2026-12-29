@@ -987,7 +987,7 @@ button.run-access {
   justify-content: end;
 }
 
-.quick-frame .muted { font-size: 0.85rem; }
+.quick-frame .muted { font-size: 0.85rem; overflow-wrap: anywhere; }
 .quick-frame { max-width: 20rem; }
 .quick-frame .row > button { min-height: 2.75rem; }
 .run-toolbar > strong, .run-now, .run-next { overflow-wrap: anywhere; }
@@ -1509,6 +1509,30 @@ button.run-access {
   pointer-events: none;
 }
 
+.stack-image {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 9rem;
+  overflow: hidden;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 6px;
+  background: var(--color-bg-image);
+}
+.stack-image img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.stack-controls, .stack-counts, .stack-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem .65rem;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.stack-controls { justify-content: space-between; }
+.stack-counts { flex: 1; min-width: 8rem; font-size: .875rem; overflow-wrap: anywhere; }
+.stack-counts strong { color: var(--color-primary); }
+.stack-error { padding: .5rem; justify-content: center; }
+
 .viewer-controls,
 .zoom-controls {
   display: flex;
@@ -1591,6 +1615,13 @@ button.run-access {
 }
 @container (max-width: 22rem) {
   .zoom-controls span { display: none; }
+}
+@container (max-width: 25rem) {
+  .viewer-controls:has(> button:nth-of-type(4)) {
+    & > button, & .zoom-controls button { flex: 1; }
+    & > button span { display: inline; }
+    & .zoom-controls { flex-basis: 100%; }
+  }
 }
 @container (max-width: 20rem) {
   .viewer-controls:has(> button:nth-of-type(3)) {
@@ -2426,10 +2457,19 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
 }
 
 .run-progress progress {
+  appearance: none;
   width: 100%;
-  height: 0.6rem;
+  height: 0.42rem;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--color-border-primary);
   accent-color: var(--color-primary);
 }
+
+.run-progress progress::-webkit-progress-bar { background: var(--color-border-primary); }
+.run-progress progress::-webkit-progress-value { background: var(--color-primary); border-radius: 1rem; }
+.run-progress progress::-moz-progress-bar { background: var(--color-primary); border-radius: 1rem; }
 
 .run-table {
   width: 100%;

@@ -94,6 +94,7 @@ dirs = "7"
 # Match Guard's locked Seiza packages (tools/check_seiza.py).
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "=0.9.1"
+seiza-stacking = { version = "=0.87.0", default-features = false }
 # Star measurement: Hocus Focus's detector. 0.8 can find defocused stars.
 seiza-stars = "=0.8.0"
 # Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's

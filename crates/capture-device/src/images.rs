@@ -64,11 +64,23 @@ pub trait Images: Send + Sync {
     /// free-form I/O errors to a shareable report.
     fn verify(
         &self,
+        saved: &Saved,
+        issued: u64,
+        camera: &DeviceId,
+        expected: Option<&capture_types::FrameSummary>,
+    ) -> Result<capture_types::FrameSummary, capture_types::FileProblem> {
+        self.load_verified(saved, issued, camera, expected)
+            .map(|frame| frame.summary)
+    }
+
+    /// Return the same pixels whose receipt and metadata were checked.
+    fn load_verified(
+        &self,
         _saved: &Saved,
         _issued: u64,
         _camera: &DeviceId,
         _expected: Option<&capture_types::FrameSummary>,
-    ) -> Result<capture_types::FrameSummary, capture_types::FileProblem> {
+    ) -> Result<Frame, capture_types::FileProblem> {
         Err(capture_types::FileProblem::Unavailable)
     }
 

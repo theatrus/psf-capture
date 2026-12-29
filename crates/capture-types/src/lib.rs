@@ -595,6 +595,10 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub plan_capture_id: Option<String>,
+    /// Start and goal of the managed run. Unique exposure IDs still name its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plan_series: Option<(u64, String)>,
     /// Start of the local run and the one-based frame number across rounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

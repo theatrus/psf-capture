@@ -532,6 +532,9 @@ The console is a React app in `console/`. It works on phones and desktops.
   **Spread** compares the softest and sharpest corners relative to the
   median region. **Corners** compares mean corner HFR with the centre.
   Check several frames before adjusting optics.
+- **[Stack](docs/live-stacking.md)** aligns saved lights as the run goes.
+  Watch the light count and total exposure. **Single** returns to the
+  current frame. Stacking leaves the files and run counts alone.
 - **Last saved** shows that camera’s latest saved frame and its time
   until a live image arrives. If the file is missing or changed, restore
   the original and tap **Retry**, or choose another frame in **History**.

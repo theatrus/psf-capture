@@ -90,6 +90,7 @@ pub struct Metadata {
     /// The latter describes the solve frame, never a solution of this light.
     pub sky_angles: Option<(f64, f64)>,
     pub plan_capture_id: Option<String>,
+    pub plan_series: Option<(u64, String)>,
     pub run_frame: Option<(u64, u64)>,
     /// The run can cancel this one light without stopping another command.
     pub cancel_light: Option<crate::Interrupt>,
@@ -205,6 +206,7 @@ impl Frame {
                         region: Some(r.region),
                     }),
                 plan_capture_id: None,
+                plan_series: None,
                 run_frame: None,
                 guide_rms_arcsec: None,
                 bayer: shot.sensor.bayer.map(str::to_owned),

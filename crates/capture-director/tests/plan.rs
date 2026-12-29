@@ -405,6 +405,7 @@ async fn fits_headers_follow_the_exact_exposure() {
     wanted.truncate(1);
     wanted[0].seconds = 1.2;
     wanted[0].requested = 1;
+    let goal_id = wanted[0].id.to_owned();
     let bench = Bench::new(all_night(), wanted).await;
     {
         let mut guard = bench.guard.said();
@@ -505,6 +506,10 @@ async fn fits_headers_follow_the_exact_exposure() {
             assert_eq!(file, planned);
             assert_eq!(bytes, bench.guard.said().images[0].1);
             assert_eq!(frame.plan_capture_id.as_ref(), Some(capture_id));
+            assert_eq!(
+                frame.plan_series,
+                Some((bench.run().unwrap().started_at_ms, goal_id.clone()))
+            );
             assert!(frame.guide_rms_arcsec.is_some(), "{frame:?}");
             assert_eq!(
                 fits.header_str("PGCAPID").map(str::trim_end),
@@ -514,6 +519,7 @@ async fn fits_headers_follow_the_exact_exposure() {
             assert_eq!(fits.header_f64("XBINNING"), Some(2.));
             assert_eq!(fits.header_f64("READMODE"), Some(1.));
         } else {
+            assert!(frame.plan_series.is_none());
             assert!(frame.plan_capture_id.is_none() && frame.guide_rms_arcsec.is_none());
             assert!(fits.header_str("PGCAPID").is_none() && fits.header_f64("PGGRMS").is_none());
         }

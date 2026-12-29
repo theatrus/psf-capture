@@ -1,10 +1,11 @@
-import { Palette, Star } from 'lucide-react';
+import { Layers, Palette, Star } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { captureUrl, frameUrl } from '../api/client';
 import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
 import NativeTiles from './NativeTiles';
 import FieldMap from './FieldMap';
+import StackView from './StackView';
 
 interface FrameViewerProps {
   camera: DeviceId;
@@ -35,7 +36,27 @@ const MIN_RADIUS = 9;
  * has arrived, and the zoom stays where the person left it, so a run of
  * exposures can be watched at one star.
  */
-export default function FrameViewer({ camera, capture, caption, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
+export default function FrameViewer(props: FrameViewerProps) {
+  const { frame, camera, caption } = props;
+  const id = props.capture ?? frame.capture_id;
+  const group = frame.run_frame ? camera + '/local/' + frame.run_frame[0] :
+    frame.plan_series ? camera + '/plan/' + frame.plan_series[0] : '';
+  const [stacking, choose] = useState('');
+  // Surface a failed save, a test shot or a focus exposure immediately.
+  // Resume stacking only when the same run produces its next saved light.
+  if (group && id && frame.image_type === 'light' && !frame.retry_save) {
+    if (stacking === group) {
+      const key = JSON.stringify([camera, group, frame.backend, frame.plan_series, frame.filter, frame.object, frame.exposure_seconds,
+        frame.width, frame.height, frame.bayer, frame.settings]);
+      return <StackView key={key} id={id} camera={camera} caption={caption} single={() => choose('')} />;
+    }
+    return <SingleFrame {...props} stack={() => choose(group)} />;
+  }
+  return <SingleFrame {...props} />;
+}
+
+function SingleFrame({ camera, capture, caption, name, run, frame, analysis, showStars, onShowStars, stack }:
+  FrameViewerProps & { stack?: () => void }) {
   const [color, setColor] = useState(true);
   const base = capture ? captureUrl(capture) : frameUrl(camera, run, frame.sequence);
   const src = frame.bayer && color ? base + '?color=true' : base;
@@ -208,6 +229,9 @@ export default function FrameViewer({ camera, capture, caption, name, run, frame
           <span>Stars</span>
         </button>
         {drawn && stats?.field?.cells.length === 9 && <FieldMap field={stats.field} zoom={zoomToCell} />}
+        {stack && <button type="button" onClick={stack} aria-label="Stack" title="Stack saved lights">
+          <Layers size={16} aria-hidden="true" /><span>Stack</span>
+        </button>}
         {frame.bayer && (
           <button type="button" aria-label="Color" title={color ? 'Show mono' : 'Show color'} aria-pressed={color} onClick={() => setColor(!color)}>
             <Palette size={16} aria-hidden="true" />

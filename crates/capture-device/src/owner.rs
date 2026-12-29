@@ -1336,6 +1336,7 @@ impl Owner {
             };
             job.frame.metadata.sky_angles = metadata.sky_angles;
             job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
+            job.frame.summary.plan_series = metadata.plan_series;
             job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);
         }
         if let Some((camera, optics)) = self.shared.optics.get()

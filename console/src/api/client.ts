@@ -27,6 +27,7 @@ import type {
   SavedSequence,
   SavedCapture,
   CaptureCheck,
+  StackPreview,
   ExposureRun,
   VerifyAngle,
   FlipCommand,
@@ -116,6 +117,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
 
+export const getStack = (id: number, signal: AbortSignal) =>
+  request<StackPreview>(`/captures/${id}/stack`, { cache: 'no-store', signal });
 export const checkCapture = (id: number) => request<CaptureCheck>(`/captures/${id}/check`, { cache: 'no-store' });
 export const getCapture = (id: number) => request<SavedCapture>(`/captures/${id}`);
 export const captureUrl = (id: number) => `${API}/captures/${id}/preview`;

@@ -115,6 +115,7 @@
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing, and stop a roof that is being closed |
 //! | `GET /api/v1/captures?camera=&before=&limit=` | Saved frames, newest first |
 //! | `GET /api/v1/captures/{id}` | A saved frame and its measurements by exposure command ID |
+//! | `GET /api/v1/captures/{id}/stack` | Register matching saved lights through this exposure |
 //! | `GET /api/v1/captures/{id}/check` | Check the file against its receipt and metadata |
 //! | `GET /api/v1/captures/{id}/preview` | Verified preview of that file |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
@@ -241,6 +242,7 @@ pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
     previews: preview::Pool,
+    stacks: captures::stack::Cache,
     reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
@@ -286,6 +288,7 @@ impl AppState {
             access: access.into(),
             equipment: None,
             previews: preview::Pool::new(None),
+            stacks: captures::stack::Cache::default(),
             reviewed: Arc::default(),
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
@@ -300,6 +303,7 @@ impl AppState {
 
     /// Render previews in separate processes started on first use.
     pub fn with_preview_workers(mut self, program: PathBuf) -> Self {
+        self.stacks = captures::stack::Cache::new(program.clone());
         self.previews = preview::Pool::new(Some(program));
         self
     }
@@ -443,6 +447,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
         .route("/captures/{id}/check", get(captures::check))
+        .route("/captures/{id}/stack", get(captures::stack::show))
         .route("/captures/{id}/preview", get(captures::image))
         .route("/devices", get(devices))
         .route("/devices/{id}", get(device))

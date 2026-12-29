@@ -994,6 +994,12 @@ impl Session {
         let name = Some(target.name.clone());
         let metadata = capture_device::Metadata {
             plan_capture_id: Some(capture.clone()),
+            plan_series: self
+                .shared
+                .lock()
+                .run
+                .as_ref()
+                .map(|run| (run.started_at_ms, goal_id.to_owned())),
             site: Some((self.site.latitude_degrees, self.site.longitude_degrees)),
             target: Some((on.ra_hours * 15., on.dec_degrees)),
             ..Default::default()

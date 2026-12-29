@@ -77,6 +77,15 @@ enum Request {
     /// Solves the frame measured last.
     Solve(Hint),
     Preview(Render),
+    StackAdd {
+        width: usize,
+        height: usize,
+        bayer: bool,
+        expected: u32,
+    },
+    StackPreview {
+        expected: u32,
+    },
 }
 
 /// Measures and solves frames in a worker process.
@@ -84,6 +93,7 @@ pub struct Worker {
     program: PathBuf,
     arguments: Vec<OsString>,
     deadline: Deadline,
+    stacking: bool,
     running: Option<Running>,
     scale: Option<MeasuredScale>,
 }
@@ -102,8 +112,18 @@ impl Worker {
             program,
             arguments,
             deadline,
+            stacking: false,
             running: None,
             scale: None,
+        }
+    }
+
+    /// A dedicated live stack. Use a small pool so image registration
+    /// can run alongside guiding, focus and the regular preview workers.
+    pub fn for_stack(program: PathBuf) -> Self {
+        Self {
+            stacking: true,
+            ..Self::new(program, vec!["worker".into()], Deadline::default())
         }
     }
 
@@ -115,6 +135,15 @@ impl Worker {
 
     fn start(&self) -> Result<Running> {
         let mut command = Command::new(&self.program);
+        if self.stacking {
+            let cores = std::thread::available_parallelism().map_or(1, usize::from);
+            let threads = std::env::var("RAYON_NUM_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(cores);
+            command.env("RAYON_NUM_THREADS", threads.min(cores).min(2).to_string());
+        }
         command
             .args(&self.arguments)
             .stdin(Stdio::piped())
@@ -239,6 +268,29 @@ impl Worker {
         }
     }
 
+    /// Append to an isolated worker used only for the stack.
+    pub fn stack_add(&mut self, frame: &Frame, expected: u32) -> std::result::Result<bool, String> {
+        let running = self.acquire()?;
+        let request = Request::StackAdd {
+            width: frame.width,
+            height: frame.height,
+            bayer: frame.sensor.bayer.is_some(),
+            expected,
+        };
+        self.ask(running, &request, &frame.pixels, self.within(frame), reply)
+    }
+
+    pub fn stack_preview(&mut self, expected: u32) -> std::result::Result<Vec<u8>, String> {
+        let running = self.acquire()?;
+        self.ask(
+            running,
+            &Request::StackPreview { expected },
+            &[],
+            self.deadline.base,
+            read_preview,
+        )
+    }
+
     /// Render without touching the frame an analysis worker has measured.
     pub fn preview(
         &mut self,
@@ -261,6 +313,18 @@ impl Worker {
 
 fn reply<T: DeserializeOwned>(output: &mut ChildStdout) -> Result<std::result::Result<T, String>> {
     read_json(output)?.ok_or_else(|| ErrorKind::UnexpectedEof.into())
+}
+
+fn write_preview(
+    output: &mut impl Write,
+    bytes: std::result::Result<Vec<u8>, impl std::fmt::Display>,
+) -> Result<()> {
+    let length = bytes.as_ref().map(Vec::len).map_err(|e| e.to_string());
+    write_json(output, &length)?;
+    if let Ok(data) = bytes {
+        output.write_all(&data)?;
+    }
+    Ok(())
 }
 
 fn read_preview(output: &mut impl Read) -> Result<std::result::Result<Vec<u8>, String>> {
@@ -339,6 +403,7 @@ pub fn serve(
 ) -> Result<()> {
     let mut solver = Solver::new(catalogs);
     let mut last = None;
+    let mut stack = crate::stack::Stack::default();
     while let Some(request) = read_json(&mut input)? {
         match request {
             Request::Measure {
@@ -368,17 +433,32 @@ pub fn serve(
                 )?;
                 last = Some((width, height, pixels));
             }
+            Request::StackAdd {
+                width,
+                height,
+                bayer,
+                expected,
+            } => {
+                let count = width
+                    .checked_mul(height)
+                    .filter(|&n| n > 0 && n <= MAX_PIXELS)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid stack pixels"))?;
+                let pixels = read_pixels(&mut input, count)?;
+                write_json(
+                    &mut output,
+                    &stack.push(expected, width, height, &pixels, bayer),
+                )?;
+            }
+            Request::StackPreview { expected } => {
+                write_preview(&mut output, stack.preview(expected))?;
+            }
             Request::Preview(render) => {
                 let layout = render
                     .layout()
                     .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
                 let pixels = read_pixels(&mut input, layout.count())?;
                 let bytes = layout.encode(&pixels, &render);
-                let length = bytes.as_ref().map(Vec::len).map_err(|e| e.to_string());
-                write_json(&mut output, &length)?;
-                if let Ok(data) = bytes {
-                    output.write_all(&data)?;
-                }
+                write_preview(&mut output, bytes)?;
             }
             Request::Solve(hint) => {
                 let answer = match last.take() {

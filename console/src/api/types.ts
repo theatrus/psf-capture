@@ -354,6 +354,10 @@ capture_id?: number,
  */
 plan_capture_id?: string,
 /**
+ * Start and goal of the managed run. Unique exposure IDs still name its files.
+ */
+plan_series?: [number, string],
+/**
  * Start of the local run and the one-based frame number across rounds.
  */
 run_frame?: [number, number],
@@ -402,6 +406,20 @@ export type CaptureCheck = { id: number, camera: DeviceId,
  * Only the backend on the original receipt. Older runs have none.
  */
 backend: Backend | null, checked_at_ms: number, format: ImageFormat | null, receipt_bytes: number, receipt_sha256: string, result: FileCheck, };
+
+/**
+ * A transient, registered preview of saved lights through one filter.
+ * Counts here are independent of acquisition progress and grading.
+ */
+export type StackPreview = {
+/**
+ * Latest saved exposure considered, including a possible rejection.
+ */
+id: number, camera: DeviceId, first_id: number, accepted: number, skipped: number, latest_accepted: boolean, exposure_seconds: number, filter: string | null,
+/**
+ * A stretched monochrome overview in base64.
+ */
+jpeg: string, };
 
 export type FileCheck = { "status": "verified", image_type: ImageType, width: number, height: number, exposure_seconds: number, started_at_ms: number, plan_capture_id: string | null, } | { "status": "failed", reason: FileProblem, };
 

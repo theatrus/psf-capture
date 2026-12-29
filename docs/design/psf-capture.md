@@ -2537,6 +2537,10 @@ daemon served loopback only at the time;
   stars beyond the 100 shown in the overlay. A region needs three stars
   to count toward spread or curvature. Tap any cell to inspect it with
   native tiles. Older measurements without a field map still display.
+- **[Stack](../live-stacking.md)** registers matching saved run lights
+  with Seiza in a dedicated preview worker. Both local sequences and
+  Guard goals can use it. **Single** restores the full frame controls.
+  Pause, step, manual exposures and focus stay available.
 - **The event store.** One store holds the rig from the event stream. The
   browser reconnects by itself after most breaks. The store covers the
   rest: an answer that ends the browser's retries, and a phone that slept

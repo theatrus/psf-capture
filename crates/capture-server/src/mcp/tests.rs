@@ -98,6 +98,7 @@ fn tool_for(route: &str) -> &'static str {
         "GET /devices/{id}" => "get_device",
         "GET /captures" => "list_captures",
         "GET /captures/{id}/check" => "check_capture",
+        "GET /captures/{id}/stack" => "get_stack",
         "GET /captures/{id}" | "GET /captures/{id}/preview" => "get_capture",
         "POST /devices/{id}/commands" => "command_device",
         "GET /devices/{id}/frames/{run}-{sequence}" => "get_frame",

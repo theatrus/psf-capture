@@ -1487,6 +1487,10 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await dialog.getByRole('button', { name: /XISF/ }).click();
   await expect(page.locator('.review-caption')).toContainText('XISF');
   await expect(page.getByLabel('Frame details')).toContainText('Wide field');
+  await button('Stack').click();
+  await expect(page.getByRole('img', { name: 'Stack of 1 light' })).toHaveJSProperty('naturalWidth', 800);
+  await fits();
+  await button('Single').click();
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   await button('100%').click();
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);

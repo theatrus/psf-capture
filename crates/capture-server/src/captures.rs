@@ -11,6 +11,8 @@ use capture_device::{Frame, images::Saved};
 use capture_types::{DeviceId, FrameSummary, JournalEntry, JournalRecord, SavedCapture};
 use serde::Deserialize;
 
+pub(super) mod stack;
+
 #[derive(Deserialize)]
 pub(super) struct Page {
     camera: Option<DeviceId>,
@@ -33,6 +35,7 @@ pub(super) async fn list(
 }
 
 struct Capture {
+    seq: u64,
     id: u64,
     camera: DeviceId,
     frame: Option<Box<FrameSummary>>,
@@ -46,10 +49,18 @@ impl Capture {
             .journal()
             .capture(id)
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        let Some(JournalEntry {
+        entry
+            .and_then(Self::from_entry)
+            .ok_or_else(|| ApiError::NotFound(format!("No capture #{id}")))
+    }
+
+    fn from_entry(entry: JournalEntry) -> Option<Self> {
+        let JournalEntry {
+            seq,
             device: Some(camera),
             record:
                 JournalRecord::FrameSaved {
+                    issued: id,
                     frame,
                     file,
                     bytes,
@@ -57,11 +68,12 @@ impl Capture {
                     ..
                 },
             ..
-        }) = entry
+        } = entry
         else {
-            return Err(ApiError::NotFound(format!("No capture #{id}")));
+            return None;
         };
-        Ok(Self {
+        Some(Self {
+            seq,
             id,
             camera,
             frame,

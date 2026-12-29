@@ -120,3 +120,21 @@ pub enum FileProblem {
     Invalid,
     Mismatch,
 }
+
+/// A transient, registered preview of saved lights through one filter.
+/// Counts here are independent of acquisition progress and grading.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct StackPreview {
+    /// Latest saved exposure considered, including a possible rejection.
+    pub id: u64,
+    pub camera: DeviceId,
+    pub first_id: u64,
+    pub accepted: u32,
+    pub skipped: u32,
+    pub latest_accepted: bool,
+    pub exposure_seconds: f64,
+    pub filter: Option<String>,
+    /// A stretched monochrome overview in base64.
+    pub jpeg: String,
+}

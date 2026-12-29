@@ -13,6 +13,7 @@ pub mod preview;
 mod review;
 pub mod sky;
 pub mod solver;
+pub mod stack;
 pub mod worker;
 
 use capture_device::images::{Exposure, Images, Saved, Stage};
@@ -273,13 +274,13 @@ impl Images for ImageFolder {
         review::load(&self.folder, saved, issued)
     }
 
-    fn verify(
+    fn load_verified(
         &self,
         saved: &Saved,
         issued: u64,
         camera: &DeviceId,
         expected: Option<&capture_types::FrameSummary>,
-    ) -> Result<capture_types::FrameSummary, capture_types::FileProblem> {
+    ) -> Result<capture_device::Frame, capture_types::FileProblem> {
         review::verify(&self.folder, saved, issued, camera, expected)
     }
 

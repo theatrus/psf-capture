@@ -564,6 +564,27 @@ impl Mcp {
             .await
     }
 
+    /// Stack matching lights from a run through the saved ID, with acceptance counts.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_stack(
+        &self,
+        Parameters(args): Parameters<SavedArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/captures/{}/stack", args.id);
+        let mut view = match self.call(&context, Method::GET, path, None).await {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        let Some(Value::String(image)) = view.as_object_mut().and_then(|v| v.remove("jpeg")) else {
+            return Ok(failure("Stack unavailable"));
+        };
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(view.to_string()),
+            ContentBlock::image(image, "image/jpeg"),
+        ]))
+    }
+
     /// Show a stored capture, with its metadata and available measurements.
     #[tool(annotations(read_only_hint = true))]
     async fn get_capture(
