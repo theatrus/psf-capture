@@ -170,6 +170,7 @@ function SampleAge({ at, age }: { at: number; age: number }) {
 
 function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) {
   const mayOperate = useMayOperate();
+  const { session } = useRig();
   const { text, attention } = sourceText(source);
   const metric = source.limit && METRICS[source.limit.metric];
   const sample = source.reading?.sample;
@@ -218,7 +219,7 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
       {source.overridden_until_ms !== null && (
         <p className="attention">Ignored until {new Date(source.overridden_until_ms).toLocaleTimeString()}</p>
       )}
-      {mayOperate && source.enabled && <Override source={source} />}
+      {mayOperate && !session?.live && source.enabled && <Override source={source} />}
       {mayOperate && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
     </article>
   );

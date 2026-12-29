@@ -29,6 +29,8 @@ import type {
   Guiding,
   Health,
   JournalEntry,
+  LiveAccess,
+  LiveStatus,
   PairingCode,
   PlanStart,
   SafetyDrill,
@@ -49,6 +51,10 @@ const SESSION = '/session';
 
 // Relative to the page, so a proxy may serve the console under any path.
 const API = 'api/v1';
+
+/** Live may be mounted below a path prefix on Guard's own origin. */
+export const liveRig = () =>
+  window.location.pathname.match(/\/capture\/rigs\/([a-f0-9-]{36})\/(?:index\.html)?$/)?.[1];
 
 interface Envelope<T> {
   success: boolean;
@@ -291,6 +297,12 @@ export const discoverDrivers = (wanted: Discovery) =>
   });
 
 export const findEquipment = () => request<FoundEquipment>('/setup/search', { method: 'POST' });
+
+export const getLiveAccess = () => request<LiveStatus>('/live');
+export const setLiveAccess = (wanted: LiveAccess) =>
+  request<LiveStatus>('/live', {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(wanted),
+  });
 
 /** Pairs the rig with a PSF Guard, with a code from there. */
 export const pairDirector = (wanted: DirectorPairing) =>

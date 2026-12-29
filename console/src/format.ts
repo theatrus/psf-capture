@@ -296,6 +296,7 @@ export const guideDistance = (pixels: number, scale: number | null): string =>
 function actorName(actor: CommandActor) {
   if (actor.source === 'automatic') return 'Automatic';
   const name = [actor.account ?? 'Local', actor.token_label].filter(Boolean).join(' · ');
+  if (actor.source === 'live') return name + ' · Live';
   return actor.source === 'mcp' ? name + ' · MCP' : name;
 }
 

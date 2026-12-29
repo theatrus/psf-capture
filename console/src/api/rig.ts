@@ -1,4 +1,4 @@
-import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
+import { ApiError, EVENTS_URL, getJournal, getSession, liveRig, signIn, signOut } from './client';
 import type { AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
@@ -8,6 +8,7 @@ export type Link = 'connecting' | 'live' | 'reconnecting';
 export interface RigState {
   /** Null until the daemon has said; its role is null while signed out. */
   session: Session | null;
+  liveError?: string;
   link: Link;
   /** The daemon's run, from its event IDs. Names frames; see `frameUrl`. */
   run: string;
@@ -148,11 +149,16 @@ export class RigStore {
           this.version = 0;
           this.set({ ...EMPTY, session });
         } else {
-          this.set({ session });
+          this.set({ session, liveError: undefined });
         }
       },
-      () => {
-        // No answer. The stream's own retries come back here.
+      (error: unknown) => {
+        if (asked !== this.asked || !(error instanceof ApiError)) return;
+        if (error.code !== 'signed_out' && error.code !== 'forbidden') return;
+        if (!this.state.session?.live && !liveRig()) return;
+        this.close();
+        this.version = 0;
+        this.set({ ...EMPTY, session: { live: true, accounts: true, name: null, role: null }, liveError: error.message });
       },
     );
   }
@@ -162,6 +168,7 @@ export class RigStore {
     const source = new EventSource(EVENTS_URL);
     this.source = source;
     source.onopen = () => {
+      if (this.state.link === 'reconnecting' && this.state.session?.accounts) this.checkSession();
       this.heard();
       this.set({ link: 'live' });
     };

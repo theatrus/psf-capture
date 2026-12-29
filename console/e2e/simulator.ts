@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 
 type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'polar'): Promise<void>; stop(): Promise<void> };
 
-async function port() {
+export async function port() {
   const server = createServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -20,12 +20,16 @@ async function port() {
   return address.port;
 }
 
+export function captureExecutable() {
+  const exe = process.platform === 'win32' ? 'psf-capture.exe' : 'psf-capture';
+  const target = process.env.CARGO_TARGET_DIR ? resolve('..', process.env.CARGO_TARGET_DIR) : resolve('../target');
+  return resolve(target, 'debug', exe);
+}
+
 export const test = base.extend<{ simulator: Simulator }>({
   simulator: async ({ request }, runTest, info) => {
     const address = '127.0.0.1:' + await port();
     const url = 'http://' + address;
-    const exe = process.platform === 'win32' ? 'psf-capture.exe' : 'psf-capture';
-    const target = process.env.CARGO_TARGET_DIR ? resolve('..', process.env.CARGO_TARGET_DIR) : resolve('../target');
     const data = await mkdtemp(resolve(tmpdir(), 'psf-browser-'));
     const log: Buffer[] = [];
     let child: ChildProcess | undefined;
@@ -42,7 +46,7 @@ export const test = base.extend<{ simulator: Simulator }>({
           await promisify(execFile)('cargo', ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs],
             { cwd: resolve('..'), windowsHide: true });
         }
-        child = spawn(resolve(target, 'debug', exe), [
+        child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
           'run', ...(mode === 'editable' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });

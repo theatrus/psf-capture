@@ -1813,6 +1813,34 @@ describe('the console', () => {
     expect(screen.getByText(/Unencrypted connection/)).toBeInTheDocument();
   });
 
+  it('keeps Live off until a local configurator saves a grant', async () => {
+    const user = userEvent.setup();
+    const fetch = stubDaemon(role('configure'));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    const panel = await screen.findByText('Live access');
+    expect(fetch.mock.calls.some(([path]) => path === 'api/v1/live')).toBe(false);
+    const access = { client_id: 'paired', users: [{ username: 'ada', role: 'view' }] };
+    const status = { access, url: 'https://guard.test/capture/rigs/id/', connected: true, problem: null };
+    fetch.mockResolvedValue({ json: async () => ({ success: true, data: status, error: null }) });
+    await user.click(panel);
+    const form = within(await screen.findByRole('form', { name: 'Live access' }));
+    expect(form.getByRole('link', { name: 'Open Live' })).toHaveAttribute('href', status.url);
+    await user.click(form.getByText('Add user'));
+    const save = form.getByText('Save');
+    expect(save).toBeDisabled();
+    await user.type(form.getAllByLabelText('Guard user')[1], 'ada');
+    expect(save).toBeDisabled();
+    expect(form.getByRole('alert')).toHaveTextContent('Duplicate name');
+    await user.click(form.getByText('Reset'));
+    await user.click(form.getByText('Remove'));
+    expect(form.getByText('Saving turns Live off.')).toBeInTheDocument();
+    await user.click(form.getByText('Save'));
+    const update = fetch.mock.calls.find(([, init]) => init?.method === 'PUT');
+    expect(update?.[0]).toBe('api/v1/live');
+    expect(JSON.parse(update![1]!.body as string)).toEqual({ client_id: access.client_id, users: [] });
+  });
+
   it('sets the gain for plans, and asks before it unpairs', async () => {
     const user = userEvent.setup();
     const fetch = stubFetch(role('configure'));
@@ -2132,6 +2160,21 @@ describe('the console', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/stop', { method: 'POST' });
     expect(screen.getByText('Stopped: mount')).toBeInTheDocument();
+  });
+
+  it('clears the remote session on revocation without offering local accounts', async () => {
+    const fetch = stubDaemon({ accounts: true, name: 'ada', role: 'operate', live: true });
+    open('/devices', [camera(null)]);
+    expect(await screen.findByText('PSF Guard · ada · Operate')).toBeInTheDocument();
+    expect(screen.queryByText('Pair phone')).toBeNull();
+    expect(screen.queryByText('Sign-ins')).toBeNull();
+    fetch.mockResolvedValue({ json: async () => ({ success: false, code: 'forbidden', error: 'Access revoked' }) });
+    act(() => FakeEventSource.last.fail(FakeEventSource.CLOSED));
+    expect(await screen.findByText('Access revoked')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Password')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(screen.queryByText('Devices')).toBeNull();
+    expect(FakeEventSource.last.readyState).toBe(FakeEventSource.CLOSED);
   });
 
   it('asks for a name and password, then shows the rig, and signs out', async () => {

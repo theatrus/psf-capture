@@ -10,6 +10,12 @@ export default function AccountLine() {
   const [panel, setPanel] = useState<'pair' | 'sessions' | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!session?.name) return null;
+  if (session.live) return (
+    <footer className="account-line">
+      <span>PSF Guard · {session.name} · {session.role === 'operate' ? 'Operate' : 'View only'}</span>
+      <a className="setup-link" href="../../../">Open Guard</a>
+    </footer>
+  );
   return (
     <footer className="account-line">
       <span className="muted">

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ClipboardList, Cpu, Crosshair, Focus, PlayCircle, ScrollText, Settings2, Shield, Target } from 'lucide-react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { liveRig } from './api/client';
 import Crashed from './components/Crashed';
 import ErrorBoundary from './components/ErrorBoundary';
 import SafetyBanner from './components/SafetyBanner';
@@ -29,10 +30,11 @@ const SETUP = [
 ];
 
 function Brand() {
+  const rig = liveRig();
   return (
     <h1 className="brand">
       <img src="./icon.svg" width="30" height="30" alt="" />
-      PSF Capture
+      {rig ? 'Rig ' + rig.slice(0, 8) : 'PSF Capture'}
     </h1>
   );
 }
@@ -86,11 +88,29 @@ function RunDraftProvider({ children }: { children: ReactNode }) {
 }
 
 function Console() {
-  const { link, loaded, session, run } = useRig();
+  const { link, loaded, session, run, liveError } = useRig();
   const mayOperate = useMayOperate();
   const page = useLocation().pathname.split('/')[1];
   const setup = SETUP.find(({ to }) => to === '/' + page);
   const title = page === 'journal' ? 'Journal' : setup?.label;
+  if ((liveRig() || session?.live) && (!session?.role || page === 'pair')) {
+    return (
+      <div className="app">
+        <header className="app-header"><Brand /></header>
+        <main className="app-main">
+          <section className="sign-in panel">
+            <h2>PSF Guard</h2>
+            <p role="status">{liveError ?? (page === 'pair' ? 'Pair from the rig.' :
+              link === 'reconnecting' ? 'Reconnecting…' : 'Connecting…')}</p>
+            {(liveError || page === 'pair') && <div className="row">
+              <a className="setup-link" href="../../../">Open Guard</a>
+              <a className="setup-link" href="./">Retry</a>
+            </div>}
+          </section>
+        </main>
+      </div>
+    );
+  }
   if (page === 'pair' || session?.role === null) {
     return (
       <div className="app">
@@ -114,7 +134,7 @@ function Console() {
         {session?.role === 'view' && <span className="view-only">View only</span>}
         <SafetyLink />
         <span className={`badge link-${link}`} role="status">
-          {LINK[link]}
+          {session?.live && link === 'live' ? 'Guard' : LINK[link]}
         </span>
         {mayOperate && <StopButton />}
       </header>

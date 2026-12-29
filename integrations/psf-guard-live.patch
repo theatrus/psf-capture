@@ -1,0 +1,74 @@
+diff --git a/static/src/components/director/CaptureLink.tsx b/static/src/components/director/CaptureLink.tsx
+new file mode 100644
+index 0000000..c5cab01
+--- /dev/null
++++ b/static/src/components/director/CaptureLink.tsx
+@@ -0,0 +1,24 @@
++import { useQuery } from '@tanstack/react-query';
++import { isTauriApp } from '../../utils/tauri';
++
++/** Show the rig's console only when this Guard session can open it. */
++export default function CaptureLink({ rig }: { rig: string }) {
++  const path = 'capture/rigs/' + encodeURIComponent(rig) + '/';
++  const access = useQuery({
++    queryKey: ['captureLive', rig],
++    enabled: !isTauriApp() && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(rig),
++    queryFn: async ({ signal }) => {
++      try {
++        const url = new URL(path + 'api/v1/session', window.location.href);
++        const response = await fetch(url, { signal, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store' });
++        if (!response.ok) return false;
++        const reply = await response.json();
++        return reply?.success === true && reply.data?.live === true && ['view', 'operate'].includes(reply.data.role);
++      } catch {
++        return false;
++      }
++    },
++    retry: false, refetchInterval: 30_000, refetchOnWindowFocus: true, gcTime: 0,
++  });
++  return access.data ? <a href={path} target="_blank" rel="noopener noreferrer">Open console</a> : null;
++}
+diff --git a/static/src/components/director/DirectorDashboard.tsx b/static/src/components/director/DirectorDashboard.tsx
+index 255c498..dd13b20 100644
+--- a/static/src/components/director/DirectorDashboard.tsx
++++ b/static/src/components/director/DirectorDashboard.tsx
+@@ -3,2 +3,3 @@ import { Link, useLocation } from 'react-router-dom';
+ import { useUrlParams } from '../../hooks/useUrlState';
++import CaptureLink from './CaptureLink';
+ import RigCards from './RigCards';
+@@ -100,2 +101,3 @@ export default function DirectorDashboard() {
+           <td className="live-rig"><span className="director-cell-label">Rig</span><strong>{view.catalog_name ?? view.rig.name}</strong>{view.catalog_name && view.catalog_name !== view.rig.name && <span className="director-muted"> {view.rig.name}</span>}
++            <CaptureLink rig={view.rig.id} />
+             <span className="live-link"><span className={`director-connectivity is-${view.connectivity.state}`}>{STATE_LABEL[view.connectivity.state]}</span>{view.connectivity.age_ms !== null && <span className="director-muted">{formatAge(view.connectivity.age_ms)}</span>}</span>
+diff --git a/static/src/components/director/RigCards.tsx b/static/src/components/director/RigCards.tsx
+index a2b4668..b36b814 100644
+--- a/static/src/components/director/RigCards.tsx
++++ b/static/src/components/director/RigCards.tsx
+@@ -2,2 +2,3 @@ import { useQuery } from '@tanstack/react-query';
+ import { Link } from 'react-router-dom';
++import CaptureLink from './CaptureLink';
+ import { apiClient } from '../../api/client';
+@@ -83,2 +84,3 @@ function RigCard({ view, now, receivedAt, tonight }: { view: DirectorRigStatusVi
+       <h3>{name}</h3>
++      <CaptureLink rig={view.rig.id} />
+       <span className={`director-connectivity is-${view.connectivity.state}`}>{STATE_LABEL[view.connectivity.state]}</span>
+diff --git a/static/src/components/director/__tests__/RigCards.test.tsx b/static/src/components/director/__tests__/RigCards.test.tsx
+index 6ab5dd7..8f7ac4c 100644
+--- a/static/src/components/director/__tests__/RigCards.test.tsx
++++ b/static/src/components/director/__tests__/RigCards.test.tsx
+@@ -71,2 +71,15 @@ describe('Rig cards on Rigs › Live', () => {
+
++  it('opens only the permitted console in both Live layouts', async () => {
++    const first = '11b7221b-f6c5-48cb-beb1-8f71c54d0c09';
++    const second = 'b9f70721-1e95-446c-a8a8-847aeaf2d496';
++    server.use(http.get('/capture/rigs/:rig/api/v1/session', ({ params }) =>
++      params.rig === first ? HttpResponse.json(ok({ live: true, role: 'view' })) : new HttpResponse(null, { status: 403 })));
++    mount([base(first, 'Observatory', null), base(second, 'Balcony', null)]);
++    const link = () => screen.findByRole('link', { name: 'Open console' });
++    expect(await link()).toHaveAttribute('href', 'capture/rigs/' + first + '/');
++    fireEvent.click(screen.getByRole('button', { name: 'Table' }));
++    expect(await link()).toHaveAttribute('href', 'capture/rigs/' + first + '/');
++    expect(screen.getAllByRole('link', { name: 'Open console' })).toHaveLength(1);
++  });
++
+   it("shows each rig as a card with its newest light, numbers, trend and problems", async () => {

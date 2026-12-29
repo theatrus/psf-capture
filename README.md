@@ -674,6 +674,9 @@ rig with it on the Plan page:
   and what PSF Guard left out and why. It asks for the plan every minute.
 - PSF Guard shows the rig under **Rigs › Live**: where it points and what it
   does.
+- [**Live access**](docs/live.md) lets a signed-in Guard user open this rig’s
+  console from **Rigs › Live**. Install the relay beside Guard, then grant
+  **View** or **Operate** under **Setup › Plan**. Access starts off.
 - **Start plan** starts it, for one night. Nothing moves before
   that. At dusk the rig unparks, centres on what PSF Guard's planner picks,
   guides, dithers and exposes. At dawn it parks. How it guides, when it

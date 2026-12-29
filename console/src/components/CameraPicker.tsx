@@ -9,14 +9,19 @@ export default function CameraPicker({ cameras, selected }: {
 }) {
   const navigate = useNavigate();
   const { camera } = useParams();
-  const page = useLocation().pathname.split('/')[1];
+  const { pathname } = useLocation();
+  const page = pathname.split('/')[1];
   const id = selected?.id;
   // Pin the first choice. Another operator’s run must not retarget a form.
   useEffect(() => {
+    // A tap can change the hash while a late snapshot is rendering the picker.
+    // Never replace a newer route with this render's default camera.
+    const current = window.location.hash.slice(1).split('?')[0];
+    if (current && current !== pathname) return;
     if (!camera && id && cameras.length > 1) {
       void navigate(`/${page}/${encodeURIComponent(id)}`, { replace: true });
     }
-  }, [camera, cameras.length, id, navigate, page]);
+  }, [camera, cameras.length, id, navigate, page, pathname]);
   if (cameras.length === 1 && selected) return <strong>{selected.name}</strong>;
   return (
     <label className="camera-picker">

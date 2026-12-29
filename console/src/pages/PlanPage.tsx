@@ -12,6 +12,7 @@ import { coolingOf } from '../cooling';
 import { guideCameras } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
+import LiveAccessPanel from '../components/LiveAccessPanel';
 import PlanControls from '../components/PlanControls';
 import { hasWheel, planDraft, planEnded, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
 
@@ -418,6 +419,7 @@ export default function PlanPage() {
           <RunPart director={director} />
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
           <LinkPart link={link} />
+          {mayConfigure && <LiveAccessPanel key={link.address} />}
           {mayConfigure && (
             <details className="panel plan-settings">
               <summary>Settings</summary>

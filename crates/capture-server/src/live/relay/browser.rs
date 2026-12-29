@@ -106,8 +106,19 @@ fn split(uri: &Uri) -> Option<(Uuid, String)> {
 }
 
 pub(super) async fn forward(State(hub): State<Arc<Hub>>, request: Request) -> Response {
+    // An expired Guard tab may not reach the JavaScript console at all.
+    let landing = request.method() == axum::http::Method::GET
+        && split(request.uri()).is_some_and(|(_, target)| {
+            matches!(target.split('?').next(), Some("/" | "/index.html"))
+        })
+        && request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"));
     let mut response = match relay(hub, request).await {
         Ok(v) => v,
+        Err(e) if landing => landing_error(e),
         Err(e) => e.into_response(),
     };
     let h = response.headers_mut();
@@ -122,6 +133,28 @@ pub(super) async fn forward(State(hub): State<Arc<Hub>>, request: Request) -> Re
     h.insert(header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'".parse().unwrap());
     response
+}
+
+fn landing_error(error: ApiError) -> Response {
+    // Only fixed text on the Guard origin. Never insert rig or URL data.
+    let title = match error {
+        ApiError::SignedOut(_) => "Sign in to PSF Guard",
+        ApiError::Forbidden(_) => "Ask the rig owner for Live access",
+        ApiError::Device(DeviceError::Failed(_)) => "Update the rig and Live relay",
+        ApiError::TooMany(_) => "Rig busy",
+        _ => "Live unavailable",
+    };
+    let status = error.into_response().status();
+    let page = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><style>
+body{{font:1rem system-ui;background:#191a17;color:#eeeade;margin:12vh auto;width:min(90%,32rem)}}
+h1{{font-size:1.4rem}}a{{color:#f1bd70;display:inline-block;padding:.75rem 1rem .75rem 0}}
+</style><main><p>PSF Capture</p><h1>{title}</h1>
+<a href="../../../">Open Guard</a><a href="./">Retry</a></main></html>"#
+    );
+    (status, axum::response::Html(page)).into_response()
 }
 
 async fn relay(hub: Arc<Hub>, request: Request) -> Result<Response, ApiError> {

@@ -1725,7 +1725,8 @@ outdoor site can operate without a roof. No retry opens one.
 - **Command line.** `psf-capture status`, `devices`, `op run`, `doctor`
   talk to the local daemon over the same API.
 - **Reaching a rig.** On the local network, open the daemon's address.
-  From elsewhere, PSF Guard's Live panel tunnels to the rig (decided). The
+  From elsewhere, [Guard Live](../live.md) tunnels to the rig through a
+  relay beside PSF Guard and the optional Live panel link. The
   daemon keeps an outbound connection to its paired PSF Guard. PSF Guard
   signs the operator in and forwards HTTP, the event stream included, for that rig
   over it. The observatory opens no inbound port. PSF Guard carries the
@@ -2175,7 +2176,7 @@ equipment.
 
 - **PSF Guard › Rigs › Live** stays the fleet view: every rig, what it is
   doing, tonight's plan. On a PSF Capture rig it tunnels in to that rig
-  (decided). The console opens there as it is, because the tunnel
+  with the [Live relay and dashboard link](../live.md). The tunnel
   forwards the rig's own pages and event stream. Every address in the
   console is relative to its page, so the tunnel can serve it under any
   path.
@@ -2826,9 +2827,10 @@ tested on synthetic data in parallel with the rest of the work.
    beside the rest of the port (recommended), or in `seiza-stars` with
    Seiza's other detectors?
 9. **Standalone use.** Decided: ad hoc runs only. PSF Guard plans.
-10. **Remote paths.** Through the tunnel, does PSF Guard's sign-in carry
-    a role that the rig maps to view, operate or configure
-    (recommended), or is control limited to the rig's own accounts?
+10. **Remote paths.** [Guard Live](../live.md) checks the signed-in user
+    against the rig's grants for this pairing. Guard readers are capped at
+    view. Guard writers may operate if granted. Configure, local accounts
+    and safety overrides stay on the rig.
     Should `doctor` warn when a mount, a roof or a safety source sits
     behind a bridge on another computer? (Recommended.)
 11. **Roof.** PSF Capture commands the roof; the Director plugin never

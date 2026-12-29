@@ -523,6 +523,26 @@
   display: none;
 }
 
+.live-grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8.5rem auto;
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.live-grant :is(input, select) {
+  width: 100%;
+}
+
+@container (max-width: 30rem) {
+  .live-grant {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 0.5rem;
+    border-top: 1px solid var(--color-row-divider);
+  }
+  .live-grant label:first-child { grid-column: 1 / -1; }
+}
+
 .plan-settings > summary {
   font-weight: 600;
 }
