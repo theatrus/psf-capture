@@ -6,6 +6,8 @@
 //! with [`Operations`], which one of them has for a camera at a time.
 
 use crate::meridian;
+#[path = "guide_loss.rs"]
+mod guide_loss;
 use crate::turns::{Loan, Turn};
 use capture_astro::{Place, apparent, hour_angle, j2000, separation_arcsec};
 use capture_device::{DeviceError, DeviceHandle, Rig, frame::now_ms};
@@ -182,6 +184,7 @@ pub struct Operations {
     halted: bool,
     /// The guiding this work started, by when it did.
     guided: Option<u64>,
+    protection: guide_loss::Protection,
 }
 
 /// What [`Operations`] are made of.
@@ -232,6 +235,7 @@ impl Operations {
             side: None,
             halted: false,
             guided: None,
+            protection: Default::default(),
         }
     }
 
@@ -572,6 +576,7 @@ impl Operations {
     /// The operator may have changed the pointing, parked the mount or
     /// aborted a manual exposure. Keep the safety and camera reservation.
     pub fn after_manual_work(&mut self) {
+        self.protection = Default::default();
         self.stops_by_people = self.camera().stops_by_people();
         self.stops = self.camera().stops();
         self.acts = self.safety.acts();
@@ -692,7 +697,7 @@ impl Operations {
     /// Has a guide camera guide, if it does not yet, and waits until that
     /// has settled. Guiding that someone else started on the same camera
     /// will do.
-    pub async fn guide(&mut self, settings: &GuideSettings) -> Result<bool, Miss> {
+    async fn guide_once(&mut self, settings: &GuideSettings) -> Result<bool, Miss> {
         if let Some(own) = self.own_guiding() {
             match own.stage {
                 GuideStage::Ended {} => {
@@ -796,26 +801,5 @@ impl Operations {
                 DeviceError::Aborted(_) => stopped(),
                 e => Miss::Pause(e.to_string()),
             })
-    }
-
-    /// Takes one frame and saves it. A light has its camera focused first
-    /// when that is due. `object` is what is in the picture.
-    pub async fn expose(
-        &self,
-        seconds: f64,
-        image_type: ImageType,
-        object: Option<String>,
-        metadata: Option<capture_device::Metadata>,
-    ) -> Result<capture_types::FrameSummary, DeviceError> {
-        let expose = DeviceCommand::Expose {
-            seconds,
-            image_type,
-            save: true,
-            object,
-        };
-        self.focus
-            .command_with_metadata(&self.camera, expose, self.stops, metadata)
-            .await?
-            .ok_or_else(|| DeviceError::Failed("The camera returned no frame".into()))
     }
 }

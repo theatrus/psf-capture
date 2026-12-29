@@ -678,6 +678,11 @@ impl ExposureRuns {
     /// Whether `camera`'s lights can be guided so.
     pub fn check_guiding(&self, camera: &DeviceId, guide: &RunGuiding) -> Result<(), DeviceError> {
         let (guided_by, mount) = self.guider.check(&guide.settings)?;
+        if let Some(loss) = guide.loss
+            && (!(0.0..=3600.).contains(&loss.after_seconds) || loss.retries > 5)
+        {
+            return Err(rejected("Allow 0–3600 seconds and up to 5 guide retries"));
+        }
         if guided_by.id() == camera {
             return Err(rejected("The run's own camera cannot guide it"));
         }
@@ -1122,7 +1127,7 @@ impl Worker {
                 }
             }
             if let Some(guide) = &guide {
-                if !self.ops.guide(&guide.settings).await? {
+                if !self.ops.guide(guide).await? {
                     return Ok(false);
                 }
                 if self.ops.wanted() != Wanted::Frames {
@@ -1226,7 +1231,9 @@ impl Worker {
         let taken = self
             .ops
             .expose(step.seconds, step.image_type, object, metadata);
-        let frame = taken.await?;
+        let Some(frame) = taken.await? else {
+            return Ok(false);
+        };
         if light {
             self.drift.captured(&frame);
             self.undithered += 1;

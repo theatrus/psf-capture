@@ -27,6 +27,7 @@ pub(crate) struct Devices {
     pub runtime: Handle,
     /// Why the camera failed last, for whoever asks why guiding ended.
     pub fault: Arc<Mutex<Option<String>>>,
+    pub history: Arc<crate::evidence::History>,
 }
 
 impl Devices {
@@ -42,7 +43,10 @@ impl Devices {
             .block_on(self.claim.command(&self.camera, expose))?;
         let camera = self.rig.get(&self.camera.0);
         let frame = camera.and_then(|camera| camera.frame());
-        frame.ok_or_else(|| DeviceError::Failed("The guide camera gave no frame".into()))
+        let frame =
+            frame.ok_or_else(|| DeviceError::Failed("The guide camera gave no frame".into()))?;
+        self.history.push(&frame);
+        Ok(frame)
     }
 }
 

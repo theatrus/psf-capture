@@ -355,10 +355,14 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`Done (#${issued})`)
         : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, outcome.result !== 'aborted');
     }
+    case 'guide_evidence':
+      return line(`Guide frame · ${record.reason}`, true);
     case 'frame_interrupted':
       return line(`Save interrupted (#${record.issued}) · ${record.reason}`, true);
-    case 'frame_saved':
-      return line(`Saved ${record.file} (#${record.issued})${record.frame?.mount_moved ? ' · Mount moved' : ''}`, !!record.frame?.mount_moved);
+    case 'frame_saved': {
+      const flags = [record.frame?.mount_moved && 'Mount moved', record.frame?.guide_lost && 'Guide lost'].filter(Boolean);
+      return line([`Saved ${record.file} (#${record.issued})`, ...flags].join(' · '), flags.length > 0);
+    }
     case 'pointing_drift':
       return line(`#${record.issued} · Drift ${angle(record.off_arcsec)} · Recenter`, true);
     case 'connection_changed': {

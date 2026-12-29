@@ -37,6 +37,9 @@ mod focus;
 pub use focus::FocusHold;
 mod clock;
 mod devices;
+mod evidence;
+mod loss;
+pub use loss::Loss;
 mod work;
 
 use calibration::Calibrations;
@@ -188,6 +191,7 @@ impl Guider {
         let mut claim = Claim::take(self.rig.clone(), camera, NAME)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {
+            lost_since_ms: None,
             mount: mount.id().clone(),
             started_at_ms: now_ms(),
             stage: GuideStage::Starting {},
@@ -391,6 +395,7 @@ fn last(rig: &Rig) -> Result<Option<Guiding>, StoreError> {
         return Ok(None);
     };
     Ok(Some(Guiding {
+        lost_since_ms: None,
         request,
         mount,
         started_at_ms: started.at_ms,

@@ -74,6 +74,10 @@ impl Work {
             mount: guiding.mount.clone(),
             runtime,
             fault: Arc::new(Mutex::new(None)),
+            history: Arc::new(super::evidence::History::new(
+                rig.clone(),
+                guiding.request.settings.camera.clone(),
+            )),
         };
         Self {
             rig,
@@ -125,6 +129,10 @@ impl Work {
         // ends the exposure under way, which nobody waits for now
         self.devices.claim.end().cancel();
         drop(runner.shutdown());
+        if let GuideStage::Failed { reason } = &stage {
+            self.devices.history.loss(reason);
+        }
+        self.devices.history.finish();
         stage
     }
 
@@ -338,8 +346,10 @@ impl Work {
             }
             Event::SettleDone(done) => return self.settle_done(done),
             Event::GuideStep(step) => self.step(&step, record.unix_time),
-            Event::StarLost { .. } => {
+            Event::StarLost { .. } if !self.lost => {
                 self.lost = true;
+                self.guiding.lost_since_ms = Some(capture_device::frame::now_ms());
+                self.devices.history.loss("Star lost");
                 self.stand();
             }
             Event::GuidingStopped => return Some(self.fault()),
@@ -417,6 +427,7 @@ impl Work {
 
     fn step(&mut self, event: &GuideStepEvent, unix_time: f64) {
         if std::mem::take(&mut self.lost) {
+            self.guiding.lost_since_ms = None;
             self.stand();
         }
         let report = &event.report;

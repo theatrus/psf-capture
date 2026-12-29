@@ -9,6 +9,48 @@ fn problem(error: impl std::fmt::Display) -> DeviceError {
 }
 
 impl Rig {
+    /// Store an exceptional guide frame from memory, off the guide loop.
+    /// Its receipt is available to History but never belongs to a light.
+    pub fn guide_evidence(
+        &self,
+        camera: &DeviceId,
+        frame: crate::Frame,
+        lost_at_ms: u64,
+        reason: &str,
+    ) -> Result<(), DeviceError> {
+        if frame.summary.image_type != capture_types::ImageType::Guide {
+            return Err(problem("Expected a guide frame"));
+        }
+        self.storage_clear(camera)?;
+        let images = self.images().ok_or_else(|| problem("No image folder"))?;
+        images.ready().map_err(problem)?;
+        let issued = self
+            .shared
+            .record(
+                Some(camera),
+                JournalRecord::GuideEvidence {
+                    lost_at_ms,
+                    reason: reason.into(),
+                },
+            )
+            .map_err(problem)?
+            .seq;
+        self.journal()
+            .begin_frame(camera, issued)
+            .map_err(problem)?;
+        let job = Job {
+            camera: camera.clone(),
+            frame,
+            before: vec![],
+            after: vec![],
+            folder: None,
+            object: Some("Guide loss".into()),
+        };
+        self.shared
+            .write_image(images.as_ref(), job, issued)
+            .map(drop)
+    }
+
     /// An earlier writer still owns this frame. In particular, resume
     /// must not pick the next step until the receipt can be read.
     pub fn storage_clear(&self, camera: &DeviceId) -> Result<(), DeviceError> {

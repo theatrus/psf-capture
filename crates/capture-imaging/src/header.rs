@@ -170,6 +170,9 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
         cards.text("FILTER", filter);
     }
     focuser(exposure, &mut cards);
+    if summary.guide_lost {
+        cards.text("GUIDELOS", "Lost");
+    }
     if exposure.frame.summary.mount_moved {
         cards.text("MOUNTMOV", "Moved");
     } else {

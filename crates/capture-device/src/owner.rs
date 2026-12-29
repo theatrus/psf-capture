@@ -959,8 +959,17 @@ impl Owner {
                 {
                     output.guiding = Some(self.shared.views().guides.open(mount.id.clone()));
                 }
+                let interrupt = output
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.cancel_light.as_ref())
+                    .map_or_else(
+                        || self.interrupt.clone(),
+                        |cancel| self.interrupt.including(cancel),
+                    );
+                interrupt.check()?;
                 self.announce(&command);
-                self.driver.command(&command, &self.interrupt)?;
+                self.driver.command(&command, &interrupt)?;
                 let object = match &command {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
@@ -1052,6 +1061,9 @@ impl Owner {
         };
         if let Some(metadata) = output.metadata {
             job.frame.summary.run_frame = metadata.run_frame;
+            job.frame.summary.guide_lost = metadata
+                .guide_lost
+                .is_some_and(|flag| flag.load(Ordering::Acquire));
             job.frame.metadata.target = metadata.target;
             job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
             job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);

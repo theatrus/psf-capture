@@ -85,6 +85,7 @@ fn the_consoles_declarations_match_the_types() {
             GuideRms,
             Dither,
             RunGuiding,
+            GuideLoss,
             MeridianFlip,
             ExposureRequest,
             SavedSequence,

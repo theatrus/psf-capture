@@ -36,6 +36,9 @@ pub struct Metadata {
     pub target: Option<(f64, f64)>,
     pub plan_capture_id: Option<String>,
     pub run_frame: Option<(u64, u64)>,
+    /// The run can cancel this one light without stopping another command.
+    pub cancel_light: Option<crate::Interrupt>,
+    pub guide_lost: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// A calibration identifier only when supplied by the producer.
     pub calibration_id: Option<String>,
     /// Half-flux radius measured on this raw frame before file creation.
@@ -107,6 +110,7 @@ impl Frame {
                 filter: None,
                 capture_id: None,
                 mount_moved: false,
+                guide_lost: false,
                 sequence: shot.sequence,
                 width: width as u32,
                 height: height as u32,

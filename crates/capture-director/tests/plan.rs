@@ -105,6 +105,70 @@ async fn wait_for_disk(check: impl Fn() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_pauses_the_plan_then_only_uploads_the_replacement() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 1;
+    wanted[0].seconds = 1.;
+    let bench = Bench::new(all_night(), wanted).await;
+    let mut guide = guided();
+    guide.loss = Some(GuideLoss {
+        after_seconds: 0.05,
+        interrupt: true,
+        retries: 0,
+    });
+    bench
+        .director
+        .set(DirectorSettings {
+            guide: Some(guide),
+            ..bench.director.state().settings
+        })
+        .unwrap();
+    bench.director.refresh().await.unwrap();
+    bench.director.start(ATTENDED).unwrap();
+    let camera = bench.rig.get("camera").unwrap();
+    wait_for_disk(|| {
+        matches!(
+            camera.snapshot().running,
+            Some(DeviceCommand::Expose {
+                save: true,
+                image_type: ImageType::Light,
+                ..
+            })
+        )
+    })
+    .await;
+    bench.guide_clouds.store(true, Ordering::SeqCst);
+    let run = bench
+        .until(|r| paused(r) || r.stage.ended() || r.taken > 0)
+        .await;
+    assert!(paused(&run), "{run:?}");
+    assert_eq!(run.taken, 0);
+    assert!(frames(&bench.story()).is_empty());
+    assert!(bench.guard.said().images.is_empty());
+    bench.guide_clouds.store(false, Ordering::SeqCst);
+    bench.director.resume().unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 1);
+    bench.heard(|s| s.images.len() == 1).await;
+    assert_eq!(frames(&bench.story()).len(), 1);
+    let files = bench
+        .rig
+        .journal()
+        .captures(Some(&id("camera")), None, 10)
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    let JournalRecord::FrameSaved { file, .. } = &files[0].record else {
+        panic!()
+    };
+    let path = bench.rig.images().unwrap().path(file).unwrap();
+    assert_eq!(bench.guard.said().images[0].1, std::fs::read(path).unwrap());
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_late_plan_save_is_held_and_sent_once() {
     let mut wanted = goals();
     wanted.truncate(1);

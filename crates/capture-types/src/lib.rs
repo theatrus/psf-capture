@@ -427,6 +427,9 @@ pub struct FrameSummary {
     /// The mount moved during this exposure. Guide pulses are excluded.
     #[serde(default)]
     pub mount_moved: bool,
+    /// Sustained guiding loss during a saved light.
+    #[serde(default)]
+    pub guide_lost: bool,
     /// Counts frames from this camera since the daemon started.
     pub sequence: u64,
     /// The frame's own size, which a driver may cut from the sensor's.
@@ -769,6 +772,9 @@ pub enum JournalRecord {
         /// The file's SHA-256, in hex.
         sha256: String,
     },
+    /// A diagnostic guide frame is about to be saved. Only this command's
+    /// final FrameSaved record is eligible for History.
+    GuideEvidence { lost_at_ms: u64, reason: String },
     /// The temporary file had no verified receipt. It must not be counted.
     FrameInterrupted {
         issued: u64,
@@ -1251,6 +1257,9 @@ pub struct GuideRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Guiding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lost_since_ms: Option<u64>,
     pub request: GuideRequest,
     pub mount: DeviceId,
     /// In milliseconds since the Unix epoch. No two share it.
@@ -1386,9 +1395,35 @@ impl GuideRms {
 #[serde(deny_unknown_fields)]
 pub struct RunGuiding {
     pub settings: GuideSettings,
+    /// The run's response to a sustained loss during a light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub loss: Option<GuideLoss>,
     /// None never dithers.
     #[serde(default)]
     pub dither: Option<Dither>,
+}
+
+/// How long a star may be absent and how often to try to recover
+/// before pausing for the operator. The default keeps the exposure.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct GuideLoss {
+    pub after_seconds: f64,
+    pub interrupt: bool,
+    pub retries: u32,
+}
+
+impl Default for GuideLoss {
+    fn default() -> Self {
+        Self {
+            after_seconds: 30.,
+            interrupt: false,
+            retries: 2,
+        }
+    }
 }
 
 /// Moving the guide star a little between frames.

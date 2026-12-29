@@ -16,6 +16,7 @@ import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
 import { focusEnded, runEnded, stepName } from '../format';
+import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useExposureClock } from '../hooks/useExposureClock';
 import { stepDraft, stepOf, useSavedDraft } from '../hooks/useRunDraft';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
@@ -51,7 +52,11 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const clock = useExposureClock(camera, rig.link === 'live');
   // Keep a completed run's result until the operator starts setting up the next one.
   const showRun = active || (selected === 'sequence' && !draft);
-  const { now, next, tone } = runState(rig, camera, showRun ? run : undefined);
+  const guide = plan && !planEnded(plan.stage) ? rig.director?.settings.guide : active ? run.request.guide : null;
+  const guidedLight = !paused && guide && guide.settings.camera === rig.guiding?.request.settings.camera &&
+    camera.running?.command === 'expose' && camera.running.image_type === 'light' && camera.running.save;
+  const loss = useGuideLoss(guidedLight ? rig.guiding : null, guide);
+  const { now, next, tone } = loss ?? runState(rig, camera, showRun ? run : undefined);
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
   const elapsed = active && !paused && camera.running?.command === 'expose' && camera.running.save

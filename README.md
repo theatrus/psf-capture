@@ -431,10 +431,10 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   the sweep. It keeps its calibration and settles again before the next
   light. A cancelled sweep restores the original guiding session. **Stop**
   ends it.
-- Pulses and guide frames are not in the journal: there would be one every
-  second. It has when guiding began, was calibrated or dithered, and how it
-  ended. A log in PHD2's format, for the programs that read those, is in
-  `guiding/logs` in the data folder.
+- **History** on the guide camera shows up to four frames before a loss
+  and two after. Capture limits these snapshots to one group per 30 seconds.
+  The journal records losses, starts, calibration, dithers and stops.
+  Find the full PHD2 log in `guiding/logs` in the data folder.
 - It has only been tried on the simulated rig so far.
 
 Start an **exposure run** from **Run** or with the API. This example repeats
@@ -464,9 +464,14 @@ curl -X POST -H 'content-type: application/json' \
   settings are those above, it guides from before its first light until it
   pauses or ends, and dithers after every third light. Each light waits
   until the guiding has settled, for a minute at most.
-- When guiding fails, or its star stays lost for a minute, the run starts it
-  anew. If you stop the guiding, the run pauses. Guiding that you started
-  on the same camera is used as it is, and left on.
+- If the guide star disappears during a light, Run shows the elapsed time.
+  By default it waits 30 seconds, finishes the light, flags it with
+  `GUIDELOS` and tries twice to settle before taking another. To interrupt
+  and repeat the light instead, set
+  `"loss":{"after_seconds":30,"interrupt":true,"retries":2}` inside `guide`.
+  Camera failure skips the grace period. A confirmed abort does not count.
+  Run pauses when retries run out or you stop guiding. If you started
+  guiding separately, you keep control of that session.
 - With a target and `"flip":{"at_minutes":5}` it takes the target past the
   meridian. A light that would not end before the flip is not begun. Five
   minutes after the target has crossed, the run sends the mount there again,

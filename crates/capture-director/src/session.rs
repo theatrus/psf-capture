@@ -742,9 +742,18 @@ impl Session {
         }
         let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
-        let recorded = work.exposed(&capture, elapsed, outcome(&taken, |_| true));
+        let result = if matches!(taken, Ok(None)) {
+            Err(work::Miss::Failed(
+                "Guide star lost. Light interrupted".into(),
+            ))
+        } else {
+            outcome(&taken, |_| true)
+        };
+        let recorded = work.exposed(&capture, elapsed, result);
         self.wrote(recorded)?;
-        let saved = taken?;
+        let Some(saved) = taken? else {
+            return Ok(false);
+        };
         self.failures = 0;
         *self.undithered.entry(recipe.filter_id).or_default() += 1;
         self.shared
@@ -844,7 +853,15 @@ impl Session {
             return Ok(true);
         };
         self.step(PlanStep::Guiding);
-        self.ops.guide(&guide.settings).await
+        match self.ops.guide(&guide).await {
+            Err(Miss::Pause(reason))
+                if self.ops.wanted() == Wanted::Frames && !self.ops.overruled() =>
+            {
+                self.shared.pause_for(Some(reason))?;
+                Ok(false)
+            }
+            result => result,
+        }
     }
 
     /// What has to be right as the frame begins, whatever the plan says.

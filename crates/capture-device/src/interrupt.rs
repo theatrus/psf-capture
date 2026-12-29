@@ -18,16 +18,22 @@ const LOOK: Duration = Duration::from_millis(5);
 
 /// Raised while an abort waits for the device. A driver looks at it
 /// wherever a command waits.
+type Signal = Arc<watch::Sender<usize>>;
 #[derive(Debug, Clone)]
-pub struct Interrupt(Arc<watch::Sender<usize>>);
+pub struct Interrupt(Signal, Option<Signal>);
 
 impl Default for Interrupt {
     fn default() -> Self {
-        Self(Arc::new(watch::Sender::new(0)))
+        Self(Arc::new(watch::Sender::new(0)), None)
     }
 }
 
 impl Interrupt {
+    /// Add an exposure-scoped stop without raising the equipment abort.
+    pub(crate) fn including(&self, other: &Self) -> Self {
+        Self(self.0.clone(), Some(other.0.clone()))
+    }
+
     /// Counts one more abort on its way. The handle does this; a driver
     /// never should, outside its tests.
     pub fn raise(&self) {
@@ -41,7 +47,7 @@ impl Interrupt {
     }
 
     pub fn is_raised(&self) -> bool {
-        *self.0.borrow() > 0
+        *self.0.borrow() > 0 || self.1.as_ref().is_some_and(|s| *s.borrow() > 0)
     }
 
     /// Fails once raised, for use before starting something new.
@@ -57,7 +63,14 @@ impl Interrupt {
     /// Completes once raised.
     pub async fn raised(&self) {
         // the sender is `self`, so the wait cannot fail
-        let _ = self.0.subscribe().wait_for(|aborts| *aborts > 0).await;
+        async fn wait(signal: &Signal) {
+            let _ = signal.subscribe().wait_for(|aborts| *aborts > 0).await;
+        }
+        if let Some(other) = &self.1 {
+            tokio::select! { ()=wait(&self.0)=>{}, ()=wait(other)=>{} }
+        } else {
+            wait(&self.0).await;
+        }
     }
 
     /// Sleeps for `length`, or until raised. Returns whether it slept for

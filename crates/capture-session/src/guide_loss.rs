@@ -1,0 +1,159 @@
+//! Follow a single guide session while a light is on the sensor. A
+//! policy abort is scoped to that light. A device abort still wins.
+
+use super::*;
+use capture_device::{Interrupt, Metadata};
+use capture_guide::Loss;
+use capture_types::{FrameSummary, GuideLoss, RunGuiding};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Default)]
+pub(super) struct Protection {
+    active: Option<(u64, GuideLoss)>,
+    pending: Option<Loss>,
+    owned: bool,
+    attempts: u32,
+}
+
+impl Operations {
+    /// Initial guiding, or recovery before selecting the next light.
+    pub async fn guide(&mut self, guide: &RunGuiding) -> Result<bool, Miss> {
+        let policy = guide.loss.unwrap_or_default();
+        let ready = match self.protection.pending {
+            Some(Loss::Aborted) => return Err(stopped()),
+            Some(Loss::Stopped) => return Err(Miss::Pause("Someone stopped the guiding".into())),
+            Some(_) => self.recover_star(&guide.settings, policy.retries).await?,
+            None => self.guide_once(&guide.settings).await?,
+        };
+        if ready {
+            let current = self
+                .guider
+                .latest()
+                .filter(|g| matches!(g.stage, GuideStage::Guiding {}))
+                .ok_or_else(|| Miss::Pause("Check guiding".into()))?;
+            self.protection.owned = self.guided == Some(current.started_at_ms);
+            self.protection.active = Some((current.started_at_ms, policy));
+            self.protection.pending = None;
+        }
+        Ok(ready)
+    }
+
+    async fn recover_star(&mut self, settings: &GuideSettings, retries: u32) -> Result<bool, Miss> {
+        let Some((session, _)) = self.protection.active else {
+            return Err(Miss::Pause("Check guiding".into()));
+        };
+        let mut why = String::from("Guide star lost");
+        let timeout = Duration::from_secs_f64(
+            15. + settings.seconds * 60. + f64::from(settings.settle_within_seconds),
+        );
+        while self.protection.attempts < retries {
+            self.check()?;
+            if self.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
+            let latest = self.guider.latest();
+            if let Some(g) = &latest
+                && (Some(g.started_at_ms) == self.guided || session == g.started_at_ms)
+                && matches!(g.stage, GuideStage::Ended {} | GuideStage::Stopped {})
+            {
+                return Err(Miss::Pause("Someone stopped the guiding".into()));
+            }
+            self.protection.attempts += 1;
+            // An operator's own guider can recover its lock. Do not
+            // replace it or take ownership of it.
+            if self.guided.is_none() && latest.as_ref().is_some_and(|g| !g.stage.ended()) {
+                let result = tokio::time::timeout(timeout, self.guider.resettle(session)).await;
+                match result {
+                    Ok(Ok(())) => return Ok(true),
+                    Ok(Err(e)) => return Err(Miss::Pause(e.to_string())),
+                    Err(_) => return Err(Miss::Pause("Guide recovery timed out".into())),
+                }
+            }
+            // Recentring after a slew may have released our old session.
+            if !self.protection.owned
+                && self.guided.is_none()
+                && latest.as_ref().is_some_and(|g| g.started_at_ms == session)
+            {
+                return Err(Miss::Pause("Restart the guide camera".into()));
+            }
+            self.stop_guiding().await;
+            if self.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
+            let result = tokio::time::timeout(timeout, self.guide_once(settings)).await;
+            match result {
+                Ok(Ok(true)) if self.guider.last_settled() => return Ok(true),
+                Ok(Ok(false)) => return Ok(false),
+                Ok(Err(Miss::Pause(reason))) => return Err(Miss::Pause(reason)),
+                Ok(Err(Miss::Failed(e))) => why = e.to_string(),
+                _ => why = "Guiding did not settle".into(),
+            }
+        }
+        Err(Miss::Pause(format!(
+            "{why}. Check guiding after {} retries",
+            self.protection.attempts
+        )))
+    }
+
+    /// None means the camera confirmed an intentional policy abort.
+    /// Any successful receipt wins over a loss near shutter close.
+    pub async fn expose(
+        &mut self,
+        seconds: f64,
+        image_type: ImageType,
+        object: Option<String>,
+        metadata: Option<Metadata>,
+    ) -> Result<Option<FrameSummary>, DeviceError> {
+        let command = DeviceCommand::Expose {
+            seconds,
+            image_type,
+            save: true,
+            object,
+        };
+        let active = self
+            .protection
+            .active
+            .filter(|_| image_type == ImageType::Light);
+        let cancel = Interrupt::default();
+        let affected = Arc::new(AtomicBool::new(false));
+        let mut metadata = metadata.unwrap_or_default();
+        if active.is_some() {
+            metadata.cancel_light = Some(cancel.clone());
+            metadata.guide_lost = Some(affected.clone());
+        }
+        let taken =
+            self.focus
+                .command_with_metadata(&self.camera, command, self.stops, Some(metadata));
+        tokio::pin!(taken);
+        let result = if let Some((session, policy)) = active {
+            let grace = Duration::from_secs_f64(policy.after_seconds);
+            tokio::select! {
+                biased;
+                frame=&mut taken=>frame,
+                loss=self.guider.lost(session,grace)=>{
+                    self.protection.pending=Some(loss);
+                    affected.store(true,Ordering::Release);
+                    if policy.interrupt {cancel.raise();}
+                    taken.await
+                }
+            }
+        } else {
+            taken.await
+        };
+        match result {
+            Ok(Some(frame)) => {
+                if active.is_some() && self.protection.pending.is_none() {
+                    self.protection.attempts = 0;
+                }
+                Ok(Some(frame))
+            }
+            Ok(None) => Err(DeviceError::Failed("The camera returned no frame".into())),
+            Err(DeviceError::Aborted(_))
+                if cancel.is_raised() && self.camera().stops() == self.stops =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}

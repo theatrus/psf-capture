@@ -75,6 +75,9 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
 export interface RunGuideDraft {
   guides: boolean;
   guide: GuideDraft;
+  interrupt: boolean;
+  grace: string;
+  retries: string;
   dithers: boolean;
   every: string;
   pixels: string;
@@ -89,6 +92,9 @@ export function runGuideDraft(
 ): RunGuideDraft {
   return {
     guides: !!last,
+    interrupt: last?.loss?.interrupt ?? false,
+    grace: String(last?.loss?.after_seconds ?? 30),
+    retries: String(last?.loss?.retries ?? 2),
     guide: last
       ? { ...guideDraft(cameras, last.settings), camera: last.settings.camera, scale: String(last.settings.scale_arcsec ?? '') }
       : guideDraft(cameras, guided),
@@ -104,7 +110,12 @@ export function runGuidingOf(draft: RunGuideDraft): RunGuiding | null | undefine
   if (!draft.guides) return null;
   const settings = settingsOf(draft.guide);
   if (!settings) return undefined;
-  if (!draft.dithers) return { settings, dither: null };
+  const grace = draft.grace ?? '30';
+  const retries = whole(draft.retries ?? '2');
+  const after = Number(grace);
+  if (!grace.trim() || !(after >= 0 && after <= 3600) || retries === null || retries > 5) return undefined;
+  const loss = { after_seconds: after, interrupt: !!draft.interrupt, retries };
+  if (!draft.dithers) return { settings, loss, dither: null };
   const [every, pixels] = [whole(draft.every), Number(draft.pixels)];
-  return every && pixels > 0 ? { settings, dither: { every, pixels } } : undefined;
+  return every && pixels > 0 ? { settings, loss, dither: { every, pixels } } : undefined;
 }

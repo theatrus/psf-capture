@@ -160,6 +160,7 @@ pub struct Bench {
     pub director: Director,
     /// The frames to centre with cannot be solved.
     pub clouds: Arc<AtomicBool>,
+    pub guide_clouds: Arc<AtomicBool>,
     pub unplugged: Arc<AtomicBool>,
     /// Where the director keeps things.
     pub data: tempfile::TempDir,
@@ -215,6 +216,7 @@ pub fn guided() -> RunGuiding {
         ..GuideSettings::new(id("guide"), GUIDE_SECONDS)
     };
     RunGuiding {
+        loss: None,
         settings,
         dither: Some(Dither {
             every: 1,
@@ -251,9 +253,14 @@ impl Bench {
         let folder: Arc<dyn Images> = disk.clone();
         let shift = Shift::default();
         let seen = shift.clone();
+        let guide_clouds = Arc::new(AtomicBool::new(false));
+        let obscured = guide_clouds.clone();
         let guide = SimCamera::new(320, 240)
             .in_real_time()
             .looking_at(Box::new(move || {
+                if obscured.load(Ordering::SeqCst) {
+                    return Some(Vec::new());
+                }
                 let (x, y) = *seen.lock().unwrap();
                 Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
             }));
@@ -331,6 +338,7 @@ impl Bench {
             safety,
             director,
             clouds,
+            guide_clouds,
             unplugged,
             data,
             _images: images,
@@ -347,6 +355,10 @@ impl Bench {
         self.director.close();
         // what it left under way comes to its end
         tokio::time::sleep(Duration::from_millis(600)).await;
+        // A real restart cannot share a still-running camera thread.
+        // Under load, a light plus its durable receipt can exceed 600 ms.
+        self.rig.get("camera").unwrap().idle().await;
+        self.rig.storage_clear(&id("camera")).unwrap();
         let file = self.data.path().join("director.json");
         let mut kept = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         change(&mut kept);

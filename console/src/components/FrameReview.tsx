@@ -52,6 +52,7 @@ function HistoryList({ camera, choose, close }: {
               <button type="button" onClick={() => choose(issued)}>
                 <strong>#{issued} · {frame ? [frame.object, frame.filter, words(frame.image_type), frame.exposure_seconds + ' s'].filter(Boolean).join(' · ') : file.split('/').pop()}</strong>
                 <span>{device} · {new Date(frame?.started_at_ms ?? at_ms).toLocaleString()}</span>
+                {frame?.guide_lost && <span className="command-error">Guide lost</span>}
                 {frame?.mount_moved && <span className="command-error">Mount moved</span>}
               </button>
             </li>

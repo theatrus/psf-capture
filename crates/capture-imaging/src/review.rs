@@ -143,6 +143,7 @@ fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
     let moved = text("MOUNTMOV").is_some();
     let object = text("OBJECT").map(str::to_owned);
     let filter = text("FILTER").map(str::to_owned);
+    let guide_lost = text("GUIDELOS").is_some();
     let Pixels::U16(pixels) = fits.pixels else {
         return Err("Expected a 16-bit capture".into());
     };
@@ -152,6 +153,7 @@ fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
     frame.summary.plan_capture_id = plan;
     frame.summary.guide_rms_arcsec = rms;
     frame.summary.mount_moved = moved;
+    frame.summary.guide_lost = guide_lost;
     frame.summary.object = object;
     frame.summary.filter = filter;
     Ok(frame)

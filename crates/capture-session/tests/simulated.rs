@@ -162,7 +162,31 @@ impl Images for Failing {
     }
 }
 
+struct Unplug(SimCamera, Arc<AtomicBool>);
+impl Driver for Unplug {
+    fn info(&self) -> DriverInfo {
+        self.0.info()
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        self.0.state()
+    }
+    fn frame(&self) -> Option<Frame> {
+        self.0.frame()
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        if self.1.swap(false, Ordering::SeqCst) {
+            return Err(DeviceError::Lost("Guide camera disconnected".into()));
+        }
+        self.0.command(command, interrupt)
+    }
+}
+
 struct Bench {
+    unplug: Arc<AtomicBool>,
     safety: Safety,
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
@@ -223,6 +247,7 @@ async fn bench_with(
     let balks = Arc::new(AtomicBool::new(false));
     let (shift, sky) = (Shift::default(), clouds.clone());
     let seen = shift.clone();
+    let unplug = Arc::new(AtomicBool::new(false));
     let guide = SimCamera::new(320, 240)
         .in_real_time()
         .looking_at(Box::new(move || {
@@ -237,7 +262,7 @@ async fn bench_with(
         ("focuser", Box::new(focuser)),
         ("wheel", Box::new(wheel)),
         ("mount", Box::new(Mount(mount, shift, balks.clone()))),
-        ("guide", Box::new(guide)),
+        ("guide", Box::new(Unplug(guide, unplug.clone()))),
         ("other", Box::new(SimCamera::new(320, 240))),
     ];
     let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
@@ -261,6 +286,7 @@ async fn bench_with(
     let guider = Arc::new(Guider::new(rig.clone()));
     let safety = Safety::new(rig.clone());
     Bench {
+        unplug,
         runs: ExposureRuns::with_waits(
             rig.clone(),
             focus.clone(),
@@ -337,7 +363,9 @@ impl Bench {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    folders.push(path);
+                    if path.file_name().is_some_and(|name| name != "GUIDE") {
+                        folders.push(path);
+                    }
                 } else if path.extension().is_some_and(|e| e == "fits") {
                     found.push(path.file_stem().unwrap().to_str().unwrap().to_owned());
                 }
@@ -1440,6 +1468,7 @@ fn guiding() -> GuideSettings {
 fn guided(count: u32, every: Option<u32>) -> ExposureRequest {
     ExposureRequest {
         guide: Some(RunGuiding {
+            loss: None,
             settings: guiding(),
             dither: every.map(|every| Dither { every, pixels: 4.0 }),
         }),
@@ -1578,6 +1607,181 @@ async fn a_paused_run_can_add_remove_or_end_with_an_action() {
     let ended = bench.runs.end(&camera).unwrap();
     assert!(ended.stage.ended());
     assert_eq!(ended.action_next, None);
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn protected(interrupt: bool, grace: f64, retries: u32, count: u32) -> ExposureRequest {
+    let mut request = guided(count, Some(1));
+    request.center_on = None;
+    request.steps[0].seconds = 1.;
+    let guide = request.guide.as_mut().unwrap();
+    guide.loss = Some(GuideLoss {
+        interrupt,
+        after_seconds: grace,
+        retries,
+    });
+    request
+}
+
+impl Bench {
+    async fn loss_on_light(&self, request: ExposureRequest) {
+        self.runs.start(request).unwrap();
+        let camera = self.rig.get("camera").unwrap();
+        self.until(|_| {
+            matches!(
+                camera.snapshot().running,
+                Some(DeviceCommand::Expose {
+                    image_type: ImageType::Light,
+                    ..
+                })
+            )
+        })
+        .await;
+        self.clouds.store(true, Ordering::SeqCst);
+        self.until(|run| {
+            // An immediate abort can finish between two polls.
+            matches!(&run.stage,ExposureStage::Paused {reason:Some(why)} if why.contains("Guide star lost")) || self.guider.latest().is_some_and(|g| {
+                matches!(g.stage, GuideStage::StarLost {}) && g.lost_since_ms.is_some()
+            })
+        })
+        .await;
+    }
+    async fn complete_lights(&self, count: u32) {
+        let run = self
+            .until(|r| r.stage.ended() || matches!(r.stage, ExposureStage::Paused { .. }))
+            .await;
+        assert_eq!(run.stage, ExposureStage::Done {});
+        assert_eq!(run.taken, [count]);
+        assert_eq!(
+            self.rig
+                .journal()
+                .captures(Some(&id("camera")), None, 50)
+                .unwrap()
+                .len(),
+            count as usize
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_keeps_and_marks_the_light_and_archives_only_guide_frames() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.loss_on_light(protected(false, 0., 2, 2)).await;
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    bench.clouds.store(false, Ordering::SeqCst);
+    bench.complete_lights(2).await;
+    let main = bench
+        .rig
+        .journal()
+        .captures(Some(&id("camera")), None, 10)
+        .unwrap();
+    let JournalRecord::FrameSaved {
+        frame: Some(f),
+        file,
+        ..
+    } = &main[1].record
+    else {
+        panic!()
+    };
+    assert!(f.guide_lost);
+    let bytes = std::fs::read(bench.dir.path().join(file)).unwrap();
+    assert!(String::from_utf8_lossy(&bytes[..5760]).contains("GUIDELOS"));
+    let guide = bench
+        .rig
+        .journal()
+        .captures(Some(&id("guide")), None, 10)
+        .unwrap();
+    assert!((2..=6).contains(&guide.len()), "{}", guide.len());
+    for entry in guide {
+        let JournalRecord::FrameSaved {
+            frame: Some(f),
+            file,
+            ..
+        } = entry.record
+        else {
+            panic!()
+        };
+        assert_eq!(f.image_type, ImageType::Guide);
+        assert!(
+            f.run_frame.is_none()
+                && f.plan_capture_id.is_none()
+                && bench.dir.path().join(file).exists()
+        );
+    }
+    assert!(bench.story().contains(&"dithered"));
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_retries_the_same_light_after_reacquiring() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.loss_on_light(protected(true, 0.2, 2, 1)).await;
+    bench
+        .until(|_| {
+            bench
+                .rig
+                .journal()
+                .recent_of("command_finished", 20)
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e.device.as_ref() == Some(&id("camera"))
+                        && matches!(
+                            e.record,
+                            JournalRecord::CommandFinished {
+                                outcome: Outcome::Aborted { .. },
+                                ..
+                            }
+                        )
+                })
+        })
+        .await;
+    bench.clouds.store(false, Ordering::SeqCst);
+    bench.complete_lights(1).await;
+    assert_eq!(bench.files().len(), 1);
+    assert_eq!(bench.rig.get("camera").unwrap().stops_by_people(), 0);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_shorter_than_grace_keeps_the_exposure_and_session() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.loss_on_light(protected(true, 0.75, 0, 1)).await;
+    bench.clouds.store(false, Ordering::SeqCst);
+    bench.complete_lights(1).await;
+    assert_eq!(bench.story().iter().filter(|s| **s == "guides").count(), 1);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_with_a_disconnected_camera_retries_once() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.runs.start(protected(true, 0.5, 1, 1)).unwrap();
+    bench
+        .until(|_| {
+            bench
+                .rig
+                .get("camera")
+                .unwrap()
+                .snapshot()
+                .running
+                .is_some()
+        })
+        .await;
+    bench.unplug.store(true, Ordering::SeqCst);
+    bench.complete_lights(1).await;
+    assert_eq!(bench.story().iter().filter(|s| **s == "guides").count(), 2);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_loss_exhaustion_pauses_without_saving_an_interrupted_light() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.loss_on_light(protected(true, 0., 0, 1)).await;
+    let (run, why) = bench.paused().await;
+    assert_eq!(run.taken, [0]);
+    assert!(why.unwrap().contains("Guide star lost"));
     assert!(bench.files().is_empty());
     bench.rig.shutdown(Duration::from_secs(5));
 }

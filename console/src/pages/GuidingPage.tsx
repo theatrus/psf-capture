@@ -6,6 +6,7 @@ import GuideFields from '../components/GuideFields';
 import { guideDistance, guideEnded, guideStage } from '../format';
 import { guideCameras, guideDraft, settingsOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
+import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useSend } from '../hooks/useSend';
 
 function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | null }) {
@@ -84,12 +85,13 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
   const { stage, rms, steps, calibration, warning, request, started_at_ms } = guiding;
   const { camera, scale_arcsec: scale } = request.settings;
   const { text, tone } = guideStage(stage);
+  const loss = useGuideLoss(guiding);
   const last = steps[steps.length - 1];
   return (
     <section className="panel report" aria-label={guideEnded(stage) ? 'Last guiding' : 'Active guiding'}>
       {guideEnded(stage) && <h3>Last session</h3>}
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
-        {text}
+        {loss?.now ?? text}
       </p>
       {warning && !guideEnded(stage) && <p className="attention">{warning}</p>}
       {rms && (

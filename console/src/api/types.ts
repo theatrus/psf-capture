@@ -209,6 +209,10 @@ guide_rms_arcsec?: number, bayer?: string, object?: string, filter?: string,
  */
 mount_moved: boolean,
 /**
+ * Sustained guiding loss during a saved light.
+ */
+guide_lost: boolean,
+/**
  * Counts frames from this camera since the daemon started.
  */
 sequence: number,
@@ -390,7 +394,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
+sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */
@@ -695,7 +699,7 @@ recalibrate: boolean, };
 /**
  * Guiding, as it stands.
  */
-export type Guiding = { request: GuideRequest, mount: DeviceId,
+export type Guiding = { lost_since_ms?: number, request: GuideRequest, mount: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two share it.
  */
@@ -801,9 +805,19 @@ pixels: number, };
  */
 export type RunGuiding = { settings: GuideSettings,
 /**
+ * The run's response to a sustained loss during a light.
+ */
+loss?: GuideLoss,
+/**
  * None never dithers.
  */
 dither: Dither | null, };
+
+/**
+ * How long a star may be absent and how often to try to recover
+ * before pausing for the operator. The default keeps the exposure.
+ */
+export type GuideLoss = { after_seconds: number, interrupt: boolean, retries: number, };
 
 /**
  * How a run takes its target past the meridian, where a German equatorial

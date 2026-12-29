@@ -66,6 +66,7 @@ export const frame = (sequence: number, change: Partial<FrameSummary> = {}): Fra
   started_at_ms: 1_700_000_000_000,
   image_type: 'light',
   mount_moved: false,
+  guide_lost: false,
   file: null,
   ...change,
 });

@@ -52,6 +52,7 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
     <details className="frame-info">
       <summary>
         <b>Frame #{frame.sequence}</b>
+        {frame.guide_lost && <span className="command-error">Guide lost</span>}
         {frame.mount_moved && <span className="command-error">Mount moved</span>}
         <span>{words(frame.image_type)} · {frame.exposure_seconds} s</span>
         {!frame.file && frame.image_type !== 'focus' && <span>Unsaved</span>}
