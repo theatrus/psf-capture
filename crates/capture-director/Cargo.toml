@@ -27,6 +27,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+seiza-fits.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 capture-driver-sim.workspace = true
 capture-focus.workspace = true

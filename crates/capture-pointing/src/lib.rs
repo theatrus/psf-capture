@@ -316,7 +316,8 @@ impl Pointing {
 }
 
 /// A connected mount's state.
-fn rotation_state(device: &DeviceHandle) -> Result<capture_types::RotatorState, DeviceError> {
+/// A fresh stationary motor position, required before using a solved angle.
+pub fn rotation_state(device: &DeviceHandle) -> Result<capture_types::RotatorState, DeviceError> {
     let snapshot = device.snapshot();
     match snapshot.state {
         Some(DeviceState::Rotator(r))

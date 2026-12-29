@@ -1,7 +1,17 @@
-import type { DeviceSummary, DirectorPlan, DirectorSettings, FrameUploads, PlannedGoal, PlanStage, PlanStep } from './api/types';
+import type { DeviceSummary, DirectorPlan, DirectorSettings, ExposureSettings, FrameUploads, PlannedGoal, PlanStage, PlanStep } from './api/types';
 import { coolingDraft, coolingOf, type CoolingDraft } from './cooling';
 import { flipDraft, flipOf, type FlipDraft } from './flip';
 import { mountDitherOf, runGuideDraft, runGuidingOf, type RunGuideDraft } from './guide';
+
+export function plannedCamera(s: ExposureSettings | PlannedGoal, angle?: number) {
+  return [
+    s.bin != null && `${s.bin}×${s.bin}`,
+    s.readout_mode != null && `Mode\u00a0${s.readout_mode}`,
+    s.gain != null && `Gain\u00a0${s.gain}`,
+    s.offset != null && `Offset\u00a0${s.offset}`,
+    angle != null && `PA\u00a0${angle.toFixed(1)}°`,
+  ].filter(Boolean).join(' · ');
+}
 
 /** One target of a plan, with its goals. */
 export interface PlannedTarget {
@@ -13,7 +23,7 @@ export interface PlannedTarget {
 export function targetsOf({ goals }: DirectorPlan): PlannedTarget[] {
   const targets = new Map<string, PlannedGoal[]>();
   for (const goal of goals) {
-    const key = [goal.project, goal.target, goal.ra_hours, goal.dec_degrees].join('\n');
+    const key = [goal.project, goal.target, goal.ra_hours, goal.dec_degrees, goal.angle_degrees].join('\n');
     targets.set(key, [...(targets.get(key) ?? []), goal]);
   }
   return [...targets].map(([key, goals]) => ({ key, goals }));

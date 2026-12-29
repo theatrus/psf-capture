@@ -202,6 +202,60 @@ pub struct Bench {
     _images: tempfile::TempDir,
 }
 
+/// The mount and the optional rotator share a simulated USB hub.
+struct Motor(capture_driver_sim::SimRotator, Arc<AtomicBool>);
+
+impl Driver for Motor {
+    fn info(&self) -> DriverInfo {
+        self.0.info()
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(DeviceError::Lost("Rotator unplugged".into()));
+        }
+        self.0.state()
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        self.0.command(command, interrupt)
+    }
+}
+
+/// One failed acquisition. Centering and focus exposures pass through.
+struct RetryCamera(SimCamera, bool);
+impl Driver for RetryCamera {
+    fn info(&self) -> DriverInfo {
+        self.0.info()
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        self.0.state()
+    }
+    fn frame(&self) -> Option<Frame> {
+        self.0.frame()
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        if matches!(
+            command,
+            DeviceCommand::Expose {
+                image_type: ImageType::Light,
+                save: true,
+                ..
+            }
+        ) && std::mem::take(&mut self.1)
+        {
+            return Err(DeviceError::Failed("Lost first readout".into()));
+        }
+        self.0.command(command, interrupt)
+    }
+}
+
 /// Three frames in all, that wait for nothing.
 pub fn goals() -> Vec<Goal> {
     let first = Goal {
@@ -286,10 +340,27 @@ impl Bench {
         focus: bool,
         on_disk: bool,
     ) -> Self {
+        Self::configured(mount, timing, goals, focus, on_disk, false).await
+    }
+
+    pub async fn configured(
+        mount: MountState,
+        timing: Timing,
+        goals: Vec<Goal>,
+        focus: bool,
+        on_disk: bool,
+        retry_camera: bool,
+    ) -> Self {
         let with_rotator = goals.iter().any(|g| g.angle.is_some());
         let guard = Guard::start().await;
         {
             let mut said = guard.said();
+            if retry_camera {
+                for goal in &goals {
+                    said.cameras
+                        .insert(goal.id, serde_json::json!({"gain":87,"offset":32}));
+                }
+            }
             (said.goals, said.latitude) = (goals, 55.0);
         }
         let images = tempfile::tempdir().unwrap();
@@ -334,8 +405,14 @@ impl Bench {
         } else {
             SimCamera::new(320, 240)
         };
+        let camera = camera.with_cooler(30.).in_real_time();
+        let camera: Box<dyn Driver> = if retry_camera {
+            Box::new(RetryCamera(camera.with_settings(), true))
+        } else {
+            Box::new(camera)
+        };
         let devices: [(&str, Box<dyn Driver>); 4] = [
-            ("camera", Box::new(camera.with_cooler(30.).in_real_time())),
+            ("camera", camera),
             ("wheel", Box::new(wheel)),
             (
                 "mount",
@@ -373,7 +450,10 @@ impl Bench {
                 max_degrees: 360.,
                 reversed: false,
             };
-            let motor = capture_driver_sim::SimRotator::new(travel);
+            let motor = Motor(
+                capture_driver_sim::SimRotator::new(travel),
+                unplugged.clone(),
+            );
             rig.add(id("rotator"), Box::new(motor), OwnerConfig::default())
                 .unwrap();
             path.push(id("rotator"));

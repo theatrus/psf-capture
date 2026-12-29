@@ -22,8 +22,8 @@ use capture_device::DeviceError;
 use capture_device::frame::now_ms;
 use capture_session::{Miss, Operations, Wanted, cloud};
 use capture_types::{
-    CenterOn, DeviceState, DirectorSettings, ExposureSettings, ImageType, JournalRecord,
-    PlanAction, PlanFrame, PlanStage, PlanStep, SafetyVerdict,
+    CenterOn, DeviceState, DirectorSettings, ImageType, JournalRecord, PlanAction, PlanFrame,
+    PlanStage, PlanStep, SafetyVerdict,
 };
 use psf_guard_director_core::Decision;
 use psf_guard_director_core::preparation::{Estimates, Next, Operation};
@@ -584,7 +584,7 @@ impl Session {
         }
         let reason = match next {
             Decision::Acquire { goal_id, .. } => {
-                if !self.visit(&work, &goal_id, skip).await? {
+                if !self.supported(&work)? || !self.visit(&work, &goal_id, skip).await? {
                     return Ok(None);
                 }
                 self.resting = false;
@@ -781,22 +781,27 @@ impl Session {
         Ok(work)
     }
 
+    fn supported(&self, work: &Work) -> Result<bool, Miss> {
+        let camera = self.ops.camera();
+        if camera.snapshot().connection != capture_types::Connection::Connected {
+            return Err(failed(format!("Reconnect {}", camera.id())));
+        }
+        if let Err(why) = crate::recipe::validate(&self.shared.rig, camera.id(), &work.issued) {
+            if self.ops.wanted() == Wanted::Frames {
+                self.shared.pause_for(Some(why))?;
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     /// Takes one frame, with all that it needs first. False if something
     /// else is to be done instead.
     async fn frame(&mut self, work: &Arc<Work>, goal_id: &str) -> Result<bool, Miss> {
         let goal = self.wrote(work.goal(goal_id))?;
         let (target, recipe) = (goal.target.clone(), goal.recipe.clone());
         let configuration = goal.configuration.clone();
-        if recipe.binning.x != recipe.binning.y || recipe.binning.x < 1 {
-            return Err(failed("Use square binning"));
-        }
-        let settings = ExposureSettings {
-            bin: Some(recipe.binning.x as u32),
-            readout_mode: Some(recipe.readout_mode),
-            gain: recipe.gain,
-            offset: recipe.offset,
-            region: None,
-        };
+        let settings = crate::recipe::settings(&recipe).map_err(Miss::Pause)?;
         let seconds = recipe.exposure_ms as f64 / 1000.0;
         let place = target.position_at(now_ms() + recipe.exposure_ms / 2);
         let on = CenterOn {
@@ -815,6 +820,8 @@ impl Session {
             goal_id: goal_id.into(),
             target: target.name.clone(),
             filter: self.shared.filter_name(&recipe.filter_id),
+            settings: Some(settings),
+            angle_degrees: on.angle.map(|a| a.degrees),
             seconds,
         };
         self.shared.show_target(&target.id, &target.name)?;
@@ -935,9 +942,19 @@ impl Session {
             Err(Miss::Pause("Site or limits changed".into()))
         } else {
             // A late change during filter selection or focus needs another decision.
-            ready.map(|ready| {
-                ready && self.ops.wanted() == Wanted::Frames && self.shared.queued().is_none()
-            })
+            ready
+                .map(|ready| {
+                    ready && self.ops.wanted() == Wanted::Frames && self.shared.queued().is_none()
+                })
+                .and_then(|ok| {
+                    if !ok
+                        || self.ops.turned()
+                        || self.shared.change(work, now_ms()) == Change::Other
+                    {
+                        return Ok(false);
+                    }
+                    self.supported(work)
+                })
         };
         if !matches!(ready, Ok(true)) {
             // one whose end nobody knows stays open, and ends this work

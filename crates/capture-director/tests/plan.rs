@@ -59,11 +59,11 @@ async fn a_plan_is_carried_out_told_and_sent() {
         assert!(!done.is_empty(), "nothing was dithered");
         for (name, bytes) in &said.images {
             assert!(name.ends_with(".fits"), "{name}");
-            let header = String::from_utf8_lossy(&bytes[..2880 * 2]).into_owned();
-            assert!(
-                header.contains("'M81'") || header.contains("'M101'"),
-                "{header}"
-            );
+            let fits = seiza_fits::FitsImage::from_bytes(bytes).unwrap();
+            assert!(matches!(
+                fits.header_str("OBJECT").map(str::trim_end),
+                Some("M81" | "M101")
+            ));
         }
         assert!(said.back.is_empty());
     }
@@ -466,20 +466,22 @@ async fn fits_headers_follow_the_exact_exposure() {
                 .collect::<String>(),
             *sha256
         );
-        let header = String::from_utf8_lossy(&bytes[..5760]);
+        let fits = seiza_fits::FitsImage::from_bytes(&bytes).unwrap();
         if kind == "guided" {
             assert_eq!(file, planned);
             assert_eq!(bytes, bench.guard.said().images[0].1);
             assert_eq!(frame.plan_capture_id.as_ref(), Some(capture_id));
             assert!(frame.guide_rms_arcsec.is_some(), "{frame:?}");
-            assert!(
-                header.contains("PGCAPID")
-                    && header.contains(capture_id)
-                    && header.contains("PGGRMS")
+            assert_eq!(
+                fits.header_str("PGCAPID").map(str::trim_end),
+                Some(capture_id.as_str())
             );
+            assert!(fits.header_f64("PGGRMS").is_some());
+            assert_eq!(fits.header_f64("XBINNING"), Some(2.));
+            assert_eq!(fits.header_f64("READMODE"), Some(1.));
         } else {
             assert!(frame.plan_capture_id.is_none() && frame.guide_rms_arcsec.is_none());
-            assert!(!header.contains("PGCAPID") && !header.contains("PGGRMS"));
+            assert!(fits.header_str("PGCAPID").is_none() && fits.header_f64("PGGRMS").is_none());
         }
         if let Some(folder) = std::env::var_os("CAPTURE_FITS_EVIDENCE") {
             let folder = std::path::PathBuf::from(folder);
@@ -1952,5 +1954,199 @@ async fn routine_wait_cannot_hold_up_parking_at_dawn() {
         matches!(results[0].stage, RoutineStage::Cancelled {}),
         "{results:?}"
     );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recipe_rejects_unsupported_later_goals_before_unparking() {
+    let b = Bench::new(all_night(), goals()).await;
+    for (input, why) in [
+        (json!({"readout_mode":12}), "readout mode 12"),
+        (json!({"binning":{"x":3,"y":3}}), "binning 3×3"),
+        (json!({"binning":{"x":2,"y":1}}), "square binning"),
+        (json!({"gain":3000}), "gain"),
+        (json!({"offset":900}), "offset"),
+    ] {
+        {
+            let mut guard = b.guard.said();
+            guard.cameras.insert("second", input);
+            guard.plan_anew(|_| {});
+        }
+        let plan = b.director.refresh().await.unwrap().plan.unwrap();
+        assert!(plan.goals[1].problem.is_some(), "{plan:?}");
+        refused(b.director.start(ATTENDED), why);
+    }
+    {
+        let mut guard = b.guard.said();
+        guard.cameras.clear();
+        guard.plan_anew(|goals| goals[1].angle = Some(30));
+    }
+    let plan = b.director.refresh().await.unwrap().plan.unwrap();
+    assert_eq!(plan.goals[1].angle_degrees, Some(30.));
+    refused(b.director.start(ATTENDED), "rotator");
+    assert!(b.mount().parked);
+    assert!(
+        b.story()
+            .iter()
+            .all(|e| !matches!(e, JournalRecord::CommandIssued { .. }))
+    );
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recipe_settings_and_solved_angle_reach_the_retried_light() {
+    let mut wanted = goals();
+    wanted[0].requested = 1;
+    wanted[0].angle = Some(45);
+    let b = Bench::configured(bench::MOUNT, all_night(), wanted, false, false, true).await;
+    {
+        let mut guard = b.guard.said();
+        guard.cameras.insert(
+            "first",
+            json!({"binning":{"x":2,"y":2},"readout_mode":1, "gain":135,"offset":8}),
+        );
+        guard.plan_anew(|_| {});
+    }
+    let plan = b.director.refresh().await.unwrap().plan.unwrap();
+    let first = &plan.goals[0];
+    assert_eq!(
+        (first.bin, first.readout_mode, first.gain, first.offset),
+        (Some(2), Some(1), Some(135), Some(8))
+    );
+    b.director.start(ATTENDED).unwrap();
+    b.until(waits_for_judgement).await;
+    b.heard(|s| s.images.len() == 2).await;
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    let story = b.story();
+    let attempted = story
+        .iter()
+        .filter_map(|e| match e {
+            JournalRecord::CommandIssued {
+                command:
+                    DeviceCommand::Expose {
+                        image_type: ImageType::Light,
+                        save: true,
+                        settings: Some(s),
+                        ..
+                    },
+                ..
+            } => Some((s.bin, s.readout_mode, s.gain, s.offset)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        attempted,
+        [
+            (Some(2), Some(1), Some(135), Some(8)),
+            (Some(2), Some(1), Some(135), Some(8)),
+            (Some(1), Some(0), Some(87), Some(32)),
+        ]
+    );
+    assert_eq!(frames(&story), ["first", "second"]);
+    for (_, data) in &b.guard.said().images {
+        let fits = seiza_fits::FitsImage::from_bytes(data).unwrap();
+        let target = fits.header_str("OBJECT").unwrap().trim_end();
+        let values = ["XBINNING", "YBINNING", "READMODE", "GAIN", "OFFSET"]
+            .map(|key| fits.header_f64(key).unwrap());
+        match target {
+            "M81" => {
+                assert_eq!(values, [2., 2., 1., 135., 8.]);
+                for key in ["ROTMECH", "PSFREQPA", "PSFSOLPA"] {
+                    assert_eq!(fits.header_f64(key), Some(45.), "{key}");
+                }
+            }
+            "M101" => {
+                assert_eq!(values, [1., 1., 0., 87., 32.]);
+                assert_eq!(fits.header_f64("PSFREQPA"), None);
+                assert_eq!(fits.header_f64("PSFSOLPA"), None);
+            }
+            _ => panic!("{target}"),
+        }
+    }
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recipe_rechecks_the_angle_and_dispatch_after_a_slow_preparation() {
+    for change in [false, true] {
+        let mut wanted = goals();
+        wanted.truncate(1);
+        wanted[0].requested = 1;
+        wanted[0].angle = Some(35);
+        let b = Bench::new(all_night(), wanted).await;
+        attach_routine(
+            &b,
+            vec![RoutineHook::AfterNewTarget],
+            vec![RoutineStep::Wait { seconds: 2 }],
+        );
+        b.director.start(ATTENDED).unwrap();
+        b.journaled(|story|story.iter().any(|e|matches!(e,JournalRecord::RoutineProgress{run} if matches!(run.stage,RoutineStage::Running{})))).await;
+        if change {
+            {
+                let mut guard = b.guard.said();
+                guard.plan_anew(|goals| goals[0].angle = Some(75));
+                guard.readout = (2, 1);
+            }
+            let plan = b.director.refresh().await.unwrap().plan.unwrap();
+            assert_eq!(plan.goals[0].angle_degrees, Some(75.));
+        } else {
+            b.rig
+                .get("rotator")
+                .unwrap()
+                .command(DeviceCommand::Rotate { degrees: 63. })
+                .await
+                .unwrap();
+        }
+        b.until(waits_for_judgement).await;
+        b.heard(|s| s.images.len() == 1).await;
+        b.director.stop().unwrap();
+        b.until(|r| r.stage.ended()).await;
+        let story = b.story();
+        assert_eq!(frames(&story), ["first"]);
+        let looks = story
+            .iter()
+            .filter_map(|r| match r {
+                JournalRecord::CenteringFinished { centering } => Some(centering.looks.len()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(looks, [2, 2], "{looks:?}");
+        let fits = seiza_fits::FitsImage::from_bytes(&b.guard.said().images[0].1).unwrap();
+        let angle = if change { 75. } else { 35. };
+        for key in ["ROTMECH", "PSFREQPA", "PSFSOLPA"] {
+            assert_eq!(fits.header_f64(key), Some(angle), "{key}");
+        }
+        assert_eq!(
+            fits.header_f64("READMODE"),
+            Some(if change { 1. } else { 0. })
+        );
+        b.rig.shutdown(Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recipe_rotator_reconnect_updates_unchanged_plan() {
+    let mut wanted = goals();
+    wanted[0].angle = Some(60);
+    let b = Bench::new(all_night(), wanted).await;
+    let before = b.guard.said().sent;
+    let motor = b.rig.get("rotator").unwrap();
+    for connected in [false, true] {
+        b.unplugged.store(!connected, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while (motor.snapshot().connection == Connection::Connected) != connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let plan = b.director.refresh().await.unwrap().plan.unwrap();
+        assert_eq!(plan.goals[0].problem.is_none(), connected, "{plan:?}");
+        assert_eq!(b.guard.said().sent, before);
+        if !connected {
+            refused(b.director.start(ATTENDED), "rotator");
+        }
+    }
     b.rig.shutdown(Duration::from_secs(5));
 }

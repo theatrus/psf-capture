@@ -46,6 +46,7 @@ mod policy;
 use capture_astro::night;
 pub use live::LiveTarget;
 mod plan;
+mod recipe;
 mod report;
 mod session;
 mod uploads;
@@ -360,6 +361,7 @@ impl Shared {
         profile: Uuid,
     ) -> Result<(), Trouble> {
         let settings = self.settings();
+        let mut equipment_changed = false;
         match report::report(&self.rig, &settings, pairing.rig_id) {
             Ok(report) => {
                 let known = matches!(&self.lock().told, Some((told, _)) if *told == report);
@@ -367,6 +369,7 @@ impl Shared {
                     let taken = client.report(pairing, profile, &report, now_ms()).await?;
                     tracing::info!(taken, "PSF Guard was told of the equipment");
                     self.lock().told = Some((report, taken));
+                    equipment_changed = true;
                 }
             }
             Err(waits) => self.lock().waits = waits,
@@ -409,7 +412,18 @@ impl Shared {
         now.counted = counted;
         let another = !matches!(pulled, Pulled::Unchanged);
         match pulled {
-            Pulled::Unchanged => {}
+            Pulled::Unchanged => {
+                // The program ETag excludes local equipment state. A motor
+                // that just reconnected can make the very same plan usable.
+                if equipment_changed && let Some((issued, _)) = &now.issued {
+                    let report = now
+                        .told
+                        .as_ref()
+                        .map(|(r, _)| r)
+                        .filter(|r| r.configuration == issued.program.configuration);
+                    now.plan = Some(plan::shown(issued, report));
+                }
+            }
             Pulled::None(why) => {
                 (now.issued, now.plan, now.no_plan) = (None, None, Some(why));
             }
@@ -884,6 +898,17 @@ impl Shared {
             return Err(rejected(guard::CHECK_CLOCK));
         }
         self.rig.storage_clear(camera)?;
+        {
+            let now = self.lock();
+            let issued = now
+                .issued
+                .as_ref()
+                .map(|(p, _)| p.as_ref())
+                .or_else(|| now.work.as_ref().map(|w| &w.issued));
+            if let Some(p) = issued {
+                recipe::validate(&self.rig, camera, p).map_err(rejected)?;
+            }
+        }
         if self.rig.behind(camera, DeviceClass::Mount).is_none() {
             return Err(rejected(format!("{camera} has no mount to point it")));
         }

@@ -291,6 +291,21 @@ fn provenance(exposure: &Exposure, cards: &mut Cards) {
         cards.text("OBJCTRA", &sexagesimal(ra.rem_euclid(360.) / 15., true));
         cards.text("OBJCTDEC", &sexagesimal(dec, false));
     }
+    if let Some((wanted, measured)) = meta.sky_angles {
+        cards.float(
+            "PSFREQPA",
+            Some(wanted),
+            "[deg] Requested sky position angle",
+        );
+        cards.float("PSFSOLPA", Some(measured), "[deg] Last centering solve PA");
+    }
+    if let Some((_, before, after)) = steady(exposure, |s| match s {
+        DeviceState::Rotator(m) if !m.moving => Some(m.degrees),
+        _ => None,
+    }) && before == after
+    {
+        cards.float("ROTMECH", Some(after), "[deg] Mechanical angle");
+    }
     if let Some(id) = &meta.plan_capture_id {
         cards.text("PGCAPID", id);
     }

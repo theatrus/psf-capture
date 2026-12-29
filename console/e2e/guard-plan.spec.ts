@@ -44,5 +44,11 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
     await button('Remove recenter').click();
     await expect(button('Recenter')).toBeEnabled();
     expect(await run()).toEqual(before);
+    await page.getByRole('link', { name: 'Setup', exact: true }).click();
+    await page.getByRole('link', { name: 'Plan', exact: true }).click();
+    const goals = page.getByRole('region', { name: 'The plan' });
+    await expect(goals).toContainText('2×2 · Mode 1 · Gain 127 · Offset 21');
+    await goals.scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   });
 }

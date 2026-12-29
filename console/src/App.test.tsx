@@ -2026,6 +2026,24 @@ describe('the console', () => {
     expect(fetch).toHaveBeenLastCalledWith('api/v1/director/unpair', { method: 'POST' });
   });
 
+  it('shows every requested camera mode and warns about a later filter at a different PA', async () => {
+    stubFetch(role('operate'));
+    open('/plan', []);
+    const state = director();
+    state.plan!.goals = [
+      { ...goal('a', 'M 31', 'L'), bin: 2, readout_mode: 1, gain: 135, offset: 8, angle_degrees: 45 },
+      { ...goal('c', 'M 31', 'Ha'), bin: 1, readout_mode: 0, gain: 0, offset: 0, angle_degrees: 0,
+        problem: 'Connect a rotator for 0.0°' },
+    ];
+    send({ type: 'director', director: state });
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [weather()]) });
+    expect(await screen.findByText('2×2 · Mode 1 · Gain 135 · Offset 8')).toBeInTheDocument();
+    expect(screen.getByText('1×1 · Mode 0 · Gain 0 · Offset 0')).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { name: 'M 31' })).toHaveLength(2);
+    expect(screen.getByText('M 31 · Ha · Connect a rotator for 0.0°')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start plan' })).toBeDisabled();
+  });
+
   it('starts the plan, shows what it does, and stops it', async () => {
     const user = userEvent.setup();
     const fetch = stubFetch(role('operate'));
@@ -2045,13 +2063,15 @@ describe('the console', () => {
     await user.click(start);
     expect(started()[1]).toBe('{"attended":false}');
 
-    const frame = { goal_id: 'a', target: 'M 31', filter: 'Ha', seconds: 300 };
+    const frame = { goal_id: 'a', target: 'M 31', filter: 'Ha', seconds: 300,
+      angle_degrees: 75, settings: { bin: 4, readout_mode: 1, gain: 80, offset: 6 } };
     const run = (stage: PlanStage) => ({ started_at_ms: 1_700_000_000_000, stage, taken: 3, frame });
     const uploads = { waiting: 2, sent: 1, refused: 0, problem: 'Uploads are off there' };
     send({ type: 'director', director: director({ run: run({ stage: 'working', step: 'exposing' }), uploads }) });
     const part = screen.getByRole('region', { name: 'Plan status' });
     expect(within(part).getByRole('status')).toHaveTextContent('Exposing');
     expect(within(part).getByText('M 31, Ha, 5 min')).toBeInTheDocument();
+    expect(within(part).getByText('4×4 · Mode 1 · Gain 80 · Offset 6 · PA 75.0°')).toBeInTheDocument();
     expect(within(part).getByText(/1 sent, 2 waiting. Uploads are off there/)).toBeInTheDocument();
     await user.click(within(part).getByRole('button', { name: 'Stop plan' }));
     expect(fetch).toHaveBeenLastCalledWith('api/v1/director/stop', { method: 'POST' });

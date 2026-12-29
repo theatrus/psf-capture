@@ -2268,6 +2268,10 @@ label.guide-choice { display: flex; flex-flow: row wrap; align-items: center; ga
   gap: 1rem;
 }
 
+.plan .run-table small { display: block; margin-top: .3rem; font-size: .82rem; line-height: 1.5; text-wrap: balance; }
+.plan .run-table td { overflow-wrap: anywhere; vertical-align: top; }
+.plan .run-table td:last-child { min-width: 5.5rem; text-wrap: balance; }
+
 .plan > article + article {
   padding-top: 0.75rem;
   border-top: 1px solid var(--color-row-divider);

@@ -548,6 +548,11 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
   main camera’s FITS files. Match a filter name to its wheel slot for
   bandwidth (`PGBAND`). Site and requested target coordinates are separate
   from measured pointing.
+- **Plan** lists binning, readout mode, gain and offset for each filter.
+  Requested sky angles use **PA**. A managed plan needs a connected
+  rotator for these requests. A confirming solve follows each turn.
+  The FITS header records the requested angle (`PSFREQPA`), last centering
+  solve (`PSFSOLPA`) and stable motor position (`ROTMECH`) when available.
 - Managed lights include their PSF Guard capture ID (`PGCAPID`).
   `PGGRMS` is the total RMS in arcseconds from settled guide samples
   during that exposure. Unavailable values are omitted. Star measurements

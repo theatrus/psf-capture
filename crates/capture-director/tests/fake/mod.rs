@@ -37,6 +37,7 @@ pub struct Said {
     pub sent: u32,
     pub revision: u32,
     pub readout: (u32, i16),
+    pub cameras: std::collections::BTreeMap<&'static str, Value>,
     /// Why there is no plan.
     pub nothing: Option<String>,
     /// Answers nothing sensible.
@@ -152,6 +153,7 @@ impl Guard {
             sent: 0,
             revision: 1,
             readout: (1, 0),
+            cameras: Default::default(),
             nothing: None,
             down: false,
             defer: false,
@@ -400,7 +402,7 @@ impl Said {
             let named = configuration["filters"][place]["id"].as_str();
             named.unwrap_or("filter-only").to_owned()
         };
-        json!({
+        let mut program = json!({
             "schema_version": 1,
             "assignment": {
                 "id": id, "revision": self.revision, "rig_id": configuration["rig_id"],
@@ -429,7 +431,19 @@ impl Said {
                 "goal_id": g.id, "target_id": format!("target-{}", owner(g)),
                 "recipe_id": format!("recipe-{}", g.id),
             })),
-        })
+        });
+        for (goal, recipe) in wanted
+            .iter()
+            .zip(program["recipes"].as_array_mut().unwrap())
+        {
+            if let Some(patch) = self.cameras.get(goal.id) {
+                recipe
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(patch.as_object().unwrap().clone());
+            }
+        }
+        program
     }
 
     /// How many frames of a goal arrived in good order.

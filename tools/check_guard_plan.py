@@ -314,10 +314,10 @@ def activate(g, c, longitude):
         "template_id": None,
         "name": "L 2",
         "filter_name": "L",
-        "gain": 100,
-        "offset": 30,
-        "bin": 1,
-        "readout_mode": 0,
+        "gain": 127,
+        "offset": 21,
+        "bin": 2,
+        "readout_mode": 1,
     }
     g(
         path + "/plan",
@@ -353,6 +353,8 @@ def activate(g, c, longitude):
     require(plan["plan"], plan.get("no_plan") or "Missing plan")
     [goal] = plan["plan"]["goals"]
     require(goal["wanted"] == 3 and not goal["problem"], "Inactive test goal")
+    for name in ("bin", "readout_mode", "gain", "offset"):
+        require(goal.get(name) == template[name], f"Wrong plan {name}: {goal}")
     return path + "/plan/progress", goal["id"]
 
 
@@ -421,6 +423,14 @@ def check_frames(c, records, goal_id, images, expected):
             )
         issued = saved["issued"]
         require(saved["frame"]["capture_id"] == issued, "Wrong exposure ID")
+        settings = saved["frame"]["settings"]
+        require(
+            [settings[k] for k in ("bin", "readout_mode", "gain", "offset")]
+            == [2, 1, 127, 21]
+            and settings["region"]["width"] == 400
+            and settings["region"]["height"] == 300,
+            f"Camera settings changed on light {issued}: {settings}",
+        )
         with c.client.open(
             f"{c.base}/captures/{issued}/preview", timeout=20
         ) as response:
@@ -432,6 +442,7 @@ def check_frames(c, records, goal_id, images, expected):
             {
                 "capture_id": cid,
                 "command": issued,
+                "settings": settings,
                 "image_id": image["id"],
                 "grade": ["pending", "accepted", "rejected"][image["grading_status"]],
                 "sha256": saved["sha256"],

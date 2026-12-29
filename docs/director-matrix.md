@@ -80,6 +80,9 @@ python tools/check_guard_plan.py --guard /path/to/psf-guard-cli --out target/gua
 Add `--browsers` with the console's Playwright dependencies and browsers
 installed. Desktop and phone checks queue Skip target, reload the console,
 cancel Skip, queue Recenter and remove it. Each leaves the original run paused.
+The Plan row must show the requested 2×2 binning, mode 1, gain 127 and
+offset 21. The test compares these values and the 400×300 region with the
+saved records for all uploads, including the replacement after restart.
 
 Use a new output file each time. The command starts two loopback servers
 with a disposable account, catalog, registry and synthetic sky. It uses a

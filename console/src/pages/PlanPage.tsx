@@ -15,7 +15,7 @@ import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import LiveAccessPanel from '../components/LiveAccessPanel';
 import PlanControls from '../components/PlanControls';
-import { hasWheel, planDraft, planEnded, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
+import { hasWheel, planDraft, planEnded, plannedCamera, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
 
 function Trouble({ error }: { error: string | null }) {
   return error ? (
@@ -166,6 +166,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
   const runs = run !== null && !planEnded(run.stage);
   const stage = run && planStage(run.stage);
   const frames = uploadsText(uploads);
+  const blocked = plan?.goals.find(g => g.problem);
   return (
     <section className="panel controls plan-status" aria-label="Plan status">
       {stage && (
@@ -181,6 +182,12 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               <dd>
                 {run.frame.target}, {run.frame.filter}, {duration(run.frame.seconds)}
               </dd>
+            </div>
+          )}
+          {run.frame?.settings && (
+            <div>
+              <dt>Camera</dt>
+              <dd>{plannedCamera(run.frame.settings, run.frame.angle_degrees)}</dd>
             </div>
           )}
           <div>
@@ -216,7 +223,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               <button
                 type="button"
                 className="primary"
-                disabled={sending || taken || !!automationHold || (unwatched && !attended)}
+                disabled={sending || taken || !!automationHold || !!blocked || (unwatched && !attended)}
                 onClick={() =>
                   void send(async () => {
                     await startPlan({ attended: unwatched && attended });
@@ -234,6 +241,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               ? 'Stop plan leaves the mount in place.'
               : `Dusk to dawn${settings.park ? ' · Park at dawn' : ''}${unwatched ? '' : ' · Pauses if unsafe'}`}
           </p>
+          {!runs && blocked && <p className="attention">{blocked.target} · {blocked.filter} · {blocked.problem}</p>}
           {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Enable in Settings.</p>}
         </>
       )}
@@ -253,9 +261,8 @@ function Plan({ plan }: { plan: DirectorPlan }) {
             {goals[0].project && `${goals[0].project}, `}
             {hms(goals[0].ra_hours)}, {dms(goals[0].dec_degrees)}
             {goals[0].moves && ', moving'}
-            {goals[0].angle_degrees !== undefined && ` · ${goals[0].angle_degrees.toFixed(1)}°`}
+            {goals[0].angle_degrees !== undefined && ` · PA ${goals[0].angle_degrees.toFixed(1)}°`}
           </p>
-          {goals[0].problem && <p className="attention">{goals[0].problem}.</p>}
           <table className="run-table">
             <thead>
               <tr>
@@ -268,7 +275,8 @@ function Plan({ plan }: { plan: DirectorPlan }) {
                 <tr key={goal.id}>
                   <td>
                     {goal.filter}, {duration(goal.seconds)}
-                    {goal.gain !== null && `, gain ${goal.gain}`}
+                    {plannedCamera(goal) && <small className="muted">{plannedCamera(goal)}</small>}
+                    {goal.problem && <small className="attention">{goal.problem}</small>}
                   </td>
                   <td>{progressOf(goal)}</td>
                 </tr>

@@ -24,7 +24,10 @@ const LONGEST_NAME: usize = 256;
 /// The camera plans are for.
 pub(crate) fn camera(rig: &Rig, settings: &DirectorSettings) -> Option<DeviceId> {
     if let Some(chosen) = &settings.camera {
-        return rig.get(&chosen.0).map(|d| d.id().clone());
+        return rig
+            .get(&chosen.0)
+            .filter(|d| d.info().class == DeviceClass::Camera)
+            .map(|d| d.id().clone());
     }
     let cameras = rig.devices().iter();
     let mut cameras: Vec<_> = cameras

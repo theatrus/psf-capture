@@ -1311,9 +1311,18 @@ above until dawn.
   a rejected light as pending. The [grading patch](../director-matrix.md#test-a-guard-server)
   joins the imported FITS capture ID with the same rig and goal's saved
   receipt. Only Guard can issue the replacement.
-- **Still to do:** starting by itself each night, rotation, readout modes and binning, horizon
-  profiles in the flip, filter offsets, waiting for a cold sensor, and
-  PSF Guard's own `PG` keywords.
+- **Framing and camera settings.** Capture reports supported square bins,
+  readout modes and control ranges. The plan shows gain, offset, binning,
+  readout mode and sky angle. Capture validates every goal before starting
+  and checks the active assignment against the live camera before a light.
+  Any changed request during preparation gets a fresh decision. A light
+  carries its own camera settings through retries and focus frames. A
+  requested sky angle needs a connected rotator and a confirming solve
+  within 0.5°. A later motor shift beyond tolerance triggers a fresh solve.
+  `PSFREQPA` and `PSFSOLPA` distinguish requested and last solved sky
+  angles. `ROTMECH` records a stationary motor reading.
+- **Still to do** includes scheduling each night and applying horizon
+  profiles to the flip.
 
 #### Exposure runs as built
 

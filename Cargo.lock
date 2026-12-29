@@ -377,6 +377,7 @@ dependencies = [
  "psf-guard-director-core",
  "psf-guard-director-ledger",
  "reqwest",
+ "seiza-fits",
  "serde",
  "serde_json",
  "sha2 0.11.3",

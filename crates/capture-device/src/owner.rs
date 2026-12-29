@@ -1202,6 +1202,7 @@ impl Owner {
                 .guide_lost
                 .is_some_and(|flag| flag.load(Ordering::Acquire));
             job.frame.metadata.target = metadata.target;
+            job.frame.metadata.sky_angles = metadata.sky_angles;
             job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
             job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);
         }

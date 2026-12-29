@@ -103,6 +103,13 @@ pub struct PlanFrame {
     pub target: String,
     pub filter: String,
     pub seconds: f64,
+    /// The active assignment can differ from a newly refreshed plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub settings: Option<crate::ExposureSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub angle_degrees: Option<f64>,
 }
 
 /// How far a plan's run is.
@@ -316,6 +323,12 @@ pub struct PlannedGoal {
     pub angle_degrees: Option<f64>,
     pub filter: String,
     pub seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bin: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub readout_mode: Option<i16>,
     pub gain: Option<i32>,
     pub offset: Option<i32>,
     /// How many frames are wanted, how many of those PSF Guard has accepted,

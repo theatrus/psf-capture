@@ -1938,7 +1938,11 @@ export type PlanAction = "recenter" | "dither" | "flip" | "skip_target";
  */
 export type PlanChange = { action: PlanAction, target_id?: string, };
 
-export type PlanFrame = { goal_id: string, target: string, filter: string, seconds: number, };
+export type PlanFrame = { goal_id: string, target: string, filter: string, seconds: number,
+/**
+ * The active assignment can differ from a newly refreshed plan.
+ */
+settings?: ExposureSettings, angle_degrees?: number, };
 
 /**
  * How far a plan's run is.
@@ -2359,7 +2363,7 @@ ra_hours: number, dec_degrees: number,
 /**
  * Whether it moves among the stars.
  */
-moves: boolean, angle_degrees?: number, filter: string, seconds: number, gain: number | null, offset: number | null,
+moves: boolean, angle_degrees?: number, filter: string, seconds: number, bin?: number, readout_mode?: number, gain: number | null, offset: number | null,
 /**
  * How many frames are wanted, how many of those PSF Guard has accepted,
  * and how many it has yet to judge.

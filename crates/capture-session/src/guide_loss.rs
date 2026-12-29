@@ -138,6 +138,17 @@ impl Operations {
         let cancel = Interrupt::default();
         let affected = Arc::new(AtomicBool::new(false));
         let mut metadata = metadata.unwrap_or_default();
+        if image_type == ImageType::Light
+            && metadata.target.is_some()
+            && let Some(lock) = &self.rotation
+        {
+            if self.turned() {
+                return Err(DeviceError::Rejected(
+                    "Rotator moved. Recenter first".into(),
+                ));
+            }
+            metadata.sky_angles = Some((lock.required.degrees, lock.measured));
+        }
         metadata.cancel_light = Some(cancel.clone());
         if active.is_some() {
             metadata.guide_lost = Some(affected.clone());

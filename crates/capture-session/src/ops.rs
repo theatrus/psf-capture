@@ -159,6 +159,12 @@ struct Standing {
     astray: bool,
 }
 
+struct Rotation {
+    required: capture_types::SkyAngle,
+    measured: f64,
+    motor: Option<capture_types::RotatorState>,
+}
+
 /// What the work with one camera is made of. Each of them ends early with
 /// `false` or `None` when a person wants something other than frames, and
 /// with [`Miss::Pause`] when someone stops the equipment.
@@ -191,6 +197,7 @@ pub struct Operations {
     pub(crate) tracked: bool,
     /// Where the mount said it pointed once it had been centred.
     centered_at: Option<Place>,
+    rotation: Option<Rotation>,
     /// The side of the pier it was on then.
     pub(crate) side: Option<PierSide>,
     pub(crate) centered_off: Option<f64>,
@@ -254,6 +261,7 @@ impl Operations {
             loan,
             tracked,
             centered_at: None,
+            rotation: None,
             side: None,
             centered_off: None,
             after_flip: None,
@@ -697,10 +705,32 @@ impl Operations {
         self.centered_at.is_some()
     }
 
+    /// Recenter after a motor change would exceed the solved sky tolerance.
+    /// Never subtract a mechanical position directly from a sky angle.
+    pub fn turned(&self) -> bool {
+        let Some(lock) = &self.rotation else {
+            return false;
+        };
+        let Some(then) = lock.motor else {
+            return false;
+        };
+        let Some(now) = self
+            .rig
+            .behind(&self.camera, DeviceClass::Rotator)
+            .and_then(|m| capture_pointing::rotation_state(m).ok())
+        else {
+            return true;
+        };
+        let moved = now.degrees - then.degrees;
+        let delta = if then.travel.reversed { -moved } else { moved };
+        then.travel != now.travel
+            || !matches!(lock.required.correction(lock.measured + delta), Ok(None))
+    }
+
     /// Whether the mount has yet to be centred, or was moved since.
     pub fn astray(&self) -> bool {
         let now = self.mount_state();
-        if now.is_some_and(|m| m.slewing) {
+        if self.turned() || now.is_some_and(|m| m.slewing) {
             return true;
         }
         match (self.centered_at, self.mount().and_then(place)) {
@@ -751,6 +781,7 @@ impl Operations {
 
     async fn send_to(&mut self, on: &CenterOn) -> Result<(), Miss> {
         self.centered_at = None;
+        self.rotation = None;
         self.missed = None;
         let request = centering(&self.camera, on);
         let ended = self.pointing.center(request, self.stops).await?;
@@ -775,6 +806,27 @@ impl Operations {
                 return Err(Miss::Pause("Someone cancelled the centring".into()));
             }
             _ => return Err(stopped()),
+        }
+        if let Some(required) = on.angle {
+            let Some(capture_types::CenteringResult::Solved { solution, .. }) =
+                ended.looks.last().map(|l| &l.result)
+            else {
+                return Err(Miss::Pause("Check the sky angle".into()));
+            };
+            let measured = solution.rotation_degrees;
+            if !matches!(required.correction(measured), Ok(None)) {
+                return Err(Miss::Pause("Verify the sky angle".into()));
+            }
+            let motor = self
+                .rig
+                .behind(&self.camera, DeviceClass::Rotator)
+                .map(capture_pointing::rotation_state)
+                .transpose()?;
+            self.rotation = Some(Rotation {
+                required,
+                measured,
+                motor,
+            });
         }
         self.pattern.centered();
         self.centered_at = self.mount().and_then(place);

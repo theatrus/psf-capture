@@ -63,6 +63,9 @@ pub struct Metadata {
     pub site: Option<(f64, f64)>,
     /// The requested target in J2000 degrees, independent of mount feedback.
     pub target: Option<(f64, f64)>,
+    /// Requested sky angle and the measured PA of the last centering solve.
+    /// The latter describes the solve frame, never a solution of this light.
+    pub sky_angles: Option<(f64, f64)>,
     pub plan_capture_id: Option<String>,
     pub run_frame: Option<(u64, u64)>,
     /// The run can cancel this one light without stopping another command.
