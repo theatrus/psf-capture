@@ -669,6 +669,13 @@ rotation axis. Each new solve at the last position updates the axis using
 the camera orientation. A stiff optical path and reliable tracking
 matter. Review the latest result on **Mount** or `GET /api/v1/polar`.
 
+**Pointing survey** checks up to 12 fields on one side of the meridian.
+Track a clear field. Choose **Mount → Pointing survey → Preview grid**.
+Review the route and select **Start survey**. Follow the image and next
+slew on **Run**. **Stop survey** interrupts the work. The mount stays
+at the last position. [Read the report](docs/pointing-survey.md) before
+resuming a run.
+
 Most mounts count their steps from where they stood when they were switched
 on. After a power cut away from home that count is wrong, and a slew could
 end in the pier. When the daemon sees this has happened, the mount's
@@ -1147,7 +1154,7 @@ what it missed.
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
-| `capture-pointing` | Centering, rotation and three-point polar alignment. |
+| `capture-pointing` | Centering, rotation, polar alignment and pointing surveys. |
 | `capture-guide` | Runs Tomoshibi on the guide camera and mount. Saves calibrations and logs. |
 | [`capture-tomoshibi`](integrations/tomoshibi-runtime/) | Supplies the RA algorithm to Tomoshibi before guiding starts. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |

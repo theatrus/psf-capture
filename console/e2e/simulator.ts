@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey'): Promise<void>; stop(): Promise<void> };
 
 export async function port() {
   const server = createServer();
@@ -37,19 +37,23 @@ export const test = base.extend<{ simulator: Simulator }>({
     const simulator = {
       url,
       directory: data,
-      async start(mode?: 'editable' | 'saved' | 'polar') {
+      async start(mode?: 'editable' | 'saved' | 'polar' | 'survey') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
-        const catalogs = mode === 'polar' ? resolve(data, 'sky') : data;
-        if (mode === 'polar') {
-          // Three synthetic star fields. No installed catalog or real equipment.
+        const catalogs = mode === 'polar' || mode === 'survey' ? resolve(data, 'sky') : data;
+        const longitude = (180 - (Date.now() % 86_400_000) / 240_000 + 360) % 360 - 180;
+        const survey = mode === 'survey' ?
+          ['--regain-mount', 'ioptron', '--mount-simulate', '--site=40,' + longitude] : [];
+        if (mode === 'polar' || mode === 'survey') {
+          // Synthetic star fields. No installed catalog or real equipment.
           const sky = process.env.PSF_TEST_POLAR_SKY;
           const args = sky ? [catalogs] : ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs];
+          if (mode === 'survey') args.push('--survey');
           await promisify(execFile)(sky || 'cargo', args, { cwd: resolve('..'), windowsHide: true });
         }
         child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
-          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', catalogs,
+          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), ...survey, '--listen', address, '--data-dir', data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));

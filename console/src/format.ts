@@ -4,6 +4,7 @@ import type {
   AutofocusTriggers,
   CenteringStage,
   PolarAlignment,
+  PointingSurvey,
   DeviceCommand,
   ExposureRun,
   ExposureStage,
@@ -160,6 +161,22 @@ export function triggerList({ filter, degrees, minutes, hfr_percent }: Autofocus
   ]
     .filter(Boolean)
     .join(', ');
+}
+
+export const surveyActive = (s: PointingSurvey | null) =>
+  s && (s.stage.stage === 'slewing' || s.stage.stage === 'solving') ? s : null;
+
+export function surveyStatus(s: PointingSurvey) {
+  const stage = s.stage;
+  const total = s.points.filter(p => !p.blocked).length;
+  if (stage.stage === 'failed') return { now: 'Failed', next: stage.reason };
+  if (stage.stage === 'stopped') return { now: 'Stopped', next: null };
+  if (stage.stage === 'done') return { now: 'Complete', next: null };
+  if (stage.stage === 'preview') return { now: total + ' clear', next: null };
+  const i = s.points.slice(0, stage.point).filter(p => !p.blocked).length;
+  return stage.stage === 'slewing'
+    ? { now: `Slew ${i}/${total}`, next: `Solve · ${s.request.seconds} s` }
+    : { now: `Solve ${i}/${total}`, next: i < total ? `Slew ${i + 1}/${total}` : 'Report' };
 }
 
 export const polarActive = (p: PolarAlignment | null) =>
@@ -510,6 +527,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         return line(`Backlash · ${text}${shift}`, tone === 'error' || !!test.warning);
       }
       return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
+    }
+    case 'pointing_survey': {
+      const { stage, stats } = record.survey;
+      const text = stage.stage === 'failed' ? stage.reason : surveyStatus(record.survey).now;
+      const result = stats ? ` · ${stats.used} solved · ${angle(stats.rms_arcsec)} RMS` : '';
+      return line(`Survey · ${text}${result}`, stage.stage === 'failed');
     }
     case 'polar_alignment': {
       const { stage, before, current } = record.polar;

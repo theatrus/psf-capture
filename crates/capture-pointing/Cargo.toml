@@ -13,8 +13,10 @@ capture-astro.workspace = true
 capture-device.workspace = true
 capture-store.workspace = true
 capture-types.workspace = true
+nalgebra.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 capture-driver-sim.workspace = true

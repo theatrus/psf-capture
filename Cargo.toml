@@ -105,6 +105,7 @@ fs4 = "0.13"
 chrono = "0.4"
 # Accounts: the password hash PSF Guard uses, and the session secrets.
 argon2 = "0.6"
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 rand = "0.10"
 uuid = { version = "1", features = ["serde", "v4"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls", "stream"] }

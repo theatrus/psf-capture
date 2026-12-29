@@ -535,8 +535,10 @@ dependencies = [
  "capture-driver-sim",
  "capture-store",
  "capture-types",
+ "nalgebra",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

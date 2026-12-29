@@ -21,6 +21,7 @@ pub use backlash::*;
 mod offsets;
 mod polar;
 mod routine;
+mod survey;
 pub use routine::*;
 mod policy;
 mod profiles;
@@ -49,6 +50,7 @@ pub use reservation::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
+pub use survey::*;
 pub use timing::*;
 
 /// A device's name within the rig, unique and stable across restarts.
@@ -1066,6 +1068,9 @@ pub enum JournalRecord {
     /// First, fitted and terminal states of a polar alignment.
     PolarAlignment {
         polar: Box<PolarAlignment>,
+    },
+    PointingSurvey {
+        survey: Box<PointingSurvey>,
     },
     /// A centring is about to start.
     CenteringStarted {
@@ -2331,6 +2336,9 @@ pub enum EventKind {
         centering: Option<Box<Centering>>,
         #[serde(default)]
         polar: Option<Box<PolarAlignment>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        survey: Option<Box<PointingSurvey>>,
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
         #[serde(default)]
@@ -2379,6 +2387,9 @@ pub enum EventKind {
     },
     PolarAlignment {
         polar: Box<PolarAlignment>,
+    },
+    PointingSurvey {
+        survey: Box<PointingSurvey>,
     },
     /// One camera's preview loop changed.
     CameraLoop {

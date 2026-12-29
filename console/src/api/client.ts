@@ -29,6 +29,9 @@ import type {
   VerifyAngle,
   FlipCommand,
   PolarCommand,
+  PointingSurvey,
+  SurveyCommand,
+  SurveyRequest,
   PolarAlignment,
   FlipReport,
   FoundEquipment,
@@ -221,6 +224,20 @@ export const verifyAngle = (measurement: VerifyAngle) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(measurement),
+  });
+
+export const previewSurvey = (body: SurveyRequest) =>
+  request<PointingSurvey>('/survey/check', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+export const changeSurvey = (body: SurveyCommand) =>
+  request<PointingSurvey>('/survey', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
   });
 
 export const alignPolar = (command: PolarCommand) =>

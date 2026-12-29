@@ -1,5 +1,5 @@
 import { ApiError, EVENTS_URL, getJournal, getSession, liveRig, signIn, signOut } from './client';
-import type { RoutineRun, RoutineState, AutomationHold, CameraLoop, GuideDarks, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
+import type { RoutineRun, RoutineState, AutomationHold, CameraLoop, GuideDarks, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, PointingSurvey, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -23,6 +23,7 @@ export interface RigState {
   /** The centring under way, or the last one. */
   centering: Centering | null;
   polar: PolarAlignment | null;
+  survey: PointingSurvey | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   automationHold: AutomationHold | null;
   routines?: RoutineState;
@@ -82,6 +83,7 @@ const EMPTY: RigState = {
   offsets: [],
   centering: null,
   polar: null,
+  survey: null,
   automationHold: null,
   cameraLoops: [],
   guideDarks: { items: [], job: null, problem: null },
@@ -263,7 +265,7 @@ export class RigStore {
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, exposureRuns, automationHold: event.automation_hold ?? null, routines: event.routines, cameraLoops: event.camera_loops ?? [], guideDarks: event.guide_darks ?? { items: [], job: null, problem: null }, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, survey: event.survey ?? null, exposureRuns, automationHold: event.automation_hold ?? null, routines: event.routines, cameraLoops: event.camera_loops ?? [], guideDarks: event.guide_darks ?? { items: [], job: null, problem: null }, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {
@@ -273,6 +275,8 @@ export class RigStore {
         this.set({ autofocus: event.run });
       } else if (event.type === 'autofocus_triggers') {
         this.set({ triggers: event.triggers });
+      } else if (event.type === 'pointing_survey') {
+        this.set({ survey: event.survey });
       } else if (event.type === 'polar_alignment') {
         this.set({ polar: event.polar });
       } else if (event.type === 'centering') {

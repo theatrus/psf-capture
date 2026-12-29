@@ -29,6 +29,9 @@
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
 //! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
+//! | `GET /api/v1/survey` | Current or last pointing survey |
+//! | `POST /api/v1/survey/check` | Preview the grid without moving |
+//! | `POST /api/v1/survey` | Start or stop the reviewed survey |
 //! | `GET /api/v1/polar` | Current or last polar alignment |
 //! | `POST /api/v1/polar` | Start, finish or stop an attended alignment |
 //! | `GET /api/v1/centering` | The centring under way, or the last one |
@@ -437,6 +440,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
         .route("/targets", get(targets))
         .route("/polar", get(polar).post(change_polar))
+        .route("/survey/check", post(check_survey))
+        .route("/survey", get(survey).post(change_survey))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
         .route("/centering/verify", post(verify_angle))
@@ -846,6 +851,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             offsets: s.focus.offsets(),
             centering: s.pointing.latest().map(Box::new),
             polar: s.pointing.polar().map(Box::new),
+            survey: s.pointing.survey().map(Box::new),
             exposure_runs: s.exposures.latest(),
             automation_hold: s.exposures.automation_hold(),
             routines: s.exposures.routines().ok().map(Box::new),
@@ -1079,6 +1085,36 @@ async fn targets(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     // most often there is no catalog, which its owner can change
     Ok(ok(found.map_err(ApiError::NotFound)?))
+}
+
+async fn survey(State(s): State<AppState>) -> ApiResponse<Option<capture_types::PointingSurvey>> {
+    ok(s.pointing.survey())
+}
+
+async fn check_survey(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::SurveyRequest>, JsonRejection>,
+) -> ApiResult<capture_types::PointingSurvey> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    at_rest(&s, true)?;
+    Ok(ok(s
+        .pointing
+        .preview_survey(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn change_survey(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::SurveyCommand>, JsonRejection>,
+) -> ApiResult<capture_types::PointingSurvey> {
+    let Json(command) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if matches!(command, capture_types::SurveyCommand::Start { .. }) {
+        at_rest(&s, true)?;
+    }
+    Ok(ok(s
+        .pointing
+        .survey_command(command)
+        .map_err(ApiError::Device)?))
 }
 
 async fn polar(State(s): State<AppState>) -> ApiResponse<Option<capture_types::PolarAlignment>> {

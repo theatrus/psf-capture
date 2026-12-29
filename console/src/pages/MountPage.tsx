@@ -6,9 +6,10 @@ import DeviceCard from '../components/DeviceCard';
 import { FlipCheck, FlipResult } from '../components/FlipCheck';
 import HomeControls from '../components/HomeControls';
 import TargetFields from '../components/TargetFields';
+import { Survey } from '../components/PointingSurvey';
 import { PolarAlign } from '../components/PolarAlign';
 import { flipBusy, flipHeld, isTimed } from '../flip';
-import { angle, centeringEnded, centeringStage, dms, hms, polarActive } from '../format';
+import { angle, centeringEnded, centeringStage, dms, hms, polarActive, surveyActive } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { filtersOf, mostEquipped } from '../rig';
@@ -156,8 +157,9 @@ function Report({ centering }: { centering: Centering }) {
 }
 
 export default function MountPage() {
-  const { devices, centering, loaded, safety, polar } = useRig();
-  const aligning = polarActive(polar);
+  const { devices, centering, loaded, safety, polar, survey } = useRig();
+  const surveying = surveyActive(survey);
+  const aligning = polarActive(polar) || !!surveying;
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
   const mounts = devices.filter((d) => d.class === 'mount');
@@ -165,7 +167,7 @@ export default function MountPage() {
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
   const slewCameras = cameras.filter((camera) => mounts.some((m) => camera.looks_through.includes(m.id) &&
     (m.state?.class !== 'mount' || m.state.controls?.slew !== false)));
-  if (!mounts.length && !centering && !polar) {
+  if (!mounts.length && !centering && !polar && !survey) {
     return <p className="empty">{loaded ? 'No mount' : 'Connecting…'}</p>;
   }
   const running = centering && !centeringEnded(centering.stage);
@@ -173,7 +175,8 @@ export default function MountPage() {
     <div className="workspace mount">
       <div className="mount-target">
         {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
-        {(!running || aligning) && <PolarAlign cameras={slewCameras} />}
+        {!surveying && (!running || aligning) && <PolarAlign cameras={slewCameras} />}
+        {(surveying || (!running && !aligning)) && <Survey cameras={slewCameras} />}
         {!aligning && safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>

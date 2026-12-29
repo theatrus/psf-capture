@@ -7,10 +7,11 @@ use std::path::PathBuf;
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let folder = PathBuf::from(args.next().expect("Supply a new folder"));
-    let plan = match args.next() {
-        None => false,
-        Some(flag) if flag == "--plan" => true,
-        Some(_) => anyhow::bail!("Expected --plan or just the folder"),
+    let mode = match args.next() {
+        None => "",
+        Some(flag) if flag == "--survey" => "survey",
+        Some(flag) if flag == "--plan" => "plan",
+        Some(_) => anyhow::bail!("Expected --plan, --survey or just the folder"),
     };
     anyhow::ensure!(args.next().is_none(), "Too many arguments");
     std::fs::create_dir(&folder)?;
@@ -24,9 +25,25 @@ fn main() -> anyhow::Result<()> {
     let mut stars = TileSetBuilder::new(180, 2025.5, "Polar test fields");
     // At latitude 40 N the +77 field stays above the 20° horizon in
     // every season. Keep the polar test's three +40 fields unchanged.
-    let fields: &[f64] = if plan { &[160.] } else { &[120., 140., 160.] };
-    let (width, dec) = if plan { (26., 77.) } else { (8., 40.) };
-    for &ra in fields {
+    let mut fields = vec![];
+    match mode {
+        "survey" => {
+            // The iOptron simulator starts at LST 6h. Cover the reviewed
+            // eastern half of the sky at 40 N, including the 3' Dec offset.
+            for dec in [8_f64, 40., 72.] {
+                for ra in [105., 126., 147., 165.] {
+                    fields.push((ra, dec, 8. / dec.to_radians().cos()));
+                }
+            }
+        }
+        "plan" => fields.push((160., 77., 26.)),
+        _ => {
+            for ra in [120., 140., 160.] {
+                fields.push((ra, 40., 8.));
+            }
+        }
+    }
+    for (ra, dec, width) in fields {
         for _ in 0..12000 {
             let (x, y, m) = (number() - 0.5, number() - 0.5, number());
             stars.add(ra + width * x, dec + 8. * y, (7. + m * 6.) as f32);

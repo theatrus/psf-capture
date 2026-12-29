@@ -1958,7 +1958,7 @@ results. Each is an operation, so it is journaled and repeatable.
 | Timing | **Devices → Timings** measures slew and settle, centering, filter swaps, focus moves and speed, rotation, autofocus, light readout and saving, and dithers. Export samples and review 90th percentile step times for PSF Guard's forecasts. |
 | Focuser backlash and step size | Backlash in steps, from the shift between the vertices of an outward and an inward sweep; the approach direction and overshoot to use; whether the focuser compensates in firmware; a recommended autofocus step and exposure. See [Autofocus](#autofocus). |
 | Filter offsets | Focus offset for each filter against a reference. |
-| Pointing | Solve at a grid of positions: sync error, cone and polar error estimates. |
+| Pointing | [Pointing survey](../pointing-survey.md) checks a 12-field grid, measures pointing offsets with Seiza, and estimates cone and polar error. |
 | Flip rehearsal | A meridian flip forced now, with recenter and guider recovery. |
 | Mount drill | Pull the mount's cable, then cycle its power. Motion is blocked, the position is marked suspect, and recovery returns to the planned target. |
 | Pointing model (10Micron) | Builds and saves a model in the mount from solves across the sky, and records its RMS and polar error. |

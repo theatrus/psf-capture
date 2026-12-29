@@ -19,6 +19,7 @@ const M42: Place = (83.8221, -5.3911);
 
 /// What the mount was told, and how it behaves.
 struct Told {
+    clock: Option<(u64, PierSide)>,
     slews: Vec<(f64, f64)>,
     aborts: usize,
     /// How long a slew takes.
@@ -53,6 +54,10 @@ impl Driver for Mount {
             self.state.ra_hours += told.part * (to.0 - self.state.ra_hours);
             self.state.dec_degrees += told.part * (to.1 - self.state.dec_degrees);
             self.state.tracking = told.tracks;
+        }
+        if let Some((zero, side)) = self.told.lock().unwrap().clock {
+            self.state.sidereal_zero_ms = Some(zero);
+            self.state.pier_side = Some(side);
         }
         Ok(DeviceState::Mount(self.state.clone()))
     }
@@ -149,6 +154,7 @@ async fn with_motor(
 ) -> Bench {
     let truth: Truth = Arc::new(truth);
     let told = Arc::new(Mutex::new(Told {
+        clock: None,
         slews: Vec::new(),
         aborts: 0,
         slew_time: Duration::from_millis(40),
@@ -706,4 +712,214 @@ async fn stopping_polar_alignment_aborts_an_incomplete_slew() {
             .all(|d| d.summary().held_by.is_none())
     );
     b.rig.shutdown(Duration::from_secs(2));
+}
+
+async fn survey_ready(b: &Bench, daylight: bool, lst: f64, side: PierSide) {
+    let now = capture_device::frame::now_ms();
+    let noon = if daylight { 180. } else { 0. };
+    let lon = (180. + noon - now as f64 / 240_000.).rem_euclid(360.) - 180.;
+    b.rig.set_site(30., lon);
+    b.told.lock().unwrap().clock = Some((capture_astro::sidereal_zero(lst, now), side));
+    b.rig
+        .get("mount")
+        .unwrap()
+        .command(DeviceCommand::Tracking { enabled: true })
+        .await
+        .unwrap();
+}
+
+fn preview(b: &Bench) -> Result<PointingSurvey, DeviceError> {
+    b.pointing.preview_survey(SurveyRequest {
+        camera: id("camera"),
+        seconds: 0.1,
+    })
+}
+
+fn begin_survey(b: &Bench, p: &PointingSurvey) -> Result<PointingSurvey, DeviceError> {
+    b.pointing
+        .survey_command(SurveyCommand::Start { id: p.id.clone() })
+}
+
+async fn survey_until(b: &Bench, check: impl Fn(&PointingSurvey) -> bool) -> PointingSurvey {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let state = b.pointing.survey().unwrap();
+            if check(&state) {
+                return state;
+            }
+            assert!(state.stage.active(), "{state:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn survey_visits_only_previewed_fields_and_reports_usable_solves_after_restart() {
+    let b = bench(|says, seq| {
+        if seq == 2 {
+            return Err("Cloud".into());
+        }
+        let now = capture_device::frame::now_ms();
+        let (ra, dec) = capture_astro::apparent(says, now);
+        Ok(j2000(ra, dec + 45. / 3600., now))
+    })
+    .await;
+    survey_ready(&b, false, 23., PierSide::West).await;
+    let stale = preview(&b).unwrap();
+    let p = preview(&b).unwrap();
+    assert!(begin_survey(&b, &stale).is_err());
+    assert!(b.pointing.survey().is_none());
+    assert_eq!(b.slews(), 0);
+    assert!(
+        p.points
+            .iter()
+            .any(|p| p.blocked.is_some() && p.altitude < 15.)
+    );
+    let allowed: Vec<_> = p
+        .points
+        .iter()
+        .filter(|p| p.blocked.is_none())
+        .map(|p| (p.ra_hours, p.dec_degrees))
+        .collect();
+    assert!(allowed.len() >= 9);
+    begin_survey(&b, &p).unwrap();
+    assert!(begin_survey(&b, &p).is_err());
+    let done = survey_until(&b, |s| !s.stage.active()).await;
+    assert_eq!(done.stage, SurveyStage::Done {});
+    assert_eq!(done.points[1].problem.as_deref(), Some("Cloud"));
+    assert_eq!(b.told.lock().unwrap().slews, allowed);
+    let stats = done.stats.as_ref().unwrap();
+    assert_eq!(stats.used as usize, allowed.len() - 1);
+    for v in [
+        stats.mean_north_arcsec,
+        stats.rms_arcsec,
+        stats.median_arcsec,
+        stats.worst_arcsec,
+    ] {
+        assert!((v - 45.).abs() < 0.01, "{stats:?}");
+    }
+    assert!(stats.mean_west_arcsec.abs() < 0.01);
+    assert!(stats.fit.as_ref().unwrap().polar_arcsec < 0.01);
+    assert!(begin_survey(&b, &p).is_err());
+    assert!(b.rig.get("camera").unwrap().summary().held_by.is_none());
+    let read = Pointing::new(b.rig.clone()).survey().unwrap();
+    assert_eq!(read.id, done.id);
+    assert_eq!(read.stats.unwrap().used, stats.used);
+    assert_eq!(b.slews(), allowed.len());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn survey_refuses_daylight_meridian_and_inconsistent_pier_before_motion() {
+    for (day, lst, side, why) in [
+        (true, 23., PierSide::West, "Sun"),
+        (false, 1., PierSide::West, "meridian"),
+        (false, 23., PierSide::East, "pier"),
+    ] {
+        let b = bench(|s, _| Ok(s)).await;
+        survey_ready(&b, day, lst, side).await;
+        let e = preview(&b).unwrap_err().to_string();
+        assert!(e.contains(why), "{e}");
+        assert_eq!(b.slews(), 0);
+        b.rig.shutdown(Duration::from_secs(5));
+    }
+}
+
+#[tokio::test]
+async fn survey_stop_aborts_motion_and_releases_claims_without_returning() {
+    let b = bench(|s, _| Ok(s)).await;
+    survey_ready(&b, false, 3., PierSide::East).await;
+    b.told.lock().unwrap().slew_time = Duration::from_secs(20);
+    let p = preview(&b).unwrap();
+    begin_survey(&b, &p).unwrap();
+    survey_until(&b, |_| b.slews() == 1).await;
+    assert!(
+        b.pointing
+            .survey_command(SurveyCommand::Stop { id: "stale".into() })
+            .is_err()
+    );
+    b.pointing
+        .survey_command(SurveyCommand::Stop { id: p.id })
+        .unwrap();
+    let stopped = survey_until(&b, |s| !s.stage.active()).await;
+    assert_eq!(stopped.stage, SurveyStage::Stopped {});
+    assert!(b.told.lock().unwrap().aborts >= 1);
+    assert_eq!(b.slews(), 1);
+    for device in b.rig.devices() {
+        assert!(device.summary().held_by.is_none());
+    }
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn survey_gives_up_after_two_misses_and_never_replays_an_incomplete_journal() {
+    let b = bench(|_, _| Err("Cloud".into())).await;
+    survey_ready(&b, false, 3., PierSide::East).await;
+    let preview = preview(&b).unwrap();
+    let start = begin_survey(&b, &preview).unwrap();
+    let done = survey_until(&b, |s| !s.stage.active()).await;
+    assert!(matches!(done.stage, SurveyStage::Failed { .. }));
+    assert!(done.stats.is_none());
+    assert_eq!(b.slews(), 2);
+    b.rig
+        .record(JournalRecord::PointingSurvey {
+            survey: Box::new(start),
+        })
+        .unwrap();
+    let restored = Pointing::new(b.rig.clone()).survey().unwrap();
+    assert!(matches!(restored.stage,SurveyStage::Failed{reason} if reason.contains("restart")));
+    assert_eq!(b.slews(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn survey_rechecks_the_approved_route_before_claimed_motion() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Horizon(AtomicBool);
+    impl capture_device::Guard for Horizon {
+        fn may(&self, _: &DeviceId, _: DeviceClass, command: &DeviceCommand) -> Result<(), String> {
+            if let DeviceCommand::Slew { dec_degrees, .. } = command {
+                if self.0.load(Ordering::SeqCst) {
+                    return Err("Roof closed".into());
+                }
+                if *dec_degrees < 0. {
+                    return Err("Local horizon".into());
+                }
+            }
+            Ok(())
+        }
+    }
+    let b = bench(|s, _| Ok(s)).await;
+    survey_ready(&b, false, 3., PierSide::East).await;
+    let guard = Arc::new(Horizon(AtomicBool::new(false)));
+    b.rig.set_guard(guard.clone());
+    let report = preview(&b).unwrap();
+    // The fourth field hits the 15° altitude floor before the stricter
+    // local limit. All four on this row are excluded.
+    assert!(
+        report.points[..3]
+            .iter()
+            .all(|p| p.blocked.as_deref() == Some("Local horizon"))
+    );
+    assert!(
+        report.points[3]
+            .blocked
+            .as_ref()
+            .unwrap()
+            .contains("altitude")
+    );
+    assert!(report.points[4..].iter().all(|p| p.blocked.is_none()));
+    guard.0.store(true, Ordering::SeqCst);
+    let e = begin_survey(&b, &report).unwrap_err();
+    assert!(e.to_string().contains("Roof closed"), "{e}");
+    assert_eq!(b.slews(), 0);
+    assert!(
+        b.rig
+            .devices()
+            .iter()
+            .all(|d| d.summary().held_by.is_none())
+    );
+    b.rig.shutdown(Duration::from_secs(5));
 }

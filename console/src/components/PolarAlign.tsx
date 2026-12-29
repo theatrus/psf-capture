@@ -2,12 +2,11 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { alignPolar } from '../api/client';
 import type { DeviceSummary, PolarAlignment, PolarStage } from '../api/types';
-import { angle, guideEnded, polarActive, runEnded } from '../format';
+import { angle, polarActive } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-import { planEnded } from '../plan';
+import { useTrackingBlock } from '../hooks/useTrackingBlock';
 import { mostEquipped } from '../rig';
-import { flipBusy, flipHeld } from '../flip';
 
 function status(stage: PolarStage) {
   switch (stage.stage) {
@@ -53,25 +52,14 @@ function Reading({ report }: { report: PolarAlignment }) {
 }
 
 function Setup({ cameras }: { cameras: DeviceSummary[] }) {
-  const { devices, siteConfigured, exposureRuns, guiding, director, polar, safety } = useRig();
+  const { siteConfigured, polar } = useRig();
   const [id, setId] = useState(polar?.request.camera ?? '');
   const camera = cameras.find((c) => c.id === id) ?? mostEquipped(cameras);
-  const mount = devices.find((d) => d.class === 'mount' && camera.looks_through.includes(d.id));
-  const state = mount?.state?.class === 'mount' ? mount.state : null;
   const [seconds, setSeconds] = useState(String(polar?.request.seconds ?? 2));
   const [step, setStep] = useState(String(Math.abs(polar?.request.step_degrees ?? 20)));
   const [east, setEast] = useState((polar?.request.step_degrees ?? 20) > 0);
   const { sending, send, error } = useSend();
-  const managed = director?.run?.stage;
-  const busy = exposureRuns.some((r) => !runEnded(r.stage) && r.stage.stage !== 'paused')
-    || (managed && !planEnded(managed) && managed.stage !== 'paused');
-  const blocked = busy ? 'Pause run' : guiding && !guideEnded(guiding.stage) ? 'Stop guiding'
-    : flipBusy(safety?.rehearsal) || flipHeld(safety?.rehearsal) ? 'Check flip'
-    : camera.connection.state !== 'connected' ? 'Connect camera'
-    : !state || mount?.connection.state !== 'connected' ? 'Connect mount'
-    : state.position_state === 'unknown' ? 'Verify position'
-    : state.parked ? 'Unpark first' : state.slewing ? 'Wait for slew'
-    : !state.tracking ? 'Start tracking' : null;
+  const blocked = useTrackingBlock(camera);
   const valid = +step >= 10 && +step <= 40 && +seconds >= 0.1 && +seconds <= 30;
   const request = { camera: camera.id, seconds: +seconds, step_degrees: +step * (east ? 1 : -1) };
   if (!siteConfigured) return <Link to="/setup">Set site</Link>;

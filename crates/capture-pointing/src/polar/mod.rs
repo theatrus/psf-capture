@@ -193,7 +193,7 @@ impl Pointing {
     }
 }
 
-fn tracking(mount: &DeviceHandle) -> Result<MountState> {
+pub(super) fn tracking(mount: &DeviceHandle) -> Result<MountState> {
     let m = mount_state(mount)?;
     if m.parked || !m.tracking || m.slewing {
         return rejected("Start tracking and wait for the mount");

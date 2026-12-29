@@ -569,6 +569,41 @@ describe('the console', () => {
     }
   });
 
+  it('reviews excluded fields and stops only the active survey after reconnect', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const tracking = { ...mount, state: { ...mount.state, parked: false, tracking: true } } as DeviceSummary;
+    const snapshot = { type: 'snapshot', site_configured: true, devices: [main, tracking], autofocus: null, guiding: null,
+      exposure_runs: [], centering: null, triggers: [] };
+    open('/mount', [main, tracking]);
+    send(snapshot);
+    await userEvent.click(screen.getByText('Pointing survey'));
+    expect(screen.queryByText('Start survey')).toBeNull();
+    const request = { camera: 'main', seconds: 2 };
+    const points = Array.from({ length: 12 }, (_, i) => ({
+      ra_hours: i, dec_degrees: 30, altitude: 41, azimuth: 114,
+      blocked: i === 1 ? 'Below horizon' : null, sample: null, problem: null,
+    }));
+    const data = { id: 'first', request, points, previewed_at_ms: 1, expires_at_ms: 120001, stage: { stage: 'preview' } };
+    fetch.mockResolvedValueOnce({ json: async () => ({ success: true, data, error: null }) });
+    await userEvent.click(screen.getByText('Preview grid'));
+    expect(await screen.findByText('11 clear')).toBeVisible();
+    expect(screen.getByText('Below horizon')).toBeVisible();
+    const last = () => JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(last()).toEqual(request);
+    await userEvent.click(screen.getByText('Start survey'));
+    expect(last()).toEqual({ action: 'start', id: 'first' });
+    const survey = { ...data, stage: { stage: 'slewing', point: 3 } };
+    send({ type: 'pointing_survey', survey });
+    expect(screen.getByText(/Slew 2\/11/)).toBeVisible();
+    expect(screen.queryByText('Slew & centre')).toBeNull();
+    send({ ...snapshot, survey: { ...survey, id: 'restarted' } });
+    await userEvent.click(screen.getByText('Stop survey'));
+    expect(last()).toEqual({ action: 'stop', id: 'restarted' });
+    send({ type: 'pointing_survey', survey: { ...survey, stage: { stage: 'stopped' } } });
+    expect(screen.queryByText('Stop survey')).toBeNull();
+  });
+
   it('follows the live polar correction and targets only the displayed alignment', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

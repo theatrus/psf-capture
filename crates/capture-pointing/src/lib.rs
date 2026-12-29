@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 mod polar;
+mod survey;
 
 /// What holds the devices, as others are told.
 pub const NAME: &str = "Centring";
@@ -77,6 +78,7 @@ impl Default for Patience {
 pub struct Pointing {
     rig: Arc<Rig>,
     alignment: Arc<Mutex<polar::State>>,
+    survey: Arc<Mutex<survey::State>>,
     latest: Arc<Mutex<Latest>>,
     patience: Patience,
 }
@@ -111,6 +113,7 @@ impl Pointing {
         });
         Self {
             alignment: Arc::new(Mutex::new(polar::State::restore(&rig))),
+            survey: Arc::new(Mutex::new(survey::State::restore(&rig))),
             rig,
             latest: Arc::new(Mutex::new(Latest {
                 centering,

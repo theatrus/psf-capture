@@ -1083,3 +1083,68 @@ test('review routines, cancel a manual wait and recover after restart', async ({
   await fit();
   expect(errors).toEqual([]);
 });
+
+test('preview a pointing survey and measure the simulated sky', async ({ page, request, simulator }) => {
+  test.setTimeout(300_000);
+  await simulator.stop();
+  await simulator.start('survey');
+  const api = simulator.url + '/api/v1';
+  const mount = async () => {
+    const devices = (await (await request.get(api + '/devices')).json()).data;
+    return devices.find((d: { id: string }) => d.id === 'mount')?.state;
+  };
+  const command = async (data: object) => {
+    const response = await request.post(api + '/devices/mount/commands', { data });
+    expect((await response.json()).success).toBe(true);
+  };
+  await expect.poll(async () => !!(await mount())).toBe(true);
+  if ((await mount()).parked) await command({ command: 'unpark' });
+  await command({ command: 'tracking', enabled: true });
+  await command({ command: 'slew', ra_hours: 8, dec_degrees: 40 });
+  await expect.poll(async () => {
+    const at = await mount();
+    return !at.slewing && at.tracking && Math.abs(at.ra_hours - 8) < 0.01;
+  }).toBeTruthy();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const fits = async () => expect(await page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.goto(simulator.url + '/#/mount');
+  await page.getByText('Pointing survey', { exact: true }).click();
+  const form = page.getByRole('form', { name: 'Survey settings' });
+  await form.getByLabel('Exposure (s)').fill('0.5');
+  await expect(button('Start survey')).toHaveCount(0);
+  await button('Preview grid').click();
+  await expect(form.getByText('12 clear')).toBeVisible();
+  await expect(page.getByRole('group', { name: 'Survey fields' }).getByRole('button')).toHaveCount(12);
+  await fits();
+  expect(Math.abs((await mount()).ra_hours - 8)).toBeLessThan(0.01);
+  await button('Start survey').click();
+  await expect(button('Stop survey')).toBeInViewport();
+  await page.getByRole('link', { name: 'Run', exact: true }).click();
+  await expect(page.locator('.run-now strong')).toHaveText(/^(Slew|Solve) \d+\/12$/);
+  await expect(page.locator('.run-next strong')).toHaveText(/^(Slew|Solve)/);
+  await expect(button('Stop survey')).toBeInViewport();
+  await page.reload();
+  await expect(button('Stop survey')).toBeInViewport();
+  await expect(page.getByRole('img', { name: /^Frame / })).toBeVisible({ timeout: 45_000 });
+  await fits();
+  await page.getByRole('link', { name: 'Survey', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Pointing survey' })).toBeVisible();
+  const last = async () => (await (await request.get(api + '/survey')).json()).data;
+  await expect.poll(async () => (await last()).stage.stage, { timeout: 210_000 }).not.toMatch(/slewing|solving/);
+  const report = await last();
+  expect(report.stage).toEqual({ stage: 'done' });
+  expect(report.stats.used).toBe(12);
+  // The simulated sky is 180" north plus slow drift and a 6" worm error.
+  expect(Math.abs(report.stats.mean_north_arcsec - 180)).toBeLessThan(5);
+  expect(Math.abs(report.stats.mean_west_arcsec)).toBeLessThan(10);
+  expect(report.stats.fit).not.toBeNull();
+  await expect(page.getByText('Mean offset', { exact: true })).toBeVisible();
+  await page.locator('.survey-point summary').first().click();
+  await expect(page.getByText(/stars · .*″ RMS/).first()).toBeVisible();
+  await fits();
+  const download = page.waitForEvent('download');
+  await button('Export').click();
+  const file = await (await download).path();
+  expect(JSON.parse(await readFile(file, 'utf8')).id).toBe(report.id);
+});

@@ -154,6 +154,8 @@ enum Activity {
     /// The centring under way, or the last one, with each frame it took.
     Centering,
     Polar,
+    /// The current or last pointing survey with per-frame errors.
+    Survey,
     /// The guiding under way, or the last one, with its newest steps.
     Guiding,
     /// Each camera's exposure run: the one under way, or the last one.
@@ -276,6 +278,12 @@ struct GuideDarkArgs {
 #[serde(deny_unknown_fields)]
 struct DiscoveryArgs {
     request: capture_types::Discovery,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SurveyArgs {
+    command: capture_types::SurveyCommand,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -458,6 +466,7 @@ impl Mcp {
             ("guiding", "/guiding"),
             ("centering", "/centering"),
             ("polar", "/polar"),
+            ("survey", "/survey"),
             ("autofocus", "/autofocus"),
             ("autofocus_triggers", "/autofocus/triggers"),
             ("filter_offsets", "/autofocus/offsets"),
@@ -501,6 +510,7 @@ impl Mcp {
             Activity::FilterOffsets => "/autofocus/offsets",
             Activity::Centering => "/centering",
             Activity::Polar => "/polar",
+            Activity::Survey => "/survey",
             Activity::Guiding => "/guiding",
             Activity::ExposureRuns => "/exposures",
         };
@@ -1027,6 +1037,29 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/centering", body).await
+    }
+
+    /// Check the pointing grid without moving. Replaces the pending preview.
+    #[tool(annotations(destructive_hint = false))]
+    async fn preview_survey(
+        &self,
+        Parameters(request): Parameters<capture_types::SurveyRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/survey/check", Some(json_of(&request)))
+            .await
+    }
+
+    /// Start the attended pointing survey only after reviewing the preview.
+    /// Stop interrupts motion or exposure. No sync or automatic return.
+    #[tool(annotations(destructive_hint = true))]
+    async fn pointing_survey(
+        &self,
+        Parameters(args): Parameters<SurveyArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/survey", Some(json_of(&args.command)))
+            .await
     }
 
     /// Start an attended alignment with two right ascension slews.
