@@ -6,6 +6,18 @@ connection or catalog is needed. The command reads one image at a time
 and writes JSON to standard output. A missing or damaged frame, an
 unfinished run or a reference mismatch returns a nonzero exit code.
 
+## File checks
+
+For each frame with a receipt, replay checks the byte count and SHA-256
+before Seiza decodes it. A changed file stops the comparison, even when
+the stars still measure the same. Keep the original report with the files.
+Dimensions must match across the sweep and agree with any saved summary.
+
+Each output frame has `receipt_verified`. Each sweep counts
+`receipts_verified`. Older frames without receipts still replay and show
+`false`. These checks cover the data supplied with the report. They do
+not establish who produced it.
+
 ## Compare
 
 The default tolerances are **2 focuser steps** for fitted position and
@@ -47,6 +59,9 @@ Example frame
 ```json
 {"file":"5000.fits","position":5000,"temperature_c":5,"purpose":"point","hfr":2.09}
 ```
+
+A frame can also include a `receipt` object. Set `bytes` to its original
+file length and `sha256` to its 64-digit hexadecimal SHA-256 digest.
 
 Use unsigned 16-bit FITS or monolithic XISF images in the same directory, up to 512 MiB
 per frame. `FOCPOS`, if present, must agree with `position`. If the image has

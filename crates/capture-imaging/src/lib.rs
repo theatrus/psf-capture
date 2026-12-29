@@ -360,6 +360,11 @@ fn sync_folder(folder: &Path) {
     let _ = folder;
 }
 
+/// Lowercase digest as stored on the saved frame receipt.
+pub fn receipt_sha256(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

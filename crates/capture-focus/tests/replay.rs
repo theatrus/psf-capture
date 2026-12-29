@@ -31,6 +31,87 @@ fn compare_recorded_frames_and_rejections() {
 }
 
 #[test]
+fn replay_verifies_original_bytes_even_when_the_pixels_are_identical() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("sparse");
+    corpus::record(&folder, "sparse");
+    let path = folder.join("4600.fits");
+    let input = folder.join("reference.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let change = |value: &serde_json::Value| {
+        std::fs::write(&input, serde_json::to_vec(value).unwrap()).unwrap();
+        replay(&input, 2., 0.05)
+    };
+    let mut bytes = std::fs::read(&path).unwrap();
+    let receipt =
+        serde_json::json!({"bytes":bytes.len(),"sha256":capture_imaging::receipt_sha256(&bytes)});
+    manifest["frames"][0]["receipt"] = receipt.clone();
+    let result = change(&manifest).unwrap();
+    assert!(result.matches());
+    assert_eq!(result.sweeps[0].receipts_verified, 1);
+    assert!(result.sweeps[0].frames[0].receipt_verified);
+    assert!(!result.sweeps[0].frames[1].receipt_verified);
+    // Change one padding byte, beyond the pixels.
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(
+        change(&manifest)
+            .unwrap_err()
+            .contains("4600.fits: Frame differs from receipt")
+    );
+    manifest["frames"][0]["receipt"]["sha256"] = "short".into();
+    assert!(
+        change(&manifest)
+            .unwrap_err()
+            .contains("Invalid frame receipt")
+    );
+    manifest["frames"][0]["receipt"] = serde_json::Value::Null;
+    let legacy = change(&manifest).unwrap();
+    assert!(legacy.matches());
+    assert_eq!(legacy.sweeps[0].receipts_verified, 0);
+    manifest["frames"][1]["receipt"] = receipt;
+    assert!(
+        change(&manifest)
+            .unwrap_err()
+            .contains("4700.fits: Frame differs from receipt")
+    );
+}
+
+#[test]
+fn reject_a_change_of_dimensions_even_without_receipts() {
+    use seiza_fits::{HeaderValue, ImagePart, ImageSamples, WriteHeaderCard, write_images};
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("sparse");
+    corpus::record(&folder, "sparse");
+    let extra = folder.join("smaller.fits");
+    write_images(
+        &extra,
+        &[ImagePart {
+            name: None,
+            width: 80,
+            height: 64,
+            samples: ImageSamples::U16 {
+                samples: &[100; 80 * 64],
+                planes: 1,
+            },
+            headers: &[WriteHeaderCard::new("EXPTIME", HeaderValue::Float(3.0))],
+        }],
+    )
+    .unwrap();
+    let input = folder.join("reference.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    manifest["frames"][1]["file"] = "smaller.fits".into();
+    std::fs::write(&input, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(
+        replay(&input, 2., 0.05)
+            .unwrap_err()
+            .contains("Frame dimensions differ")
+    );
+}
+
+#[test]
 fn bad_inputs_never_count_as_rejected_curves() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("sparse");

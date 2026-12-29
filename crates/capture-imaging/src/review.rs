@@ -1,6 +1,6 @@
 //! Read only complete, journaled FITS or XISF files in this image folder.
 
-use super::{Digest, Saved, Sha256, hex};
+use super::{Saved, receipt_sha256};
 use capture_device::{Frame, Sensor, Shot};
 use capture_types::{DeviceId, FileProblem, FrameSummary, ImageFormat, ImageType};
 use seiza_fits::{FitsImage, Pixels};
@@ -113,7 +113,7 @@ fn checked(root: &Path, saved: &Saved, format: ImageFormat) -> Result<FitsImage,
     file.take(saved.bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(error)?;
-    if bytes.len() as u64 != saved.bytes || hex(&Sha256::digest(&bytes)) != saved.sha256 {
+    if bytes.len() as u64 != saved.bytes || receipt_sha256(&bytes) != saved.sha256 {
         return Err(Changed);
     }
     super::decode(&bytes, format).map_err(|_| Invalid)

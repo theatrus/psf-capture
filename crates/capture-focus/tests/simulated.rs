@@ -495,6 +495,12 @@ async fn a_saved_run_can_be_gone_through_again() {
     let report: Report = serde_json::from_slice(&report).unwrap();
     let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(result.matches(), "{result:?}");
+    assert!(
+        result
+            .sweeps
+            .iter()
+            .all(|s| s.receipts_verified == s.frames.len())
+    );
     assert_eq!(report.run, run);
     let settings = report.measurement.as_ref().unwrap();
     assert_eq!(settings.star_profile, capture_types::StarProfile::Standard);
@@ -589,6 +595,12 @@ async fn a_run_that_fails_leaves_its_frames_too() {
     let report: Report = serde_json::from_slice(&report).unwrap();
     let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(result.matches(), "{result:?}");
+    assert!(
+        result
+            .sweeps
+            .iter()
+            .all(|s| s.receipts_verified == s.frames.len())
+    );
     assert!(matches!(report.run.stage, AutofocusStage::Failed { .. }));
     for noted in &report.frames {
         assert!(folder.join(noted.file.as_ref().unwrap()).exists());
@@ -719,6 +731,12 @@ async fn offsets_measure_then_apply_the_same_reference_after_requested_manual_an
     let folder = dir.path().join(run.folder.as_ref().unwrap());
     let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(result.matches(), "{result:?}");
+    assert!(
+        result
+            .sweeps
+            .iter()
+            .all(|s| s.receipts_verified == s.frames.len())
+    );
     assert_eq!(result.sweeps.len(), 4);
     let AutofocusStage::Measured { steps, scatter } = run.stage else {
         panic!("{run:?}")
@@ -1196,6 +1214,12 @@ async fn backlash_measures_slack_and_returns_to_the_normal_approach() {
     let folder = dir.path().join(run.folder.as_ref().unwrap());
     let checked = capture_focus::replay::replay(&folder, 0.01, 0.001).unwrap();
     assert_eq!(checked.sweeps.len(), 4);
+    assert!(
+        checked
+            .sweeps
+            .iter()
+            .all(|s| s.receipts_verified == s.frames.len())
+    );
     assert!(checked.matches(), "{checked:?}");
     bench.rig.shutdown(Duration::from_secs(5));
 }
@@ -1476,6 +1500,23 @@ async fn replay_xisf(profile: capture_types::StarProfile) {
     let replay = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(replay.matches(), "{replay:?}");
     assert!(replay.sweeps.iter().all(|s| s.star_profile == profile));
+    assert!(
+        replay
+            .sweeps
+            .iter()
+            .all(|s| s.receipts_verified == s.frames.len())
+    );
+    let path = folder.join(report.frames[0].file.as_ref().unwrap());
+    let mut modified = std::fs::read(&path).unwrap();
+    modified[0] ^= 1;
+    std::fs::write(&path, &modified).unwrap();
+    let mismatch = capture_focus::replay::replay(&folder, 2., 0.05).unwrap_err();
+    assert!(
+        mismatch.contains("Frame differs from receipt"),
+        "{mismatch}"
+    );
+    modified[0] ^= 1;
+    std::fs::write(path, modified).unwrap();
     let mut switched = report;
     switched.measurement.as_mut().unwrap().star_profile = capture_types::StarProfile::Standard;
     for sample in &mut switched.frames {

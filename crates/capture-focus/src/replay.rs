@@ -48,6 +48,10 @@ pub enum Rejection {
 #[serde(deny_unknown_fields)]
 struct Sample {
     file: String,
+    /// The original receipt when one is available.
+    receipt: Option<report::Receipt>,
+    #[serde(skip)]
+    size: Option<(usize, usize)>,
     purpose: Purpose,
     position: i32,
     temperature_c: Option<f64>,
@@ -79,12 +83,14 @@ pub struct SweepResult {
     pub expected: Outcome,
     pub measured: Outcome,
     pub differences: Vec<String>,
+    pub receipts_verified: usize,
     pub frames: Vec<Measurement>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Measurement {
     file: String,
+    pub receipt_verified: bool,
     position: i32,
     purpose: Purpose,
     temperature_c: Option<f64>,
@@ -112,6 +118,18 @@ impl Reference {
             .any(|stats| stats.star_profile != star_profile)
         {
             return Err("Star profile differs within the report".into());
+        }
+        for item in &saved.frames {
+            if let Some(summary) = &item.frame
+                && (summary.sequence != item.sequence
+                    || summary
+                        .file
+                        .as_ref()
+                        .is_some_and(|name| Some(name) != item.file.as_ref())
+                    || summary.image_type != capture_types::ImageType::Focus)
+            {
+                return Err(format!("Frame {} differs from its report", item.sequence));
+            }
         }
         if saved.run.backlash.is_some() {
             return Self::from_backlash(saved, star_profile);
@@ -149,6 +167,8 @@ impl Reference {
             }
             sweep.frames.push(Sample {
                 file,
+                receipt: frame.receipt,
+                size: frame.frame.map(|f| (f.width as usize, f.height as usize)),
                 purpose: frame.purpose,
                 position: frame.position,
                 temperature_c: frame.temperature_c,
@@ -259,6 +279,8 @@ impl Reference {
                 }
                 sweep.frames.push(Sample {
                     file,
+                    receipt: frame.receipt,
+                    size: frame.frame.map(|f| (f.width as usize, f.height as usize)),
                     purpose: Purpose::Point,
                     position: point.position,
                     temperature_c: frame.temperature_c,
@@ -325,6 +347,7 @@ fn measure(
     frame: &Sample,
     seconds: f64,
     star_profile: capture_types::StarProfile,
+    size: &mut Option<(usize, usize)>,
 ) -> Result<Option<FrameHfr>, String> {
     let mut parts = Path::new(&frame.file).components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
@@ -349,7 +372,30 @@ fn measure(
     } else {
         capture_types::ImageFormat::Fits
     };
-    let image = capture_imaging::decode(&read(&path, 512 * 1024 * 1024)?, format)?;
+    let limit = 512 * 1024 * 1024;
+    if let Some(receipt) = &frame.receipt
+        && (receipt.bytes == 0
+            || receipt.bytes > limit
+            || receipt.sha256.len() != 64
+            || !receipt.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("Invalid frame receipt".into());
+    }
+    let bytes = read(&path, limit)?;
+    if let Some(receipt) = &frame.receipt
+        && (bytes.len() as u64 != receipt.bytes
+            || !capture_imaging::receipt_sha256(&bytes).eq_ignore_ascii_case(&receipt.sha256))
+    {
+        return Err("Frame differs from receipt".into());
+    }
+    let image = capture_imaging::decode(&bytes, format)?;
+    drop(bytes);
+    let dimensions = (image.width, image.height);
+    if frame.size.is_some_and(|expected| expected != dimensions)
+        || *size.get_or_insert(dimensions) != dimensions
+    {
+        return Err("Frame dimensions differ".into());
+    }
     if let Some(profile) = image.header_str("PSFSTAR")
         && profile.trim() != star_profile.as_str()
     {
@@ -436,8 +482,9 @@ fn compare(
     let mut start = None;
     let mut check = None;
     let mut curve = None;
+    let mut size = None;
     for frame in &sweep.frames {
-        let measured = measure(folder, frame, sweep.seconds, sweep.star_profile)
+        let measured = measure(folder, frame, sweep.seconds, sweep.star_profile, &mut size)
             .map_err(|e| format!("{}: {e}", frame.file))?;
         let value = measured.map(|h| h.median);
         let same = match (frame.hfr, value) {
@@ -466,6 +513,7 @@ fn compare(
         }
         frames.push(Measurement {
             file: frame.file.clone(),
+            receipt_verified: frame.receipt.is_some(),
             position: frame.position,
             purpose: frame.purpose,
             temperature_c: frame.temperature_c,
@@ -516,6 +564,7 @@ fn compare(
         expected: sweep.expected,
         measured,
         differences,
+        receipts_verified: frames.iter().filter(|f| f.receipt_verified).count(),
         frames,
     })
 }
