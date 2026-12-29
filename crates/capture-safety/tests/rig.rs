@@ -1,6 +1,8 @@
 //! A simulated rig, and a stand-in for the Alpaca server that watches the
 //! weather and the roof.
 
+#[path = "attended/mod.rs"]
+mod attended;
 mod fake;
 
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, OwnerConfig, Rig, not_for};

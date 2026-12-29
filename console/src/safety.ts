@@ -56,6 +56,7 @@ const STEPS: Record<SafetyStep, string> = {
   warming: 'Warming cameras',
   stopping: 'Stopping equipment',
   parking: 'Parking mount',
+  opening: 'Opening roof',
   closing: 'Closing roof',
   waiting: 'Retrying soon',
 };
@@ -162,6 +163,7 @@ export interface SourceDraft {
   response: SafetyResponse;
   clears: boolean;
   closes: boolean;
+  opens: boolean;
   simulated: boolean;
   /** Null for the usual. */
   timing: Record<keyof SafetyTiming, string> | null;
@@ -172,6 +174,7 @@ const textOf = (timing: SafetyTiming) =>
 
 export const sourceDraft = (source: SafetySource, key: number): SourceDraft => ({
   ...source,
+  opens: !!source.opens,
   key,
   metric: source.limit?.metric ?? 'wind_speed',
   threshold: String(source.limit?.threshold ?? ''),
@@ -192,6 +195,7 @@ export const newSource = (kind: SafetyKind, key: number): SourceDraft => ({
   response: kind === 'roof' ? 'stop' : kind === 'limit' ? 'hold' : 'park',
   clears: false,
   closes: false,
+  opens: false,
   simulated: false,
   timing: null,
 });
@@ -226,6 +230,7 @@ export function sourceOf(draft: SourceDraft): SafetySource | null {
     response,
     clears: kind === 'roof' && draft.clears,
     closes: kind === 'roof' && draft.closes,
+    ...(kind === 'roof' && draft.closes && draft.opens && { opens: true }),
     simulated: kind === 'roof' && draft.simulated,
     timing,
   };

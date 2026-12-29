@@ -726,11 +726,14 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
 - **Cloud hold** watches image quality separately in a targeted run or a
   managed plan. It cannot grant permission to move or expose.
 - [Rig alerts](../alerts.md) deliver status changes with the console closed.
-  Opening the roof remains tracked in [#89](https://github.com/theatrus/psf-capture/issues/89).
+- [Attended opening](../roof.md) uses an explicit, short-lived decision
+  from the rig console. The safety supervisor checks a closed shutter,
+  current weather, other safety limits and confirmed park before motion.
+  A lost reply never causes another Open.
 
 #### Closing the roof as built
 
-- **It is allowed for each roof**, and off to begin with. Nothing opens one.
+- **It is allowed for each roof**, and off to begin with. Opening is a separate permission.
   A roof cannot ask to be closed, since one that is not open has nothing left
   to close.
 - **Park, confirm, close.** A roof that the telescope does not fit under is

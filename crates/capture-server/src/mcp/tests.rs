@@ -202,7 +202,10 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 9] = [
+const FOR_PEOPLE: [&str; 11] = [
+    // Weather and physical clearance need an operator on site.
+    "POST /safety/open/check",
+    "POST /safety/open",
     // Only someone at the console sends a test to the external receiver.
     "POST /alerts/test",
     // Remote access belongs to the local configurator.

@@ -21,6 +21,7 @@ pub(super) enum Admission {
     #[default]
     Open,
     Setup,
+    Roof,
     Power(Interrupt, Instant),
 }
 
@@ -48,10 +49,21 @@ impl Shared {
     fn open_gate(&self) -> Result<MutexGuard<'_, Admission>, DeviceError> {
         let gate = self.admission();
         match *gate {
+            Admission::Roof => Err(refused("Wait for the roof")),
             Admission::Setup => Err(refused("Wait for the rig to reconnect")),
             Admission::Power(..) => Err(refused("Wait for the power change")),
             Admission::Open => Ok(gate),
         }
+    }
+}
+
+/// Keeps regular commands out while the shutter is opening. Stop and
+/// protective actions use independent paths.
+pub struct RoofMotion(Arc<Shared>);
+
+impl Drop for RoofMotion {
+    fn drop(&mut self) {
+        *self.0.admission() = Admission::Open;
     }
 }
 
@@ -239,6 +251,21 @@ impl Rig {
             id: id.clone(),
             sent,
         })
+    }
+
+    /// Refuse motion while any device is in use, even by the same operator.
+    pub fn begin_roof_motion(&self) -> Result<RoofMotion, DeviceError> {
+        if operator::current().source != CommandSource::Console {
+            return Err(refused("Use the rig console"));
+        }
+        let mut gate = self.shared.open_gate()?;
+        for device in self.devices() {
+            if device.working() || device.snapshot.borrow().reservation.is_some() {
+                return Err(refused(format!("Release {} first", device.info.name)));
+            }
+        }
+        *gate = Admission::Roof;
+        Ok(RoofMotion(self.shared.clone()))
     }
 
     pub fn begin_setup(&self) -> Result<SetupChange<'_>, DeviceError> {

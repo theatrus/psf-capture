@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import OpenRoof from '../components/OpenRoof';
 import {
   closeRoof,
   drillSafety,
@@ -170,19 +171,25 @@ function SampleAge({ at, age }: { at: number; age: number }) {
 
 function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) {
   const mayOperate = useMayOperate();
-  const { session } = useRig();
+  const { session, safety } = useRig();
+  const mayConfigure = useMayConfigure();
+  const opening = safety?.step === 'opening';
   const { text, attention } = sourceText(source);
+  const shutter = source.kind === 'roof' && !source.drill && !source.failed_checks
+    && ['safe', 'unsafe'].includes(source.phase) ? source.reading?.roof : null;
   const metric = source.limit && METRICS[source.limit.metric];
   const sample = source.reading?.sample;
   const words = (list: [string, string][], key: string) => list.find(([k]) => k === key)![1];
   return (
-    <article className="panel controls">
+    <article className="panel controls safety-source">
       <h3>{source.name}</h3>
       {source.network === 'bridge' && <span className="attention">Remote bridge</span>}
       <dl className="frame-facts">
         <div>
-          <dt>{words(KINDS, source.kind)}</dt>
-          <dd className={attention ? 'attention' : undefined}>{text}</dd>
+          <dt>{shutter ? 'Shutter' : words(KINDS, source.kind)}</dt>
+          <dd className={attention ? 'attention' : undefined}>
+            {shutter ? shutter[0].toUpperCase() + shutter.slice(1) : text}
+          </dd>
         </div>
         {source.enabled && (
           <>
@@ -195,11 +202,11 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
                 <div><dt>Age</dt><dd><SampleAge at={source.answered_at_ms} age={sample.age_seconds} /></dd></div>
               )}
             </>}
-            {(!metric || !sample || !['safe', 'unsafe'].includes(source.phase)) && (
+            {!shutter && source.phase !== 'safe' && (!metric || !sample || source.phase !== 'unsafe') && (
               <div><dt>Reason</dt><dd>{source.reason}</dd></div>
             )}
             <div>
-              <dt>Last response</dt>
+              <dt>Updated</dt>
               <dd>
                 {source.answered_at_ms === null ? 'Never' : new Date(source.answered_at_ms).toLocaleTimeString()}
               </dd>
@@ -210,8 +217,8 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
             </div>
             {source.kind === 'roof' && (
               <div>
-                <dt>Roof control</dt>
-                <dd>{source.closes ? 'Yes' : 'No'}</dd>
+                <dt>Control</dt>
+                <dd>{source.opens ? 'Open & close' : source.closes ? 'Close only' : 'Monitor only'}</dd>
               </div>
             )}
           </>
@@ -220,8 +227,10 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
       {source.overridden_until_ms !== null && (
         <p className="attention">Ignored until {new Date(source.overridden_until_ms).toLocaleTimeString()}</p>
       )}
-      {mayOperate && !session?.live && source.enabled && <Override source={source} />}
-      {mayOperate && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
+      {mayConfigure && !session?.live && source.enabled && source.opens && source.kind === 'roof' &&
+        <OpenRoof source={source} />}
+      {mayOperate && !session?.live && !opening && source.enabled && <Override source={source} />}
+      {mayOperate && !opening && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
     </article>
   );
 }
@@ -340,22 +349,28 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
             Telescope clears roof in all positions
           </label>
           <label className="check">
-            <input type="checkbox" checked={draft.closes} onChange={(e) => change({ closes: e.target.checked })} />
+            <input type="checkbox" checked={draft.closes}
+              onChange={(e) => change({ closes: e.target.checked, opens: e.target.checked && draft.opens })} />
             Allow roof closure
           </label>
-          {draft.closes && (
+          {draft.closes && <>
             <p className="attention">
               Closes on request, safety triggers, plan parking or daemon failure.{' '}
               {draft.clears ? 'Closes without waiting for parking.' : 'Requires confirmed parking.'}
             </p>
-          )}
+            <label className="check">
+              <input type="checkbox" checked={draft.opens} onChange={(e) => change({ opens: e.target.checked })} />
+              Allow opening
+            </label>
+            {draft.opens && <p className="attention">Requires a safety monitor, parked mount and on-site confirmation.</p>}
+          </>}
           <label className="check">
             <input
               type="checkbox"
               checked={draft.simulated}
               onChange={(e) => change({ simulated: e.target.checked })}
             />
-            Simulated roof only (allows closure over simulated mounts)
+            Simulated roof only (accepts simulated park)
           </label>
         </>
       )}
@@ -506,12 +521,19 @@ export default function SafetyPage() {
   const doing = doingText(safety);
   const override = sources.some((s) => s.overridden_until_ms !== null);
   const good = verdict.is === 'safe' && !override;
+  const roofOnly = verdict.is === 'unsafe' && !override && sources.some(s => s.enabled && s.kind === 'roof' && !s.permits)
+    && sources.every(s => !s.enabled || s.permits || (s.kind === 'roof' && s.phase === 'unsafe' && !s.drill &&
+      !s.failed_checks && ['closed', 'opening', 'closing'].includes(s.reading?.roof ?? '')));
   return (
     <div className="workspace safety">
       <section className="plan" aria-label="Safety now">
         <p className={`notice ${good ? 'notice-good' : verdict.is === 'unwatched' ? 'focus-stage' : 'notice-warning'}`}>
-          {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Unsafe. ' : 'Safety unconfirmed. ')}
-          {override && verdict.is === 'safe' ? 'Override active' : VERDICTS[verdict.is]}
+          {roofOnly ? (
+            blocked ? 'Mount & lights blocked' : 'Lights blocked · Check roof'
+          ) : <>
+            {verdict.is === 'unsafe' && (knownUnsafe(safety) ? 'Unsafe. ' : 'Safety unconfirmed. ')}
+            {override && verdict.is === 'safe' ? 'Override active' : VERDICTS[verdict.is]}
+          </>}
         </p>
         {doing && (
           <p role={trouble ? 'alert' : 'status'} className={trouble ? 'command-error' : 'attention'}>
@@ -519,13 +541,13 @@ export default function SafetyPage() {
           </p>
         )}
         {safety.mount_limit && <p className="attention">Mount limit · {safety.mount_limit}</p>}
-        {blocked && !doing?.includes(blocked) && <p className="attention">Mount blocked. {blocked}.</p>}
+        {blocked && !roofOnly && !doing?.includes(blocked) && <p className="attention">Mount blocked. {blocked}.</p>}
         {sources.map((source) => (
           <Source key={source.name} source={source} wait={acting} />
         ))}
       </section>
       {mayOperate && <Closing closes={sources.some((s) => s.enabled && s.closes)} wait={acting} />}
-      {mayConfigure && (
+      {mayConfigure && safety.step !== 'opening' && (
         <details className="panel plan-settings" open={sources.length === 0}>
           <summary>Settings</summary>
           <Settings />

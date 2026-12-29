@@ -128,10 +128,13 @@ pub struct SafetySource {
     #[serde(default)]
     pub clears: bool,
     /// The daemon may close it: when a source asks for that or a person
-    /// does, at the end of a plan's night, and when the daemon dies. It never
-    /// opens it. Only for a roof.
+    /// does, at the end of a plan's night, and when the daemon dies.
     #[serde(default)]
     pub closes: bool,
+    /// An operator at the rig console may request an attended opening.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub opens: bool,
     /// It is a simulator, so a simulated mount may say that nothing is in
     /// its way. Only for a roof.
     #[serde(default)]
@@ -251,6 +254,9 @@ impl SafetySettings {
                 _ => {}
             }
             let roof = source.kind == SafetyKind::Roof;
+            if source.opens && !(roof && source.closes) {
+                return Err(format!("{name}: allow closing this roof before opening it"));
+            }
             if source.clears && !roof {
                 return Err(format!("{name} is no roof that could clear the telescope"));
             }
@@ -395,6 +401,10 @@ pub struct SafetySourceState {
     pub enabled: bool,
     /// The daemon may close this roof.
     pub closes: bool,
+    /// An operator at the rig console may request an attended opening.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub opens: bool,
     /// It counts as unsafe for a drill, whatever it says.
     pub drill: bool,
     pub phase: SafetyPhase,
@@ -447,12 +457,24 @@ pub struct SafetyState {
     pub sources: Vec<SafetySourceState>,
     /// Why the mount may not move, for the roof's sake.
     pub blocked: Option<String>,
-    /// The rig is being stopped or parked, or a roof closed.
+    /// The rig is being stopped or parked, or a roof is moving.
     pub acting: bool,
     /// How far that is.
     pub step: Option<SafetyStep>,
     /// What did not work of it the last time, until it does.
     pub trouble: Option<String>,
+}
+
+/// Fresh checks for the rig operator. A confirmation expires in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RoofCheck {
+    pub roof: String,
+    pub weather: Vec<String>,
+    pub parked: Vec<String>,
+    pub simulated: bool,
+    pub confirmation: String,
+    pub expires_ms: u64,
 }
 
 /// What is being done with the equipment for its safety.
@@ -463,6 +485,7 @@ pub enum SafetyStep {
     Warming,
     Stopping,
     Parking,
+    Opening,
     Closing,
     /// Something did not work, and is tried again soon.
     Waiting,

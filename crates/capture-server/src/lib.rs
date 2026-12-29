@@ -108,6 +108,8 @@
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
 //! | `POST /api/v1/safety/override` | Temporarily answer for one source. Interactive rig console only |
+//! | `POST /api/v1/safety/open/check` | Check weather, shutter and clearance for one roof. Configure session on the rig console |
+//! | `POST /api/v1/safety/open` | Confirm an attended opening once. Configure session on the rig console |
 //! | `POST /api/v1/safety/close` | Stop everything, park the mount and close the roof. Returns at once |
 //! | `POST /api/v1/safety/shutdown` | End the plan and every run, do the same, and end the cooling |
 //! | `POST /api/v1/safety/drill` | Have a source count as unsafe until the rig has done what it asks for, which is real |
@@ -543,6 +545,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/director/stop", post(stop_plan))
         .route("/safety", get(safety))
         .route("/safety/override", post(answer_for_source))
+        .route("/safety/open/check", post(check_roof))
+        .route("/safety/open", post(open_roof))
         .route("/safety/close", post(close_roof))
         .route("/safety/shutdown", post(shut_down))
         .route("/safety/drill", post(drill))
@@ -1584,6 +1588,51 @@ fn require_console(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRoof {
+    roof: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmRoof {
+    roof: String,
+    confirmation: String,
+}
+
+fn attended(s: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    require_console(headers)?;
+    s.access.check(headers, Role::Configure)?;
+    at_rest(s, true)
+}
+
+async fn check_roof(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<CheckRoof>, JsonRejection>,
+) -> ApiResult<capture_types::RoofCheck> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .check_roof(&wanted.roof)
+        .map_err(ApiError::Device)?))
+}
+
+async fn open_roof(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<ConfirmRoof>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .open_roof(&wanted.roof, &wanted.confirmation)
+        .map_err(ApiError::Device)?))
+}
+
 async fn close_roof(State(s): State<AppState>) -> ApiResult<SafetyState> {
     tracing::info!("close the roof");
     Ok(ok(s.safety.close_roof().map_err(ApiError::Device)?))
@@ -1626,6 +1675,9 @@ async fn set_safety_settings(
 ) -> ApiResult<SafetyState> {
     s.access.check(&headers, Role::Configure)?;
     let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if wanted.sources.iter().any(|source| source.opens) {
+        require_console(&headers)?;
+    }
     Ok(ok(s.safety.set(wanted).map_err(ApiError::Device)?))
 }
 
@@ -1998,7 +2050,7 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     s.exposures.finish_manual();
     let suspension = s.director.stop_nights();
     let _ = s.director.stop();
-    s.safety.stop();
+    let roof = s.safety.stop_and_confirm();
     let stoppable = s.rig.devices().iter().filter(|d| {
         matches!(
             d.info().class,
@@ -2009,10 +2061,10 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
                 | DeviceClass::CoverCalibrator
         )
     });
-    let results = futures_util::future::join_all(
+    let devices = futures_util::future::join_all(
         stoppable.map(async |d| (d, d.command(DeviceCommand::Abort {}).await)),
-    )
-    .await;
+    );
+    let (roof, results) = tokio::join!(roof, devices);
     let mut failures: Vec<String> = results
         .iter()
         .filter_map(|(d, result)| {
@@ -2020,6 +2072,9 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
             Some(format!("{} may not have stopped: {error}", d.info().name))
         })
         .collect();
+    if let Err(error) = roof {
+        failures.push(error);
+    }
     if let Err(error) = suspension {
         failures.push(error.to_string());
     }
@@ -2084,6 +2139,7 @@ pub async fn serve(
             exposures.close();
             safety.close();
             guiding.stop();
+            safety.finish_opening().await;
         })
         .await?;
     // its devices are about to go
@@ -3315,6 +3371,8 @@ mod tests {
             ("POST", "/director/stop"),
             ("GET", "/safety"),
             ("POST", "/safety/override"),
+            ("POST", "/safety/open/check"),
+            ("POST", "/safety/open"),
             ("POST", "/safety/close"),
             ("POST", "/safety/shutdown"),
             ("POST", "/safety/drill"),
@@ -3385,6 +3443,8 @@ mod tests {
                 );
             }
             for (method, path) in [
+                ("POST", "/safety/open/check"),
+                ("POST", "/safety/open"),
                 ("GET", "/setup/profiles"),
                 ("PUT", "/setup/profiles"),
                 ("POST", "/setup/switch"),

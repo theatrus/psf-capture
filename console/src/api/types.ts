@@ -613,7 +613,7 @@ problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -2469,10 +2469,13 @@ connect: boolean, response: SafetyResponse,
 clears: boolean,
 /**
  * The daemon may close it: when a source asks for that or a person
- * does, at the end of a plan's night, and when the daemon dies. It never
- * opens it. Only for a roof.
+ * does, at the end of a plan's night, and when the daemon dies.
  */
 closes: boolean,
+/**
+ * An operator at the rig console may request an attended opening.
+ */
+opens?: boolean,
 /**
  * It is a simulator, so a simulated mount may say that nothing is in
  * its way. Only for a roof.
@@ -2528,6 +2531,10 @@ export type SafetySourceState = { network?: NetworkLink, limit?: SafetyLimit, na
  */
 closes: boolean,
 /**
+ * An operator at the rig console may request an attended opening.
+ */
+opens?: boolean,
+/**
  * It counts as unsafe for a drill, whatever it says.
  */
 drill: boolean, phase: SafetyPhase,
@@ -2571,7 +2578,7 @@ rehearsal?: FlipReport, verdict: SafetyVerdict, sources: Array<SafetySourceState
  */
 blocked: string | null,
 /**
- * The rig is being stopped or parked, or a roof closed.
+ * The rig is being stopped or parked, or a roof is moving.
  */
 acting: boolean,
 /**
@@ -2596,7 +2603,12 @@ export type SafetyCause = "unsafe" | "asked" | "dawn" | "drill";
 /**
  * What is being done with the equipment for its safety.
  */
-export type SafetyStep = "warming" | "stopping" | "parking" | "closing" | "waiting";
+export type SafetyStep = "warming" | "stopping" | "parking" | "opening" | "closing" | "waiting";
+
+/**
+ * Fresh checks for the rig operator. A confirmation expires in seconds.
+ */
+export type RoofCheck = { roof: string, weather: Array<string>, parked: Array<string>, simulated: boolean, confirmation: string, expires_ms: number, };
 
 /**
  * Has a source count as unsafe until the rig has done what it asks for.

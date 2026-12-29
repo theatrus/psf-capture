@@ -17,7 +17,7 @@ mod panel_gate;
 pub use home::HOME;
 #[path = "reservation.rs"]
 mod reservation;
-pub use reservation::{PowerReply, SetupChange};
+pub use reservation::{PowerReply, RoofMotion, SetupChange};
 #[path = "storage.rs"]
 mod storage;
 #[path = "timing.rs"]

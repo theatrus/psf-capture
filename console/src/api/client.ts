@@ -59,6 +59,7 @@ import type {
   SafetySettings,
   SafetySource,
   SafetyState,
+  RoofCheck,
   SafetyTest,
   Session,
   SignedInDevice,
@@ -506,6 +507,20 @@ export const overrideSafety = (wanted: SafetyOverride) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const checkRoof = (roof: string) =>
+  request<RoofCheck>('/safety/open/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roof }),
+  });
+
+export const openRoof = ({ roof, confirmation }: RoofCheck) =>
+  request<SafetyState>('/safety/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roof, confirmation }),
   });
 
 /** Parks the mount and closes the roof. It goes on after the answer. */

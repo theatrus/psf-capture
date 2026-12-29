@@ -407,6 +407,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     }
     case 'safety_drilled':
       return line(`Drill · ${record.source} marked unsafe`);
+    case 'roof_opening':
+      return line(`Open requested · ${record.roof} · ${record.actor.account ?? 'Rig console'}`);
+    case 'roof_checked':
+      return record.problem
+        ? line(`${record.roof} · ${record.problem}`, true)
+        : line(`${record.roof} open · ${Math.round(record.seconds)} s`);
     case 'roof_closing':
       return line(`Close requested · ${record.roof}`);
     case 'safety_overridden':

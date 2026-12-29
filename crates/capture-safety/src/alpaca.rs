@@ -160,6 +160,13 @@ pub(crate) struct Alpaca {
     pub(crate) sent: Instant,
 }
 
+fn problem(answer: Answer) -> String {
+    match answer {
+        Answer::Failed { why, .. } | Answer::Fault(why) => why,
+        Answer::Reading(_) => "Unexpected reply".into(),
+    }
+}
+
 impl Alpaca {
     pub(crate) fn new(source: SafetySource) -> Self {
         Self {
@@ -276,6 +283,22 @@ impl Alpaca {
         }
     }
 
+    pub(crate) async fn can_open(&mut self) -> Result<(), String> {
+        if !self.source.opens || !self.source.closes {
+            return Err("Opening is off".into());
+        }
+        self.can_close().await.map_err(problem)?;
+        let turning = self.get("slewing").await.map_err(problem)?;
+        if boolean(&turning).map_err(problem)? {
+            return Err("Wait for the dome to stop".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn open_shutter(&mut self, limit: Duration) -> Result<(), Answer> {
+        self.put("openshutter", limit).await
+    }
+
     /// Tells a roof to close. That it was told is all this says, and not
     /// even that is sure if no answer comes: it has to be looked at.
     pub(crate) async fn close_shutter(&mut self, limit: Duration) -> Result<(), String> {
@@ -338,6 +361,7 @@ impl Alpaca {
         let client = reqwest::Client::builder()
             .user_agent(concat!("PSF-Capture/", env!("CARGO_PKG_VERSION")))
             .redirect(redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .no_proxy()
             .pool_max_idle_per_host(1)
             .pool_idle_timeout(Duration::from_secs_f64(idle.clamp(1.0, 1800.0)))

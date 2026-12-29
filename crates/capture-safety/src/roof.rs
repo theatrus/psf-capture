@@ -1,4 +1,4 @@
-//! Closes a roof. Nothing here can open one.
+//! Roof motion with independent shutter readback.
 //!
 //! Whoever closes it answers for what is under it. This only tells the roof,
 //! and believes that it is closed once it says so itself.
@@ -33,7 +33,13 @@ impl Default for RoofPace {
     }
 }
 
-/// A roof that may be closed.
+enum Opening {
+    Open(Instant),
+    Closing,
+    Stop(String),
+}
+
+/// A monitored roof.
 pub struct Roof {
     alpaca: Alpaca,
     pace: RoofPace,
@@ -58,6 +64,77 @@ impl Roof {
         match self.alpaca.ask().await {
             Answer::Reading(reading) => reading.roof.ok_or_else(|| "It is no roof".into()),
             Answer::Failed { why, .. } | Answer::Fault(why) => Err(why),
+        }
+    }
+
+    /// Called only by the attended-opening supervisor.
+    pub(super) async fn ready_to_open(&mut self) -> Result<(), String> {
+        if self.state().await? != RoofState::Closed {
+            return Err("Confirm the roof is closed".into());
+        }
+        self.alpaca.can_open().await?;
+        if self.state().await? != RoofState::Closed {
+            return Err("The shutter moved".into());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn open(
+        &mut self,
+        stop: impl Future<Output = String>,
+    ) -> Result<Instant, String> {
+        let outcome = tokio::select! {
+            biased;
+            why = stop => Opening::Stop(why),
+            () = tokio::time::sleep(self.pace.closes) => Opening::Stop("Opening timed out".into()),
+            result = self.opens() => result,
+        };
+        let why = match outcome {
+            Opening::Open(sent) => return Ok(sent),
+            Opening::Closing => return Err("The roof is closing".into()),
+            Opening::Stop(why) => why,
+        };
+        // A controller can start an independent weather close. Never
+        // interrupt a known close in an attempt to stop opening.
+        let view = tokio::time::timeout(Duration::from_millis(250), self.state()).await;
+        if matches!(view, Ok(Ok(RoofState::Closing))) {
+            return Err(format!("{why}. The roof is closing"));
+        }
+        if let Err(e) = self.alpaca.halt_shutter(self.pace.answers).await {
+            return Err(format!("{why}. Check the roof. Stop unconfirmed. {e}"));
+        }
+        let state = tokio::time::timeout(self.pace.answers, self.state()).await;
+        let check = match state {
+            Ok(Ok(RoofState::Closed)) => "Roof closed",
+            Ok(Ok(RoofState::Open)) => "Roof open",
+            Ok(Ok(RoofState::Closing)) => "Roof closing",
+            _ => "Check the roof. Stop unconfirmed",
+        };
+        Err(format!("{why}. {check}"))
+    }
+
+    async fn opens(&mut self) -> Opening {
+        let began = Instant::now();
+        let reply = self.alpaca.open_shutter(self.pace.answers).await;
+        // A lost acknowledgement may still mean the shutter is moving.
+        // A driver error is a refusal. Neither ever triggers a retry.
+        if let Err(Answer::Fault(why)) = reply {
+            return Opening::Stop(why);
+        }
+        let mut moving = false;
+        loop {
+            match self.state().await {
+                Ok(RoofState::Open) => return Opening::Open(self.alpaca.sent),
+                Ok(RoofState::Closing) => return Opening::Closing,
+                Ok(RoofState::Opening) => moving = true,
+                Ok(RoofState::Closed) if moving || began.elapsed() >= self.pace.begins => {
+                    return Opening::Stop("The roof stayed closed".into());
+                }
+                Ok(RoofState::Closed) => {}
+                Ok(RoofState::Error) => return Opening::Stop("Shutter fault".into()),
+                Err(why) => return Opening::Stop(why),
+            }
+            tokio::time::sleep(GLANCE.min(self.pace.begins)).await;
         }
     }
 

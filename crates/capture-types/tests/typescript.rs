@@ -297,6 +297,7 @@ fn the_consoles_declarations_match_the_types() {
             SafetyAction,
             SafetyCause,
             SafetyStep,
+            RoofCheck,
             SafetyDrill,
             SafetyOverride,
             SafetyTest,

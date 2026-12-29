@@ -87,12 +87,30 @@ impl Shared {
                 },
             };
             match owed {
-                Some(wanted) => self.see_to_what_is_owed(wanted).await,
+                Some(wanted) => {
+                    // A newly unsafe source must cancel a queued opening for
+                    // good, even if the weather recovers during a close.
+                    let opening = {
+                        let mut now = self.lock();
+                        now.busy = true;
+                        now.offer = None;
+                        now.opening.is_some()
+                    };
+                    if opening && let Some(crate::Job::Open(open)) = self.asked.send_replace(None) {
+                        self.end_opening(*open, Some("Safety took over".into()));
+                    }
+                    self.see_to_what_is_owed(wanted).await;
+                }
                 None => {
                     let Some(asked) = self.asked.send_replace(None) else {
                         continue;
                     };
-                    self.job(asked.wanted, asked.cause, asked.warm).await;
+                    match asked {
+                        crate::Job::Protect(asked) => {
+                            self.job(asked.wanted, asked.cause, asked.warm).await;
+                        }
+                        crate::Job::Open(open) => self.open(*open).await,
+                    }
                 }
             }
             // A weather action can interrupt shutdown. Its halt also
@@ -220,17 +238,17 @@ impl Shared {
     }
 
     /// How often people have stopped the rig or a mount.
-    fn people(&self) -> u64 {
+    pub(super) fn people(&self) -> u64 {
         let mounts = self.mounts().map(DeviceHandle::stops_by_people);
         self.stops.load(Ordering::SeqCst) + mounts.sum::<u64>()
     }
 
-    fn mounts(&self) -> impl Iterator<Item = &DeviceHandle> {
+    pub(super) fn mounts(&self) -> impl Iterator<Item = &DeviceHandle> {
         let devices = self.rig.devices().iter();
         devices.filter(|d| d.info().class == DeviceClass::Mount)
     }
 
-    fn roof(&self, source: SafetySource) -> Roof {
+    pub(super) fn roof(&self, source: SafetySource) -> Roof {
         Roof::new(source, self.pace.roof)
     }
 
@@ -317,7 +335,7 @@ impl Shared {
     }
 
     /// Whether every mount says, and goes on saying, that it is parked.
-    async fn out_of_the_way(&self, roofs: &[SafetySource]) -> Result<(), String> {
+    pub(super) async fn out_of_the_way(&self, roofs: &[SafetySource]) -> Result<(), String> {
         if !self.lock().real_mount && !roofs.iter().all(|r| r.simulated) {
             let why = "The mount is a simulated one, which does not say where the telescope is";
             return Err(why.into());

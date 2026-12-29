@@ -38,6 +38,7 @@ mod clearance;
 pub use clearance::FlipWindow;
 mod evidence;
 mod limits;
+mod opening;
 mod rehearsal;
 mod roof;
 
@@ -116,6 +117,11 @@ struct Asked {
     warm: bool,
 }
 
+enum Job {
+    Protect(Asked),
+    Open(Box<opening::Open>),
+}
+
 /// The rig's safety.
 #[derive(Clone)]
 pub struct Safety {
@@ -133,7 +139,7 @@ struct Shared {
     /// What has yet to be done with the equipment.
     owed: watch::Sender<Option<SafetyResponse>>,
     /// What someone wants done, whether or not it is safe.
-    asked: watch::Sender<Option<Asked>>,
+    asked: watch::Sender<Option<Job>>,
     /// How often a person has stopped all of the rig.
     stops: AtomicU64,
     /// How often the supervisor has begun to see to the equipment.
@@ -149,6 +155,9 @@ struct Watched {
     id: u64,
     source: SafetySource,
     evidence: Evidence,
+    /// Monotonic start of the last successful poll. Even a single failed
+    /// attempt withdraws this evidence for an attended opening.
+    fresh: Option<Duration>,
     answered_at_ms: Option<u64>,
     safe_at_ms: Option<u64>,
     /// Until when someone answers for it, by either clock.
@@ -166,6 +175,7 @@ impl Watched {
             id,
             evidence: Evidence::new(source.timing()),
             source,
+            fresh: None,
             answered_at_ms: None,
             safe_at_ms: None,
             overridden: None,
@@ -219,6 +229,7 @@ impl Watched {
             response: self.source.response,
             enabled: self.source.enabled,
             closes: self.source.closes,
+            opens: self.source.opens,
             drill: self.drill,
             phase: e.phase,
             permits: e.permits,
@@ -260,6 +271,8 @@ struct Now {
     /// The supervisor is at it.
     busy: bool,
     finish_cooling: bool,
+    offer: Option<opening::Offer>,
+    opening: Option<opening::Movement>,
     step: Option<SafetyStep>,
     /// A roof is being closed, or will be once the mount is parked. That is
     /// not safe, whatever it says of itself.
@@ -291,6 +304,9 @@ impl Now {
 
     /// Why the mount may not move, for the roof's sake.
     fn blocked(&self) -> Option<String> {
+        if self.opening.is_some() {
+            return Some("The roof is opening".into());
+        }
         if self.still {
             return Some("The roof is being closed".into());
         }
@@ -339,6 +355,9 @@ impl Now {
             .filter(|w| !passes(w))
             .map(|w| format!("{}: {}", w.source.name, w.reason()))
             .collect();
+        if self.opening.is_some() && bad.is_empty() {
+            bad.push("The roof is opening".into());
+        }
         if self.closing && bad.is_empty() {
             bad.push("The roof is being closed".into());
         }
@@ -397,6 +416,7 @@ impl Now {
             (self.done, self.acted) = (None, false);
             self.trouble.take_if(|(_, why)| *why == SafetyCause::Unsafe);
         }
+        self.recheck_opening(at);
         let verdict = self.verdict(at, at_ms);
         let owed = self.owed();
         let state = SafetyState {
@@ -486,6 +506,7 @@ impl Shared {
                 roof: Some(RoofState::Closed),
             };
             w.evidence.checked(&Answer::Reading(closed), at, at);
+            w.fresh = Some(at);
             w.answered_at_ms = Some(now_ms());
         }
     }
@@ -578,6 +599,7 @@ impl Shared {
             };
             let at = self.began.elapsed();
             let asked = sent.saturating_duration_since(self.began);
+            w.fresh = matches!(answer, Answer::Reading(_)).then_some(asked);
             match answer {
                 // A missing numeric observation is not evidence of safety.
                 Answer::Failed { why, .. } if w.source.limit.is_some() => {
@@ -844,6 +866,8 @@ impl Safety {
                 acted: false,
                 busy: false,
                 finish_cooling: false,
+                offer: None,
+                opening: None,
                 step: None,
                 closing: false,
                 still: false,
@@ -912,7 +936,10 @@ impl Safety {
         tokio::spawn(async move {
             let mut closing = shared.closing.subscribe();
             tokio::select! {
-                _ = closing.wait_for(|closing| *closing) => {}
+                () = async {
+                    let _ = closing.wait_for(|closing| *closing).await;
+                    shared.finish_opening().await;
+                } => {}
                 () = shared.clone().keep_looking() => {}
                 () = shared.clone().guard_tracking() => {}
                 () = shared.clone().supervise() => {}
@@ -942,6 +969,7 @@ impl Safety {
         let shared = &self.shared;
         {
             let mut now = shared.lock();
+            now.allow_safety_change()?;
             if let Some(folder) = &now.folder {
                 save(&settings, folder).map_err(|e| {
                     DeviceError::Failed(format!("What watches the rig could not be kept: {e}"))
@@ -982,6 +1010,7 @@ impl Safety {
         let source = wanted.source.clone();
         let record = {
             let mut now = shared.lock();
+            now.allow_safety_change()?;
             let found = now.watched.iter_mut().find(|w| w.source.name == source);
             let found = found.filter(|w| w.source.enabled);
             let w = found.ok_or_else(|| rejected(format!("Nothing asks a {source}")))?;
@@ -1019,7 +1048,8 @@ impl Safety {
                 ));
             }
             now.busy = true;
-            self.shared.asked.send_replace(Some(asked));
+            now.offer = None;
+            self.shared.asked.send_replace(Some(Job::Protect(asked)));
         }
         Ok(self.shared.look())
     }
@@ -1081,6 +1111,7 @@ impl Safety {
                     "Something is not safe now, so a drill has to wait",
                 ));
             }
+            now.allow_safety_change()?;
             let found = now.watched.iter_mut().find(|w| w.source.name == source);
             let found = found.filter(|w| w.source.enabled);
             let w = found.ok_or_else(|| rejected(format!("Nothing asks a {source}")))?;
@@ -1112,7 +1143,7 @@ impl Safety {
         let roofs = roofs.filter(|s| s.enabled && s.kind == SafetyKind::Roof);
         Emergency {
             roofs: roofs.cloned().collect(),
-            at_once: now.closing,
+            at_once: now.closing || now.opening.is_some(),
         }
     }
 

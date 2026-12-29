@@ -592,6 +592,50 @@ details[open] > summary {
   margin-block: 0.6rem;
 }
 
+.safety-source { container-type: inline-size; }
+
+.safety-source > .frame-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem 1rem;
+}
+
+@container (min-width: 39rem) {
+  .safety-source > .frame-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container (max-width: 14rem) {
+  .safety-source > .frame-facts { grid-template-columns: 1fr; }
+}
+
+.safety-source > .frame-facts > div,
+.roof-check .frame-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: .2rem;
+  overflow-wrap: anywhere;
+}
+
+.roof-request,
+.roof-check {
+  display: grid;
+  justify-items: start;
+  gap: 0.65rem;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.roof-check {
+  width: 100%;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--color-row-divider);
+}
+
+.roof-check .frame-facts { margin: 0; }
+.roof-check .attention { margin: 0; font-size: 0.875rem; }
+
 .shutdown {
   display: grid;
   gap: 0.6rem;

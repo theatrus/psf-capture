@@ -1010,6 +1010,17 @@ pub enum JournalRecord {
     SafetyDrilled {
         source: String,
     },
+    /// An attended opening was confirmed. No credential is journalled.
+    RoofOpening {
+        roof: String,
+        actor: CommandActor,
+    },
+    /// Only direct confirmation of an open shutter counts as success.
+    RoofChecked {
+        roof: String,
+        problem: Option<String>,
+        seconds: f64,
+    },
     /// A roof is about to be told to close. Written before it is.
     RoofClosing {
         roof: String,

@@ -35,6 +35,10 @@ pub struct Sky {
     pub shutter: i32,
     /// How long it takes to close. None if it does not listen.
     pub closes: Option<Duration>,
+    pub opens: Option<Duration>,
+    pub opening: Option<Instant>,
+    pub open_reply: Mood,
+    pub slewing: bool,
     /// Since when it is closing.
     pub closing: Option<Instant>,
     pub connected: bool,
@@ -60,6 +64,10 @@ impl Server {
             shutter: 0,
             closes: Some(Duration::from_millis(300)),
             closing: None,
+            opens: Some(Duration::from_millis(200)),
+            opening: None,
+            open_reply: Mood::Well,
+            slewing: false,
             connected: true,
             connects: true,
             mood: Mood::Well,
@@ -93,6 +101,7 @@ impl Server {
             response,
             clears: false,
             closes: false,
+            opens: false,
             simulated: false,
             timing: Some(quick()),
         }
@@ -189,7 +198,18 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             ("humidity", false) if parts.uri.path() == "/api/v1/observingconditions/0/humidity" => {
                 sky.humidity.to_string()
             }
+            ("slewing", false) => sky.slewing.to_string(),
+            ("openshutter", true) if parts.uri.path() == "/api/v1/dome/2/openshutter" => {
+                if sky.opens.is_some() {
+                    (sky.shutter, sky.opening) = (2, Some(Instant::now()));
+                }
+                "null".to_owned()
+            }
             ("shutterstatus", _) => {
+                let span = sky.opens.unwrap_or(Duration::MAX);
+                if sky.opening.take_if(|at| at.elapsed() >= span).is_some() {
+                    sky.shutter = 0;
+                }
                 let long = sky.closes.unwrap_or(Duration::MAX);
                 if sky.closing.take_if(|at| at.elapsed() >= long).is_some() {
                     sky.shutter = 1;
@@ -199,20 +219,26 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             ("cansetshutter", _) => "true".to_owned(),
             ("closeshutter", true) => {
                 if sky.closes.is_some() {
+                    sky.opening = None;
                     (sky.shutter, sky.closing) = (3, Some(Instant::now()));
                 }
                 "null".to_owned()
             }
             ("abortslew", true) => {
                 // half open, as far as it knows
-                if sky.closing.take().is_some() {
+                if sky.closing.take().is_some() || sky.opening.take().is_some() {
                     sky.shutter = 4;
                 }
                 "null".to_owned()
             }
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
-        (sky.mood, value)
+        let mood = if end == "openshutter" {
+            sky.open_reply
+        } else {
+            sky.mood
+        };
+        (mood, value)
     };
     let kind = [(header::CONTENT_TYPE, "application/json")];
     match mood {

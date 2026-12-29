@@ -1200,7 +1200,7 @@ The Sun limit is an observing cutoff. Use independent physical safeguards.
   even to park. If the roof opens and it is still not safe, it parks then.
   Say so if the telescope fits under the roof wherever it points: then it
   parks right away.
-- **Nothing here opens a roof.** A person has to do that.
+- [Open roof](#open-the-roof) requires an operator. A schedule, restart or retry can never open it.
 - **Override** temporarily ignores one source and can allow motion under
   a roof. Check conditions in person first. The warning stays on every
   page until the timer expires or the daemon restarts. Use an operator
@@ -1208,6 +1208,19 @@ The Sun limit is an observing cutoff. Use independent physical safeguards.
   and MCP cannot override a source.
 - This is a program on a computer. It helps to keep the rig from rain. It is
   not a safety device, so have a roof that closes by itself.
+
+### Open the roof
+
+**Safety → Settings** offers **Allow opening** for each roof with
+**Allow roof closure** enabled. Both start off. Before enabling either,
+verify the installation's physical interlocks and independent emergency
+stop. Initial verification used a local simulator. See
+[attended opening](docs/roof.md) for checks and limits.
+
+1. Pause or end the run. Park every mount and check the weather.
+2. On the rig console, choose **Safety → Open roof** under the intended roof.
+3. Verify clearance in person. Choose **Confirm open** within 20 seconds.
+4. Stay at the roof. Wait for **Open** and check **Safety** before resuming.
 
 ### Close the roof
 
