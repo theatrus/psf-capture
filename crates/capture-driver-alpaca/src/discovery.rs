@@ -87,6 +87,7 @@ fn list(address: &str) -> Result<Vec<FoundDriver>, DeviceError> {
             "focuser" => DeviceClass::Focuser,
             "filterwheel" => DeviceClass::FilterWheel,
             "rotator" => DeviceClass::Rotator,
+            "covercalibrator" => DeviceClass::CoverCalibrator,
             _ => continue,
         };
         let device = AlpacaAddress {

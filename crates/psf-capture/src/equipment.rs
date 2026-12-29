@@ -12,7 +12,7 @@ use capture_driver_ascom::{self as ascom, com::Com};
 use capture_driver_indi::Indi;
 use capture_driver_regain::{
     CameraSelection, MountAddress, MountSelection, RegainCamera, RegainFilterWheel, RegainFocuser,
-    RegainMount, Site, WorkerMount, Workers, state_file,
+    RegainMount, RegainPanel, Site, WorkerMount, Workers, state_file,
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::sky::Sky;
@@ -20,7 +20,7 @@ use capture_server::Equipment;
 use capture_store::Journal;
 use capture_types::{
     DeviceClass, DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver,
-    FoundEquipment, MountConnection, MountSetup, NetworkLink, Setup, SetupState,
+    FoundEquipment, MountConnection, MountSetup, NetworkLink, PanelSetup, Setup, SetupState,
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -238,10 +238,11 @@ fn config(command_deadline: Duration) -> OwnerConfig {
 }
 
 fn needs_workers(setup: &Setup) -> bool {
-    setup
-        .mount
-        .as_ref()
-        .is_some_and(|m| !matches!(m.connection, MountConnection::Driver { .. }))
+    matches!(&setup.panel, Some(PanelSetup::Ofp2 { .. }))
+        || setup
+            .mount
+            .as_ref()
+            .is_some_and(|m| !matches!(m.connection, MountConnection::Driver { .. }))
         || [&setup.main_camera, &setup.guide_camera]
             .into_iter()
             .flatten()
@@ -328,14 +329,46 @@ impl Parts {
                     .and_then(|a| NetworkLink::Bridge.for_address(&a.address)),
             )?;
         }
+        if let Some(panel) = &setup.panel {
+            panel.check(setup.simulate).map_err(anyhow::Error::msg)?;
+            let driver: Box<dyn Driver> = match panel {
+                PanelSetup::Simulator => Box::new(RegainPanel::simulated()?),
+                PanelSetup::Ofp2 { serial } => {
+                    Box::new(capture_device::panel::Panel::new(RegainPanel::new(
+                        workers.as_ref().context("Missing panel worker")?,
+                        serial.clone(),
+                    )))
+                }
+                PanelSetup::Alpaca { device } => Box::new(capture_driver_alpaca::panel(device)?),
+                PanelSetup::Ascom { device } => Box::new(ascom::panel(Com::new(
+                    DeviceClass::CoverCalibrator,
+                    device,
+                )?)),
+            };
+            let network = match panel {
+                PanelSetup::Alpaca { device } => NetworkLink::Bridge.for_address(&device.address),
+                _ => None,
+            };
+            rig.add_linked(
+                DeviceId::new("panel"),
+                driver,
+                config(Duration::from_secs(120)),
+                network,
+            )?;
+        }
         if setup.simulate {
             self.add_simulated(&mut rig)?;
         }
         self.add_devices(&mut rig, setup, workers.as_ref())?;
-        if setup.rotator.is_some() {
+        if setup.rotator.is_some() || setup.panel.is_some() {
             let id = DeviceId::new("main-camera");
             let mut train: Vec<_> = rig.light_path(&id).iter().map(|d| d.id().clone()).collect();
-            train.push(DeviceId::new("rotator"));
+            if setup.rotator.is_some() {
+                train.push(DeviceId::new("rotator"));
+            }
+            if setup.panel.is_some() {
+                train.push(DeviceId::new("panel"));
+            }
             rig.set_light_path(id, train);
         }
         Ok(Built {
@@ -506,6 +539,18 @@ impl Parts {
             (800, 600),
             true,
         );
+        let main = match rig.get("panel") {
+            Some(panel) => {
+                let status = panel.view();
+                main.with_flat_rate(move || match status().state {
+                    Some(DeviceState::CoverCalibrator(at)) if at.lit() => {
+                        29400. * f64::from(at.brightness.unwrap_or(0)) / 2048.
+                    }
+                    _ => 29400.,
+                })
+            }
+            None => main,
+        };
         let link = FocusLink::default();
         let defocus = Defocus {
             link: link.clone(),

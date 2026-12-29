@@ -205,3 +205,54 @@ fn installed_camera_simulator() {
         camera.close();
     }
 }
+
+#[test]
+#[ignore = "Requires the installed ASCOM CoverCalibrator Simulator on an attended Windows desktop"]
+fn installed_panel_simulator() {
+    use capture_types::{CoverPosition, PanelState};
+    let found = discover().unwrap();
+    for bits in [32, 64] {
+        let a = AscomAddress {
+            prog_id: "ASCOM.Simulator.CoverCalibrator".into(),
+            bits,
+        };
+        assert!(found.iter().any(|d| d.class == DeviceClass::CoverCalibrator
+            && d.driver == DriverChoice::Ascom { device: a.clone() }));
+        let mut panel = crate::panel(Com::new(DeviceClass::CoverCalibrator, &a).unwrap());
+        let read = |panel: &mut dyn Driver| -> PanelState {
+            let DeviceState::CoverCalibrator(state) = panel.state().unwrap() else {
+                panic!("Missing panel")
+            };
+            state
+        };
+        let before = read(&mut panel);
+        eprintln!("{bits}-bit {before:?}");
+        assert!(before.dark());
+        let interrupt = Interrupt::default();
+        if before.cover != CoverPosition::Closed {
+            panel
+                .command(&DeviceCommand::Cover { open: false }, &interrupt)
+                .unwrap();
+        }
+        let level = (before.max_brightness.unwrap() / 3).max(1);
+        panel
+            .command(&DeviceCommand::Lamp { brightness: level }, &interrupt)
+            .unwrap();
+        let lit = read(&mut panel);
+        eprintln!("{bits}-bit {lit:?}");
+        assert_eq!(lit.brightness, Some(level));
+        assert!(lit.lit());
+        panel.command(&DeviceCommand::Abort {}, &interrupt).unwrap();
+        assert!(read(&mut panel).dark());
+        panel
+            .command(&DeviceCommand::Cover { open: true }, &interrupt)
+            .unwrap();
+        assert_eq!(read(&mut panel).cover, CoverPosition::Open);
+        if before.cover == CoverPosition::Closed {
+            panel
+                .command(&DeviceCommand::Cover { open: false }, &interrupt)
+                .unwrap();
+        }
+        panel.close();
+    }
+}

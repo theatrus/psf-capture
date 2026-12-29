@@ -3,6 +3,7 @@ import { Pause, Play } from 'lucide-react';
 import { pausePlan, resumePlan, stopPlan } from '../api/client';
 import type { PlanRun } from '../api/types';
 import EquipmentHold from './EquipmentHold';
+import { panelBlock } from '../rig';
 import { reserved } from '../reservations';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
@@ -12,12 +13,13 @@ export default function PlanControls({ run, busy = false, children }: { run: Pla
   const taken = reserved(devices, director?.camera, director?.settings.guide?.settings.camera);
   const { sending, send, error } = useSend();
   const { stage } = run.stage;
+  const panel = stage === 'paused' ? panelBlock(devices, director?.camera) : null;
   const blocked = sending || link !== 'live' || stage === 'stopping' || stage === 'finishing';
   return (
     <div className="controls run-actions">
       <div className="row">
         {stage === 'paused' && automationHold ? <EquipmentHold toolbar /> : stage === 'paused' ? (
-          <button type="button" className="primary" disabled={blocked || taken || busy || safety?.acting}
+          <button type="button" className="primary" disabled={blocked || taken || busy || !!panel || safety?.acting}
             onClick={() => void send(resumePlan)}>
             <Play size={16} /> Resume
           </button>
@@ -31,6 +33,7 @@ export default function PlanControls({ run, busy = false, children }: { run: Pla
           onClick={() => void send(stopPlan)}>Stop plan</button>
         {children}
       </div>
+      {panel && <p className="attention" role="status">{panel}</p>}
       {error && <p className="command-error" role="alert">{error}</p>}
     </div>
   );

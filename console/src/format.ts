@@ -96,6 +96,10 @@ export function commandText(sent: DeviceCommand): string {
       return sent.enabled ? 'Start tracking' : 'Stop tracking';
     case 'move_focuser':
       return `Move to ${sent.position}`;
+    case 'cover':
+      return sent.open ? 'Open cover' : 'Close cover';
+    case 'lamp':
+      return sent.brightness ? `Lamp · ${sent.brightness}` : 'Lamp off';
     case 'rotate':
       return `Rotate to ${sent.degrees.toFixed(2)}°`;
     case 'select_filter':

@@ -29,7 +29,7 @@ mod mount;
 mod mount_worker;
 mod worker;
 
-pub use accessory::{RegainFilterWheel, RegainFocuser};
+pub use accessory::{RegainFilterWheel, RegainFocuser, RegainPanel};
 pub use camera::{CameraSelection, RegainCamera};
 pub use mount::RegainMount;
 pub use mount_worker::{MountSelection, WorkerMount, recovery_mount, state_file};

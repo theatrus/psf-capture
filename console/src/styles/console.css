@@ -289,6 +289,11 @@
   font-weight: 700;
 }
 
+.stop-result button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .stop-result {
   display: flex;
   align-items: center;
@@ -1418,6 +1423,16 @@ button.run-access {
 .capture-settings .row input {
   width: 100%;
 }
+
+.panel-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
+  gap: 0.5rem;
+}
+
+.panel-actions:empty { display: none; }
+.panel-actions button { padding-inline: 0.35rem; }
+.panel-controls input { width: 100%; }
 
 .capture-settings .filters {
   display: grid;

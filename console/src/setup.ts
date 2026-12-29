@@ -16,6 +16,7 @@ import type {
 export interface SetupDraft {
   simulate: boolean;
   imageFormat: NonNullable<Setup['image_format']>;
+  panel: { on: boolean; driver: DriverDraft; serial: string };
   rotator: { on: boolean; driver: DriverDraft; min: string; max: string; reversed: boolean };
   clearance: {
     on: boolean;
@@ -90,11 +91,17 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, image_format, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, image_format, panel, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
     imageFormat: image_format ?? 'fits',
+    panel: {
+      on: !!panel,
+      driver: driverDraft(panel?.driver === 'ascom' ? { via: 'ascom', device: panel.device }
+        : panel?.driver === 'alpaca' ? { via: 'alpaca', device: panel.device } : undefined),
+      serial: panel?.driver === 'ofp2' ? panel.serial : '',
+    },
     rotator: {
       on: !!rotator,
       driver: driverDraft(rotator?.ascom
@@ -239,6 +246,17 @@ export function limitsOf(c: SetupDraft['clearance']): MountLimits {
     home_clear: c.home, allow_assumed: c.assumed };
 }
 
+function panelOf(p: SetupDraft['panel']): Pick<Setup, 'panel'> {
+  if (!p.on) return {};
+  const driver = driverOf(p.driver);
+  if (driver?.via === 'ascom') return { panel: { driver: 'ascom', device: driver.device } };
+  if (driver?.via === 'alpaca') return { panel: { driver: 'alpaca', device: driver.device } };
+  if (driver) throw new Error('Select a panel driver');
+  const serial = p.serial.trim();
+  if (!serial) throw new Error('Enter the OFP2 serial');
+  return { panel: { driver: 'ofp2', serial } };
+}
+
 function rotatorOf(r: SetupDraft['rotator'], simulate: boolean): Pick<Setup, 'rotator'> {
   if (!r.on) return {};
   const min_degrees = number(r.min, 'Rotator minimum', 0, 360);
@@ -274,16 +292,17 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
 
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, imageFormat, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, imageFormat, panel, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
   const format = imageFormat === 'xisf' ? { image_format: imageFormat } : {};
   if (simulate) {
-    return { simulate, ...format, ...rotatorOf(rotator, true), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...format, ...rotatorOf(rotator, true), ...(panel.on && { panel: { driver: 'simulator' } }), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
     ...format,
     ...(mount.on && clearance.on && { clearance: limitsOf(clearance) }),
     ...(main.on ? opticsOf(optics) : {}),
+    ...(main.on ? panelOf(panel) : {}),
     ...(main.on ? rotatorOf(rotator, false) : {}),
     mount: mount.on
       ? {

@@ -188,6 +188,17 @@ impl Shared {
 }
 
 impl Director {
+    /// Reserve a cover move or lamp setting only while automation is idle or paused.
+    pub fn panel_work(
+        &self,
+        id: &DeviceId,
+        command: capture_types::DeviceCommand,
+    ) -> Result<capture_session::PanelWork, DeviceError> {
+        let now = self.shared.lock();
+        now.manual(&self.shared)?;
+        self.shared.runs.panel_work(id, command)
+    }
+
     pub fn find_home(&self, mount: &DeviceId) -> Result<capture_session::HomeSearch, DeviceError> {
         let now = self.shared.lock();
         now.manual(&self.shared)?;

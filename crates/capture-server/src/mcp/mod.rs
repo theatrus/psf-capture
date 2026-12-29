@@ -1567,7 +1567,7 @@ impl Mcp {
         self.run(&context, &args.camera, "end").await
     }
 
-    /// Stops everything now: aborts every mount, focuser and camera. The
+    /// Stops mounts, focusers, rotators, panels and exposures. The
     /// frames under way are lost, and exposure runs pause.
     #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
     async fn stop_all(&self, context: RequestContext<RoleServer>) -> Answer {

@@ -133,6 +133,23 @@ describe('the setup’s form', () => {
     expect(setupOf(draft)).toEqual(RIG);
   });
 
+  it('keeps panel identities separate and never connects hardware in simulation', () => {
+    for (const panel of [
+      { driver: 'ofp2', serial: '01' },
+      { driver: 'alpaca', device: { address: '127.0.0.1:11111', number: 2 } },
+      { driver: 'ascom', device: { prog_id: 'ASCOM.Simulator.CoverCalibrator', bits: 32 } },
+    ] as const) {
+      const setup: Setup = { ...RIG, panel };
+      const draft = draftOf(setup);
+      expect(setupOf(draft).panel).toEqual(panel);
+      expect(setupOf({ ...draft, simulate: true }).panel).toEqual({ driver: 'simulator' });
+      expect(setupOf({ ...draft, main: { ...draft.main, on: false } }).panel).toBeUndefined();
+    }
+    const panel = draftOf(RIG);
+    panel.panel.on = true;
+    expect(() => setupOf(panel)).toThrow('OFP2 serial');
+  });
+
   it('keeps a simulated rotator offline and rejects reversed travel bounds', () => {
     const travel = { min_degrees: 10, max_degrees: 175, reversed: true };
     const setup = { ...RIG, rotator: { travel, alpaca: { address: '127.0.0.1:11111', number: 1 } } };

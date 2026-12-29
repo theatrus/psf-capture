@@ -6,7 +6,7 @@ and a signed-in Windows desktop. The browser can run on a phone.
 
 1. In **Setup**, select **Hardware**, enable the device and select **ASCOM**.
 2. Select **Find**. Pick the registered camera, telescope, focuser,
-   filter wheel or rotator. Choose the bitness the driver supports.
+   filter wheel, rotator or [flat panel](flat-panel.md). Choose the bitness the driver supports.
    One camera can serve only one role, even when registered twice.
 3. If needed, choose **Driver setup** and finish on the rig. The
    manufacturer's window opens there. Configure an assigned driver by
@@ -63,6 +63,10 @@ separate COM server or prove that physical motion stopped.
   installed, run `cargo test -p capture-driver-ascom --lib installed_camera_simulator -- --ignored --nocapture`.
   Both host sizes captured 800 × 600 pixels and aborted a 30 s exposure.
   These were two clients of the same installed simulator.
+- With the CoverCalibrator simulator installed, use
+  `cargo test -p capture-driver-ascom --lib installed_panel_simulator -- --ignored --nocapture`.
+  Both bitnesses reported a 0–100 range, verified level 33, stopped
+  the lamp, opened the cover and restored the closed position.
 - With a current console and debug daemon build, set
   `$env:PSF_TEST_ASCOM='1'` in PowerShell and run
   `npm run test:browser -- ascom.spec.ts` in `console`. Chromium and

@@ -8,6 +8,11 @@ mod wire;
 use capture_device::{DeviceError, Driver};
 use capture_types::AlpacaAddress;
 
+pub fn panel(address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
+    let api = wire::Api::new(address, "covercalibrator", 2)?;
+    Ok(capture_driver_ascom::panel(api))
+}
+
 pub fn rotator(
     address: &AlpacaAddress,
     travel: capture_types::RotatorTravel,

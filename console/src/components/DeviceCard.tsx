@@ -1,4 +1,4 @@
-import { Camera, Cpu, Crosshair, Disc3, Focus, RotateCw } from 'lucide-react';
+import { Camera, Cpu, Crosshair, Disc3, Focus, RotateCw, Sun } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
@@ -15,6 +15,7 @@ const ICONS = new Map([
   ['focuser', Focus],
   ['filter_wheel', Disc3],
   ['rotator', RotateCw],
+  ['cover_calibrator', Sun],
 ]);
 
 const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -83,6 +84,12 @@ function fields(id: string, state: DeviceState): [string, ReactNode][] {
         ...(state.uncompensated
           ? [['Backlash', attention('Uncompensated')] as [string, ReactNode]]
           : []),
+      ];
+    case 'cover_calibrator':
+      return [
+        ['Cover', words(state.cover)],
+        ['Lamp', words(state.lamp)],
+        ['Brightness', state.brightness === null ? '—' : `${state.brightness} / ${state.max_brightness ?? '—'}`],
       ];
     case 'rotator':
       return [

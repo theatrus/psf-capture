@@ -509,25 +509,48 @@ impl Shared {
         // before anything ends because of it
         self.acts.fetch_add(1, Ordering::SeqCst);
         let devices = self.rig.devices();
-        let ends = devices.iter().filter(|d| match d.info().class {
-            DeviceClass::Mount | DeviceClass::Focuser => true,
-            DeviceClass::Camera => !calibrates(d),
-            _ => false,
-        });
-        let mut problems = Vec::new();
-        for (device, ended) in join_all(ends.map(async |d| (d, d.halt().await))).await {
-            // a mount has another chance
-            if let Err(e) = ended
-                && device.info().class != DeviceClass::Mount
-            {
+        // Issue the accessory stops immediately but never make a mount
+        // wait for a lamp or rotator's acknowledgement. The owner still
+        // excludes a park from simultaneous physical cover motion.
+        let accessory_stops = join_all(
+            devices
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.info().class,
+                        DeviceClass::Rotator | DeviceClass::CoverCalibrator
+                    )
+                })
+                .map(async |d| (d, d.halt().await)),
+        );
+        let secure = async {
+            let ends = devices.iter().filter(|d| match d.info().class {
+                DeviceClass::Mount | DeviceClass::Focuser => true,
+                DeviceClass::Camera => !calibrates(d),
+                _ => false,
+            });
+            let mut problems = Vec::new();
+            for (device, ended) in join_all(ends.map(async |d| (d, d.halt().await))).await {
+                // a mount has another chance
+                if let Err(e) = ended
+                    && device.info().class != DeviceClass::Mount
+                {
+                    problems.push(format!("{} may go on: {e}", device.info().name));
+                }
+            }
+            let mut action = SafetyAction::Stopped;
+            for device in self.mounts() {
+                let (did, problem) = self.see_to(device, wanted).await;
+                action = did;
+                problems.extend(problem);
+            }
+            (action, problems)
+        };
+        let (stops, (action, mut problems)) = join(accessory_stops, secure).await;
+        for (device, ended) in stops {
+            if let Err(e) = ended {
                 problems.push(format!("{} may go on: {e}", device.info().name));
             }
-        }
-        let mut action = SafetyAction::Stopped;
-        for device in self.mounts() {
-            let (did, problem) = self.see_to(device, wanted).await;
-            action = did;
-            problems.extend(problem);
         }
         let problem = (!problems.is_empty()).then(|| problems.join(". "));
         (action, problem)

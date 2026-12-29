@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { CameraState, DeviceSummary } from '../api/types';
-import { activeLoop } from '../rig';
+import { activeLoop, panelStatus } from '../rig';
 import { useMayOperate, useRig } from '../hooks/useRig';
+import PanelControls from './PanelControls';
 import DeviceControls, { CameraSettings } from './DeviceControls';
 
 /** Only show hardware in this camera’s optical path. The same command
@@ -19,7 +20,7 @@ export default function CaptureSettings({ camera, state, locked }: {
   const mayOperate = useMayOperate();
   const [expanded, setExpanded] = useState(!locked);
   const attached = devices.filter(
-    (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel' || d.class === 'rotator'),
+    (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel' || d.class === 'rotator' || d.class === 'cover_calibrator'),
   );
   const settings = state.gain || state.offset || state.cooler;
   if (!settings && !attached.length && state.temperature_c === null) return null;
@@ -37,6 +38,7 @@ export default function CaptureSettings({ camera, state, locked }: {
         <section key={device.id} aria-label={device.name}>
           <h3>
             {device.name}
+            {device.state?.class === 'cover_calibrator' && ` · ${panelStatus(device.state)}`}
             {device.state?.class === 'rotator' && ` · ${device.state.degrees.toFixed(2)}°`}
             {device.state?.class === 'focuser' && ` · ${device.state.position}`}
             {device.state?.class === 'filter_wheel' && device.state.current !== null &&
@@ -44,7 +46,7 @@ export default function CaptureSettings({ camera, state, locked }: {
           </h3>
           {'reason' in device.connection && <p className="attention">{device.connection.reason}</p>}
           {device.held_by && <p className="running">Busy · {device.held_by}</p>}
-          {!locked && mayOperate && (
+          {device.class === 'cover_calibrator' ? mayOperate && <PanelControls device={device} locked={locked} /> : !locked && mayOperate && (
             <fieldset disabled={lockedByCamera(device)}>
               <DeviceControls device={device} />
             </fieldset>

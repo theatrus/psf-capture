@@ -65,6 +65,11 @@ impl ExposureRuns {
             }
         }
         let camera = &request.camera;
+        if let Some(device) = self.rig.get(&camera.0)
+            && let Some(step) = request.steps.first()
+        {
+            checks.collect(device.panel_ready(step));
+        }
         checks.collect(self.check_automation());
         checks.collect(self.not_lent(camera));
         checks.collect(self.check_camera_loops(request));

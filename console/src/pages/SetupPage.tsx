@@ -228,8 +228,9 @@ function Form({ state }: { state: SetupState }) {
   const [switching, lock] = useState(false);
   const busy = switching || search.sending || save.sending;
   const known = found ?? NOTHING_FOUND;
-  const { mount, main, guide, focuser, wheel, optics, rotator } = draft;
+  const { mount, main, guide, focuser, wheel, optics, panel, rotator } = draft;
   const change = (to: Partial<SetupDraft>) => setDraft({ ...draft, ...to });
+  const setPanel = (to: Partial<typeof panel>) => change({ panel: { ...panel, ...to } });
   const setRotator = (to: Partial<typeof rotator>) => change({ rotator: { ...rotator, ...to } });
   const setOptics = (to: Partial<typeof optics>) => change({ optics: { ...optics, ...to } });
   const setBand = (index: number, to: Partial<(typeof optics.filters)[number]>) =>
@@ -422,6 +423,19 @@ function Form({ state }: { state: SetupState }) {
                 Reverse direction
               </label>
             </div>
+          </Part>
+        )}
+        {(draft.simulate || main.on) && (
+          <Part name="Flat panel" on={panel.on} onSwitch={(on) => setPanel({ on })}>
+            {!draft.simulate && (
+              <>
+                <DriverFields state={state} name="Panel" kind="cover_calibrator" native="Deep Sky Dad OFP2"
+                  driver={panel.driver} onChange={(driver) => setPanel({ driver })} />
+                {panel.driver.via === 'native' && <div className="row">
+                  <Text label="OFP2 serial" value={panel.serial} onChange={(serial) => setPanel({ serial })} />
+                </div>}
+              </>
+            )}
           </Part>
         )}
         {(draft.simulate || main.on) && (

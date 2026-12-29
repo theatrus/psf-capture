@@ -21,7 +21,7 @@ sealed class Host
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly int Bits = IntPtr.Size * 8;
     static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
-    static readonly string[] Kinds = { "Camera", "Focuser", "FilterWheel", "Telescope", "Rotator" };
+    static readonly string[] Kinds = { "Camera", "Focuser", "FilterWheel", "Telescope", "Rotator", "CoverCalibrator" };
     static object Driver;
     static bool ConnectedHere;
 
@@ -262,6 +262,8 @@ sealed class Host
             case "movemechanical": Invoke("MoveMechanical",Single.Parse(args[0],Culture)); break;
             case "slewtocoordinatesasync": Invoke("SlewToCoordinatesAsync",Double.Parse(args[0],Culture),Double.Parse(args[1],Culture)); break;
             case "pulseguide": Invoke("PulseGuide",Int32.Parse(args[0],Culture),Int32.Parse(args[1],Culture)); break;
+            case "calibratoron": Invoke("CalibratorOn",Int32.Parse(args[0],Culture)); break;
+            case "opencover": case "closecover": case "haltcover": case "calibratoroff":
             case "abortexposure": case "halt": case "abortslew": case "park": case "unpark": case "findhome":
                 Invoke(key); break;
             default: throw new NotImplementedException("Unsupported ASCOM command");

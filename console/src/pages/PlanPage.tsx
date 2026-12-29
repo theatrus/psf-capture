@@ -1,8 +1,7 @@
 import { lazy, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { reserved } from '../reservations';
 import NightlyStarts from '../components/NightlyStarts';
-import { pairDirector, refreshDirector, setDirector, startPlan, unpairDirector } from '../api/client';
+import { pairDirector, refreshDirector, setDirector, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
@@ -15,16 +14,8 @@ import { guideCameras, pulseMount } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import LiveAccessPanel from '../components/LiveAccessPanel';
-import PlanControls from '../components/PlanControls';
-import { hasWheel, planDraft, planEnded, plannedCamera, planSettings, planStage, progressOf, targetsOf, uploadsText } from '../plan';
-
-function Trouble({ error }: { error: string | null }) {
-  return error ? (
-    <p className="command-error" role="alert">
-      {error}
-    </p>
-  ) : null;
-}
+import { hasWheel, planDraft, planEnded, plannedCamera, planSettings, progressOf, targetsOf, NO_FLIP } from '../plan';
+import { Trouble, RunPart } from '../components/PlanRun';
 
 function PairForm() {
   const [address, setAddress] = useState('');
@@ -148,105 +139,6 @@ function LinkPart({ link }: { link: DirectorLink }) {
       )}
       {/* a refusal to refresh shows above already */}
       <Trouble error={error === link.problem ? null : error} />
-    </section>
-  );
-}
-
-const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
-
-/** The plan being carried out, or how that ended. */
-export function RunPart({ director, toolbar = false }: { director: DirectorState; toolbar?: boolean }) {
-  const { devices, safety, automationHold } = useRig();
-  const timed = devices.some(isTimed);
-  const taken = reserved(devices, director.camera, director.settings.guide?.settings.camera);
-  const mayOperate = useMayOperate();
-  const [attended, setAttended] = useState(false);
-  const unwatched = safety?.verdict.is === 'unwatched';
-  const { sending, error, send } = useSend();
-  const { run, plan, uploads, settings } = director;
-  const runs = run !== null && !planEnded(run.stage);
-  const stage = run && planStage(run.stage);
-  const frames = uploadsText(uploads);
-  const blocked = plan?.goals.find(g => g.problem);
-  return (
-    <section className="panel controls plan-status" aria-label="Plan status">
-      {stage && (
-        <p className={`notice ${stage.tone ? `notice-${stage.tone}` : 'focus-stage'}`} role="status">
-          {stage.text}
-        </p>
-      )}
-      {run && (
-        <dl className="frame-facts">
-          {run.frame && (
-            <div>
-              <dt>Frame</dt>
-              <dd>
-                {run.frame.target}, {run.frame.filter}, {duration(run.frame.seconds)}
-              </dd>
-            </div>
-          )}
-          {run.frame?.settings && (
-            <div>
-              <dt>Camera</dt>
-              <dd>{plannedCamera(run.frame.settings, run.frame.angle_degrees)}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Taken</dt>
-            <dd>
-              {run.taken} since {new Date(run.started_at_ms).toLocaleString()}
-            </dd>
-          </div>
-        </dl>
-      )}
-      {frames && (
-        <p className={uploads.problem ? 'attention' : 'muted'}>
-          Uploads · {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
-        </p>
-      )}
-      {mayOperate && !toolbar && (runs || plan) && (
-        <>
-          {!runs && unwatched && (
-            <>
-              <p className="attention">
-                No weather or roof monitoring. <Link to="/safety">Set up safety</Link> or stay with the rig.
-              </p>
-              <label className="check">
-                <input type="checkbox" checked={attended} onChange={(e) => setAttended(e.target.checked)} />
-                I’ll monitor the rig tonight
-              </label>
-            </>
-          )}
-          <div className="row">
-            {runs ? (
-              <PlanControls run={run} />
-            ) : (
-              <button
-                type="button"
-                className="primary"
-                disabled={sending || taken || !!automationHold || !!blocked || (unwatched && !attended)}
-                onClick={() =>
-                  void send(async () => {
-                    await startPlan({ attended: unwatched && attended });
-                    // which is for one night
-                    setAttended(false);
-                  })
-                }
-              >
-                Start plan
-              </button>
-            )}
-          </div>
-          <p className="muted">
-            {runs
-              ? 'Stop plan leaves the mount in place.'
-              : `Dusk to dawn${settings.park ? ' · Park at dawn' : ''}${unwatched ? '' : ' · Pauses if unsafe'}`}
-          </p>
-          {!runs && blocked && <p className="attention">{blocked.target} · {blocked.filter} · {blocked.problem}</p>}
-          {!runs && timed && !settings.flip && <p className="attention">{NO_FLIP} Enable in Settings.</p>}
-        </>
-      )}
-      <Trouble error={error} />
     </section>
   );
 }

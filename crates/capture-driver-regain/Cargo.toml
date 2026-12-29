@@ -19,6 +19,7 @@ capture-types.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 regain-core.workspace = true
+regain-deepskydad.workspace = true
 regain-mount.workspace = true
 regain-10micron.workspace = true
 regain-ioptron.workspace = true

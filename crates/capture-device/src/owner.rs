@@ -12,6 +12,8 @@
 
 #[path = "home.rs"]
 mod home;
+#[path = "panel_gate.rs"]
+mod panel_gate;
 pub use home::HOME;
 #[path = "reservation.rs"]
 mod reservation;
@@ -59,6 +61,12 @@ impl Default for OwnerConfig {
     }
 }
 
+fn urgent(class: DeviceClass, command: &DeviceCommand) -> bool {
+    matches!(command, DeviceCommand::Abort {})
+        || (class == DeviceClass::CoverCalibrator
+            && matches!(command, DeviceCommand::Lamp { brightness: 0 }))
+}
+
 /// What the owner last read.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -95,6 +103,7 @@ struct Shared {
     setup_seq: OnceLock<u64>,
     mount_profile: OnceLock<String>,
     guard: OnceLock<Arc<dyn Guard>>,
+    panel: OnceLock<panel_gate::Gate>,
 }
 
 /// Says whether a device may do something, for the rig's safety. It is asked
@@ -177,6 +186,7 @@ struct Output {
     /// The caller deadline and the portion available to the camera itself.
     exposure: Option<(Instant, Duration)>,
     home_by: Option<Instant>,
+    panel: Option<panel_gate::Access>,
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
     recorded_pulse: bool,
@@ -501,7 +511,7 @@ impl DeviceHandle {
     ) -> Result<Option<FrameSummary>, DeviceError> {
         let sent = {
             let _access = match &command {
-                DeviceCommand::Abort {} => None,
+                cmd if urgent(self.info.class, cmd) => None,
                 other => Some(self.access(matches!(other, DeviceCommand::Expose { .. }))?),
             };
             let held = self.held();
@@ -525,17 +535,18 @@ impl DeviceHandle {
         command: &DeviceCommand,
         stops: Option<u64>,
     ) -> Result<(), DeviceError> {
-        if matches!(command, DeviceCommand::Abort {}) {
+        if urgent(self.info.class, command) {
+            // An emergency command advances the counter. It must neither
+            // cancel itself nor wait behind another operator's stop.
             self.stops.send_modify(|stops| *stops += 1);
-        }
-        if stops.is_some_and(|stops| stops != self.stops()) {
+        } else if stops.is_some_and(|stops| stops != self.stops()) {
             return Err(DeviceError::Aborted(format!(
                 "{} was stopped before the command was sent to it",
                 self.info.name
             )));
         }
         if let Some(hold) = &held.whole {
-            if !matches!(command, DeviceCommand::Abort {}) {
+            if !urgent(self.info.class, command) {
                 return Err(DeviceError::Rejected(format!(
                     "{} is using {}. Wait for it, or stop it first",
                     hold.by, self.info.name
@@ -564,6 +575,9 @@ impl DeviceHandle {
 
     /// Check a proposed command without reserving a device or moving it.
     pub fn may(&self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        self.board
+            .shared
+            .panel_check(&self.id, self.info.class, command, None)?;
         match self.board.shared.guard.get() {
             Some(guard) => {
                 let may = guard.may(&self.id, self.info.class, command);
@@ -624,6 +638,13 @@ impl DeviceHandle {
 
     fn deadline(&self, command: &DeviceCommand) -> Duration {
         let mut deadline = self.config.command_deadline + command.duration();
+        if matches!(
+            self.info.class,
+            DeviceClass::Rotator | DeviceClass::CoverCalibrator
+        ) && urgent(self.info.class, command)
+        {
+            return deadline.min(Duration::from_secs(8));
+        }
         if matches!(command, DeviceCommand::FindHome {}) {
             deadline += home::LIMIT;
         }
@@ -660,8 +681,12 @@ impl DeviceHandle {
                 .home_by
                 .get_or_insert_with(|| Instant::now() + home::LIMIT);
         }
+        output.panel = self
+            .board
+            .shared
+            .access_panel(&self.id, self.info.class, &command)?;
         let (reply, answer) = oneshot::channel();
-        if matches!(command, DeviceCommand::Abort {}) {
+        if urgent(self.info.class, &command) {
             self.interrupt.raise();
         }
         let pending = (!command.routine() || output.recorded_pulse).then(|| {
@@ -980,10 +1005,10 @@ impl Owner {
                 Ok(Message::Run {
                     pending,
                     command,
-                    output,
+                    mut output,
                     reply,
                 }) => {
-                    if matches!(command, DeviceCommand::Abort {}) {
+                    if urgent(self.info.class, &command) {
                         self.interrupt.lower();
                     }
                     // This is the last serialized boundary before the
@@ -1004,6 +1029,7 @@ impl Owner {
                             Ok(None) => {}
                         }
                     }
+                    let path = output.panel.take();
                     let result = self.execute(command, *output).map(|()| {
                         self.unmeasured
                             .as_ref()
@@ -1012,6 +1038,7 @@ impl Owner {
                     // read back first, so the caller sees the state the
                     // command left
                     self.refresh();
+                    drop(path);
                     drop(pending);
                     let _ = reply.send(result);
                     next_poll = Instant::now() + poll_interval;
@@ -1057,7 +1084,15 @@ impl Owner {
             home::allowed(self.home.as_ref(), &command)?;
         }
         if command.routine() && !output.recorded_pulse {
-            let result = self.interrupt.check().and_then(|()| allowed());
+            let result = self
+                .interrupt
+                .check()
+                .and_then(|()| allowed())
+                .and_then(|()| {
+                    self.shared
+                        .panel_check(&self.id, self.info.class, &command, None)
+                        .map(drop)
+                });
             let result = result.and_then(|()| self.guide(&command));
             // An abort is how guiding ends.
             if let Err(e) = &result
@@ -1093,10 +1128,17 @@ impl Owner {
         } else {
             // an abort always goes through, even with another behind it
             let go = match command {
-                DeviceCommand::Abort {} => Ok(()),
+                _ if urgent(self.info.class, &command) => Ok(()),
                 _ => self.interrupt.check(),
             };
             go.and_then(|()| allowed()).and_then(|()| {
+                let source = output
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.flat.as_ref())
+                    .map(|g| g.config.source);
+                self.shared
+                    .panel_check(&self.id, self.info.class, &command, source)?;
                 if let Some(FocusMove::Thermal(before)) = output.focus.as_deref() {
                     // The driver may have started compensating or an operator
                     // may have moved the motor since the last polled sample.
@@ -1210,6 +1252,9 @@ impl Owner {
                 let end = Instant::now().checked_add(budget).unwrap_or(by).min(by);
                 let interrupt = interrupt.until(end);
                 interrupt.check()?;
+                let panel = self
+                    .shared
+                    .panel_check(&self.id, self.info.class, &command, source)?;
                 self.announce(&command);
                 began = Instant::now();
                 let outcome = self.driver.command(&command, &interrupt);
@@ -1218,6 +1263,13 @@ impl Owner {
                     return Err(DeviceError::Failed("Exposure timed out".into()));
                 }
                 outcome?;
+                if panel
+                    != self
+                        .shared
+                        .panel_check(&self.id, self.info.class, &command, source)?
+                {
+                    return Err(DeviceError::Failed("Panel changed during exposure".into()));
+                }
                 let object = match &command {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
@@ -1563,6 +1615,7 @@ impl Rig {
                 setup_seq: OnceLock::new(),
                 mount_profile: OnceLock::new(),
                 guard: OnceLock::new(),
+                panel: OnceLock::new(),
             }),
         }
     }
@@ -1669,6 +1722,12 @@ impl Rig {
             ));
         }
         let info = driver.info();
+        if info.class == DeviceClass::CoverCalibrator && self.shared.panel.get().is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "One panel per rig",
+            ));
+        }
         let added = self
             .shared
             .record(
@@ -1689,6 +1748,11 @@ impl Rig {
             self.shared.clone(),
             &self.analysts,
         )?;
+        if info.class == DeviceClass::CoverCalibrator {
+            self.shared
+                .panel
+                .get_or_init(|| panel_gate::Gate::new(handle.id.clone()));
+        }
         self.shared.views().devices.insert(
             handle.id.clone(),
             (handle.info.clone(), handle.snapshot.clone()),

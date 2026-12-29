@@ -100,6 +100,15 @@ impl Bench {
         stuck: bool,
         watched: impl FnOnce(&Server) -> SafetySettings,
     ) -> Self {
+        Self::with_panel(now, stuck, watched, None).await
+    }
+
+    async fn with_panel(
+        now: MountState,
+        stuck: bool,
+        watched: impl FnOnce(&Server) -> SafetySettings,
+        panel: Option<Box<dyn Driver>>,
+    ) -> Self {
         let server = Server::start().await;
         let told = Arc::new(Mutex::new(Vec::new()));
         let pushed = Arc::new(AtomicBool::new(false));
@@ -114,7 +123,7 @@ impl Bench {
         let camera = SimCamera::new(320, 240).with_cooler(80.).in_real_time();
         let devices: [(&str, Box<dyn Driver>); 2] =
             [("mount", Box::new(mount)), ("camera", Box::new(camera))];
-        for (id, driver) in devices {
+        for (id, driver) in devices.into_iter().chain(panel.map(|p| ("panel", p))) {
             let config = OwnerConfig {
                 poll_interval: Duration::from_millis(50),
                 command_deadline: Duration::from_secs(60),
@@ -1265,4 +1274,61 @@ async fn reservation_cannot_block_safety_parking_or_warming() {
         }
     )));
     assert!(camera.summary().reservation.is_some());
+}
+
+#[tokio::test]
+async fn parking_does_not_wait_for_a_slow_lamp() {
+    struct SlowLamp(Arc<AtomicBool>);
+    impl Driver for SlowLamp {
+        fn info(&self) -> DriverInfo {
+            DriverInfo {
+                class: DeviceClass::CoverCalibrator,
+                name: "Slow lamp".into(),
+                backend: Backend::Simulator,
+            }
+        }
+        fn state(&mut self) -> Result<DeviceState, DeviceError> {
+            Ok(DeviceState::CoverCalibrator(PanelState {
+                cover: CoverPosition::Absent,
+                lamp: LampState::Off,
+                brightness: Some(0),
+                max_brightness: Some(100),
+            }))
+        }
+        fn command(&mut self, cmd: &DeviceCommand, stop: &Interrupt) -> Result<(), DeviceError> {
+            if matches!(cmd, DeviceCommand::Lamp { brightness: 1.. }) {
+                let start = Instant::now();
+                // A transport call waiting on the lamp cannot poll the interrupt yet.
+                while !self.0.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(10) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                return stop.check();
+            }
+            Ok(())
+        }
+    }
+    let release = Arc::new(AtomicBool::new(false));
+    let bench = Bench::with_panel(
+        standing(),
+        false,
+        |s| s.weather(SafetyResponse::Park),
+        Some(Box::new(SlowLamp(release.clone()))),
+    )
+    .await;
+    bench.until_safe().await;
+    let lamp = bench.rig.get("panel").unwrap();
+    let working = lamp.command(DeviceCommand::Lamp { brightness: 25 });
+    tokio::pin!(working);
+    tokio::select! {
+        done=&mut working => panic!("lamp never held the command: {done:?}"),
+        _=async {while lamp.snapshot().running.is_none() {tokio::time::sleep(Duration::from_millis(10)).await;}} => {}
+    }
+    bench.server.sky().safe = false;
+    let parked = tokio::time::timeout(Duration::from_secs(4), bench.mount(|m| m.parked)).await;
+    release.store(true, Ordering::SeqCst);
+    let result = working.await;
+    parked.expect("Park must start even when the lamp has not replied");
+    assert!(matches!(result, Err(DeviceError::Aborted(_))));
+    bench.until_done().await;
+    assert_eq!(bench.acted(), [(SafetyAction::Parked, None)]);
 }

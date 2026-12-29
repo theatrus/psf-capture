@@ -901,6 +901,9 @@ impl Shared {
     /// Whether the rig can begin a plan's frames with `camera`.
     fn ready(&self, camera: &DeviceId, settings: &DirectorSettings) -> Result<(), DeviceError> {
         self.runs.check_plan_routines(camera, settings)?;
+        if let Some(device) = self.rig.get(&camera.0) {
+            device.sky_path()?;
+        }
         if self.lock().kept.clock_wrong {
             return Err(rejected(guard::CHECK_CLOCK));
         }
@@ -1133,6 +1136,12 @@ impl Director {
             shared
                 .runs
                 .check_available(&camera, settings.guide.as_ref())?;
+            // Recheck after the camera loan, while manual panel work
+            // cannot race the transition to a live plan.
+            shared.runs.check_pulse()?;
+            if let Some(device) = shared.rig.get(&camera.0) {
+                device.sky_path()?;
+            }
             if now.runs() || now.kept.settings != settings {
                 return Err(rejected("Check the current plan"));
             }

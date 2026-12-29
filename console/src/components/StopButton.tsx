@@ -31,7 +31,7 @@ export default function StopButton() {
       <button
         type="button"
         className="stop-button"
-        title="Stop mounts, focusers, exposures and roof closure"
+        title="Stop exposures, mounts, focusers, rotators, panels and roof closure"
         onClick={() => void stop()}
       >
         <OctagonX size={20} aria-hidden="true" />

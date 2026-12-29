@@ -1441,6 +1441,11 @@ operations.
   and optional mechanical rotation. Raw signal and clipping decide whether
   a frame is saved. Trials are journaled separately. The operator positions
   the telescope or panel. Matched dark settings are in History.
+- **[Cover and lamp](../flat-panel.md).** The main camera can use a
+  Regain OFP2, an ASCOM or Alpaca CoverCalibrator or a simulated panel.
+  Pause to move the cover or set brightness. Park before cover motion.
+  Run checks the path at the shutter. Stop interrupts panel and rotator
+  work alongside exposures and mount motion.
 
 #### The meridian flip as built
 

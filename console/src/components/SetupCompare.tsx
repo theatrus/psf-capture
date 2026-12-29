@@ -14,7 +14,7 @@ function driver(choice?: DriverChoice) {
 }
 
 function parts(s: Setup): Record<keyof Setup, string> {
-  const { mount, clearance: c, optics, rotator: r, focuser: f, filter_wheel: wheel } = s;
+  const { panel, mount, clearance: c, optics, rotator: r, focuser: f, filter_wheel: wheel } = s;
   const camera = (cam: Setup['main_camera']) => cam
     ? join(cam.model, driver(cam.driver), cam.serial, cam.direct_usb && 'USB') : '';
   const link = mount?.connection;
@@ -37,6 +37,9 @@ function parts(s: Setup): Record<keyof Setup, string> {
     main_camera: camera(s.main_camera), guide_camera: camera(s.guide_camera),
     focuser: f ? join(driver(f.driver), f.serial, `${f.approach} · ${f.overshoot} steps`) : '',
     filter_wheel: wheel ? join(driver(wheel.driver), wheel.serial, wheel.filters.join(', ')) : '',
+    panel: panel?.driver === 'ofp2' ? join('OFP2', panel.serial)
+      : panel?.driver === 'ascom' ? driver({ via: 'ascom', device: panel.device })
+      : panel?.driver === 'alpaca' ? driver({ via: 'alpaca', device: panel.device }) : panel ? 'Simulated' : '',
     rotator: travel ? join(motor, `${travel.min_degrees}° to ${travel.max_degrees}°`, travel.reversed && 'Reversed') : '',
     optics: optics ? join(optics.telescope, optics.focal_length_mm ? `Focal ${optics.focal_length_mm} mm` : '',
       optics.aperture_mm ? `Aperture ${optics.aperture_mm} mm` : '',
@@ -47,7 +50,7 @@ function parts(s: Setup): Record<keyof Setup, string> {
 
 const labels: Record<keyof Setup, string> = {
   simulate: 'Rig', image_format: 'Local files', mount: 'Mount', clearance: 'Mount limits', main_camera: 'Main camera', guide_camera: 'Guide camera',
-  focuser: 'Focuser', filter_wheel: 'Filter wheel', rotator: 'Rotator', optics: 'Optics',
+  focuser: 'Focuser', filter_wheel: 'Filter wheel', rotator: 'Rotator', panel: 'Flat panel', optics: 'Optics',
 };
 
 export default function SetupCompare({ current, saved }: { current: Setup; saved: Setup }) {

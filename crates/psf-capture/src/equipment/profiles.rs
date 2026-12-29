@@ -65,8 +65,15 @@ fn check_endpoints(
         .as_ref()
         .and_then(|r| r.alpaca.clone())
         .map(|device| DriverChoice::Alpaca { device });
+    let panel = setup.panel.as_ref().and_then(|panel| match panel {
+        capture_types::PanelSetup::Alpaca { device } => Some(DriverChoice::Alpaca {
+            device: device.clone(),
+        }),
+        _ => None,
+    });
     for (class, driver) in setup
         .bridge_drivers()
+        .chain(panel.as_ref().map(|p| (DeviceClass::CoverCalibrator, p)))
         .chain(rotator.as_ref().map(|r| (DeviceClass::Rotator, r)))
     {
         let request = match driver {

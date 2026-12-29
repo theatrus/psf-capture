@@ -4,7 +4,8 @@
 use super::{ExposureRuns, lock, mount_state, rejected};
 use capture_device::{Claim, DeviceError};
 use capture_types::{
-    DeviceClass, DeviceId, ExposureStage, GuideDirection, LONGEST_PULSE_MS, PositionState,
+    DeviceClass, DeviceCommand, DeviceId, ExposureStage, GuideDirection, LONGEST_PULSE_MS,
+    PositionState,
 };
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -42,7 +43,58 @@ impl PulseTest {
     }
 }
 
+/// An attended panel change holds the same manual slot as homing.
+/// Stop and lamp-off bypass this slot and the panel claim.
+pub struct PanelWork {
+    id: DeviceId,
+    command: DeviceCommand,
+    claim: Claim,
+    _watch: capture_safety::Enlisted,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl PanelWork {
+    pub async fn send(self) -> Result<(), DeviceError> {
+        self.claim.command(&self.id, self.command).await
+    }
+}
+
 impl ExposureRuns {
+    pub fn panel_work(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+    ) -> Result<PanelWork, DeviceError> {
+        if !matches!(
+            command,
+            DeviceCommand::Cover { .. } | DeviceCommand::Lamp { brightness: 1.. }
+        ) {
+            return Err(rejected("Choose a panel action"));
+        }
+        let runs = lock(&self.runs);
+        self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
+        self.check_loops()?;
+        let handle = self
+            .rig
+            .get(&id.0)
+            .filter(|d| d.info().class == DeviceClass::CoverCalibrator)
+            .ok_or_else(|| rejected("Connect a panel"))?;
+        handle.may(&command)?;
+        let permit = self
+            .pulse
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| rejected("Wait for equipment"))?;
+        let claim = Claim::take(self.rig.clone(), vec![id.clone()], "Panel")?;
+        Ok(PanelWork {
+            id: id.clone(),
+            command,
+            claim,
+            _watch: self.safety.enlist(),
+            _permit: permit,
+        })
+    }
+
     pub fn find_home(&self, mount: &DeviceId) -> Result<HomeSearch, DeviceError> {
         let runs = lock(&self.runs);
         self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
@@ -103,6 +155,12 @@ impl ExposureRuns {
                 .any(|d| d.summary().held_by.as_deref() == Some(capture_device::HOME))
             {
                 return Err(rejected("Wait for home"));
+            }
+            if self.rig.devices().iter().any(|d| {
+                d.info().class == DeviceClass::CoverCalibrator
+                    && d.summary().held_by.as_deref() == Some("Panel")
+            }) {
+                return Err(rejected("Wait for the panel"));
             }
             if self.routines.manual_active() {
                 return Err(rejected("Finish the routine"));

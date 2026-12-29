@@ -541,3 +541,53 @@ async fn the_devices_let_go_for_a_search_and_come_back() {
     assert_eq!(state.cooler.unwrap().target_c, Some(-20));
     rig.shutdown(Duration::from_secs(10));
 }
+
+#[test]
+fn deep_sky_dad_cover_and_lamp_through_the_worker() {
+    use capture_device::panel::Panel;
+    use capture_driver_regain::RegainPanel;
+    use capture_types::{CoverPosition, LampState};
+    let mut panel = Panel::new(RegainPanel::new(&workers(), "SIM-OFP2".into()));
+    let status = |panel: &mut Panel<RegainPanel>| {
+        let DeviceState::CoverCalibrator(at) = panel.state().unwrap() else {
+            panic!()
+        };
+        at
+    };
+    let stop = Interrupt::default();
+    let at = status(&mut panel);
+    assert!(at.dark());
+    assert_eq!(at.max_brightness, Some(4096));
+    panel
+        .command(&DeviceCommand::Cover { open: false }, &stop)
+        .unwrap();
+    assert_eq!(status(&mut panel).cover, CoverPosition::Closed);
+    assert!(
+        panel
+            .command(&DeviceCommand::Lamp { brightness: 4097 }, &stop)
+            .is_err()
+    );
+    panel
+        .command(&DeviceCommand::Lamp { brightness: 1777 }, &stop)
+        .unwrap();
+    let lit = status(&mut panel);
+    assert_eq!(lit.brightness, Some(1777));
+    assert_eq!(lit.lamp, LampState::Ready);
+    assert!(
+        panel
+            .command(&DeviceCommand::Cover { open: true }, &stop)
+            .is_err()
+    );
+    panel.command(&DeviceCommand::Abort {}, &stop).unwrap();
+    assert!(status(&mut panel).dark());
+    panel
+        .command(&DeviceCommand::Cover { open: true }, &stop)
+        .unwrap();
+    assert_eq!(status(&mut panel).cover, CoverPosition::Open);
+    assert!(
+        panel
+            .command(&DeviceCommand::Lamp { brightness: 200 }, &stop)
+            .is_err()
+    );
+    panel.close();
+}

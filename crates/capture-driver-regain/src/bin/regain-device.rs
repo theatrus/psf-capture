@@ -4,7 +4,7 @@
 //! `regain-device` and talk to it on its pipes. This one is built from the
 //! regain revision the workspace pins, so it always matches the session
 //! that drives it. It carries only the backends capture uses: ZWO and QHY
-//! cameras (SDK and Direct USB), the EAF and EFW, USB port recovery, and mounts.
+//! cameras (SDK and Direct USB), the EAF, EFW, OFP2, USB port recovery, and mounts.
 
 use anyhow::{Result, bail};
 use std::process::ExitCode;
@@ -31,6 +31,7 @@ fn run() -> Result<()> {
     match (vendor.as_str(), device.as_str()) {
         ("zwo", "camera-sdk") => regain_zwo::asi::sdk::run(rest),
         ("zwo", "camera-direct") => regain_zwo::asi::direct::run(rest),
+        ("deepskydad", "ofp2") => regain_deepskydad::ofp2::worker::run(rest),
         ("qhy", "camera-sdk") => regain_qhy::sdk::run(rest),
         #[cfg(windows)]
         ("qhy", "camera-direct") => regain_qhy::direct::run(rest),
@@ -46,6 +47,7 @@ fn run() -> Result<()> {
              [arguments]\n       regain-device qhy camera-sdk|camera-direct [arguments]\n       \
              regain-device zwo|ioptron|skywatcher|10micron mount status|serve \
              --port PATH|--tcp HOST:PORT [--baud N] [--site LAT,LON] [--state PATH]\n       \
+             regain-device deepskydad ofp2 list-details|status|serve [--serial USB_SERIAL]\n       \
              regain-device usb reset|cycle TARGET"
         ),
     }

@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { Pause, Play, StepForward } from 'lucide-react';
 import { endExposures, pauseExposures, resumeExposures, stepExposure } from '../api/client';
 import type { ExposureRun } from '../api/types';
-import { duration, runEnded, runLeft, runStage, runTaken } from '../format';
+import { panelBlock } from '../rig';
+import { duration, nextStep, runEnded, runLeft, runStage, runTaken } from '../format';
 import EquipmentHold from './EquipmentHold';
 import { reserved } from '../reservations';
 import { useRig } from '../hooks/useRig';
@@ -16,6 +17,8 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
   const taken = reserved(devices, run.request.camera, run.request.guide?.settings.camera);
   const { camera } = run.request;
   const { stage } = run.stage;
+  const next = stage === 'paused' ? nextStep(run) : null;
+  const panel = next === null ? null : panelBlock(devices, camera, run.request.steps[next]);
   const retrySave = hasFailedSave(run, devices.find(d => d.id === camera));
   const actions: Partial<Record<ExposureRun['stage']['stage'], string>> = {
     paused: 'Resume',
@@ -33,7 +36,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
           <button
             type="button"
             className={stage === 'paused' && !retrySave ? 'primary' : undefined}
-            disabled={sending || held || taken || (stage === 'paused' && busy)}
+            disabled={sending || held || taken || !!panel || (stage === 'paused' && busy)}
             onClick={() => void send(() => resumeExposures(camera))}
           >
             {stage === 'paused' && <Play size={16} aria-hidden="true" />}{resume}
@@ -43,7 +46,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
           <button
             type="button"
             title="Take one frame and pause"
-            disabled={sending || taken || busy}
+            disabled={sending || taken || busy || !!panel}
             onClick={() => void send(() => stepExposure(camera))}
           >
             <StepForward size={16} aria-hidden="true" /> Step
@@ -61,6 +64,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
         )}
         {children}
       </div>
+      {panel && <p className="attention" role="status">{panel}</p>}
       {error && (
         <p className="command-error" role="alert">
           {error}

@@ -983,6 +983,18 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     // in a task of its own: a client that goes away does not take back a
     // command that is running, so it does not take back one that waits
+    let panel = if matches!(
+        command,
+        DeviceCommand::Cover { .. } | DeviceCommand::Lamp { brightness: 1.. }
+    ) {
+        Some(
+            s.director
+                .panel_work(device.id(), command.clone())
+                .map_err(ApiError::Device)?,
+        )
+    } else {
+        None
+    };
     let home = if matches!(command, DeviceCommand::FindHome {}) {
         Some(
             s.director
@@ -1011,6 +1023,9 @@ async fn command(
     tokio::spawn(capture_device::operator::run(
         capture_device::operator::current(),
         async move {
+            if let Some(work) = panel {
+                return work.send().await;
+            }
             match (home, pulse) {
                 (Some(search), _) => search.send().await,
                 (_, Some(pulse)) => pulse.send().await,
@@ -1955,7 +1970,7 @@ async fn preview_response(
         .into_response())
 }
 
-/// Stops every mount and focuser and ends every exposure, all at once.
+/// Stops mounts, focusers, rotators, cover motors, lamps and exposures.
 /// Succeeds only if every one of those devices confirmed it; the error
 /// names the ones that did not. A filter wheel is left to reach its slot,
 /// since it cannot stop between two.
@@ -1968,7 +1983,11 @@ async fn stop(State(s): State<AppState>) -> ApiResult<Vec<DeviceId>> {
     let stoppable = s.rig.devices().iter().filter(|d| {
         matches!(
             d.info().class,
-            DeviceClass::Mount | DeviceClass::Focuser | DeviceClass::Camera
+            DeviceClass::Mount
+                | DeviceClass::Focuser
+                | DeviceClass::Camera
+                | DeviceClass::Rotator
+                | DeviceClass::CoverCalibrator
         )
     });
     let results = futures_util::future::join_all(
@@ -2649,6 +2668,16 @@ mod tests {
             );
             add("first", Box::new(Focuser { lost }));
             add("second", Box::new(Focuser { lost: false }));
+            add(
+                "rotator",
+                Box::new(capture_driver_sim::SimRotator::new(
+                    capture_types::RotatorTravel {
+                        min_degrees: 0.,
+                        max_degrees: 360.,
+                        reversed: false,
+                    },
+                )),
+            );
             let rig = Arc::new(rig);
             let app = router(AppState::new(rig.clone(), "test", Access::loopback()));
             let (status, v) = call(&app, "POST", "/api/v1/stop", None).await;
@@ -2658,7 +2687,7 @@ mod tests {
                 assert_eq!(v["error"], "Test focuser may not have stopped: unplugged");
             } else {
                 assert_eq!(status, StatusCode::OK, "{v}");
-                assert_eq!(v["data"], json!(["camera", "first", "second"]));
+                assert_eq!(v["data"], json!(["camera", "first", "second", "rotator"]));
             }
             // the journal holds a stop for each, whatever the other did
             let stops = rig.journal().recent(None, 100).unwrap();
@@ -2671,7 +2700,7 @@ mod tests {
                     }
                 )
             });
-            assert_eq!(stops.count(), 3);
+            assert_eq!(stops.count(), 4);
             rig.shutdown(std::time::Duration::from_secs(1));
         }
     }

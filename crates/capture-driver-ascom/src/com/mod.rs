@@ -53,6 +53,7 @@ const CLASSES: &[(DeviceClass, &str)] = &[
     (DeviceClass::FilterWheel, "FilterWheel"),
     (DeviceClass::Focuser, "Focuser"),
     (DeviceClass::Rotator, "Rotator"),
+    (DeviceClass::CoverCalibrator, "CoverCalibrator"),
 ];
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {

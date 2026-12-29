@@ -11,10 +11,10 @@ import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
 import RunPage from './pages/RunPage';
 import PairPage from './pages/PairPage';
-import PlanPage from './pages/PlanPage';
 import SafetyPage from './pages/SafetyPage';
 import SignInPage from './pages/SignInPage';
 
+const PlanPage = lazy(() => import('./pages/PlanPage'));
 const DevicesPage = lazy(() => import('./pages/DevicesPage'));
 const FocusPage = lazy(() => import('./pages/FocusPage'));
 const GuidingPage = lazy(() => import('./pages/GuidingPage'));

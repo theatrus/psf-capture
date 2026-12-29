@@ -32,6 +32,7 @@ const HALT_LIMIT: Duration = Duration::from_secs(5);
 enum Kind {
     Eaf,
     Efw,
+    Ofp2,
 }
 
 impl Kind {
@@ -39,6 +40,7 @@ impl Kind {
         match self {
             Self::Eaf => "the EAF",
             Self::Efw => "the EFW",
+            Self::Ofp2 => "the OFP2",
         }
     }
 
@@ -46,6 +48,7 @@ impl Kind {
         match self {
             Self::Eaf => "eaf",
             Self::Efw => "efw",
+            Self::Ofp2 => "ofp2",
         }
     }
 
@@ -55,6 +58,7 @@ impl Kind {
         match self {
             Self::Eaf => Duration::from_secs(610),
             Self::Efw => Duration::from_secs(70),
+            Self::Ofp2 => unreachable!("cover motion is checked by the panel"),
         }
     }
 }
@@ -98,7 +102,12 @@ impl Link {
     /// one present.
     fn start(&self) -> Result<Open> {
         let connected = self.workers.connected()?;
-        let mut arguments = vec!["zwo".into(), self.kind.arg().into(), "serve".into()];
+        let vendor = if self.kind == Kind::Ofp2 {
+            "deepskydad"
+        } else {
+            "zwo"
+        };
+        let mut arguments = vec![vendor.into(), self.kind.arg().into(), "serve".into()];
         if let Some(serial) = &self.serial {
             arguments.extend(["--serial".into(), serial.clone()]);
         }
@@ -434,6 +443,125 @@ impl Driver for RegainFilterWheel {
 
     fn close(&mut self) {
         self.link.close();
+    }
+}
+
+/// Deep Sky Dad motorized cover and lamp, addressed by USB serial.
+pub struct RegainPanel(Link);
+
+impl RegainPanel {
+    pub fn new(workers: &Workers, serial: String) -> Self {
+        Self(Link::new(workers, Kind::Ofp2, Some(serial)))
+    }
+
+    /// The same OFP2 protocol in process for a hardware-free demo rig.
+    pub fn simulated() -> Result<impl Driver> {
+        use regain_deepskydad::ofp2::{Panel, simulation::Simulation};
+        Ok(capture_device::panel::Panel::new(SimulatedPanel(
+            Panel::new(Simulation::default())?,
+        )))
+    }
+}
+
+impl capture_device::panel::Control for RegainPanel {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::CoverCalibrator,
+            name: "Deep Sky Dad OFP2".into(),
+            backend: self.0.workers.backend(),
+        }
+    }
+
+    fn read(&mut self) -> Result<capture_types::PanelState, DeviceError> {
+        panel_status(self.0.status()?)
+    }
+    fn apply(&mut self, action: capture_device::panel::Action) -> Result<(), DeviceError> {
+        use capture_device::panel::Action;
+        let request = match action {
+            Action::Cover(true) => json!({"command":"open"}),
+            Action::Cover(false) => json!({"command":"close"}),
+            Action::Halt => json!({"command":"halt"}),
+            Action::Lamp(0) => json!({"command":"off"}),
+            Action::Lamp(n) => json!({"command":"on","brightness":n}),
+        };
+        self.0.request(request, true).map(drop)
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+fn panel_status(status: Value) -> Result<capture_types::PanelState, DeviceError> {
+    use capture_types::{CoverPosition, LampState, PanelState};
+    #[derive(serde::Deserialize)]
+    struct Report {
+        cover: String,
+        cover_moving: Option<bool>,
+        calibrator_on: bool,
+        light_on: bool,
+        brightness: u32,
+        max_brightness: u32,
+    }
+    let state: Report = serde_json::from_value(status)
+        .map_err(|e| DeviceError::Failed(format!("OFP2 status: {e}")))?;
+    let cover = match (state.cover.as_str(), state.cover_moving) {
+        (_, Some(true)) => CoverPosition::Moving,
+        ("open", Some(false)) => CoverPosition::Open,
+        ("closed", Some(false)) => CoverPosition::Closed,
+        (_, Some(false)) => CoverPosition::Unknown,
+        _ => CoverPosition::Error,
+    };
+    let lamp = if state.light_on
+        && state.calibrator_on
+        && (1..=state.max_brightness).contains(&state.brightness)
+    {
+        LampState::Ready
+    } else if !state.calibrator_on && !state.light_on {
+        LampState::Off
+    } else {
+        LampState::Unknown
+    };
+    Ok(PanelState {
+        cover,
+        lamp,
+        brightness: Some(if lamp == LampState::Off {
+            0
+        } else {
+            state.brightness
+        }),
+        max_brightness: Some(state.max_brightness),
+    })
+}
+
+struct SimulatedPanel(
+    regain_deepskydad::ofp2::Panel<regain_deepskydad::ofp2::simulation::Simulation>,
+);
+impl capture_device::panel::Control for SimulatedPanel {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::CoverCalibrator,
+            name: "Simulated panel".into(),
+            backend: capture_types::Backend::Simulator,
+        }
+    }
+    fn read(&mut self) -> Result<capture_types::PanelState, DeviceError> {
+        let state = self
+            .0
+            .status()
+            .map_err(|e| DeviceError::Failed(e.to_string()))?;
+        panel_status(json!(state))
+    }
+    fn apply(&mut self, action: capture_device::panel::Action) -> Result<(), DeviceError> {
+        use capture_device::panel::Action;
+        match action {
+            Action::Cover(open) => self.0.move_cover(open),
+            Action::Halt => self.0.halt(),
+            Action::Lamp(0) => self.0.light_off(),
+            Action::Lamp(n) => self.0.light_on(
+                u16::try_from(n).map_err(|_| DeviceError::Rejected("Check brightness".into()))?,
+            ),
+        }
+        .map_err(|e| DeviceError::Failed(e.to_string()))
     }
 }
 

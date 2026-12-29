@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { CameraState, DeviceSummary, FilterWheelState, FocuserState, MountState, RotatorState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
 import { useMayOperate } from '../hooks/useRig';
+import PanelControls from './PanelControls';
 import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
@@ -263,6 +264,7 @@ function FilterControls({ device, state }: { device: DeviceSummary; state: Filte
 export default function DeviceControls({ device, showSlew = true }: { device: DeviceSummary; showSlew?: boolean }) {
   const { state } = device;
   if (!useMayOperate()) return null;
+  if (device.class === 'cover_calibrator') return <PanelControls device={device} />;
   switch (state?.class) {
     case 'mount':
       return <MountControls device={device} state={state} showSlew={showSlew} />;

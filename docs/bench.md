@@ -76,6 +76,15 @@ known limits and a working stop. Skip unsafe steps. Keep failed captures.
   Compare grades and goal counts before and after a reconnect. Check
   for duplicates. Keep rejected and replacement IDs distinct.
 
+## Cover and lamp
+
+- [ ] Follow the [panel checks](flat-panel.md#attended-checks). Record
+  the cover indication at each limit and after an interrupted move.
+- [ ] Compare requested brightness with the hardware indication. Confirm
+  zero before reopening, after Stop and after reconnect.
+- [ ] Pause a light run, take a flat, restore the optical path and resume.
+  Match the saved lights and flat against the journal.
+
 ## Backend checks
 
 ### Regain

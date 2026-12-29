@@ -36,7 +36,7 @@ import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
 import { activeLoop, cameraFor } from '../rig';
 import { hasFailedSave, runState } from '../runState';
-import { RunPart } from './PlanPage';
+import { RunPart } from '../components/PlanRun';
 
 type Panel = 'sequence' | 'manual' | 'plan';
 

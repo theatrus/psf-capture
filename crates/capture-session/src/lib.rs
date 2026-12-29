@@ -64,7 +64,7 @@ mod mount_dither;
 mod ops;
 pub mod policy;
 mod pulse;
-pub use pulse::{HomeSearch, PulseTest};
+pub use pulse::{HomeSearch, PanelWork, PulseTest};
 mod rehearsal;
 mod routines;
 mod turns;
@@ -596,6 +596,11 @@ impl ExposureRuns {
                 }
                 reconcile(&self.rig, &mut kept.run)
                     .map_err(|e| DeviceError::Storage(e.to_string()))?;
+                if let Some(device) = self.rig.get(&camera.0)
+                    && let Some(i) = kept.run.next_step()
+                {
+                    device.panel_ready(&kept.run.request.steps[i])?;
+                }
             }
             kept.run.stage = ExposureStage::Running {};
             kept.wanted.send_replace(Wanted::Frames);

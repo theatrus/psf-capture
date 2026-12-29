@@ -123,7 +123,7 @@ export type ObservedTimes = { camera: DeviceId, filter_ms: number | null, center
 
 export type TimingReport = { current: number, setup: number, earlier: number | null, through_ms: number | null, truncated: boolean, times: Array<StepSummary>, step_times: Array<ObservedTimes>, };
 
-export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState;
+export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState | { "class": "cover_calibrator" } & PanelState;
 
 /**
  * The way a focuser moves: outward is toward higher positions.
@@ -557,7 +557,7 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "retry_save", issued: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
+export type DeviceCommand = { "command": "cover", open: boolean, } | { "command": "lamp", brightness: number, } | { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "retry_save", issued: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
@@ -1838,7 +1838,7 @@ export type ImageFormat = "fits" | "xisf";
 /**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = { image_format?: ImageFormat, rotator?: RotatorSetup, clearance?: MountLimits,
+export type Setup = { image_format?: ImageFormat, rotator?: RotatorSetup, panel?: PanelSetup, clearance?: MountLimits,
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
@@ -1915,6 +1915,14 @@ export type RotatorSetup = {
 alpaca: AlpacaAddress | null, ascom?: AscomAddress, travel: RotatorTravel, };
 
 export type RotatorState = { degrees: number, moving: boolean, travel: RotatorTravel, };
+
+export type PanelSetup = { "driver": "simulator" } | { "driver": "ofp2", serial: string, } | { "driver": "alpaca", device: AlpacaAddress, } | { "driver": "ascom", device: AscomAddress, };
+
+export type CoverPosition = "absent" | "closed" | "moving" | "open" | "unknown" | "error";
+
+export type LampState = "absent" | "off" | "changing" | "ready" | "unknown" | "error";
+
+export type PanelState = { cover: CoverPosition, lamp: LampState, brightness: number | null, max_brightness: number | null, };
 
 export type AlpacaAddress = {
 /**

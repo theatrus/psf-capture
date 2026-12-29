@@ -21,6 +21,7 @@ mod metrics;
 mod mount_limits;
 pub use backlash::*;
 mod offsets;
+mod panel;
 mod polar;
 mod routine;
 mod survey;
@@ -44,6 +45,7 @@ pub use guide_darks::*;
 pub use metrics::*;
 pub use mount_limits::*;
 pub use offsets::*;
+pub use panel::*;
 pub use polar::*;
 pub use policy::*;
 pub use profiles::*;
@@ -231,6 +233,7 @@ pub enum DeviceState {
     Focuser(FocuserState),
     FilterWheel(FilterWheelState),
     Rotator(RotatorState),
+    CoverCalibrator(PanelState),
 }
 
 /// The way a focuser moves: outward is toward higher positions.
@@ -655,6 +658,14 @@ pub struct StarSummary {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceCommand {
+    /// Move the optical cover after checking its clearance.
+    Cover {
+        open: bool,
+    },
+    /// Calibrator brightness in driver units. Zero switches it off.
+    Lamp {
+        brightness: u32,
+    },
     /// Rotator: move to a mechanical angle.
     Rotate {
         degrees: f64,
@@ -797,6 +808,8 @@ impl DeviceCommand {
         matches!(
             self,
             Self::Slew { .. }
+                | Self::Cover { .. }
+                | Self::Lamp { brightness: 1.. }
                 | Self::Rotate { .. }
                 | Self::Tracking { enabled: true }
                 | Self::Park {}

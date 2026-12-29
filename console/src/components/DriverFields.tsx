@@ -66,6 +66,7 @@ function assigned({ setup }: SetupState, id: string) {
     setup.main_camera?.driver, setup.guide_camera?.driver, setup.focuser?.driver,
     setup.filter_wheel?.driver, mount?.by === 'driver' ? mount.driver : undefined,
   ].some((d) => d?.via === 'ascom' && d.device.prog_id.toLowerCase() === id.toLowerCase())
+    || (setup.panel?.driver === 'ascom' && setup.panel.device.prog_id.toLowerCase() === id.toLowerCase())
     || setup.rotator?.ascom?.prog_id.toLowerCase() === id.toLowerCase();
 }
 
@@ -94,7 +95,7 @@ export default function DriverFields({ name, kind, driver, onChange, native, sta
             {native && <option value="native">{native}</option>}
             {(state.ascom || com) && <option value="ascom">ASCOM</option>}
             <option value="alpaca">Alpaca</option>
-            {native && <option value="indi">INDI</option>}
+            {native && kind !== 'cover_calibrator' && <option value="indi">INDI</option>}
           </select>
         </label>}
         {com && <>

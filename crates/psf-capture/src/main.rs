@@ -619,6 +619,7 @@ impl RunArgs {
             optics: None,
             clearance: None,
             rotator: None,
+            panel: None,
             mount: mount.setup(),
             main_camera: camera(&main, &regain.regain_camera_serial, regain.regain_direct),
             guide_camera: camera(

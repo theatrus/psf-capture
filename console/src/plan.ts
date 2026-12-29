@@ -160,3 +160,5 @@ export const hasWheel = (devices: readonly DeviceSummary[], camera: string | nul
   const through = devices.find((d) => d.id === camera)?.looks_through ?? [];
   return devices.some((d) => d.class === 'filter_wheel' && through.includes(d.id));
 };
+
+export const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';

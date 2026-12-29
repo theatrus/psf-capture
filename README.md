@@ -505,7 +505,8 @@ The console is a React app in `console/`. It works on phones and desktops.
 - **Flat** steps default to **Fixed**. For automatic exposure choose
   **Panel** or **Twilight**, then set the target in ADU, tolerance and
   exposure limits. Prepare the panel or point at the twilight sky first.
-  These steps do not power the panel or slew the telescope. Choose the
+  [Panel controls](docs/flat-panel.md) are in **Devices** and paused
+  **Run → Equipment**. Park before moving a cover. Choose the
   filter and optional mechanical angle. **Add step** copies the settings
   for the next filter or angle.
 - The first flat is an unsaved probe. The app adjusts exposure and checks
