@@ -13,6 +13,7 @@ capture-device.workspace = true
 capture-driver-regain.workspace = true
 capture-driver-alpaca.workspace = true
 capture-driver-sim.workspace = true
+capture-focus.workspace = true
 capture-imaging.workspace = true
 capture-safety.workspace = true
 capture-server.workspace = true

@@ -1,0 +1,14 @@
+{
+  "sweep": {
+    "expected": { "result": "focused", "position": 5000, "hfr": 2.09 },
+    "hfr": [4.327, 3.537, 2.831, 2.298, 2.090, 2.298, 2.831, 3.537, 4.327]
+  },
+  "sparse": {
+    "expected": { "result": "rejected", "reason": "too_few_points" },
+    "hfr": [null,null,null,null,null,null,null,null,null]
+  },
+  "uneven": {
+    "expected": { "result": "rejected", "reason": "uneven" },
+    "hfr": [3.836, 2.090, 4.197, 2.866, 3.956, 2.149, 4.016, 2.446, 3.046]
+  }
+}

@@ -2229,6 +2229,7 @@ dependencies = [
  "capture-driver-alpaca",
  "capture-driver-regain",
  "capture-driver-sim",
+ "capture-focus",
  "capture-imaging",
  "capture-safety",
  "capture-server",

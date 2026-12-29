@@ -432,6 +432,8 @@ async fn a_saved_run_can_be_gone_through_again() {
     std::fs::rename(dir.path().join(run.folder.as_ref().unwrap()), &folder).unwrap();
     let report = std::fs::read(folder.join("run.json")).unwrap();
     let report: Report = serde_json::from_slice(&report).unwrap();
+    let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
+    assert!(result.matches(), "{result:?}");
     assert_eq!(report.run, run);
     assert_eq!(report.approach, Some(FocusDirection::Outward));
     assert_eq!((report.overshoot, report.max_position), (100, 10_000));
@@ -488,6 +490,8 @@ async fn a_run_that_fails_leaves_its_frames_too() {
     let folder = dir.path().join(run.folder.as_ref().unwrap());
     let report = std::fs::read(folder.join("run.json")).unwrap();
     let report: Report = serde_json::from_slice(&report).unwrap();
+    let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
+    assert!(result.matches(), "{result:?}");
     assert!(matches!(report.run.stage, AutofocusStage::Failed { .. }));
     for noted in &report.frames {
         assert!(folder.join(noted.file.as_ref().unwrap()).exists());
@@ -609,8 +613,16 @@ async fn offsets_measure_then_apply_the_same_reference_after_requested_manual_an
     .build()
     .await;
     let start = bench.position();
-    bench.focus.offset_command(pair()).unwrap();
+    let mut measurement = pair();
+    if let OffsetCommand::Measure { request, .. } = &mut measurement {
+        request.save = true;
+    }
+    bench.focus.offset_command(measurement).unwrap();
     let run = bench.ended().await;
+    let folder = dir.path().join(run.folder.as_ref().unwrap());
+    let result = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
+    assert!(result.matches(), "{result:?}");
+    assert_eq!(result.sweeps.len(), 4);
     let AutofocusStage::Measured { steps, scatter } = run.stage else {
         panic!("{run:?}")
     };

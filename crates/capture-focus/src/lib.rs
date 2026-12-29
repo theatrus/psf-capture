@@ -23,6 +23,7 @@
 //! in [`Autofocus::command`].
 
 mod offsets;
+pub mod replay;
 mod report;
 mod triggers;
 
@@ -1172,11 +1173,7 @@ impl Sweep {
             loop {
                 match results.recv().await {
                     Ok(FrameAnalysis::Done { sequence, stats }) if sequence == frame => {
-                        let hfr = match stats.hfr {
-                            Some(hfr) if hfr.stars >= FEWEST_STARS => Ok(hfr),
-                            Some(_) => Err("There was only one star".into()),
-                            None => Err("There were no stars".into()),
-                        };
+                        let hfr = usable(stats.hfr).map_err(str::to_owned);
                         if let Some(noted) = noted {
                             noted.stats = Some(stats);
                         }
@@ -1214,20 +1211,11 @@ impl Sweep {
 
     /// Fits the points so far, and notes which the curve leaves out.
     fn fit(&mut self) -> Option<Curve> {
-        let points: Vec<Point> = self.run.points.iter().filter_map(as_point).collect();
-        let side = self.run.request.side as usize;
-        // four points always fit, so they show nothing
-        let curve = (points.len() > 4)
-            .then(|| best_focus(&points, side, &Rules::new(f64::from(self.step))))
-            .flatten();
-        for point in &mut self.run.points {
-            let left = |out: &[Point]| as_point(point).is_some_and(|p| out.contains(&p));
-            point.left_out = match &curve {
-                Some(c) if left(&c.outliers) => Some(LeftOut::Outlier),
-                Some(c) if left(&c.far) => Some(LeftOut::Far),
-                _ => None,
-            };
-        }
+        let curve = fit_points(
+            &mut self.run.points,
+            self.run.request.side as usize,
+            self.step,
+        );
         self.run.curve = curve.as_ref().map(|c| self.draw(c));
         curve
     }
@@ -1252,6 +1240,32 @@ impl Sweep {
             line: line.collect(),
         }
     }
+}
+
+fn usable(hfr: Option<FrameHfr>) -> Result<FrameHfr, &'static str> {
+    match hfr {
+        Some(hfr) if hfr.stars >= FEWEST_STARS => Ok(hfr),
+        Some(_) => Err("There was only one star"),
+        None => Err("There were no stars"),
+    }
+}
+
+/// The live sweep and the offline replay use the same point selection.
+fn fit_points(measured: &mut [FocusPoint], side: usize, step: i32) -> Option<Curve> {
+    let points: Vec<Point> = measured.iter().filter_map(as_point).collect();
+    // Four points always fit, so they show nothing.
+    let curve = (points.len() > 4)
+        .then(|| best_focus(&points, side, &Rules::new(f64::from(step))))
+        .flatten();
+    for point in measured {
+        let left = |out: &[Point]| as_point(point).is_some_and(|p| out.contains(&p));
+        point.left_out = match &curve {
+            Some(c) if left(&c.outliers) => Some(LeftOut::Outlier),
+            Some(c) if left(&c.far) => Some(LeftOut::Far),
+            _ => None,
+        };
+    }
+    curve
 }
 
 fn as_point(point: &FocusPoint) -> Option<Point> {

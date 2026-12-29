@@ -465,6 +465,11 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
 - If the disk is full or fails, the run goes on without saving, and says
   so.
 
+To check a saved sweep offline, run
+`psf-capture replay-focus <folder>`. It reads the FITS frames beside
+`run.json`, prints a JSON comparison and exits with an error on mismatch.
+See [Focus replay](docs/focus-replay.md) for external references and tolerances.
+
 **Guiding** keeps a star in its place with small moves of the mount, from
 the Guiding page or with the API:
 

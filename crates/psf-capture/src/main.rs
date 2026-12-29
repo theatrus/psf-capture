@@ -76,6 +76,17 @@ enum Command {
         #[command(subcommand)]
         command: service::ServiceCommand,
     },
+    /// Remeasure a saved autofocus folder or reference manifest offline.
+    ReplayFocus {
+        /// Folder with run.json, or the path to a JSON report.
+        report: PathBuf,
+        /// Maximum difference in best position (steps).
+        #[arg(long, default_value_t = 2.0)]
+        steps: f64,
+        /// Maximum difference per frame and at best focus (pixels).
+        #[arg(long, default_value_t = 0.05)]
+        hfr: f64,
+    },
     /// Lists the serial ports, to find a mount's.
     Ports,
     /// Lists the cameras, focusers, filter wheels and serial ports of this
@@ -861,7 +872,7 @@ fn main() -> Result<()> {
     let subscriber = tracing_subscriber::registry().with(filter);
     match &command {
         // their replies have standard output to themselves
-        Command::Worker { .. } | Command::Mcp(_) => subscriber
+        Command::Worker { .. } | Command::Mcp(_) | Command::ReplayFocus { .. } => subscriber
             .with(lines.with_ansi(false).with_writer(std::io::stderr))
             .init(),
         // nobody reads its output
@@ -881,6 +892,16 @@ fn main() -> Result<()> {
         _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
+        Command::ReplayFocus { report, steps, hfr } => {
+            let result =
+                capture_focus::replay::replay(&report, steps, hfr).map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            anyhow::ensure!(
+                result.matches(),
+                "Autofocus replay differs from the reference"
+            );
+            Ok(())
+        }
         Command::Worker { catalogs } => {
             worker::serve(std::io::stdin().lock(), std::io::stdout().lock(), catalogs)
                 .context("The daemon's end of the pipe failed")

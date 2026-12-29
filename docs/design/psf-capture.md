@@ -2105,7 +2105,10 @@ Focus page or the API.
   original wheel, slots, focuser and final position before every light.
   A restart discards the live reference position and keeps the measurements.
   Off-axis guiding holds for focus and settles before the next light.
-- **Still to do** are the replay corpus and the replay tool (step 1),
+- **[Replay](../focus-replay.md).** A read-only command compares recorded
+  FITS frames and fitted positions with a saved run or an external reference.
+  CI covers synthetic FITS and the measured points of one real report.
+- **Still to do** are approved real-frame replays against Hocus Focus,
   deleting old runs' frames, turning the focuser's own temperature
   compensation off, the rest of step 6 (the HFR ceiling, temperature compensation
   and the saved reference), and step 7.
