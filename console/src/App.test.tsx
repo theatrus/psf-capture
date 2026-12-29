@@ -2957,6 +2957,36 @@ describe('the console', () => {
     expect(fact('Centre')).toBeUndefined();
   });
 
+  it('maps measured regions to the binned image and drops earlier maps', async () => {
+    stubFetch([]);
+    const field = {
+      cells: Array.from({ length: 9 }, (_, index) => ({ stars: 18, hfr: index === 8 ? 3.25 : 2 })),
+      minimum_stars: 3, spread_percent: 62.5, curvature_percent: 15.625,
+    };
+    const full = (seq: number) => frame(seq, { width: 6400, height: 4800, bayer: 'RGGB' });
+    open('/image', [camera(full(1), 'guide', analysis(1, { field }))]);
+    const box = document.querySelector('.zoom-container')!;
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 320));
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    const control = screen.getByRole('button', { name: 'Field' });
+    fireEvent.click(control);
+    const panel = screen.getByRole('group', { name: 'Field sharpness' });
+    expect(panel).toHaveTextContent('Spread 62.5%');
+    expect(panel).toHaveTextContent('Corners 15.6%');
+    fireEvent.click(within(panel).getByRole('button', { name: /Bottom right · HFR 3.25 px · 18 stars/ }));
+    expect(control).toHaveFocus();
+    expect(control).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(document.querySelector('.frame-tile[src*="color=true&x=5376&y=3840"]')).toBeTruthy());
+    fireEvent.click(control);
+    send({ type: 'device', device: camera(full(2), 'guide', analysis(2)) });
+    expect(screen.getByRole('group', { name: 'Field sharpness' })).toBeInTheDocument();
+    load(probe(), 1600, 1200);
+    load(picture()!, 1600, 1200);
+    expect(screen.queryByRole('group', { name: 'Field sharpness' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Field' })).toBeNull();
+  });
+
   it('draws stars in the frame’s own pixels over a binned picture', () => {
     stubFetch([]);
     open('/image', [camera(frame(1, { width: 6400, height: 4800 }))]);

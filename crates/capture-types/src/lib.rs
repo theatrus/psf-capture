@@ -513,8 +513,35 @@ pub struct FrameStats {
     pub saturated_count: u32,
     /// How large the stars are. None without a star.
     pub hfr: Option<FrameHfr>,
+    /// Nine HFR regions from all usable detections. Absent on old journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub field: Option<Box<FieldStats>>,
     /// The brightest stars, brightest first, at most a hundred.
     pub stars: Vec<StarSummary>,
+}
+
+/// HFR across a single frame. This records differences in the image,
+/// not the direction or magnitude of a mechanical adjustment.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FieldStats {
+    /// Three rows of three regions, starting at the upper left.
+    pub cells: Vec<FieldCell>,
+    /// Minimum stars per contributing cell for either comparison.
+    pub minimum_stars: u32,
+    /// Worst minus best corner, relative to median cell HFR.
+    pub spread_percent: Option<f64>,
+    /// Mean corner HFR relative to the centre, minus one, in percent.
+    pub curvature_percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FieldCell {
+    pub stars: u32,
+    /// Median HFR in native pixels. Empty regions have no radius.
+    pub hfr: Option<f64>,
 }
 
 /// The size of a frame's stars, as their half-flux radius in the frame's

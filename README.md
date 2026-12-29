@@ -525,6 +525,13 @@ The console is a React app in `console/`. It works on phones and desktops.
   select **Expose**. **100%** loads native pixels where you zoom.
   **Stars** marks measured stars. **Color** switches a Bayer frame to
   monochrome and back. **Fit** returns to the overview.
+- **Field** compares sharpness across nine regions in a live or saved
+  frame. Tap a region to zoom there. Each shows median HFR in pixels and
+  the star count. Smaller radii indicate tighter stars. Amber marks larger
+  radii within that frame. Dim regions have fewer than three usable stars.
+  **Spread** compares the softest and sharpest corners relative to the
+  median region. **Corners** compares mean corner HFR with the centre.
+  Check several frames before adjusting optics.
 - **Last saved** shows that camera’s latest saved frame and its time
   until a live image arrives. If the file is missing or changed, restore
   the original and tap **Retry**, or choose another frame in **History**.

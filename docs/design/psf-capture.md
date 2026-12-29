@@ -2528,6 +2528,11 @@ daemon served loopback only at the time;
   copies of PSF Guard's at `9a788d38` until the shared npm package
   exists. The viewer around the hook is new, on the pattern of PSF
   Guard's calibration frame viewer.
+- **[Field](https://github.com/theatrus/psf-capture/issues/79)** opens
+  Seiza's nine-region HFR map in Run and History. It includes unsaturated
+  stars beyond the 100 shown in the overlay. A region needs three stars
+  to count toward spread or curvature. Tap any cell to inspect it with
+  native tiles. Older measurements without a field map still display.
 - **The event store.** One store holds the rig from the event stream. The
   browser reconnects by itself after most breaks. The store covers the
   rest: an answer that ends the browser's retries, and a phone that slept

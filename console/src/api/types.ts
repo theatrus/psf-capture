@@ -437,9 +437,41 @@ saturated_count: number,
  */
 hfr: FrameHfr | null,
 /**
+ * Nine HFR regions from all usable detections. Absent on old journals.
+ */
+field?: FieldStats,
+/**
  * The brightest stars, brightest first, at most a hundred.
  */
 stars: Array<StarSummary>, };
+
+/**
+ * HFR across a single frame. This records differences in the image,
+ * not the direction or magnitude of a mechanical adjustment.
+ */
+export type FieldStats = {
+/**
+ * Three rows of three regions, starting at the upper left.
+ */
+cells: Array<FieldCell>,
+/**
+ * Minimum stars per contributing cell for either comparison.
+ */
+minimum_stars: number,
+/**
+ * Worst minus best corner, relative to median cell HFR.
+ */
+spread_percent: number | null,
+/**
+ * Mean corner HFR relative to the centre, minus one, in percent.
+ */
+curvature_percent: number | null, };
+
+export type FieldCell = { stars: number,
+/**
+ * Median HFR in native pixels. Empty regions have no radius.
+ */
+hfr: number | null, };
 
 /**
  * The size of a frame's stars, as their half-flux radius in the frame's

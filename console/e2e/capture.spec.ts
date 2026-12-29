@@ -23,6 +23,16 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await button('Test frame').click();
   await expect(image).toBeVisible();
   await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await button('Field').click();
+  const map = page.getByRole('group', { name: 'Field sharpness' });
+  await expect(map).toBeInViewport({ ratio: 1 });
+  await expect(map.locator('.field-cells button')).toHaveCount(9);
+  await noOverflow();
+  await map.getByRole('button', { name: /^Bottom right/ }).click();
+  await expect(map).toBeHidden();
+  await expect(button('Field')).toBeFocused();
+  await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
+  await button('Fit').click();
   const stars = button('Stars');
   await expect(stars).toHaveAttribute('aria-pressed', 'false');
   await stars.click();
@@ -1482,6 +1492,13 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
   await fits();
 
+  await button('Field').click();
+  const field = page.getByRole('group', { name: 'Field sharpness' });
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await field.getByRole('button', { name: /^Top left/ }).focus();
+  await page.keyboard.press('Escape');
+  await expect(field).toBeHidden();
+  await expect(button('Field')).toBeFocused();
   await button('Check file').click();
   await expect(button('Verified')).toBeVisible();
   await fits();

@@ -4,6 +4,7 @@ import { captureUrl, frameUrl } from '../api/client';
 import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
 import NativeTiles from './NativeTiles';
+import FieldMap from './FieldMap';
 
 interface FrameViewerProps {
   camera: DeviceId;
@@ -83,7 +84,28 @@ export default function FrameViewer({ camera, capture, caption, name, run, frame
   // screen pixels to the frame's own
   const framePixels = drawn && shown ? shown.frame.width / drawn.width / scale : 1;
 
-  const stars = kept?.result === 'done' && kept.sequence === shown?.frame.sequence ? kept.stats.stars : null;
+  const stats = kept?.result === 'done' && kept.sequence === shown?.frame.sequence ? kept.stats : null;
+  const stars = stats?.stars;
+  const zoomToCell = (index: number) => {
+    const box = containerRef.current?.getBoundingClientRect();
+    if (!box || !drawn || !shown) return;
+    // Fill the viewport with the selected third at native resolution or
+    // closer. All offsets use the overview dimensions, even for Bayer tiles.
+    const next = Math.min(options.maxScale, Math.max(
+      shown.frame.width / drawn.width, 3 * box.width / drawn.width, 3 * box.height / drawn.height,
+    ));
+    const centre = (size: number, span: number, cell: number) => {
+      const extent = span * next;
+      if (extent <= size) return (size - extent) / 2;
+      return Math.max(size - extent, Math.min(0, size / 2 - (cell + 0.5) * extent / 3));
+    };
+    setMode('user');
+    zoom.setZoomState({
+      scale: next,
+      offsetX: centre(box.width, drawn.width, index % 3),
+      offsetY: centre(box.height, drawn.height, Math.floor(index / 3)),
+    });
+  };
 
   return (
     <section className="frame-viewer" aria-label="Frame">
@@ -185,6 +207,7 @@ export default function FrameViewer({ camera, capture, caption, name, run, frame
           <Star size={16} aria-hidden="true" />
           <span>Stars</span>
         </button>
+        {drawn && stats?.field?.cells.length === 9 && <FieldMap field={stats.field} zoom={zoomToCell} />}
         {frame.bayer && (
           <button type="button" aria-label="Color" title={color ? 'Show mono' : 'Show color'} aria-pressed={color} onClick={() => setColor(!color)}>
             <Palette size={16} aria-hidden="true" />
