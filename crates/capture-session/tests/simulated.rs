@@ -1284,10 +1284,12 @@ async fn it_centres_its_target_and_again_once_the_mount_was_moved() {
         "{there:?}"
     );
 
-    // a nudge as from guiding is left alone, and a slew is not
+    // A 5″ guide correction is inside the 30″ plate-solve tolerance.
+    // A larger displacement can trigger a correction as soon as its
+    // first saved solve arrives, before the subsequent manual slew.
     let nudge = DeviceCommand::Slew {
         ra_hours: there.ra_hours,
-        dec_degrees: there.dec_degrees + 0.02,
+        dec_degrees: there.dec_degrees + 5.0 / 3600.0,
     };
     bench.command("mount", nudge).await;
     bench.until(|run| run.taken == [1, 4]).await;
