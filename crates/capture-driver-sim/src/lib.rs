@@ -125,6 +125,19 @@ impl SimCamera {
         }
     }
 
+    /// A wider range of stars for short focus exposures without a local
+    /// star catalogue. A supplied sky view still takes precedence.
+    pub fn with_focus_field(mut self) -> Self {
+        let mut rng = tomoshibi_synth::Rng::new(71);
+        self.stars.extend((0..60).map(|i| {
+            let x = 42.0 + rng.uniform() * (self.width as f64 - 84.0);
+            let y = 42.0 + rng.uniform() * (self.height as f64 - 84.0);
+            let flux = 350_000.0 / (1.0 + f64::from(i) / 6.0);
+            (x, y, flux, 1.4 + rng.uniform() * 0.4)
+        }));
+        self
+    }
+
     /// A camera whose stars blur as a linked focuser leaves best focus.
     pub fn with_defocus(mut self, name: impl Into<String>, defocus: Defocus) -> Self {
         self.name = name.into();

@@ -317,7 +317,11 @@ impl Parts {
             }
         };
         let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480));
-        let main = look(SimCamera::new(800, 600), SIM_MAIN_SCALE, (800, 600));
+        let main = look(
+            SimCamera::new(800, 600).with_focus_field(),
+            SIM_MAIN_SCALE,
+            (800, 600),
+        );
         let link = FocusLink::default();
         let defocus = Defocus {
             link: link.clone(),

@@ -34,7 +34,8 @@ export const test = base.extend<{ simulator: Simulator }>({
       async start() {
         if (alive()) throw new Error('Simulator already running');
         child = spawn(resolve(target, 'debug', exe), [
-          'run', '--simulate', '--listen', address, '--data-dir', data,
+          // Keep this independent of any installed star catalogue.
+          'run', '--simulate', '--listen', address, '--data-dir', data, '--catalogs', data,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));
