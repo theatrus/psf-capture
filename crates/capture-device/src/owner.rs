@@ -12,6 +12,7 @@
 
 #[path = "reservation.rs"]
 mod reservation;
+pub use reservation::SetupChange;
 #[path = "storage.rs"]
 mod storage;
 #[path = "timing.rs"]
@@ -86,7 +87,7 @@ struct Shared {
     views: Mutex<Views>,
     /// Serialize new reservations with direct dispatch and new claims. Never
     /// wait here for an operation to finish. Stop and safety bypass this lock.
-    admissions: Mutex<()>,
+    admissions: Mutex<bool>,
     setup_seq: OnceLock<u64>,
     guard: OnceLock<Arc<dyn Guard>>,
 }

@@ -56,7 +56,7 @@ import type {
   Session,
   SignedInDevice,
   Setup,
-  SetupState,
+  SetupState, SetupProfiles, ProfileEdit, ProfileSwitch,
   SignIn,
   Target,
 } from './types';
@@ -351,6 +351,15 @@ export const endExposures = (camera: DeviceId) => exposures(camera, 'end');
 
 /** Which equipment the rig has. */
 export const getSetup = () => request<SetupState>('/setup');
+export const getSetupProfiles = () => request<SetupProfiles>('/setup/profiles');
+export const editSetupProfile = (edit: ProfileEdit) =>
+  request<SetupProfiles>('/setup/profiles', {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(edit),
+  });
+export const switchSetupProfile = (choice: ProfileSwitch) =>
+  request<SetupState>('/setup/switch', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(choice),
+  });
 
 /** Changes it. The daemon then connects the new rig, which the stream tells
  *  after it was cut. */

@@ -1836,6 +1836,19 @@ fixed: string | null,
  */
 problem: string | null, };
 
+export type NamedSetup = { name: string, setup: Setup, };
+
+export type SetupProfiles = { revision: number, profiles: Array<NamedSetup>, };
+
+export type ProfileAction = { "kind": "create", setup: Setup, } | { "kind": "update", setup: Setup, } | { "kind": "remove", };
+
+export type ProfileEdit = { revision: number, name: string, action: ProfileAction, };
+
+/**
+ * Both halves of the comparison that the operator approved.
+ */
+export type ProfileSwitch = { revision: number, name: string, current: Setup, saved: Setup, };
+
 /**
  * What a search found on the computer.
  */

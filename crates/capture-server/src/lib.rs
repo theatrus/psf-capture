@@ -77,6 +77,9 @@
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
+//! | `GET /api/v1/setup/profiles` | List named setups for comparison. Configure role only |
+//! | `PUT /api/v1/setup/profiles` | Create, update or remove a named setup without reconnecting |
+//! | `POST /api/v1/setup/switch` | Recheck a comparison and connect the saved setup when idle |
 //! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
 //! | `POST /api/v1/setup/discover` | Find available drivers for Setup. Configure role only |
 //! | `GET /api/v1/live` | Live connection and grants. Configure role only |
@@ -175,6 +178,7 @@ pub mod live;
 pub mod log;
 mod mcp;
 mod preview;
+mod profiles;
 mod report;
 
 /// The most journal entries one request returns.
@@ -197,6 +201,19 @@ pub trait Equipment: Send + Sync {
     /// Keeps `setup`, and has the daemon end this rig and connect that one
     /// once the request is answered. Fails if it cannot be changed or kept.
     fn change(&self, setup: Setup) -> Result<SetupState, String>;
+
+    fn profiles(&self) -> Result<capture_types::SetupProfiles, String> {
+        Err("Named setups unavailable".into())
+    }
+    fn edit_profile(
+        &self,
+        _edit: capture_types::ProfileEdit,
+    ) -> Result<capture_types::SetupProfiles, String> {
+        Err("Named setups unavailable".into())
+    }
+    fn switch_profile(&self, _choice: capture_types::ProfileSwitch) -> Result<SetupState, String> {
+        Err("Named setups unavailable".into())
+    }
 
     /// Looks for equipment, for as long as that takes. The rig's cameras,
     /// focuser and wheel are let go meanwhile.
@@ -489,6 +506,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/safety/test", post(test_source))
         .route("/live", get(live::status).put(live::update))
         .route("/setup", get(setup).put(change_setup))
+        .route("/setup/profiles", get(profiles::list).put(profiles::edit))
+        .route("/setup/switch", post(profiles::activate))
         .route("/setup/search", post(search_equipment))
         .route("/setup/dialog", post(driver_dialog))
         .route("/setup/discover", post(discover_equipment))
@@ -696,6 +715,25 @@ fn equipment(s: &AppState, headers: &HeaderMap) -> Result<Arc<dyn Equipment>, Ap
 /// Refuses to touch the equipment while something is done with it.
 fn at_rest(s: &AppState, paused_is_enough: bool) -> Result<(), ApiError> {
     let busy = |what: String| Err(ApiError::Device(DeviceError::Rejected(what)));
+    if s.director.state().run.is_some_and(|r| {
+        !r.stage.ended()
+            && !(paused_is_enough && matches!(r.stage, capture_types::PlanStage::Paused { .. }))
+    }) {
+        return busy(
+            if paused_is_enough {
+                "Pause or stop the plan first"
+            } else {
+                "Stop the plan first"
+            }
+            .into(),
+        );
+    }
+    if s.exposures
+        .routines()
+        .is_ok_and(|state| !state.active.is_empty())
+    {
+        return busy("Finish the routine first".into());
+    }
     for run in s.exposures.latest() {
         let paused = paused_is_enough && matches!(run.stage, ExposureStage::Paused { .. });
         if !run.stage.ended() && !paused {
@@ -709,6 +747,9 @@ fn at_rest(s: &AppState, paused_is_enough: bool) -> Result<(), ApiError> {
         }
     }
     for device in s.rig.summaries() {
+        if device.reservation.is_some() {
+            return busy(format!("Release {} first", device.id));
+        }
         if let Some(by) = device.held_by {
             return busy(format!("{} is in use by {by}", device.id));
         }
@@ -731,11 +772,7 @@ async fn change_setup(
     let equipment = equipment(&s, &headers)?;
     let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     wanted.check().map_err(ApiError::BadRequest)?;
-    at_rest(&s, false)?;
-    let changed = tokio::task::spawn_blocking(move || equipment.change(wanted)).await;
-    let changed = changed.map_err(|e| ApiError::Internal(e.to_string()))?;
-    let rejected = |why| ApiError::Device(DeviceError::Rejected(why));
-    Ok(ok(changed.map_err(rejected)?))
+    profiles::connect(s, equipment, |e| e.change(wanted)).await
 }
 
 async fn driver_dialog(
@@ -2877,10 +2914,6 @@ mod tests {
         assert_eq!(v["data"]["setup"]["simulate"], false);
 
         let wheel = |filters: Value| Some(json!({"filter_wheel": {"filters": filters}}));
-        let (status, v) = call(&app, "PUT", uri, wheel(json!(["L", "R"]))).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        let kept = &v["data"]["setup"]["filter_wheel"]["filters"];
-        assert_eq!(kept, &json!(["L", "R"]));
         for (wrong, why) in [
             (wheel(json!(["L", "L"])), "Two filters"),
             (Some(json!({"telescope": 1})), "unknown field"),
@@ -2905,6 +2938,11 @@ mod tests {
         }
         for (method, path, body) in [
             ("PUT", "/setup", wheel(json!([]))),
+            (
+                "POST",
+                "/setup/switch",
+                Some(json!({"revision":1,"name":"Field","current":{},"saved":{}})),
+            ),
             ("POST", "/setup/search", None),
             (
                 "POST",
@@ -2923,8 +2961,18 @@ mod tests {
             assert_eq!(status, StatusCode::CONFLICT, "{v}");
             assert_eq!(v["error"], "guide is busy");
         }
-        rig.shutdown(std::time::Duration::from_secs(1));
+        let camera = rig.get("guide").unwrap();
+        camera.command(DeviceCommand::Abort {}).await.unwrap();
         assert!(long.await.unwrap().is_err());
+        let (status, v) = call(&app, "PUT", uri, wheel(json!(["L", "R"]))).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let kept = &v["data"]["setup"]["filter_wheel"]["filters"];
+        assert_eq!(kept, &json!(["L", "R"]));
+        assert!(
+            camera.command(DeviceCommand::look(0.1)).await.is_err(),
+            "old rig stays closed"
+        );
+        rig.shutdown(std::time::Duration::from_secs(1));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3063,6 +3111,9 @@ mod tests {
             ("POST", "/safety/test"),
             ("GET", "/setup"),
             ("PUT", "/setup"),
+            ("GET", "/setup/profiles"),
+            ("PUT", "/setup/profiles"),
+            ("POST", "/setup/switch"),
             ("POST", "/setup/search"),
         ] {
             let (status, v) = call(&app, method, &format!("/api/v1{path}"), None).await;
@@ -3093,6 +3144,17 @@ mod tests {
             let (status, cookie, _) = send("POST", "/session", "", Some(who)).await;
             assert_eq!(status, StatusCode::OK);
             let cookie = cookie.unwrap();
+            for (method, path) in [
+                ("GET", "/setup/profiles"),
+                ("PUT", "/setup/profiles"),
+                ("POST", "/setup/switch"),
+            ] {
+                assert_eq!(
+                    send(method, path, &cookie, Some(json!({}))).await.0,
+                    StatusCode::FORBIDDEN,
+                    "{name} {path}"
+                );
+            }
             let plan =
                 json!({"camera":"guide","steps":[{"seconds":2.0,"count":3,"image_type":"light"}]});
             let before = rig.journal().recent(None, 20).unwrap();

@@ -1666,7 +1666,7 @@ describe('the console', () => {
   };
 
   /** A daemon whose equipment may be changed, as `state` says. */
-  function stubSetup(state: Partial<SetupState> = {}, role: Session['role'] = 'configure') {
+  function stubSetup(state: Partial<SetupState> = {}, role: Session['role'] = 'configure', profiles: {name: string; setup: Setup}[] = []) {
     const found = {
       cameras: [{ model: 'ZWO ASI2600MM Pro', direct_usb: true }],
       focusers: ['0A0B'],
@@ -1677,6 +1677,7 @@ describe('the console', () => {
     const answers: Record<string, unknown> = {
       'api/v1/session': { accounts: false, name: null, role },
       'api/v1/setup': { setup: NO_SETUP, fixed: null, problem: null, ...state },
+      'api/v1/setup/profiles': { revision: 7, profiles },
       'api/v1/setup/search': found,
       'api/v1/setup/dialog': true,
       'api/v1/setup/discover': [
@@ -1811,12 +1812,45 @@ describe('the console', () => {
     });
   });
 
+  it('compares drivers, restores a draft after editing and requires a separate switch', async () => {
+    const user = userEvent.setup();
+    const saved: Setup = {
+      ...NO_SETUP,
+      main_camera: { model: 'Mono', serial: null, direct_usb: false,
+        driver: { via: 'indi', device: 'CCD', address: 'field:7624' } },
+      guide_camera: { model: 'Guide', serial: null, direct_usb: false,
+        driver: { via: 'ascom', device: { prog_id: 'ASCOM.Guide.Camera', bits: 64 } } },
+      focuser: { serial: null, overshoot: 40, approach: 'outward',
+        driver: { via: 'alpaca', device: { address: 'rig:1122', number: 5 } } },
+    };
+    const fetch = stubSetup({}, 'configure', [{ name: 'Field', setup: saved }]);
+    open('/setup', []);
+    const panel = within(await screen.findByRole('region', { name: 'Saved setups' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Rig' }), 'simulated');
+    await user.selectOptions(panel.getByLabelText('Saved setup'), 'Field');
+    const changes = panel.getByRole('table');
+    expect(changes).toHaveTextContent('INDI · field:7624 · CCD');
+    expect(changes).toHaveTextContent('ASCOM.Guide.Camera · 64-bit');
+    expect(changes).toHaveTextContent('Alpaca · rig:1122 · #5');
+    await user.click(panel.getByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('combobox', { name: 'Rig' })).toHaveValue('real');
+    await user.click(panel.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('combobox', { name: 'Rig' })).toHaveValue('simulated');
+    await user.click(panel.getByRole('button', { name: 'Switch' }));
+    expect(panel.getByText('Unsaved edits will be lost.')).toBeVisible();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    await user.click(panel.getByRole('button', { name: 'Switch rig' }));
+    const sent = fetch.mock.calls.find(([url]) => url.endsWith('setup/switch'))!;
+    expect(JSON.parse(sent[1]!.body as string)).toEqual({ name: 'Field', revision: 7, current: NO_SETUP, saved });
+  });
+
   it('says why the equipment cannot be changed, and what is wrong with it', async () => {
     stubSetup({ fixed: 'It is on the command line', problem: 'regain-device is missing' });
     open('/setup', []);
     expect(await screen.findByText('It is on the command line.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('regain-device is missing');
     expect(screen.getByRole('button', { name: 'Save & connect' })).toBeDisabled();
+    expect(screen.queryByRole('region', { name: 'Saved setups' })).toBeNull();
   });
 
   it('offers no change of the equipment to who may not make one', async () => {

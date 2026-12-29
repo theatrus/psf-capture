@@ -1669,6 +1669,48 @@ impl Mcp {
         self.get(&context, "/setup").await
     }
 
+    /// Local named equipment and optical setups. Compare with get_setup before switching.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_setups(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/setup/profiles").await
+    }
+
+    /// Create, update or remove a named setup without affecting the connected devices.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = false))]
+    async fn edit_setup(
+        &self,
+        Parameters(edit): Parameters<capture_types::ProfileEdit>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        either(
+            self.call(
+                &context,
+                Method::PUT,
+                "/setup/profiles".into(),
+                Some(json_of(&edit)),
+            )
+            .await,
+        )
+    }
+
+    /// Connect a saved setup after comparing its settings with get_setup. Requires idle equipment.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = false))]
+    async fn switch_setup(
+        &self,
+        Parameters(choice): Parameters<capture_types::ProfileSwitch>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        either(
+            self.call(
+                &context,
+                Method::POST,
+                "/setup/switch".into(),
+                Some(json_of(&choice)),
+            )
+            .await,
+        )
+    }
+
     /// Changes which equipment the rig has. This is the whole setup, not a
     /// change to it: start from the one in get_setup, or what you leave out
     /// is gone. Refused while a device is in use. The daemon answers, lets

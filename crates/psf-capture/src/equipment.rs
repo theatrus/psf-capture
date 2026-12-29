@@ -16,6 +16,7 @@ use capture_driver_regain::{
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::sky::Sky;
+use capture_server::Equipment;
 use capture_store::Journal;
 use capture_types::{
     DeviceClass, DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver,
@@ -236,6 +237,22 @@ fn config(command_deadline: Duration) -> OwnerConfig {
     }
 }
 
+fn needs_workers(setup: &Setup) -> bool {
+    setup
+        .mount
+        .as_ref()
+        .is_some_and(|m| !matches!(m.connection, MountConnection::Driver { .. }))
+        || [&setup.main_camera, &setup.guide_camera]
+            .into_iter()
+            .flatten()
+            .any(|c| c.driver.is_none())
+        || setup.focuser.as_ref().is_some_and(|f| f.driver.is_none())
+        || setup
+            .filter_wheel
+            .as_ref()
+            .is_some_and(|w| w.driver.is_none())
+}
+
 impl Parts {
     fn workers(&self) -> Result<Workers> {
         let workers = workers(self.workers.as_deref(), self.simulate_workers)?;
@@ -259,19 +276,7 @@ impl Parts {
         if let Some(optics) = &setup.optics {
             rig.set_optics(DeviceId::new("main-camera"), optics.clone());
         }
-        let native = setup
-            .mount
-            .as_ref()
-            .is_some_and(|m| !matches!(m.connection, MountConnection::Driver { .. }))
-            || [&setup.main_camera, &setup.guide_camera]
-                .into_iter()
-                .flatten()
-                .any(|c| c.driver.is_none())
-            || setup.focuser.as_ref().is_some_and(|f| f.driver.is_none())
-            || setup
-                .filter_wheel
-                .as_ref()
-                .is_some_and(|w| w.driver.is_none());
+        let native = needs_workers(setup);
         let workers = native.then(|| self.workers()).transpose()?;
         // the mount first: the simulated cameras look where it points
         if let Some(mount) = &setup.mount {
@@ -555,7 +560,37 @@ struct Inner {
     workers: Option<Workers>,
 }
 
+mod profiles;
+
 impl RigSetup {
+    // Callers hold the edit lock from comparison through the atomic write.
+    fn apply_setup(&self, setup: Setup) -> Result<SetupState, String> {
+        setup.check()?;
+        if setup.ascom_drivers().next().is_some() {
+            let found = ascom::com::discover().map_err(|e| e.to_string())?;
+            for (class, address) in setup.ascom_drivers() {
+                if !found.iter().any(|d|d.class==class && matches!(&d.driver,DriverChoice::Ascom{device}
+                    if device.bits==address.bits && device.prog_id.eq_ignore_ascii_case(&address.prog_id))) {
+                    return Err(format!("Choose an installed ASCOM driver for {class:?}"));
+                }
+            }
+        }
+        if let (Some(file), mut inner) = (&self.file, self.lock())
+            && (setup != inner.setup || inner.problem.is_some())
+        {
+            write(file, &setup).map_err(|e| format!("The setup was not kept: {e:#}"))?;
+            inner.setup = setup;
+            inner.problem = None;
+            drop(inner);
+            self.changes.send_modify(|changes| *changes += 1);
+        }
+        let state = self.state();
+        match &state.fixed {
+            Some(why) => Err(why.clone()),
+            None => Ok(state),
+        }
+    }
+
     fn new(parts: Parts, file: Option<PathBuf>, setup: Setup, problem: Option<String>) -> Self {
         Self {
             parts,
@@ -673,13 +708,13 @@ fn staying(before: &Setup, now: &Setup) -> Vec<&'static str> {
 }
 
 /// Writes the whole file or none of it.
-fn write(file: &Path, setup: &Setup) -> Result<()> {
+fn write(file: &Path, setup: &impl serde::Serialize) -> Result<()> {
     let new = file.with_extension("new");
     std::fs::write(&new, serde_json::to_vec_pretty(setup)?)?;
     std::fs::rename(&new, file).with_context(|| format!("Could not write {}", file.display()))
 }
 
-impl capture_server::Equipment for RigSetup {
+impl Equipment for RigSetup {
     fn state(&self) -> SetupState {
         let inner = self.lock();
         let fixed = "Setup locked by command line. Restart without equipment flags to edit";
@@ -693,29 +728,22 @@ impl capture_server::Equipment for RigSetup {
 
     fn change(&self, setup: Setup) -> Result<SetupState, String> {
         let _editing = self.editing()?;
-        if setup.ascom_drivers().next().is_some() {
-            let found = ascom::com::discover().map_err(|e| e.to_string())?;
-            for (class, address) in setup.ascom_drivers() {
-                if !found.iter().any(|d|d.class==class && matches!(&d.driver,DriverChoice::Ascom{device}
-                    if device.bits==address.bits && device.prog_id.eq_ignore_ascii_case(&address.prog_id))) {
-                    return Err(format!("Choose an installed ASCOM driver for {class:?}"));
-                }
-            }
-        }
-        if let (Some(file), mut inner) = (&self.file, self.lock())
-            && (setup != inner.setup || inner.problem.is_some())
-        {
-            write(file, &setup).map_err(|e| format!("The setup was not kept: {e:#}"))?;
-            inner.setup = setup;
-            inner.problem = None;
-            drop(inner);
-            self.changes.send_modify(|changes| *changes += 1);
-        }
-        let state = self.state();
-        match &state.fixed {
-            Some(why) => Err(why.clone()),
-            None => Ok(state),
-        }
+        self.apply_setup(setup)
+    }
+
+    fn profiles(&self) -> Result<capture_types::SetupProfiles, String> {
+        self.read_profiles()
+    }
+
+    fn edit_profile(
+        &self,
+        edit: capture_types::ProfileEdit,
+    ) -> Result<capture_types::SetupProfiles, String> {
+        self.keep_profile(edit)
+    }
+
+    fn switch_profile(&self, choice: capture_types::ProfileSwitch) -> Result<SetupState, String> {
+        self.activate(choice)
     }
 
     fn dialog(&self, request: capture_types::DriverDialog) -> Result<(), String> {
@@ -758,7 +786,6 @@ impl capture_server::Equipment for RigSetup {
 mod tests {
     use super::*;
     use crate::ImageArgs;
-    use capture_server::Equipment;
     use capture_types::{CameraSetup, DeviceCommand, FocuserSetup, ImageType, JournalRecord};
 
     #[test]
@@ -901,6 +928,186 @@ mod tests {
         assert!(broken.build().unwrap().rig.devices().is_empty());
         assert_eq!(broken.change(Setup::default()).unwrap().problem, None);
         assert!(open(None).state().problem.is_none());
+    }
+
+    fn edit(
+        revision: u32,
+        name: &str,
+        action: capture_types::ProfileAction,
+    ) -> capture_types::ProfileEdit {
+        capture_types::ProfileEdit {
+            revision,
+            name: name.into(),
+            action,
+        }
+    }
+
+    #[test]
+    fn named_setups_are_durable_and_switch_only_after_the_reviewed_comparison() {
+        use capture_types::{Optics, ProfileAction::*, ProfileSwitch};
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
+        let open = || RigSetup::kept_in(parts(Some(folder.path())), file.clone());
+        let rig = open();
+        let field = Setup {
+            optics: Some(Optics {
+                telescope: Some("Field scope".into()),
+                focal_length_mm: Some(580.),
+                ..Default::default()
+            }),
+            ..simulated()
+        };
+        let saved = rig
+            .edit_profile(edit(
+                0,
+                "Night",
+                Create {
+                    setup: field.clone(),
+                },
+            ))
+            .unwrap();
+        assert_eq!(*rig.changes.borrow(), 0);
+        assert!(!file.exists());
+        let rig = open();
+        assert_eq!(rig.profiles().unwrap(), saved);
+        assert!(
+            rig.edit_profile(edit(1, "night", Create { setup: simulated() }))
+                .is_err()
+        );
+        assert!(rig.edit_profile(edit(0, "Night", Remove {})).is_err());
+        assert!(
+            rig.edit_profile(edit(
+                1,
+                "Night",
+                Update {
+                    setup: Setup {
+                        simulate: true,
+                        ..focuser()
+                    }
+                }
+            ))
+            .is_err()
+        );
+        let mut choice = ProfileSwitch {
+            revision: 1,
+            name: "Night".into(),
+            current: Setup::default(),
+            saved: field.clone(),
+        };
+        let choose = |saved, current| {
+            rig.switch_profile(ProfileSwitch {
+                saved,
+                current,
+                ..choice.clone()
+            })
+        };
+        assert!(choose(simulated(), Setup::default()).is_err());
+        assert!(choose(field.clone(), simulated()).is_err());
+        assert!(rig.state().setup.is_empty());
+        assert_eq!(rig.switch_profile(choice.clone()).unwrap().setup, field);
+        assert_eq!(open().state().setup, field);
+        assert_eq!(*rig.changes.borrow(), 1);
+        choice.current = field.clone();
+        rig.edit_profile(edit(1, "Night", Update { setup: simulated() }))
+            .unwrap();
+        assert!(rig.switch_profile(choice).is_err());
+        let left = rig.edit_profile(edit(2, "Night", Remove {})).unwrap();
+        assert!(left.profiles.is_empty());
+        assert_eq!(open().profiles().unwrap(), left);
+        assert_eq!(
+            open().state().setup,
+            field,
+            "deletion leaves the active rig alone"
+        );
+        assert_eq!(*rig.changes.borrow(), 1);
+
+        let bad = folder.path().join("setups.json");
+        std::fs::write(&bad, "bad data").unwrap();
+        assert!(
+            open()
+                .edit_profile(edit(0, "New", Create { setup: simulated() }))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(bad).unwrap(), "bad data");
+        assert_eq!(open().state().setup, field);
+    }
+
+    #[test]
+    fn a_failed_setup_switch_leaves_the_equipment_and_file_in_place() {
+        use capture_types::{ProfileAction::*, ProfileSwitch};
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
+        let rig = RigSetup::kept_in(
+            Parts {
+                workers: Some(folder.path().join("missing")),
+                ..parts(None)
+            },
+            file.clone(),
+        );
+        rig.change(simulated()).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let attempt = |revision: u32, name: &str, target: Setup| {
+            let book = rig
+                .edit_profile(edit(
+                    revision,
+                    name,
+                    Create {
+                        setup: target.clone(),
+                    },
+                ))
+                .unwrap();
+            let err = rig
+                .switch_profile(ProfileSwitch {
+                    revision: book.revision,
+                    name: name.into(),
+                    saved: target,
+                    current: simulated(),
+                })
+                .unwrap_err();
+            assert_eq!(std::fs::read(&file).unwrap(), original);
+            assert_eq!(rig.state().setup, simulated());
+            assert_eq!(*rig.changes.borrow(), 1);
+            err
+        };
+        assert!(attempt(0, "Offline", focuser()).contains("regain"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let reply = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut req = [0; 4096];
+            let n = socket.read(&mut req).unwrap();
+            assert!(
+                String::from_utf8_lossy(&req[..n])
+                    .to_lowercase()
+                    .starts_with("get /management/v1/configureddevices")
+            );
+            let empty = r#"{"Value":[],"ErrorNumber":0,"ErrorMessage":""}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{empty}",empty.len()).unwrap();
+        });
+        let camera = Setup {
+            main_camera: Some(CameraSetup {
+                model: "Absent".into(),
+                serial: None,
+                direct_usb: false,
+                driver: Some(DriverChoice::Alpaca {
+                    device: capture_types::AlpacaAddress { address, number: 5 },
+                }),
+            }),
+            ..Setup::default()
+        };
+        let why = attempt(1, "Observatory", camera);
+        reply.join().unwrap();
+        assert!(why.contains("Camera unavailable"), "{why}");
+
+        std::fs::create_dir(file.with_extension("new")).unwrap();
+        assert!(attempt(2, "Disconnected", Setup::default()).contains("not kept"));
+        let fixed = RigSetup::fixed(parts(None), simulated());
+        assert!(
+            fixed
+                .edit_profile(edit(0, "Test", Create { setup: simulated() }))
+                .is_err()
+        );
     }
 
     #[test]

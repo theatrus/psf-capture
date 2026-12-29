@@ -15,5 +15,5 @@ export function useSend() {
       setSending(false);
     }
   };
-  return { sending, error, send };
+  return { sending, error, send, clear: () => setError(null) };
 }

@@ -324,7 +324,7 @@ fn text(what: &str, value: &str) -> Result<(), String> {
 }
 
 impl Setup {
-    pub fn ascom_drivers(&self) -> impl Iterator<Item = (crate::DeviceClass, &AscomAddress)> {
+    pub fn bridge_drivers(&self) -> impl Iterator<Item = (crate::DeviceClass, &DriverChoice)> {
         use crate::DeviceClass::*;
         [
             (
@@ -352,16 +352,22 @@ impl Setup {
             ),
         ]
         .into_iter()
-        .filter_map(|(class, choice)| match choice? {
-            DriverChoice::Ascom { device } => Some((class, device)),
-            _ => None,
-        })
-        .chain(
-            self.rotator
-                .as_ref()
-                .and_then(|v| v.ascom.as_ref())
-                .map(|d| (Rotator, d)),
-        )
+        .filter_map(|(class, choice)| Some((class, choice?)))
+    }
+
+    pub fn ascom_drivers(&self) -> impl Iterator<Item = (crate::DeviceClass, &AscomAddress)> {
+        use crate::DeviceClass::Rotator;
+        self.bridge_drivers()
+            .filter_map(|(class, choice)| match choice {
+                DriverChoice::Ascom { device } => Some((class, device)),
+                _ => None,
+            })
+            .chain(
+                self.rotator
+                    .as_ref()
+                    .and_then(|v| v.ascom.as_ref())
+                    .map(|d| (Rotator, d)),
+            )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -498,7 +504,7 @@ impl MountSetup {
                 let port = address
                     .rsplit_once(':')
                     .map(|(_, port)| port.parse::<u16>());
-                if !matches!(port, Some(Ok(1..))) {
+                if !matches!(port, Some(Ok(1..))) || address.contains(['@', '/', '\\', '?', '#']) {
                     return Err("The mount's address is HOST:PORT".into());
                 }
             }

@@ -251,7 +251,12 @@ async fn guard_and_local_grant_both_limit_the_signed_in_browser() {
             identity,
             json!({"accounts":true,"name":user,"role":role,"live":true})
         );
-        for path in ["api/v1/setup", "api/v1/live", "api/v1/session/devices"] {
+        for path in [
+            "api/v1/setup",
+            "api/v1/setup/profiles",
+            "api/v1/live",
+            "api/v1/session/devices",
+        ] {
             let code = live.get(user, path).await.status();
             assert!(matches!(code.as_u16(), 403 | 404), "{path} {code}");
         }

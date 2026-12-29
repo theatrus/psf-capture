@@ -1665,6 +1665,18 @@ The **Equipment** page of the console, `PUT /api/v1/setup` and the agents'
 - **One place decides.** If the command line names any equipment, only that
   does, and the page shows it without letting anyone change it. Otherwise it
   is `setup.json` in the data folder, written whole or not at all.
+- **Saved setups.** `GET /api/v1/setup/profiles` and `list_setups` return
+  the local equipment and optics with a revision. `PUT` or `edit_setup`
+  creates, updates or removes one entry in `setups.json` without changing
+  the live rig. The file contains only names, typed setups and a revision.
+  The configure role controls both files. Pairing, accounts, Live grants,
+  focus history and automation stay with the daemon.
+- **Compare before switching.** `POST /api/v1/setup/switch` and
+  `switch_setup` take the name, revision and both reviewed setups. A stale
+  comparison, unavailable network driver, missing worker or failed write
+  leaves the current rig in place. A switch checks the listed INDI and
+  Alpaca endpoints without connecting devices. Native USB discovery remains
+  an explicit, disruptive scan. Unplugged devices follow normal retries.
 - **A change makes a new rig.** A rig never changes once it is made, so
   everything that holds one stays as simple as it was. The daemon ends the
   old rig, makes the new one and serves it on the same port. The listener
@@ -1672,7 +1684,9 @@ The **Equipment** page of the console, `PUT /api/v1/setup` and the agents'
   the console gets a fresh snapshot when it connects again.
 - **It waits for nothing and interrupts nothing.** A change is refused while
   a device is busy or in use, or a run has not ended. A paused run would be
-  lost with its rig.
+  lost with its rig. Device reservations, active routines and Guard plans
+  also block a change. Ordinary commands cannot slip in during preflight.
+  Stop and safety remain available.
 - **Cameras that stay are kept cold.** Their settings outlive the old rig,
   and the new one cools them again. A camera of another model does not get
   them.

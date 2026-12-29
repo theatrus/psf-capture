@@ -1,3 +1,5 @@
+import NamedSetups from '../components/NamedSetups';
+import { useNamedSetups } from '../hooks/useNamedSetups';
 import DriverFields from '../components/DriverFields';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -218,7 +220,12 @@ function Form({ state }: { state: SetupState }) {
   const search = useSend();
   const save = useSend();
   const navigate = useNavigate();
-  const busy = search.sending || save.sending;
+  const catalog = useNamedSetups(state, draft, setDraft, save.clear);
+  useEffect(() => {
+    if (save.error) document.querySelector('.setup-form > .command-error')?.scrollIntoView?.({ block: 'center' });
+  }, [save.error]);
+  const [switching, lock] = useState(false);
+  const busy = switching || search.sending || save.sending;
   const known = found ?? NOTHING_FOUND;
   const { mount, main, guide, focuser, wheel, optics, rotator } = draft;
   const change = (to: Partial<SetupDraft>) => setDraft({ ...draft, ...to });
@@ -230,12 +237,19 @@ function Form({ state }: { state: SetupState }) {
   const setFocuser = (to: Partial<typeof focuser>) => change({ focuser: { ...focuser, ...to } });
   const setWheel = (to: Partial<typeof wheel>) => change({ wheel: { ...wheel, ...to } });
   return (
-    <form
+    <>
+    {!state.fixed && <NamedSetups catalog={catalog} busy={busy} lock={lock} />}
+    <form id="equipment-form"
       className="panel controls setup-form"
       aria-label="Equipment"
       onSubmit={(event) => {
         event.preventDefault();
         void save.send(async () => {
+          if (catalog.editing) {
+            await catalog.save(setupOf(draft));
+            document.querySelector('.saved-setups')?.scrollIntoView?.({ block: 'nearest' });
+            return;
+          }
           await changeSetup(setupOf(draft));
           void navigate('/devices');
         });
@@ -426,8 +440,13 @@ function Form({ state }: { state: SetupState }) {
           </Part>
         )}
         <div className="row">
-          <button type="submit" className="primary">Save & connect</button>
-          {!busy && <Link to="/devices">{state.fixed ? 'Back' : 'Cancel'}</Link>}
+          {catalog.editing ? <>
+            <button type="submit" className="primary">{catalog.submit}</button>
+            <button type="button" onClick={catalog.cancel}>Cancel</button>
+          </> : <>
+            <button type="submit" className="primary">Save & connect</button>
+            {!busy && <Link to="/devices">{state.fixed ? 'Back' : 'Cancel'}</Link>}
+          </>}
         </div>
       </fieldset>
       {save.error && (
@@ -436,6 +455,7 @@ function Form({ state }: { state: SetupState }) {
         </p>
       )}
     </form>
+    </>
   );
 }
 

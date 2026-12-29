@@ -17,17 +17,47 @@ fn refused(message: impl Into<String>) -> DeviceError {
 }
 
 impl Shared {
-    fn admission(&self) -> MutexGuard<'_, ()> {
+    fn admission(&self) -> MutexGuard<'_, bool> {
         self.admissions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn open_gate(&self) -> Result<MutexGuard<'_, bool>, DeviceError> {
+        let gate = self.admission();
+        if *gate {
+            return Err(refused("Wait for the rig to reconnect"));
+        }
+        Ok(gate)
+    }
+}
+
+/// Close admission before checking idle state and equipment. Never hold
+/// a mutex over driver discovery. A failed edit immediately reopens it.
+pub struct SetupChange<'a> {
+    shared: &'a Shared,
+    replaced: bool,
+}
+
+impl SetupChange<'_> {
+    /// Keep the old rig closed while the daemon brings up the replacement.
+    pub fn replaced(mut self) {
+        self.replaced = true;
+    }
+}
+
+impl Drop for SetupChange<'_> {
+    fn drop(&mut self) {
+        if !self.replaced {
+            *self.shared.admission() = false;
+        }
     }
 }
 
 impl DeviceHandle {
     /// A claim already in progress keeps the devices it acquired until
     /// it finishes restoring them. Only new work goes through this gate.
-    pub(super) fn access(&self, path: bool) -> Result<MutexGuard<'_, ()>, DeviceError> {
+    pub(super) fn access(&self, path: bool) -> Result<MutexGuard<'_, bool>, DeviceError> {
         let shared = &self.board.shared;
-        let gate = shared.admission();
+        let gate = shared.open_gate()?;
         let check = |id: &DeviceId, r: Option<&DeviceReservation>| {
             if let Some(r) = r {
                 if r.actor != operator::current() {
@@ -108,9 +138,18 @@ impl DeviceHandle {
 }
 
 impl Rig {
+    pub fn begin_setup(&self) -> Result<SetupChange<'_>, DeviceError> {
+        *self.shared.open_gate()? = true;
+        Ok(SetupChange {
+            shared: &self.shared,
+            replaced: false,
+        })
+    }
+
     /// The view used by automation also applies to the operator who
     /// reserved the device. Starting a run is not a manual command.
     pub fn available_path(&self, camera: &DeviceId) -> Result<(), DeviceError> {
+        let _gate = self.shared.open_gate()?;
         for device in self
             .get(&camera.0)
             .into_iter()
@@ -159,7 +198,7 @@ impl Rig {
         let device = self
             .get(&id.0)
             .ok_or_else(|| refused(format!("No device {id}")))?;
-        let _gate = self.shared.admission();
+        let _gate = self.shared.open_gate()?;
         if device.snapshot.borrow().reservation.is_some() {
             return Err(refused(format!("{id} is already reserved")));
         }

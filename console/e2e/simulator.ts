@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'polar'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar'): Promise<void>; stop(): Promise<void> };
 
 export async function port() {
   const server = createServer();
@@ -37,7 +37,7 @@ export const test = base.extend<{ simulator: Simulator }>({
     const simulator = {
       url,
       directory: data,
-      async start(mode?: 'editable' | 'polar') {
+      async start(mode?: 'editable' | 'saved' | 'polar') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
         const catalogs = mode === 'polar' ? resolve(data, 'sky') : data;
@@ -49,7 +49,7 @@ export const test = base.extend<{ simulator: Simulator }>({
         }
         child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
-          'run', ...(mode === 'editable' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', catalogs,
+          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));

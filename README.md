@@ -64,10 +64,19 @@ psf-capture run
 
 - **Scan USB** lists the native cameras, focusers, wheels and serial
   ports of the daemon's computer. Close other camera programs first.
+- **Save as** stores the form as a named setup. Pick a saved setup to see
+  changes, inspect **All settings**, **Edit** it or **Remove** it. These
+  actions leave the running rig alone.
+- **Switch** previews a reconnect. **Switch rig** applies the reviewed
+  equipment, travel limits and optics. Release reservations and end runs
+  first, including paused plans. Capture checks the selected network drivers,
+  installed ASCOM drivers and regain workers. It skips disruptive USB scans.
+  An unplugged native camera stays offline until it reconnects.
 - **Save & connect** connects the new rig at once, without a restart. It
   is refused while a run, guiding or anything else uses a device.
 - The daemon keeps the setup in `setup.json` in its data folder and connects
-  the same equipment the next time.
+  the same equipment the next time. Named copies live in `setups.json`.
+  Accounts, Live grants and Guard pairing stay separate.
 - A native camera that stays in the rig is cooled again as it was. Its
   cooler goes off for some seconds during a change or USB search.
 - With accounts, this takes one with the **configure** role.

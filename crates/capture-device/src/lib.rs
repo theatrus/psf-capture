@@ -35,7 +35,7 @@ pub use frame::{Frame, Metadata, Sensor, Shot};
 mod guide_window;
 pub use images::Images;
 pub use interrupt::Interrupt;
-pub use owner::{DeviceHandle, Guard, OwnerConfig, Rig};
+pub use owner::{DeviceHandle, Guard, OwnerConfig, Rig, SetupChange};
 
 use capture_types::{Backend, DeviceClass, DeviceCommand, DeviceState};
 
