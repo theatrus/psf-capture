@@ -564,6 +564,9 @@ The console is a React app in `console/`. It works on phones and desktops.
   Only a local console can register a notification worker. Sign-out clears
   the tab's alerts. Keep the console open and connected. Alerts can be
   missed when the browser sleeps or loses its link.
+- Set up [rig alerts](docs/alerts.md) for delivery with the console closed.
+  **Journal → Alerts** shows delivery status. A configure session can
+  choose **Send test**.
 
 The daemon also builds without the console and then serves build instructions.
 

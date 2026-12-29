@@ -193,6 +193,7 @@ fn tool_for(route: &str) -> &'static str {
         "POST /setup/discover" => "discover_drivers",
         "POST /stop" => "stop_all",
         "GET /journal" => "get_journal",
+        "GET /alerts" => "get_alerts",
         "GET /timings" => "get_timings",
         "GET /log" => "get_log",
         "GET /events" => "get_events",
@@ -201,7 +202,9 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 8] = [
+const FOR_PEOPLE: [&str; 9] = [
+    // Only someone at the console sends a test to the external receiver.
+    "POST /alerts/test",
     // Remote access belongs to the local configurator.
     "GET /live",
     "PUT /live",

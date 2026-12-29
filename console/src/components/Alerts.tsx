@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { alertFor } from '../alerts';
 import { AlertContext, useAlerts, type Alerts } from '../hooks/useAlerts';
 import { useRig, useRigStore } from '../hooks/useRig';
+import RigAlerts from './RigAlerts';
 import { Notifications, support } from '../notifications';
 
 export function AlertProvider({ children, live, identity }: { children: ReactNode; live: boolean; identity: string }) {
@@ -71,11 +72,11 @@ export function AlertPanel({ notices, filtered }: { notices: Alerts['list']; fil
   }, [list, read, filtered]);
 
   const note = {
-    off: 'Show targets and actions on this device while this tab stays connected.',
+    off: 'Notify this device while connected.',
     asking: 'Check browser permissions.',
-    on: 'On for this tab while connected.',
-    denied: 'Blocked by browser. Alerts stay here.',
-    unavailable: 'Browser alerts unavailable. Alerts stay here.',
+    on: 'On for this tab.',
+    denied: 'Blocked by browser.',
+    unavailable: 'Browser alerts unavailable.'
   }[delivery];
 
   return (
@@ -86,6 +87,7 @@ export function AlertPanel({ notices, filtered }: { notices: Alerts['list']; fil
           disabled={delivery === 'asking' || (delivery !== 'on' && (link !== 'live' || !session?.role))}
           onClick={toggle}>{delivery === 'on' ? 'Turn off' : 'Enable'}</button>}
       </div>
+      <RigAlerts />
       {notices.length > 0 && <>
         <div className="alert-options"><h3>This tab</h3>{!filtered && <button type="button" onClick={clear}>Clear alerts</button>}</div>
         <ol aria-label="Live alerts">

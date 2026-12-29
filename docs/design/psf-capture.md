@@ -725,8 +725,8 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
   The Sun and disk sources cannot make an unwatched plan attended.
 - **Cloud hold** watches image quality separately in a targeted run or a
   managed plan. It cannot grant permission to move or expose.
-- **Still to do** are opening the roof and notifying someone away from the
-  console.
+- [Rig alerts](../alerts.md) deliver status changes with the console closed.
+  Opening the roof remains tracked in [#89](https://github.com/theatrus/psf-capture/issues/89).
 
 #### Closing the roof as built
 
@@ -2344,8 +2344,8 @@ Focus page or the API.
 **Journal** lists actions, files and alerts. The bell shows new holds,
 failures, safety changes, recoveries and completed runs in this tab.
 Opt-in browser alerts use the authenticated event stream after its initial
-snapshot or the end of a replay. Sign-out clears the list. No alerts are sent
-to a third-party service. The page list below describes
+snapshot or the end of a replay. Sign-out clears the list. A separate
+[daemon webhook](../alerts.md) is off by default. The page list below describes
 the original design.
 
 ### Recommendation

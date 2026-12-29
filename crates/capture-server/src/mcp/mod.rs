@@ -698,6 +698,12 @@ impl Mcp {
         self.get(&context, &path).await
     }
 
+    /// Check rig alert delivery health and counters. Excludes receiver details.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_alerts(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/alerts").await
+    }
+
     /// Measured setup timings and their source journal IDs. Read only.
     #[tool(annotations(read_only_hint = true))]
     async fn get_timings(

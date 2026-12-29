@@ -20,6 +20,7 @@ mod guide_darks;
 mod metrics;
 mod mount_limits;
 pub use backlash::*;
+mod alerts;
 mod offsets;
 mod panel;
 mod polar;
@@ -36,6 +37,7 @@ mod safety;
 mod setup;
 mod timing;
 
+pub use alerts::*;
 pub use assistant::*;
 pub use camera::*;
 pub use cloud::*;

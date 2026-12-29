@@ -1786,6 +1786,16 @@ safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, 
  */
 export type Health = { version: string, uptime_seconds: number, devices: number, };
 
+export type AlertStatus = {
+/**
+ * A configured and running receiver worker.
+ */
+enabled: boolean, pending: number, sent: number, failed: number, dropped: number, last_sent_ms: number | null, last_attempt_ms: number | null,
+/**
+ * Static diagnosis or an HTTP status. Never a response body or URL.
+ */
+problem: string | null, testing: boolean, test_after_ms: number | null, test_ok: boolean | null, };
+
 /**
  * What an account may do. Each role may do what the ones before it may.
  */

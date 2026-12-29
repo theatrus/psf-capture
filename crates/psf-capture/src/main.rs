@@ -897,6 +897,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_preview_workers(std::env::current_exe()?)
             .with_catalogs(catalogs.clone())
             .with_ephemerides(folder.join("ephemerides"))
+            .with_alerts_in(&folder)
             .with_log(log.clone())
             .with_guiding_in(folder.join("guiding"))
             .with_safety_in(folder.clone())

@@ -80,6 +80,8 @@
 //! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
 //! | `POST /api/v1/exposures/{camera}/step` | Take one frame from pause |
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
+//! | `GET /api/v1/alerts` | Delivery health without credentials or network addresses |
+//! | `POST /api/v1/alerts/test` | Queue one test alert from a configure session on the console |
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
 //! | `GET /api/v1/setup/profiles` | List named setups for comparison. Configure role only |
@@ -180,6 +182,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 pub mod access;
 pub mod accounts;
+mod alerts;
 mod captures;
 mod console;
 pub mod live;
@@ -241,6 +244,7 @@ pub trait Equipment: Send + Sync {
 pub struct AppState {
     pub rig: Arc<Rig>,
     pub version: &'static str,
+    alerts: alerts::Delivery,
     previews: preview::Pool,
     stacks: captures::stack::Cache,
     reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
@@ -287,12 +291,19 @@ impl AppState {
             version,
             access: access.into(),
             equipment: None,
+            alerts: alerts::Delivery::default(),
             previews: preview::Pool::new(None),
             stacks: captures::stack::Cache::default(),
             reviewed: Arc::default(),
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
         }
+    }
+
+    /// Configure optional rig alerts. The destination is read locally only.
+    pub fn with_alerts_in(mut self, folder: &std::path::Path) -> Self {
+        self.alerts = alerts::Delivery::load(&folder.join("alerts.json"));
+        self
     }
 
     /// Read local Horizons tables at startup and on subsequent searches.
@@ -442,6 +453,8 @@ type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 fn rig_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/alerts", get(alerts::status))
+        .route("/alerts/test", post(alerts::test))
         .route("/report", get(report::inspect))
         .route("/timings", get(timings))
         .route("/captures", get(captures::list))
@@ -2055,6 +2068,7 @@ pub async fn serve(
     let guiding = guider.clone();
     let (director, safety) = (state.director.clone(), state.safety.clone());
     // before a plan goes on that has to ask it
+    let _alerts = state.alerts.start(&state.rig);
     exposures.watch_safety_hooks();
     safety.begin();
     director.begin();

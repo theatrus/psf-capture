@@ -1,4 +1,5 @@
 import type {
+  AlertStatus,
   AutomationState,
   PausePolicy, ReleasePolicy, PolicyHold, ReserveDevice, ReleaseDevice, DeviceReservation,
   AutofocusRequest,
@@ -169,6 +170,9 @@ export const signIn = (who: SignIn) =>
 export const makePairingCode = () => request<PairingCode>(`${SESSION}/pairing`, { method: 'POST' });
 
 export const signOut = () => request<null>(SESSION, { method: 'DELETE' });
+
+export const getAlertStatus = () => request<AlertStatus>('/alerts');
+export const sendTestAlert = () => request<AlertStatus>('/alerts/test', { method: 'POST' });
 
 export const getHealth = () => request<Health>('/health');
 

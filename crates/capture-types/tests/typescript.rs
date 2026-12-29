@@ -207,6 +207,7 @@ fn the_consoles_declarations_match_the_types() {
             RigEvent,
             EventKind,
             Health,
+            AlertStatus,
             Role,
             Session,
             SignedInDevice,
