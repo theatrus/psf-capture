@@ -1,5 +1,5 @@
 import { Palette, Star } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { captureUrl, frameUrl } from '../api/client';
 import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
@@ -8,6 +8,7 @@ import NativeTiles from './NativeTiles';
 interface FrameViewerProps {
   camera: DeviceId;
   capture?: number;
+  caption?: ReactNode;
   name: string;
   /** The daemon's run, which with the sequence names the frame. */
   run: string;
@@ -33,7 +34,7 @@ const MIN_RADIUS = 9;
  * has arrived, and the zoom stays where the person left it, so a run of
  * exposures can be watched at one star.
  */
-export default function FrameViewer({ camera, capture, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
+export default function FrameViewer({ camera, capture, caption, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
   const [color, setColor] = useState(true);
   const base = capture ? captureUrl(capture) : frameUrl(camera, run, frame.sequence);
   const src = frame.bayer && color ? base + '?color=true' : base;
@@ -44,6 +45,7 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
   const [kept, setKept] = useState<FrameAnalysis | null>(null);
   if (analysis && analysis !== kept && analysis.sequence === shown?.frame.sequence) setKept(analysis);
   const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, retry] = useState(0);
   // The bitmap's size: the frame's own, or smaller when the daemon binned it.
   const [bitmap, setBitmap] = useState<{ src: string; width: number; height: number } | null>(null);
   const [mode, setMode] = useState<'fit' | 'user'>('fit');
@@ -85,6 +87,7 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
 
   return (
     <section className="frame-viewer" aria-label="Frame">
+      {caption}
       <div
         className={`zoom-container ${zoom.hasOverflow ? 'has-overflow' : ''}`}
         ref={containerRef}
@@ -103,12 +106,12 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
         {/* Fetches the next picture. The one on screen changes once it has
             arrived. */}
         <img
-          key={src}
+          key={src + '-' + attempt}
           className="frame-probe"
           src={src}
           alt=""
           aria-hidden="true"
-          onLoad={() => setShown({ src, frame })}
+          onLoad={() => { setFailed(null); setShown({ src, frame }); }}
           onError={() => setFailed(src)}
         />
         {shown && (
@@ -170,12 +173,14 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
           </svg>
         )}
         {src !== shown?.src && (
-          <p className="frame-note" role="status">
+          <p className={failed === src && !shown ? 'frame-error' : 'frame-note'} role="status">
             {failed === src ? (capture ? 'File unavailable' : 'Frame unavailable') : 'Loading'}
           </p>
         )}
       </div>
-      <div className="viewer-controls">
+      {failed === src && !shown ? (
+        <button type="button" onClick={() => { setFailed(null); retry(n => n + 1); }}>Retry</button>
+      ) : <div className="viewer-controls">
         <button type="button" aria-label="Stars" title="Mark stars" aria-pressed={showStars} onClick={() => onShowStars(!showStars)}>
           <Star size={16} aria-hidden="true" />
           <span>Stars</span>
@@ -201,7 +206,7 @@ export default function FrameViewer({ camera, capture, name, run, frame, analysi
           </button>
           <span>{zoom.getZoomPercentage()}%</span>
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

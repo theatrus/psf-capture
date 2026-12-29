@@ -1302,12 +1302,7 @@ async fn guide_dark_preview(
     let frame = frame
         .map_err(ApiError::Device)?
         .ok_or_else(|| ApiError::NotFound(format!("Unknown guide dark {id}")))?;
-    let mut response = preview_response(frame, view, permit).await?;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    Ok(response)
+    preview_response(frame, view, permit).await
 }
 
 async fn edit_guide_darks(
@@ -1908,7 +1903,14 @@ async fn frame(
         .ok_or_else(|| {
             ApiError::NotFound(format!("{id} no longer has frame {name}, or never did"))
         })?;
-    preview_response(frame, view, permit).await
+    // Only the live frame URL includes the daemon session. A journal ID
+    // can be reused by another data folder at the same address.
+    let mut response = preview_response(frame, view, permit).await?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    Ok(response)
 }
 
 async fn preview_permit(s: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
@@ -1940,10 +1942,7 @@ async fn preview_response(
     Ok((
         [
             (header::CONTENT_TYPE, mime),
-            (
-                header::CACHE_CONTROL,
-                "private, max-age=31536000, immutable",
-            ),
+            (header::CACHE_CONTROL, "no-store"),
         ],
         data,
     )

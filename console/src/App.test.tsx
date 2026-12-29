@@ -1435,6 +1435,39 @@ describe('the console', () => {
     expect(screen.queryByText('Save pending')).toBeNull();
   });
 
+  it('restores only this camera’s last saved frame until the first live exposure', async () => {
+    const old = frame(2, { capture_id: 82, file: 'old.xisf' });
+    const fetch = stubFetch([]);
+    fetch.mockImplementation((url: string) => {
+      const data = url === 'api/v1/captures/82'
+        ? { camera: 'guide', frame: old, analysis: analysis(2), solve: null }
+        : url === 'api/v1/captures?limit=1&camera=guide'
+          ? [{ device: 'guide', record: { kind: 'frame_saved', issued: 82 } }]
+          : [];
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
+    });
+    open('/run/guide', [camera(null), camera(null, 'main')], null, [], [captureRun({ stage: 'running' })]);
+    const label = await screen.findByText('Last saved');
+    expect(label.parentElement).toHaveTextContent('XISF');
+    expect(label.parentElement?.querySelector('time')).toHaveAttribute('datetime', new Date(old.started_at_ms).toISOString());
+    expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview');
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeEnabled();
+    expect(screen.getByText('Next')).toBeVisible();
+    fireEvent.error(probe());
+    expect(screen.getByText('File unavailable')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Frame history' })).toBeEnabled();
+    const picker = () => screen.getByRole('combobox', { name: 'Camera' });
+    await userEvent.selectOptions(picker(), 'main');
+    expect(screen.getByText('No frame')).toBeVisible();
+    expect(probe()).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => url === 'api/v1/captures?limit=1&camera=main')).toBe(true);
+    await userEvent.selectOptions(picker(), 'guide');
+    await screen.findByText('Last saved');
+    send({ type: 'device', device: camera(frame(1)) });
+    expect(probe().getAttribute('src')).toMatch(/\/frames\/.*-1$/);
+    expect(screen.queryByText('Last saved')).toBeNull();
+  });
+
   it('keeps a saved frame selected while the run takes a new light and returns to Live', async () => {
     const old = frame(2, { capture_id: 82, file: 'old.fits', object: 'M 42', filter: 'Ha' });
     const fetch = stubFetch([]);

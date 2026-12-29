@@ -1044,7 +1044,8 @@ button.run-access {
   .run-preview:not(.reviewing):has(> .frame-info) > .review-tools { grid-column: 1 / -1; grid-row: 3; justify-content: space-between; }
   .run-preview:not(.reviewing) > .frame-info { grid-column: 1 / -1; }
 }
-.review-caption { font-size: .85rem; color: var(--color-text-secondary); }
+.review-caption { font-size: .85rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.review-caption strong { color: var(--color-primary); }
 .history-dialog,
 .hold-dialog,
 .check-dialog {
@@ -1464,6 +1465,14 @@ button.run-access {
 .frame-stars circle {
   fill: none;
   stroke: var(--color-status-good);
+}
+
+.frame-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--state-attention-fg);
 }
 
 .frame-note {

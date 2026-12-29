@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from './simulator';
 
@@ -1446,6 +1447,17 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await simulator.stop();
   await simulator.start('saved');
   await page.goto(simulator.url);
+  const latest = (await captures())[0].record;
+  const caption = page.locator('.review-caption');
+  const image = page.getByRole('img', { name: /^Frame / });
+  await expect(caption).toContainText('Last saved · FITS');
+  await expect(caption.locator('time')).toHaveAttribute('datetime', new Date(latest.frame.started_at_ms).toISOString());
+  await expect(image).toHaveAttribute('src', 'api/v1/captures/' + latest.issued + '/preview');
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await fits();
+  await button('Test frame').click();
+  await expect(caption).toHaveCount(0);
+  await expect(image).toHaveAttribute('src', /\/frames\//);
   await button('Frame history').click();
   const dialog = page.getByRole('dialog', { name: 'Frame history' });
   await expect(dialog.getByRole('button', { name: /FITS/ })).toHaveCount(1);
@@ -1453,8 +1465,35 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await fits();
   await dialog.getByRole('button', { name: /XISF/ }).click();
   await expect(page.locator('.review-caption')).toContainText('XISF');
-  await expect(page.getByRole('img', { name: /^Frame / })).toHaveJSProperty('naturalWidth', 800);
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
   await button('100%').click();
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);
   await fits();
+
+  // The same journal and URL must never give a stale preview after a file changes.
+  const root = resolve(simulator.directory, 'images');
+  const path = resolve(root, latest.file);
+  expect(path.startsWith(root + sep)).toBe(true);
+  const preview = await request.get(simulator.url + '/api/v1/captures/' + latest.issued + '/preview');
+  expect(preview.headers()['cache-control']).toContain('no-store');
+  await simulator.stop();
+  const bytes = await readFile(path);
+  const original = Buffer.from(bytes);
+  bytes[bytes.length - 1] ^= 1;
+  await writeFile(path, bytes);
+  await simulator.start('saved');
+  await page.goto(simulator.url);
+  await expect(page.getByText('File unavailable')).toBeVisible();
+  await expect(image).toHaveCount(0);
+  await rename(path, path + '.missing');
+  await page.reload();
+  await expect(page.getByText('File unavailable')).toBeVisible();
+  await expect(image).toHaveCount(0);
+  await expect(button('Frame history')).toBeEnabled();
+  await expect(button('Zoom in')).toHaveCount(0);
+  await fits();
+  await writeFile(path, original, { flag: 'wx' });
+  await button('Retry').click();
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await expect(button('Zoom in')).toBeEnabled();
 });

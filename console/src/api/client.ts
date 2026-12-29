@@ -118,8 +118,8 @@ const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
 export const getCapture = (id: number) => request<SavedCapture>(`/captures/${id}`);
 export const captureUrl = (id: number) => `${API}/captures/${id}/preview`;
 
-export function listCaptures(camera?: DeviceId, before?: number) {
-  const query = new URLSearchParams({ limit: '30' });
+export function listCaptures(camera?: DeviceId, before?: number, limit = 30) {
+  const query = new URLSearchParams({ limit: String(limit) });
   if (camera) query.set('camera', camera);
   if (before) query.set('before', String(before));
   return request<JournalEntry[]>(`/captures?${query}`);

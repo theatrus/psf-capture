@@ -73,11 +73,29 @@ function HistoryList({ camera, choose, close }: {
   );
 }
 
-function Saved({ id, showStars, onShowStars }: {
-  id: number;
-  showStars: boolean;
-  onShowStars: (value: boolean) => void;
-}) {
+type StarControls = { showStars: boolean; onShowStars: (value: boolean) => void };
+
+// Mounted only while the camera has no live frame. Keep this separate from
+// the operator's pinned History selection, which survives new exposures.
+export function LastSaved({ camera, children, ...stars }: StarControls & { camera: string; children: ReactNode }) {
+  const [id, setId] = useState<number>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void listCaptures(camera, undefined, 1).then(entries => {
+      const entry = entries?.[0];
+      if (current && entry?.device === camera && entry.record?.kind === 'frame_saved') {
+        setId(entry.record.issued);
+      }
+    }, () => { if (current) setFailed(true); });
+    return () => { current = false; };
+  }, [camera]);
+  if (failed) return <p className="empty-frame">History unavailable</p>;
+  if (id === undefined) return children;
+  return <Saved id={id} latestFor={camera} {...stars} />;
+}
+
+function Saved({ id, latestFor, showStars, onShowStars }: StarControls & { id: number; latestFor?: string }) {
   const [capture, setCapture] = useState<SavedCapture>();
   const [error, setError] = useState('');
   const { devices } = useRig();
@@ -86,33 +104,43 @@ function Saved({ id, showStars, onShowStars }: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = (attempt: number) => getCapture(id).then(data => {
       if (!current) return;
+      if (latestFor && data.camera !== latestFor) {
+        setError('Frame unavailable');
+        return;
+      }
       setCapture(data);
-      if (attempt < 3 && (!data.analysis || (data.frame.image_type === 'light' && !data.solve))) {
+      if (!latestFor && attempt < 3 && (!data.analysis || (data.frame.image_type === 'light' && !data.solve))) {
         timer = setTimeout(() => void read(attempt + 1), 1000 * 2 ** attempt);
       }
     }, e => { if (current && !attempt) setError(e.message); });
     void read(0);
     return () => { current = false; clearTimeout(timer); };
-  }, [id]);
+  }, [id, latestFor]);
   if (error) return <p className="empty-frame command-error" role="alert">{error}</p>;
   if (!capture) return <p className="empty-frame">Loading…</p>;
   const { frame, analysis, solve, camera } = capture;
   const name = devices.find(d => d.id === camera)?.name ?? camera;
+  const started = new Date(frame.started_at_ms);
+  const caption = (
+    <div className="review-caption">
+      {latestFor ? <strong>Last saved</strong> : name}{imageLabel(frame.file)} ·{' '}
+      {Number.isFinite(started.getTime())
+        ? <time dateTime={started.toISOString()}>{started.toLocaleString()}</time>
+        : 'Time unknown'}
+    </div>
+  );
   return (
     <>
-      <div className="review-caption">{name}{imageLabel(frame.file)} · {new Date(frame.started_at_ms).toLocaleString()}</div>
-      <FrameViewer camera={camera} name={name} capture={id} run="" frame={frame} analysis={analysis}
+      <FrameViewer caption={caption} camera={camera} name={name} capture={id} run="" frame={frame} analysis={analysis}
         showStars={showStars} onShowStars={onShowStars} />
       <FrameDetails showStars={showStars} frame={frame} analysis={analysis} solve={solve} review />
     </>
   );
 }
 
-export default function FrameReview({ camera, children, showStars, onShowStars }: {
+export default function FrameReview({ camera, children, showStars, onShowStars }: StarControls & {
   camera?: string;
   children: ReactNode;
-  showStars: boolean;
-  onShowStars: (value: boolean) => void;
 }) {
   const [query, setQuery] = useSearchParams();
   const selected = Number(query.get('capture'));

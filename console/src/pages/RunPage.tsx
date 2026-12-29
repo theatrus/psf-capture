@@ -9,7 +9,7 @@ import DeviceAccess, { ReservationLink } from '../components/DeviceAccess';
 import { equipment } from '../reservations';
 import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
-import FrameReview from '../components/FrameReview';
+import FrameReview, { LastSaved } from '../components/FrameReview';
 import FrameViewer from '../components/FrameViewer';
 import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
@@ -316,10 +316,12 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
             <FrameDetails showStars={showStars} frame={frame} analysis={state.last_analysis} solve={state.last_solve} />
           </>
         ) : (
-          <div className="empty empty-frame viewfinder">
-            <Aperture size={40} strokeWidth={1.5} aria-hidden="true" />
-            {camera.running?.command === 'expose' ? 'Exposing…' : 'No frame'}
-          </div>
+          <LastSaved key={`${session}/${camera.id}`} camera={camera.id} showStars={showStars} onShowStars={setShowStars}>
+            <div className="empty empty-frame viewfinder">
+              <Aperture size={40} strokeWidth={1.5} aria-hidden="true" />
+              {camera.running?.command === 'expose' ? 'Exposing…' : 'No frame'}
+            </div>
+          </LastSaved>
         )}
       </FrameReview>
       {measuring && camera.id === survey ? <SurveyProgress report={measuring} /> : <RunPanel

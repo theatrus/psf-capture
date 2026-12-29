@@ -508,6 +508,9 @@ The console is a React app in `console/`. It works on phones and desktops.
   select **Expose**. **100%** loads native pixels where you zoom.
   **Stars** marks measured stars. **Color** switches a Bayer frame to
   monochrome and back. **Fit** returns to the overview.
+- **Last saved** shows that camera’s latest saved frame and its time
+  until a live image arrives. If the file is missing or changed, restore
+  the original and tap **Retry**, or choose another frame in **History**.
 - **History** opens an earlier exposure while the current run continues.
   **Live** returns to the newest frame. The journal links to saved frames.
 - **Setup** opens Devices, Mount, Focus, Guiding, Plan and Safety.
