@@ -34,6 +34,7 @@ fn frame(image_type: ImageType) -> Frame {
 
 fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
     DeviceSummary {
+        network: None,
         id: DeviceId::new(id),
         class,
         name: format!("The {id}"),

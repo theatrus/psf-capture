@@ -94,7 +94,7 @@ impl Agent {
 /// The tool for each route in the API's own list.
 fn tool_for(route: &str) -> &'static str {
     match route {
-        "GET /session" | "GET /health" | "GET /devices" => "get_rig",
+        "GET /session" | "GET /health" | "GET /devices" | "GET /report" => "get_rig",
         "GET /devices/{id}" => "get_device",
         "GET /captures" => "list_captures",
         "GET /captures/{id}" | "GET /captures/{id}/preview" => "get_capture",

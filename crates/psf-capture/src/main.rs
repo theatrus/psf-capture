@@ -2,6 +2,7 @@
 
 mod bridge;
 mod equipment;
+mod inspect;
 mod service;
 mod watchdog;
 
@@ -99,12 +100,20 @@ enum Command {
         #[arg(long, default_value_t = 0.05)]
         hfr: f64,
     },
+    /// Show the running daemon, active runs and saved counts.
+    Status(inspect::Query),
+    /// Check the running rig without touching hardware.
+    Doctor(inspect::Query),
     /// Lists the serial ports, to find a mount's.
     Ports,
-    /// Lists the cameras, focusers, filter wheels and serial ports of this
-    /// computer. Stop the daemon and other camera programs first: looking
-    /// opens each camera.
+    /// Discover local devices, or read the daemon with --running.
+    /// For offline discovery, stop all camera programs first. It opens each camera.
     Devices {
+        /// Read the running daemon. Never open hardware.
+        #[arg(long)]
+        running: bool,
+        #[command(flatten)]
+        query: inspect::Query,
         /// The ZWO SDK library. Defaults to the one beside the worker, or
         /// else to N.I.N.A.'s.
         #[arg(long, value_name = "PATH")]
@@ -891,7 +900,12 @@ fn main() -> Result<()> {
     let subscriber = tracing_subscriber::registry().with(filter);
     match &command {
         // their replies have standard output to themselves
-        Command::Worker { .. } | Command::Mcp(_) | Command::ReplayFocus { .. } => subscriber
+        Command::Worker { .. }
+        | Command::Mcp(_)
+        | Command::ReplayFocus { .. }
+        | Command::Doctor(_)
+        | Command::Status(_)
+        | Command::Devices { .. } => subscriber
             .with(lines.with_ansi(false).with_writer(std::io::stderr))
             .init(),
         // nobody reads its output
@@ -959,6 +973,8 @@ fn main() -> Result<()> {
             runtime.shutdown_background();
             served
         }
+        Command::Status(query) => query.show(inspect::View::Status),
+        Command::Doctor(query) => query.show(inspect::View::Doctor),
         Command::Ports => {
             let ports = capture_driver_regain::serial_ports()?;
             if ports.is_empty() {
@@ -970,10 +986,19 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Devices {
+            running,
+            query,
             regain_sdk,
             regain_workers,
             regain_simulate,
         } => {
+            if running || query != inspect::Query::default() {
+                anyhow::ensure!(
+                    regain_sdk.is_none() && regain_workers.is_none() && !regain_simulate,
+                    "Use regain options for offline discovery only"
+                );
+                return query.show(inspect::View::Devices);
+            }
             let workers = equipment::workers(regain_workers.as_deref(), regain_simulate)?;
             let found = capture_driver_regain::search(&workers.with_sdk(regain_sdk))?;
             let list = |what: &str, devices: Vec<String>| {

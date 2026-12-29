@@ -54,6 +54,7 @@ impl Default for OwnerConfig {
 /// What the owner last read.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    network: Option<capture_types::NetworkLink>,
     pub connection: Connection,
     /// The command running now.
     pub running: Option<DeviceCommand>,
@@ -238,8 +239,17 @@ impl DeviceHandle {
     }
 
     pub fn summary(&self) -> DeviceSummary {
+        self.inspect().0
+    }
+
+    /// State and the motion interlock from the same reading, without I/O.
+    pub fn inspect(&self) -> (DeviceSummary, bool) {
         let path = self.board.shared.looks_through(&self.id);
-        summarize(&self.id, &self.info, &self.snapshot(), path)
+        let snapshot = self.snapshot();
+        (
+            summarize(&self.id, &self.info, &snapshot, path),
+            snapshot.motion_blocked,
+        )
     }
 
     /// How measuring each frame ends, from now on. A frame that made way
@@ -625,6 +635,7 @@ fn summarize(
     looks_through: Vec<DeviceId>,
 ) -> DeviceSummary {
     DeviceSummary {
+        network: s.network,
         id: id.clone(),
         class: info.class,
         name: info.name.clone(),
@@ -771,6 +782,7 @@ struct Owner {
 
 fn spawn(
     id: DeviceId,
+    network: Option<capture_types::NetworkLink>,
     driver: Box<dyn Driver>,
     config: OwnerConfig,
     shared: Arc<Shared>,
@@ -779,6 +791,7 @@ fn spawn(
     let info = driver.info();
     let (messages, inbox) = mpsc::channel();
     let (publish, snapshot) = watch::channel(Snapshot {
+        network,
         connection: Connection::Connecting,
         running: None,
         running_since_ms: None,
@@ -1396,6 +1409,18 @@ impl Rig {
         driver: Box<dyn Driver>,
         config: OwnerConfig,
     ) -> std::io::Result<()> {
+        self.add_linked(id, driver, config, None)
+    }
+
+    /// Remember the network dependency alongside the device state. The
+    /// connection address stays in the local setup.
+    pub fn add_linked(
+        &mut self,
+        id: DeviceId,
+        driver: Box<dyn Driver>,
+        config: OwnerConfig,
+        network: Option<capture_types::NetworkLink>,
+    ) -> std::io::Result<()> {
         if self.get(&id.0).is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
@@ -1413,7 +1438,14 @@ impl Rig {
                 },
             )
             .map_err(std::io::Error::other)?;
-        let (handle, thread) = spawn(id, driver, config, self.shared.clone(), &self.analysts)?;
+        let (handle, thread) = spawn(
+            id,
+            network,
+            driver,
+            config,
+            self.shared.clone(),
+            &self.analysts,
+        )?;
         self.shared.views().devices.insert(
             handle.id.clone(),
             (handle.info.clone(), handle.snapshot.clone()),

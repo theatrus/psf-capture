@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 /// A regain mount driver behind regain's position guard.
 pub struct RegainMount {
     name: String,
+    backend: Backend,
     /// Guarded, here or at the other end of a worker's pipes.
     mount: Box<dyn Mount>,
     /// A moment at which it was 0 h local sidereal time.
@@ -49,6 +50,7 @@ impl RegainMount {
     pub(crate) fn over(name: impl Into<String>, mount: Box<dyn Mount>) -> Self {
         Self {
             name: name.into(),
+            backend: Backend::Regain,
             mount,
             sidereal_zero_ms: None,
         }
@@ -72,7 +74,8 @@ impl RegainMount {
         // its sky starts at a set time, whatever the clock says
         let hours = simulation.mount.lst(Instant::now());
         let driver = regain_ioptron::IoptronMount::new(simulation)?;
-        let mount = Self::new("Simulated mount", Box::new(driver), state)?;
+        let mut mount = Self::new("Simulated mount", Box::new(driver), state)?;
+        mount.backend = Backend::Simulator;
         Ok(mount.with_sidereal_time(hours))
     }
 
@@ -121,7 +124,7 @@ impl Driver for RegainMount {
         DriverInfo {
             class: DeviceClass::Mount,
             name: self.name.clone(),
-            backend: Backend::Regain,
+            backend: self.backend,
         }
     }
 

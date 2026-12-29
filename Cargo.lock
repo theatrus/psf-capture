@@ -2307,6 +2307,7 @@ dependencies = [
  "dirs",
  "regain-ioptron",
  "regain-mount",
+ "reqwest",
  "rmcp",
  "rpassword",
  "seiza",

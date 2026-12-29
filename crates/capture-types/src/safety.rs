@@ -385,6 +385,9 @@ impl SafetyPhase {
 pub struct SafetySourceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub network: Option<crate::NetworkLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub limit: Option<SafetyLimit>,
     pub name: String,
     pub kind: SafetyKind,

@@ -1962,6 +1962,23 @@ describe('the console', () => {
     expect(screen.getByRole('status', { name: 'Safety' })).toHaveTextContent(/Weather override until/);
   });
 
+  it('marks remote equipment separately from a direct network connection', () => {
+    open('/devices', [
+      { ...camera(null, 'remote'), backend: 'indi', network: 'bridge' },
+      { ...camera(null, 'other'), backend: 'regain', network: 'direct' },
+      focuser,
+    ]);
+    expect(screen.getByText(/Remote bridge/)).toHaveClass('attention');
+    expect(screen.getByText(/other · Regain · Network/)).toBeInTheDocument();
+    expect(screen.getByText('focuser · Regain')).toBeInTheDocument();
+  });
+
+  it('shows when safety depends on a remote bridge', () => {
+    open('/safety', []);
+    send({ type: 'safety', safety: safety({ is: 'safe' }, [weather({ network: 'bridge' })]) });
+    expect(screen.getByText('Remote bridge')).toHaveClass('attention');
+  });
+
   it('shows an active override and expiry to viewers without offering controls', async () => {
     stubDaemon({ accounts: true, name: 'vic', role: 'view' });
     open('/safety', []);

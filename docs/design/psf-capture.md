@@ -250,7 +250,7 @@ Every device call returns one of six results, and callers handle each:
 | Alpaca | All | Devices that speak Alpaca themselves, such as PulsarFab's Wi-Fi devices, and devices on another computer behind a bridge such as ASCOM Remote | The `ascom-alpaca` crate's client in the daemon. A device is found by discovery or by a typed address, because discovery is lossy. See [Alpaca](#alpaca). |
 | Simulators | All | Every class | In process, with fault injection. |
 | PHD2 (comparison) | All | Guiding | PHD2's event server. PHD2 opens the guide camera and the mount itself, so it needs its own way to a device that a regain driver owns; see [Guiding](#guiding). The built-in guider is not a backend: it uses the cameras and mounts in the rows above. |
-| [INDI](https://github.com/theatrus/psf-capture/issues/1) (later, by demand) | Linux, macOS | Devices with no other route | An INDI client. |
+| [INDI](../indi.md) | All | Cameras, wheels, focusers and mounts | Capture's INDI client connects to a configured server. |
 
 The order is decided. A device uses its regain driver when one exists. On
 Windows, an ASCOM COM driver is the fallback. An Alpaca bridge is the
@@ -266,8 +266,8 @@ the rig's devices connect to. Every control loop and every safety
 response runs there, and none waits for PSF Guard, the tunnel or the
 console. A device behind a bridge on another computer is the one part of
 a rig that depends on a second computer and the network between them.
-**Proposed:** the console marks such a device, and `psf-capture doctor`
-warns when a mount, a roof or a safety source is reached that way.
+[Rig check](../../README.md#check-a-running-rig) marks direct network links and remote bridges. `psf-capture doctor`
+warns for a remote mount bridge, roof or enabled safety source.
 
 The per-device supervisor applies regain's rules to every backend:
 
@@ -1548,9 +1548,9 @@ camera, a ZWO EAF and an EFW. Nobody has tried PSF Capture with one.
   paused run is resumed after a crash with the same gain, and cold. A daemon
   that ends in good order turns the cooler off and forgets the target:
   otherwise the next start would cool a camera nobody asked for.
-- **`psf-capture devices`** lists what is connected. It is a command and not
-  part of the API, because ZWO's library opens every camera to name it, also
-  one that is exposing.
+- **`psf-capture devices`** discovers local hardware offline. ZWO's library
+  opens every camera to name it, including one that is exposing.
+  **`devices --running`** lists devices already owned by the daemon.
 - **Two cameras of the same model** need their serials. Without them both
   would open the first.
 - **Tried** with regain's simulators behind the real workers, and the
@@ -1722,8 +1722,9 @@ outdoor site can operate without a roof. No retry opens one.
 - **MCP** at `/api/mcp`, as in PSF Guard: each tool calls back through the
   same router, so roles apply to an agent too. It is
   [built](#agents-the-mcp-server-as-built).
-- **Command line.** `psf-capture status`, `devices`, `op run`, `doctor`
-  talk to the local daemon over the same API.
+- **Command line.** `psf-capture status`, `devices --running` and `doctor`
+  share `GET /api/v1/report` with the console. View access is enough.
+  `op run` remains planned.
 - **Reaching a rig.** On the local network, open the daemon's address.
   From elsewhere, [Guard Live](../live.md) tunnels to the rig through a
   relay beside PSF Guard and the optional Live panel link. The
@@ -2231,7 +2232,7 @@ The issues below link back to the design. Proposals still need a decision.
 | [Guiding](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aguiding) | [Star loss](https://github.com/theatrus/psf-capture/issues/23) |
 | [Imaging](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aimaging) | [Full resolution](https://github.com/theatrus/psf-capture/issues/10) · [Frame history](https://github.com/theatrus/psf-capture/issues/11) · [Flats](https://github.com/theatrus/psf-capture/issues/24) · [Write recovery](https://github.com/theatrus/psf-capture/issues/25) · [FITS headers](https://github.com/theatrus/psf-capture/issues/26) |
 | [Safety](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Asafety) | [Source limits](https://github.com/theatrus/psf-capture/issues/27) · [Cloud hold](https://github.com/theatrus/psf-capture/issues/28) |
-| [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |
+| [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Rig check](https://github.com/theatrus/psf-capture/issues/39) · [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |
 | [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) |
 
 ### Phase 0: foundations and spikes
@@ -2831,8 +2832,8 @@ tested on synthetic data in parallel with the rest of the work.
     against the rig's grants for this pairing. Guard readers are capped at
     view. Guard writers may operate if granted. Configure, local accounts
     and safety overrides stay on the rig.
-    Should `doctor` warn when a mount, a roof or a safety source sits
-    behind a bridge on another computer? (Recommended.)
+    `doctor` warns when a mount, roof or enabled safety source uses a
+    bridge outside loopback. The report excludes network addresses.
 11. **Roof.** PSF Capture commands the roof; the Director plugin never
     does. Agreed? Under an unsafe sky, should a suspect mount find home
     and then park, as proposed?

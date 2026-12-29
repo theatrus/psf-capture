@@ -209,6 +209,9 @@ impl Watched {
     fn state(&self) -> SafetySourceState {
         let e = &self.evidence;
         SafetySourceState {
+            network: alpaca::address(&self.source.address)
+                .ok()
+                .and_then(|u| capture_types::NetworkLink::Bridge.for_host(u.host_str()?)),
             limit: self.source.limit,
             name: self.source.name.clone(),
             kind: self.source.kind,

@@ -73,7 +73,7 @@ impl ServerHandler for Bridge {
     }
 }
 
-fn token(file: Option<&Path>) -> Result<Option<String>> {
+pub(super) fn token(file: Option<&Path>) -> Result<Option<String>> {
     let text = match file {
         Some(file) => std::fs::read_to_string(file)
             .with_context(|| format!("Could not read {}", file.display()))?,

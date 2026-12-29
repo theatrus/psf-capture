@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
 import { test } from './simulator';
 
@@ -242,4 +243,33 @@ test('solve three polar fields and finish from the phone', async ({ page, reques
   expect(result.before.error_arcmin).toBeLessThan(10);
   expect(result.stage.stage).toBe('done');
   expect((await (await request.get(api + '/captures')).json()).data).toHaveLength(0);
+});
+
+test('save a rig check during an exposure', async ({ page, simulator }) => {
+  await page.goto(simulator.url);
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Seconds').fill('60');
+  await step.getByLabel('Frames').fill('3');
+  await page.getByRole('button', { name: 'Start run' }).click();
+  await expect(page.locator('.run-now strong')).toContainText('Exposing');
+  await page.getByRole('link', { name: 'Setup', exact: true }).click();
+  await page.getByRole('button', { name: 'Rig check' }).click();
+  const report = page.getByRole('region', { name: 'Rig check' });
+  await expect(report.getByText(/No active monitor/)).toBeVisible();
+  await report.getByRole('button', { name: 'Refresh' }).click();
+  const save = report.getByRole('button', { name: 'Save JSON' });
+  await expect(save).toBeVisible();
+  await expect(report).toBeInViewport();
+  expect(await report.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  const download = page.waitForEvent('download');
+  await save.click();
+  const file = await download;
+  expect(file.suggestedFilename()).toMatch(/^psf-rig-\d+\.json$/);
+  const text = await readFile(await file.path(), 'utf-8');
+  expect(text).not.toContain('127.0.0.1');
+  expect(JSON.parse(text).runs[0]).toMatchObject({ stage: 'running', total: 3, taken: 0 });
+  await page.getByRole('link', { name: 'Run', exact: true }).click();
+  await expect(page.locator('.run-now strong')).toContainText('Exposing');
+  await page.locator('.stop-button').click();
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 });

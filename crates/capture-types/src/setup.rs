@@ -50,6 +50,15 @@ pub enum DriverChoice {
 }
 
 impl DriverChoice {
+    pub fn network(&self) -> Option<crate::NetworkLink> {
+        let bridge = crate::NetworkLink::Bridge;
+        match self {
+            Self::Ascom { .. } => None,
+            Self::Alpaca { device } => bridge.for_address(&device.address),
+            Self::Indi { address, .. } => bridge.for_address(address),
+        }
+    }
+
     pub fn check(&self) -> Result<(), String> {
         match self {
             Self::Ascom { device } => device.check(),
@@ -676,4 +685,37 @@ mod tests {
         kept.mount.as_mut().unwrap().longitude = f64::NAN;
         assert!(kept.check().is_err());
     }
+}
+
+#[test]
+fn only_links_outside_the_host_depend_on_the_network() {
+    use crate::NetworkLink::{Bridge, Direct};
+    for local in [
+        "localhost:7624",
+        "LOCALHOST.:7624",
+        "127.0.0.2:11111",
+        "[::1]:7624",
+        "[::ffff:127.0.0.1]:7624",
+    ] {
+        assert_eq!(Bridge.for_address(local), None, "{local}");
+    }
+    for address in [
+        "observatory.lan:7624",
+        "192.0.2.5:11111",
+        "[2001:db8::2]:7624",
+    ] {
+        let driver = DriverChoice::Indi {
+            address: address.into(),
+            device: "Camera".into(),
+        };
+        assert_eq!(driver.network(), Some(Bridge));
+        assert_eq!(Direct.for_address(address), Some(Direct));
+    }
+    let ascom = DriverChoice::Ascom {
+        device: AscomAddress {
+            prog_id: "ASCOM.Simulator.Camera".into(),
+            bits: 64,
+        },
+    };
+    assert_eq!(ascom.network(), None);
 }

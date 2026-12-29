@@ -522,3 +522,101 @@ fn a_crash_during_a_light_keeps_only_saved_frames_until_manual_resume() {
         json!([1, 1])
     );
 }
+
+fn inspect(daemon: &Daemon, cmd: &str) -> Command {
+    let mut command = Command::new(PROGRAM);
+    command.env_remove("PSF_CAPTURE_TOKEN").args([
+        cmd,
+        "--url",
+        &format!("http://{}", daemon.address),
+    ]);
+    command
+}
+
+fn inspected_json(command: &mut Command) -> Value {
+    let result = command.arg("--json").output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+#[test]
+fn inspection_reads_a_live_run_without_probing_or_touching_it() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    daemon.until(connected);
+    let run = json!({"camera":"main-camera","steps":[{"count":3,"seconds":30.0}]});
+    daemon.call("POST", "/exposures", Some(run));
+    daemon.until(|devices| {
+        devices
+            .iter()
+            .any(|d| d["id"] == "main-camera" && d["running"]["command"] == "expose")
+    });
+    let before = daemon.call("GET", "/journal", None);
+    let report = inspected_json(&mut inspect(&daemon, "doctor"));
+    let devices = report["devices"].as_array().unwrap();
+    assert!(devices.iter().any(|d| d["class"] == "mount"));
+    assert!(
+        devices
+            .iter()
+            .all(|d| d["backend"] == "simulator" && d["network"].is_null())
+    );
+    assert_eq!(report["runs"][0]["total"], 3);
+    assert_eq!(report["runs"][0]["stage"], "running");
+    assert_eq!(report["safety"], "unwatched");
+    assert!(!report.to_string().contains("127.0.0.1"));
+    let devices = inspected_json(inspect(&daemon, "devices").arg("--running"));
+    let camera = devices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "main-camera")
+        .unwrap();
+    assert_eq!(camera["command"], "expose");
+    assert_eq!(camera["connection"], "connected");
+    assert_eq!(camera["network"], Value::Null);
+    let status = inspect(&daemon, "status").output().unwrap();
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert!(
+        status.status.success() && text.contains("0/3 saved") && text.contains("expose"),
+        "{text}"
+    );
+    assert_eq!(daemon.call("GET", "/journal", None), before);
+    daemon.call("POST", "/stop", None);
+}
+
+#[test]
+fn inspection_accepts_only_a_valid_view_token_on_a_signed_in_rig() {
+    use capture_server::accounts::{Account, Accounts, FILE};
+    use capture_types::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let mut users = Accounts::default();
+    users
+        .add(Account::new("private-name", Role::Configure, "a good test password").unwrap())
+        .unwrap();
+    let (_, token) = users
+        .add_token("private-name", "private-label", Some(Role::View), None)
+        .unwrap();
+    users.save(&dir.path().join(FILE)).unwrap();
+    let file = dir.path().join("view.token");
+    std::fs::write(&file, format!("{token}\n")).unwrap();
+    let daemon = Daemon::start(dir.path(), &["--simulate"]);
+    for request in [
+        &mut inspect(&daemon, "status"),
+        inspect(&daemon, "doctor").env("PSF_CAPTURE_TOKEN", "wrong"),
+    ] {
+        let result = request.output().unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("View access required"));
+    }
+    let answer = inspected_json(inspect(&daemon, "status").arg("--token-file").arg(&file));
+    for secret in [&token, "private-name", "private-label"] {
+        assert!(!answer.to_string().contains(secret));
+    }
+    let devices = inspected_json(inspect(&daemon, "devices").env("PSF_CAPTURE_TOKEN", token));
+    assert!(!devices.as_array().unwrap().is_empty());
+}

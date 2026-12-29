@@ -19,7 +19,7 @@ use capture_imaging::sky::Sky;
 use capture_store::Journal;
 use capture_types::{
     DeviceClass, DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver,
-    FoundEquipment, MountConnection, MountSetup, Setup, SetupState,
+    FoundEquipment, MountConnection, MountSetup, NetworkLink, Setup, SetupState,
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -254,7 +254,17 @@ impl Parts {
                     mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
                 )),
             };
-            rig.add(DeviceId::new("mount"), driver, config(MOUNT_DEADLINE))?;
+            let network = match &mount.connection {
+                MountConnection::Driver { driver } => driver.network(),
+                MountConnection::Network { address } => NetworkLink::Direct.for_address(address),
+                _ => None,
+            };
+            rig.add_linked(
+                DeviceId::new("mount"),
+                driver,
+                config(MOUNT_DEADLINE),
+                network,
+            )?;
         }
         if let Some(rotator) = &setup.rotator {
             let driver: Box<dyn Driver> = match (&rotator.alpaca, &rotator.ascom) {
@@ -270,10 +280,14 @@ impl Parts {
                 }
                 _ => anyhow::bail!("Check rotator connection"),
             };
-            rig.add(
+            rig.add_linked(
                 DeviceId::new("rotator"),
                 driver,
                 config(Duration::from_secs(160)),
+                rotator
+                    .alpaca
+                    .as_ref()
+                    .and_then(|a| NetworkLink::Bridge.for_address(&a.address)),
             )?;
         }
         if setup.simulate {
@@ -339,7 +353,12 @@ impl Parts {
                 )),
             };
             rig.set_light_path(id.clone(), path);
-            rig.add(id, driver, config(CAMERA_DEADLINE))?;
+            rig.add_linked(
+                id,
+                driver,
+                config(CAMERA_DEADLINE),
+                camera.driver.as_ref().and_then(DriverChoice::network),
+            )?;
         }
         if let Some(focuser) = &setup.focuser {
             let driver: Box<dyn Driver> = match &focuser.driver {
@@ -358,10 +377,11 @@ impl Parts {
                 approach: focuser.approach,
                 overshoot: focuser.overshoot,
             };
-            rig.add(
+            rig.add_linked(
                 regain_id(rig, "focuser"),
                 Box::new(Compensated::new(driver, backlash)),
                 config(FOCUSER_DEADLINE),
+                focuser.driver.as_ref().and_then(DriverChoice::network),
             )?;
         }
         if let Some(wheel) = &setup.filter_wheel {
@@ -385,10 +405,11 @@ impl Parts {
                     wheel.filters.clone(),
                 )),
             };
-            rig.add(
+            rig.add_linked(
                 regain_id(rig, "filter-wheel"),
                 driver,
                 config(WHEEL_DEADLINE),
+                wheel.driver.as_ref().and_then(DriverChoice::network),
             )?;
         }
         Ok(())

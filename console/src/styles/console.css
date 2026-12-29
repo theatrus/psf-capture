@@ -607,6 +607,27 @@ details[open] > summary {
 }
 
 /* Devices */
+.device-actions {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.rig-check { margin-bottom: 1rem; }
+.rig-check h3 { margin-right: auto; font-variant-numeric: tabular-nums; }
+
+@container (max-width: 32rem) {
+  .devices-title .device-count { order: 1; flex-basis: 100%; }
+  .device-actions :is(button, .setup-link) { padding-inline: 0.6rem; }
+  .rig-check h3 { font-size: 0.9rem; }
+}
+
+@container (max-width: 23rem) {
+  .device-actions svg { display: none; }
+  .rig-check h3 { flex-basis: 100%; }
+}
+
 .device-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, max(19.75rem, (100% - 2rem) / 3)), 1fr));

@@ -97,7 +97,34 @@ and set **Driver** to **Alpaca**. You can mix native and network devices.
 Discovery only runs when requested. Use a trusted rig network for
 Alpaca HTTP. See [tested devices and measurements](docs/imagebytes.md).
 For all three, see [mount controls and recovery](docs/mount-drivers.md).
-The command-line options below select native devices and lock Setup.
+
+### Check a running rig
+
+Open **Setup → Devices → Rig check**. Use **Refresh** for a new snapshot
+or **Save JSON** for a bench log. The device cards below stay live.
+**Network** marks a direct TCP connection. **Remote bridge** marks an
+Alpaca or INDI host outside loopback. Verify how the mount, roof and
+safety monitor respond if that link drops.
+
+```sh
+psf-capture status
+psf-capture devices --running
+psf-capture doctor --json > rig.json
+```
+
+These read `GET /api/v1/report` without probing hardware. They use
+`http://127.0.0.1:7340` unless you set `--url`. For signed-in rigs,
+use a View token in `PSF_CAPTURE_TOKEN` or `--token-file PATH`.
+Tokens require loopback or HTTPS. All three accept `--json`.
+The report omits addresses, paths, credentials, driver messages,
+target names and coordinates. `doctor` exits nonzero on a failed request
+or a blocking finding. Warnings alone leave the exit code at zero.
+A clear report only reflects what the daemon has observed.
+
+### Discover local devices
+
+**Stop camera programs first.** Plain `devices` opens cameras.
+The following `run` options select native devices and lock Setup.
 
 To **connect real cameras, a focuser and a filter wheel** from the command
 line, see what there is, then name it:

@@ -14,6 +14,28 @@ export type DeviceClass = "camera" | "mount" | "focuser" | "filter_wheel" | "rot
 export type Backend = "regain" | "ascom" | "alpaca" | "indi" | "simulator";
 
 /**
+ * Hardware that needs a network connection beyond this computer.
+ * Omitted for local drivers, simulators and loopback servers.
+ */
+export type NetworkLink = "direct" | "bridge";
+
+export type RigReport = { version: string, os: string, arch: string, at_ms: number, uptime_seconds: number, site_configured: boolean, safety: string, guard: string, uploads_waiting: number, devices: Array<DeviceReport>, sources: Array<SourceReport>, runs: Array<RunReport>, findings: Array<Finding>, };
+
+export type DeviceReport = { id: DeviceId, class: DeviceClass, backend: Backend, network: NetworkLink | null, connection: string, age_ms: number | null, command: string | null, claimed: boolean, motion_blocked: boolean, frame: number | null, };
+
+export type SourceReport = {
+/**
+ * One-based index in Safety, including disabled sources.
+ */
+source: number, kind: SafetyKind, enabled: boolean, network: NetworkLink | null, phase: SafetyPhase, permits: boolean, overridden: boolean, drill: boolean, };
+
+export type RunReport = { plan: boolean, camera: DeviceId | null, stage: string, taken: number, total: number | null, focus_next: boolean, action_next: RunAction | null, };
+
+export type Finding = { severity: Severity, subject: string, action: string, };
+
+export type Severity = "warning" | "blocked";
+
+/**
  * Whether the daemon can talk to the device.
  */
 export type Connection = { "state": "connecting" } | { "state": "connected" } | { "state": "faulted", reason: string, } | { "state": "lost", reason: string, };
@@ -21,7 +43,7 @@ export type Connection = { "state": "connecting" } | { "state": "connected" } | 
 /**
  * One device as the console lists it.
  */
-export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
+export type DeviceSummary = { network?: NetworkLink, id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
 /**
  * The command the device is running now. Its state is not read
  * meanwhile. Another command waits for this one to end; an abort ends
@@ -1794,7 +1816,7 @@ export type SafetyPhase = "unknown" | "confirming" | "safe" | "grace" | "doubtfu
 /**
  * How one source stands.
  */
-export type SafetySourceState = { limit?: SafetyLimit, name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean,
+export type SafetySourceState = { network?: NetworkLink, limit?: SafetyLimit, name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean,
 /**
  * The daemon may close this roof.
  */

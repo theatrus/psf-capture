@@ -435,6 +435,7 @@ impl Mcp {
         let mut rig = serde_json::Map::new();
         for (name, path) in [
             ("daemon", "/health"),
+            ("report", "/report"),
             ("you", "/session"),
             ("devices", "/devices"),
             ("exposure_runs", "/exposures"),

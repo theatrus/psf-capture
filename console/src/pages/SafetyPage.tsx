@@ -178,6 +178,7 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
   return (
     <article className="panel controls">
       <h3>{source.name}</h3>
+      {source.network === 'bridge' && <span className="attention">Remote bridge</span>}
       <dl className="frame-facts">
         <div>
           <dt>{words(KINDS, source.kind)}</dt>

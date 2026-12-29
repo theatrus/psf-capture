@@ -111,6 +111,8 @@ export default function DeviceCard({ device, showSlew = true }: { device: Device
       </header>
       <p className="muted">
         {device.id} · {simulated && device.backend !== 'simulator' && 'Simulated '}{words(device.backend)}
+        {device.network === 'bridge' && <span className="attention"> · Remote bridge</span>}
+        {device.network === 'direct' && ' · Network'}
       </p>
       {held_by && <p className="running">Busy · {held_by}</p>}
       {running && (

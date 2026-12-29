@@ -14,6 +14,7 @@
 //! | `GET /api/v1/session/devices` | List this account's signed-in browsers |
 //! | `DELETE /api/v1/session/devices/{id}` | End one other browser session |
 //! | `GET /api/v1/health` | Version, uptime and device count |
+//! | `GET /api/v1/report` | Read-only rig checks without addresses, paths or raw driver messages |
 //! | `GET /api/v1/devices` | Every device with its last state |
 //! | `GET /api/v1/devices/{id}` | One device |
 //! | `POST /api/v1/devices/{id}/commands` | Run a command; returns the device after it. A light may have to wait for autofocus first |
@@ -147,6 +148,7 @@ pub mod live;
 pub mod log;
 mod mcp;
 mod preview;
+mod report;
 
 /// The most journal entries one request returns.
 pub const JOURNAL_PAGE_MAX: usize = 1000;
@@ -371,6 +373,7 @@ type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 fn rig_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/report", get(report::inspect))
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
         .route("/captures/{id}/preview", get(captures::image))

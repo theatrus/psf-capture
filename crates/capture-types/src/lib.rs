@@ -16,6 +16,7 @@ mod metrics;
 mod mount_limits;
 mod offsets;
 mod polar;
+mod report;
 mod rotation;
 mod safety;
 mod setup;
@@ -29,6 +30,7 @@ pub use metrics::*;
 pub use mount_limits::*;
 pub use offsets::*;
 pub use polar::*;
+pub use report::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
@@ -66,6 +68,36 @@ pub enum DeviceClass {
     Weather,
     Switch,
     CoverCalibrator,
+}
+
+/// Hardware that needs a network connection beyond this computer.
+/// Omitted for local drivers, simulators and loopback servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkLink {
+    /// The device's own network connection, such as a mount's TCP port.
+    Direct,
+    /// A remote driver server, such as INDI or Alpaca.
+    Bridge,
+}
+
+impl NetworkLink {
+    /// Only a literal loopback or localhost is known to stay on this host.
+    /// Do not consult DNS while taking a device snapshot.
+    pub fn for_host(self, host: &str) -> Option<Self> {
+        let host = host.trim().trim_end_matches('.').trim_matches(['[', ']']);
+        let local = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback());
+        (!local && !host.is_empty()).then_some(self)
+    }
+
+    /// Driver addresses use host:port, with brackets around an IPv6 address.
+    pub fn for_address(self, address: &str) -> Option<Self> {
+        self.for_host(address.rsplit_once(':').map_or(address, |(host, _)| host))
+    }
 }
 
 /// Which route reaches the device.
@@ -107,6 +139,9 @@ pub enum Connection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub network: Option<NetworkLink>,
     pub id: DeviceId,
     pub class: DeviceClass,
     pub name: String,
@@ -2078,6 +2113,7 @@ mod tests {
     #[test]
     fn a_device_reads_as_the_console_expects() {
         let summary = DeviceSummary {
+            network: None,
             id: DeviceId::new("mount"),
             class: DeviceClass::Mount,
             name: "Simulated iOptron".into(),

@@ -13,6 +13,7 @@ import type {
   DirectorState,
   ExposureRequest,
   RunAction,
+  RigReport,
   SavedSequence,
   SavedCapture,
   ExposureRun,
@@ -110,6 +111,7 @@ export function listCaptures(camera?: DeviceId, before?: number) {
 export const EVENTS_URL = `${API}/events`;
 
 /** Who this browser is to the daemon. */
+export const getReport = () => request<RigReport>('/report');
 export const getSession = () => request<Session>(SESSION);
 export const listSessions = () => request<SignedInDevice[]>('/session/devices');
 export const endSession = (id: string) =>

@@ -194,6 +194,7 @@ fn a_worker_solves_the_frame_it_measured() {
     let solve = |worker: &mut Worker, mount: Option<MountState>| {
         let path: Vec<_> = mount
             .map(|mount| DeviceSummary {
+                network: None,
                 id: DeviceId::new("mount"),
                 class: DeviceClass::Mount,
                 name: "mount".into(),
