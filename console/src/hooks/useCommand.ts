@@ -1,4 +1,6 @@
 import { useCallback, useState } from 'react';
+import { useRig } from './useRig';
+import { blocked } from '../reservations';
 import { ApiError, sendCommand } from '../api/client';
 import type { DeviceCommand, DeviceSummary } from '../api/types';
 
@@ -13,7 +15,8 @@ export interface CommandFailure {
  * of them runs, while the device runs one from anywhere else, since another
  * would only wait behind it, and while an operation has it to itself.
  */
-export function useCommand({ id, running, held_by }: Pick<DeviceSummary, 'id' | 'running' | 'held_by'>) {
+export function useCommand({ id, running, held_by, reservation }: Pick<DeviceSummary, 'id' | 'running' | 'held_by' | 'reservation'>) {
+  const { session } = useRig();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<CommandFailure | null>(null);
 
@@ -35,5 +38,5 @@ export function useCommand({ id, running, held_by }: Pick<DeviceSummary, 'id' | 
     [id],
   );
 
-  return { busy: sending || running !== null || held_by !== null, failure, send };
+  return { busy: sending || running !== null || held_by !== null || blocked(session, reservation), failure, send };
 }

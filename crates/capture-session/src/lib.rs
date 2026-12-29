@@ -537,6 +537,7 @@ impl ExposureRuns {
     fn continue_run(&self, camera: &DeviceId, single: bool) -> Result<ExposureRun, DeviceError> {
         self.change(camera, |kept| {
             self.check_automation()?;
+            self.check_available(camera, kept.run.request.guide.as_ref())?;
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
             if single && !paused {
                 return Err(rejected("Pause the run before stepping"));
@@ -570,6 +571,7 @@ impl ExposureRuns {
     pub fn end(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
         self.change(camera, |kept| {
             // nobody works on a paused run
+            self.check_available(camera, kept.run.request.guide.as_ref())?;
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
             if paused {
                 reconcile(&self.rig, &mut kept.run)

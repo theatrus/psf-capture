@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import type { CameraState, Cooler, DeviceState, DeviceSummary } from '../api/types';
 import { commandText, dms, exposureTime, hms, meridianAt, words } from '../format';
+import DeviceAccess from './DeviceAccess';
 import { deviceName } from '../rig';
 import DeviceControls from './DeviceControls';
 
@@ -130,6 +131,7 @@ export default function DeviceCard({ device, showSlew = true }: { device: Device
         </dl>
       )}
       <DeviceControls device={device} showSlew={showSlew} />
+      <DeviceAccess devices={[device]} single />
     </article>
   );
 }

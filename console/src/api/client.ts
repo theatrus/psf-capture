@@ -1,6 +1,6 @@
 import type {
   AutomationState,
-  PausePolicy, ReleasePolicy, PolicyHold,
+  PausePolicy, ReleasePolicy, PolicyHold, ReserveDevice, ReleaseDevice, DeviceReservation,
   AutofocusRequest,
   AutofocusRun,
   OffsetCommand,
@@ -373,6 +373,14 @@ export const startPlan = (how: PlanStart) =>
     body: JSON.stringify(how),
   });
 
+export const reserveDevice = (input: ReserveDevice) =>
+  request<DeviceReservation>('/automation/reservations', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
+export const releaseDevice = (input: ReleaseDevice) =>
+  request<null>('/automation/reservations/release', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+  });
 export const pausePolicy = (input: PausePolicy) =>
   request<PolicyHold[]>('/automation/policies', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),

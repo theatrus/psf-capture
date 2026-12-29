@@ -3,6 +3,7 @@ import { Repeat2 } from 'lucide-react';
 import { startLoop } from '../api/client';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
+import { pathBlocked } from '../reservations';
 import { activeLoop } from '../rig';
 import LoopControls from './LoopControls';
 import type { DeviceSummary, ImageType } from '../api/types';
@@ -19,7 +20,7 @@ export default function ExposeControl({ camera, test = false, blocked = false, t
   blocked?: boolean;
   toolbar?: boolean;
 }) {
-  const { cameraLoops, link } = useRig();
+  const { cameraLoops, link, devices, session } = useRig();
   const preview = activeLoop(cameraLoops, camera.id);
   const latest = cameraLoops.find(p => p.request.camera === camera.id);
   const loop = useSend();
@@ -29,7 +30,7 @@ export default function ExposeControl({ camera, test = false, blocked = false, t
   const [save, setSave] = useState(!test);
   const value = Number(seconds);
   const exposing = camera.running?.command === 'expose';
-  const disabled = blocked || busy || loop.sending || link !== 'live' || !(value > 0);
+  const disabled = blocked || busy || pathBlocked(devices, camera.id, session) || loop.sending || link !== 'live' || !(value > 0);
   if (preview) {
     return (
       <div className="controls loop-active">

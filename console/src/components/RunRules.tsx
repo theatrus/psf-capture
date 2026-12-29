@@ -1,19 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { pausePolicy, releasePolicy } from '../api/client';
-import type { DirectorSettings, ExposureRequest, ExposureRun, PlanRun, PolicyHold, RunPolicy } from '../api/types';
-import { actorName, duration, ruleNames } from '../format';
+import type { DirectorSettings, ExposureRequest, ExposureRun, PlanRun, RunPolicy } from '../api/types';
+import { actorName, ruleNames } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-
-function Remaining({ hold }: { hold: PolicyHold }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const tick = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(tick);
-  }, []);
-  const left = Math.ceil((hold.until_ms - Math.max(hold.since_ms, now)) / 1000);
-  return <span title={new Date(hold.until_ms).toLocaleTimeString()}>{left > 0 ? duration(left) + ' left' : 'Checking…'}</span>;
-}
+import { Remaining, TimedControl } from './TimedControl';
 
 export default function RunRules({ camera, run, settings }: {
   camera: string;
@@ -24,8 +15,6 @@ export default function RunRules({ camera, run, settings }: {
   const mayOperate = useMayOperate();
   const { error, sending, send } = useSend();
   const [choice, choose] = useState<RunPolicy>();
-  const [minutes, setMinutes] = useState('15');
-  const [reason, setReason] = useState('');
   const focus = triggers.find(t => t.request.camera === camera);
   const list: RunPolicy[] = [];
   if (focus?.filter) list.push('filter');
@@ -43,8 +32,6 @@ export default function RunRules({ camera, run, settings }: {
       ('steps' in settings && !settings.steps.some(s => s.image_type === 'light'))) return null;
   if (!holds.length && (!policy || !mayOperate)) return null;
   const disabled = sending || link !== 'live';
-  const seconds = Math.round(Number(minutes) * 60);
-  const valid = Number.isInteger(Number(minutes) * 10) && seconds >= 6 && seconds <= 43200;
   return (
     <section className="run-rules controls" aria-label="Run rules">
       {holds.map(hold => (
@@ -62,29 +49,14 @@ export default function RunRules({ camera, run, settings }: {
       {mayOperate && policy && (
         <details>
           <summary>Pause rules</summary>
-          <form className="controls" onSubmit={e => {
-            e.preventDefault();
-            if (valid && !disabled) void send(async () => {
-              await pausePolicy({ run: scope, policy, seconds, ...(reason.trim() && { reason: reason.trim() }) });
-              setReason('');
-            });
-          }}>
-            <div className="row equal-fields">
-              <label>Rule
-                <select value={policy} onChange={e => choose(e.target.value as RunPolicy)}>
-                  {available.map(p => <option key={p} value={p}>{ruleNames[p]}</option>)}
-                </select>
-              </label>
-              <label>Minutes
-                <input type="number" min="0.1" max="720" step="0.1" inputMode="decimal" value={minutes}
-                  onChange={e => setMinutes(e.target.value)} />
-              </label>
-            </div>
-            <label>Reason
-              <input maxLength={120} placeholder="Optional" value={reason} onChange={e => setReason(e.target.value)} />
+          <TimedControl action="Pause rule" disabled={disabled}
+            onSend={timing => pausePolicy({ run: scope, policy, ...timing })}>
+            <label>Rule
+              <select value={policy} onChange={e => choose(e.target.value as RunPolicy)}>
+                {available.map(p => <option key={p} value={p}>{ruleNames[p]}</option>)}
+              </select>
             </label>
-            <button type="submit" disabled={disabled || !valid}>Pause rule</button>
-          </form>
+          </TimedControl>
         </details>
       )}
       {error && <p className="command-error" role="alert">{error}</p>}

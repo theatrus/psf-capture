@@ -44,6 +44,8 @@
 //! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
 //! | `POST /api/v1/guiding/stop` | End it |
 //! | `GET /api/v1/automation` | The current equipment hold, if any |
+//! | `POST /api/v1/automation/reservations` | Reserve a device and pause runs that need it |
+//! | `POST /api/v1/automation/reservations/release` | Release that device, leaving the runs paused |
 //! | `POST /api/v1/automation/policies` | Pause one automatic rule for this run |
 //! | `POST /api/v1/automation/policies/release` | Resume one paused rule by ID |
 //! | `POST /api/v1/automation/hold` | Hold all runs and the plan. Set interrupt to stop scheduled exposures |
@@ -419,6 +421,8 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/automation", get(automation))
+        .route("/automation/reservations", post(reserve_device))
+        .route("/automation/reservations/release", post(release_device))
         .route("/automation/policies", post(pause_policy))
         .route("/automation/policies/release", post(release_policy))
         .route("/automation/hold", post(hold_automation))
@@ -1387,6 +1391,26 @@ struct HoldAutomation {
 struct ReleaseAutomation {
     /// The current equipment hold's since_ms.
     since_ms: u64,
+}
+
+async fn reserve_device(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::ReserveDevice>, JsonRejection>,
+) -> ApiResult<capture_types::DeviceReservation> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .reserve_device(request)
+        .map_err(ApiError::Device)?))
+}
+
+async fn release_device(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::ReleaseDevice>, JsonRejection>,
+) -> ApiResult<()> {
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    s.rig.release_device(&request).map_err(ApiError::Device)?;
+    Ok(ok(()))
 }
 
 async fn pause_policy(
@@ -2859,6 +2883,8 @@ mod tests {
             ("POST", "/director/refresh"),
             ("POST", "/director/start"),
             ("GET", "/automation"),
+            ("POST", "/automation/reservations"),
+            ("POST", "/automation/reservations/release"),
             ("POST", "/automation/policies"),
             ("POST", "/automation/policies/release"),
             ("POST", "/automation/hold"),

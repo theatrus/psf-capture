@@ -283,7 +283,7 @@ impl Shared {
                     self.record(JournalRecord::MountLimit { reason: why });
                     let _ = mount.halt().await;
                     if let Err(e) = mount
-                        .command(DeviceCommand::Tracking { enabled: false })
+                        .protect(DeviceCommand::Tracking { enabled: false }, None)
                         .await
                     {
                         tracing::error!(error=%e,"tracking limit");

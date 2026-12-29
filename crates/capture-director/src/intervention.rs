@@ -266,6 +266,45 @@ impl Director {
         held
     }
 
+    /// Reserve one device, leaving independent cameras alone. The daemon
+    /// does not resume a paused run when manual access ends.
+    pub fn reserve_device(
+        &self,
+        request: capture_types::ReserveDevice,
+    ) -> Result<capture_types::DeviceReservation, DeviceError> {
+        let shared = &self.shared;
+        let mut now = shared.lock();
+        let settings = &now.kept.settings;
+        let affected = now.active_plan().is_ok_and(|run| {
+            !matches!(run.stage, PlanStage::Paused { .. } | PlanStage::Pausing {})
+        }) && report::camera(&shared.rig, settings).is_some_and(|camera| {
+            shared
+                .runs
+                .uses_device(&camera, settings.guide.as_ref(), &request.device)
+        });
+        let device = request.device.clone();
+        let hold = shared.runs.reserve_device(request)?;
+        if affected {
+            shared.wanted.send_replace(Wanted::Pause);
+            let saved = now
+                .edit_plan(|kept| {
+                    kept.paused = true;
+                    kept.pause_reason = Some(format!("{device} reserved"));
+                })
+                .map(|run| run.stage = PlanStage::Pausing {});
+            drop(now);
+            shared.publish();
+            if let Err(error) = saved {
+                let _ = shared.rig.release_device(&capture_types::ReleaseDevice {
+                    device,
+                    id: hold.id,
+                });
+                return Err(error);
+            }
+        }
+        Ok(hold)
+    }
+
     /// Require a fresh Resume for each plan and run, including after restart.
     pub fn release_automation(&self, since_ms: u64) -> Result<(), DeviceError> {
         let now = self.shared.lock();
@@ -295,6 +334,9 @@ impl Director {
         shared.ready(&camera, &settings)?;
         let mut now = shared.lock();
         shared.runs.check_automation()?;
+        shared
+            .runs
+            .check_available(&camera, settings.guide.as_ref())?;
         if !matches!(now.active_plan()?.stage, PlanStage::Paused { .. }) {
             return Err(rejected("Wait for the plan to pause"));
         }

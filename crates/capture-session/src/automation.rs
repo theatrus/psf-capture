@@ -23,6 +23,54 @@ pub(super) fn restore(rig: &Rig) -> Option<AutomationHold> {
 }
 
 impl ExposureRuns {
+    /// Take the same lock as Start and Resume. Mark only runs whose camera
+    /// or guide path actually depends on this device.
+    pub fn reserve_device(
+        &self,
+        request: capture_types::ReserveDevice,
+    ) -> Result<capture_types::DeviceReservation, DeviceError> {
+        let mut runs = lock(&self.runs);
+        let device = request.device.clone();
+        let hold = self.rig.reserve_device(request)?;
+        for kept in runs.values_mut() {
+            let run = &kept.run;
+            if run.stage.ended()
+                || matches!(run.stage, ExposureStage::Paused { .. })
+                || *kept.wanted.borrow() != Wanted::Frames
+            {
+                continue;
+            }
+            if self.uses_device(&run.request.camera, run.request.guide.as_ref(), &device) {
+                kept.wanted.send_replace(Wanted::Pause);
+                kept.run.stage = ExposureStage::Pausing {};
+                publish(&self.rig, &kept.run);
+            }
+        }
+        Ok(hold)
+    }
+
+    pub fn uses_device(
+        &self,
+        camera: &capture_types::DeviceId,
+        guide: Option<&capture_types::RunGuiding>,
+        device: &capture_types::DeviceId,
+    ) -> bool {
+        self.rig.uses(camera, device)
+            || guide.is_some_and(|g| self.rig.uses(&g.settings.camera, device))
+    }
+
+    pub fn check_available(
+        &self,
+        camera: &capture_types::DeviceId,
+        guide: Option<&capture_types::RunGuiding>,
+    ) -> Result<(), DeviceError> {
+        self.rig.available_path(camera)?;
+        if let Some(g) = guide {
+            self.rig.available_path(&g.settings.camera)?;
+        }
+        Ok(())
+    }
+
     pub fn automation_hold(&self) -> Option<AutomationHold> {
         *self.automation.lock().unwrap_or_else(|e| e.into_inner())
     }

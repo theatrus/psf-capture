@@ -1907,7 +1907,7 @@ Overrides are explicit, visible and temporary:
 | Skip target | The session asks the core for other work. | After one decision. |
 | Run now (autofocus, recenter, dither, flip) | Starts the operation at the next boundary, whatever the policy says. | After it runs. |
 | [Pause rules](../../README.md#pause-rules) | Run shows the owner, reason and countdown for each paused AF trigger, automatic dither or drift correction. Manual actions stay available. | On release, expiry, run end or daemon restart. |
-| Take a device | The operator holds one device; the session continues if it does not need it. | When released or after a set time. |
+| [Reserve device](../../README.md#reserve-device) | The owner takes one device once current work finishes. Only runs using the device pause. | On release, expiry or restart. Resume runs separately. |
 | Safety override | Ignores one safety source. | After a set time; never survives a restart. |
 
 **Commissioning** turns "does this rig work" into runs with recorded

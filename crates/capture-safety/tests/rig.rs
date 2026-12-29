@@ -1204,3 +1204,52 @@ async fn a_mount_that_moves_all_the_same_stops_the_roof() {
     assert_eq!(bench.server.times("PUT abortslew"), 1);
     bench.mount(|m| !m.slewing).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_cannot_block_safety_parking_or_warming() {
+    let bench = Bench::new(|s| SafetySettings {
+        warm_up: Some(WarmUp {
+            seconds: 1,
+            to_c: 4,
+        }),
+        ..s.weather(SafetyResponse::Park)
+    })
+    .await;
+    bench.until_safe().await;
+    let camera = bench.rig.get("camera").unwrap();
+    camera
+        .command(DeviceCommand::Cool { target_c: 0 })
+        .await
+        .unwrap();
+    bench.until("cold",|_|matches!(camera.snapshot().state,Some(DeviceState::Camera(c)) if c.temperature_c==Some(0.))).await;
+    let actor = CommandActor {
+        source: CommandSource::Console,
+        account: Some("Rowan".into()),
+        token_label: None,
+    };
+    capture_device::operator::run(actor, async {
+        for name in ["mount", "camera"] {
+            bench
+                .rig
+                .reserve_device(ReserveDevice {
+                    device: DeviceId::new(name),
+                    seconds: 300,
+                    reason: None,
+                })
+                .unwrap();
+        }
+    })
+    .await;
+    bench.safety.shut_down().unwrap();
+    bench.mount(|m| m.parked).await;
+    bench.until("done", |s| !s.acting).await;
+    assert_eq!(bench.acted(), [(SafetyAction::Parked, None)]);
+    assert!(bench.story().iter().any(|e| matches!(
+        e,
+        JournalRecord::CommandIssued {
+            command: DeviceCommand::CoolerOff {},
+            ..
+        }
+    )));
+    assert!(camera.summary().reservation.is_some());
+}

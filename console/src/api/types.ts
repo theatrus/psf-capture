@@ -57,6 +57,10 @@ running: DeviceCommand | null,
  */
 held_by: string | null,
 /**
+ * An operator is waiting for or using this device for manual work.
+ */
+reservation?: DeviceReservation,
+/**
  * The last state read, if any read has answered.
  */
 state: DeviceState | null,
@@ -70,6 +74,24 @@ age_ms: number | null,
  * and its filter wheel, as far as it has them.
  */
 looks_through: Array<DeviceId>, running_since_ms?: number, };
+
+export type ReserveDevice = { device: DeviceId,
+/**
+ * Includes the time spent waiting for the previous operation to finish.
+ */
+seconds: number, reason?: string, };
+
+export type ReleaseDevice = { device: DeviceId,
+/**
+ * A delayed release cannot end a later reservation.
+ */
+id: string, };
+
+export type DeviceReservation = { id: string, actor: CommandActor, since_ms: number, until_ms: number,
+/**
+ * Previously admitted work may finish. Wait for ready before intervening.
+ */
+ready: boolean, reason?: string, };
 
 export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState;
 
@@ -463,7 +485,7 @@ export type CommandActor = { source: CommandSource, account: string | null,
  */
 token_label: string | null, };
 
-export type JournalRecord = { "kind": "policy_paused", run: PolicyRun, hold: PolicyHold, } | { "kind": "policy_resumed", run: PolicyRun, policy: RunPolicy, expired: boolean, actor: CommandActor, } | { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "device_reserved", reservation: DeviceReservation, } | { "kind": "device_ready", id: string, } | { "kind": "device_released", id: string, actor: CommandActor, expired: boolean, } | { "kind": "policy_paused", run: PolicyRun, hold: PolicyHold, } | { "kind": "policy_resumed", run: PolicyRun, policy: RunPolicy, expired: boolean, actor: CommandActor, } | { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */

@@ -205,6 +205,7 @@ fn a_worker_solves_the_frame_it_measured() {
                 state: Some(DeviceState::Mount(mount)),
                 age_ms: Some(0),
                 held_by: None,
+                reservation: None,
                 looks_through: Vec::new(),
             })
             .into_iter()

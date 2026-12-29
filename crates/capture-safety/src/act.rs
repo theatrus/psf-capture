@@ -448,7 +448,7 @@ impl Shared {
             if c.temperature_c.is_some_and(|v| v > f64::from(target_c)) {
                 continue;
             }
-            d.command_unless_stopped(DeviceCommand::Cool { target_c }, stops)
+            d.protect(DeviceCommand::Cool { target_c }, Some(stops))
                 .await?;
         }
         Ok(())
@@ -486,10 +486,7 @@ impl Shared {
                     },
                 }
             }
-            if let Err(e) = d
-                .command_unless_stopped(DeviceCommand::CoolerOff {}, stops)
-                .await
-            {
+            if let Err(e) = d.protect(DeviceCommand::CoolerOff {}, Some(stops)).await {
                 problem = Some(format!("{} still cools: {e}", d.info().name));
             }
             problem
@@ -562,7 +559,7 @@ impl Shared {
                 false => Ok(()),
             };
             let stop = DeviceCommand::Tracking { enabled: false };
-            if let Err(e) = halted.and(device.command(stop).await) {
+            if let Err(e) = halted.and(device.protect(stop, None).await) {
                 tracing::warn!(error = %e, "the mount does not stop yet");
             }
             let stands = async {
@@ -583,7 +580,7 @@ impl Shared {
             return Ok(());
         }
         self.step(SafetyStep::Parking);
-        device.command(DeviceCommand::Park {}).await?;
+        device.protect(DeviceCommand::Park {}, None).await?;
         let stops = device.stops();
         let arrives = async {
             loop {

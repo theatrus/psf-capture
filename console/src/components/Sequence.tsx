@@ -20,6 +20,7 @@ import TargetFields from './TargetFields';
 import { flipDraft, flipOf, isTimed } from '../flip';
 import { dms, duration, hms, nextStep, runEnded, runLeft, stepName, words } from '../format';
 import { guideCameras, mountDitherOf, pulseMount, runGuideDraft, runGuidingOf } from '../guide';
+import { reserved } from '../reservations';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { stepDraft, stepOf, type StepDraft, useRunDraft } from '../hooks/useRunDraft';
@@ -70,6 +71,7 @@ function StartForm({
   const { steps, rounds, center, draftTarget, draftFlip, draftGuide } = draft;
   const { sending, error, send } = useSend();
   const guide = runGuidingOf(draftGuide);
+  const taken = reserved(devices, camera, guide?.settings.camera);
   const pulse = pulseMount(devices, camera);
   const dither = mountDitherOf(draftGuide);
   const flip = center ? flipOf(draftFlip) : null;
@@ -140,7 +142,7 @@ function StartForm({
         aria-label={active ? "Edit draft" : "New run"}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!active && complete && !sending && !busy && !automationHold) void send(() => startExposures(request));
+          if (!active && complete && !sending && !busy && !taken && !automationHold) void send(() => startExposures(request));
         }}
       >
         <ol className="run-steps">
@@ -258,7 +260,7 @@ function StartForm({
           </div>
           {!active && <div className="row run-start">
             <CheckRun request={request} disabled={sending || !complete} />
-            <button type="submit" className="primary" disabled={sending || !complete || busy || !!automationHold}>Start run</button>
+            <button type="submit" className="primary" disabled={sending || !complete || busy || taken || !!automationHold}>Start run</button>
           </div>}
         </div>
         {error && (

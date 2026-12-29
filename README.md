@@ -152,6 +152,31 @@ clears a queued sweep. `op queue main-camera dither` queues one dither.
 Other choices are `recenter` and `flip`. `op remove-action main-camera`
 clears that slot. These controls apply to local sequences.
 
+### Reserve device
+
+In **Run** or **Setup → Devices**, choose **Reserve device**. Select
+the device, set **Minutes** and choose **Reserve**. The current light
+finishes before a reservation on its camera, mount, filter wheel,
+rotator or focuser becomes ready. **Waiting** means a command, motion or
+earlier operation still has the device. End a manual loop or guiding
+session if needed. Wait for **Ready** and a paused run before intervening.
+Independent cameras continue.
+
+Only the reserving operator can start manual work on the device or
+release it. Local browsers without sign-ins share the local operator.
+Signed-in callers must use the same account and interface, including
+the token label when applicable. Safety, Stop and the watchdog keep
+priority. A reservation does not make it safe to touch moving equipment.
+
+Tap the device in the Run bar to review the reservation. **Release**,
+expiry or a daemon restart clears it. Inspect the rig before **Resume**.
+
+`POST /api/v1/automation/reservations` takes `device`, `seconds` (1–43200)
+and an optional `reason`. Read `reservation.ready` on the device before
+manual work. Pass `device` and the reservation's `id` to
+`POST /api/v1/automation/reservations/release`. The MCP tools are
+`reserve_device` and `release_device`.
+
 ### Pause rules
 
 In **Run**, open **Pause rules**. Choose a rule, set **Minutes**, and

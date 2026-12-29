@@ -375,6 +375,15 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(record.reason ? `Plan paused · ${record.reason}` : 'Plan paused');
     case 'plan_resumed':
       return line('Plan resumed');
+    case 'device_reserved': {
+      const r = record.reservation;
+      return line([`Reserved until ${new Date(r.until_ms).toLocaleTimeString()}`, actorName(r.actor),
+        !r.ready && 'Waiting', r.reason].filter(Boolean).join(' · '));
+    }
+    case 'device_ready':
+      return line('Ready for manual work');
+    case 'device_released':
+      return line('Released · ' + (record.expired ? 'Timer' : actorName(record.actor)));
     case 'policy_paused': {
       const h = record.hold;
       return line([`${ruleNames[h.policy]} paused until ${new Date(h.until_ms).toLocaleTimeString()}`,

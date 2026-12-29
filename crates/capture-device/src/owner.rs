@@ -10,6 +10,8 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
+#[path = "reservation.rs"]
+mod reservation;
 #[path = "storage.rs"]
 mod storage;
 use crate::Metadata;
@@ -66,6 +68,7 @@ pub struct Snapshot {
     pub motion_blocked: bool,
     /// The operation that has the device to itself.
     pub held_by: Option<String>,
+    pub reservation: Option<capture_types::DeviceReservation>,
 }
 
 /// How many results of a camera's measurements a slow reader may be behind.
@@ -79,6 +82,9 @@ struct Shared {
     bus: EventBus,
     images: Option<Arc<dyn Images>>,
     views: Mutex<Views>,
+    /// Serialize new reservations with direct dispatch and new claims. Never
+    /// wait here for an operation to finish. Stop and safety bypass this lock.
+    admissions: Mutex<()>,
     guard: OnceLock<Arc<dyn Guard>>,
 }
 
@@ -308,6 +314,7 @@ impl DeviceHandle {
 
     /// Lets an operation have the device to itself. Ends guiding it.
     pub(crate) fn hold(&self, hold: Hold) -> Result<(), DeviceError> {
+        let _access = self.access(true)?;
         let mut held = self.held();
         self.spare(&held)?;
         if let Some(guiding) = &held.pulses {
@@ -320,6 +327,7 @@ impl DeviceHandle {
 
     /// Lets an operation, and nothing else, send the mount guide pulses.
     pub(crate) fn hold_pulses(&self, hold: Hold) -> Result<(), DeviceError> {
+        let _access = self.access(true)?;
         let mut held = self.held();
         self.spare(&held)?;
         if let Some(Hold { by, .. }) = &held.pulses {
@@ -463,6 +471,10 @@ impl DeviceHandle {
         metadata: Option<Metadata>,
     ) -> Result<Option<FrameSummary>, DeviceError> {
         let sent = {
+            let _access = match &command {
+                DeviceCommand::Abort {} => None,
+                other => Some(self.access(matches!(other, DeviceCommand::Expose { .. }))?),
+            };
             let held = self.held();
             self.admit(&held, &command, stops)?;
             self.send(
@@ -657,6 +669,7 @@ fn summarize(
         running: s.running.clone(),
         running_since_ms: s.running_since_ms,
         held_by: s.held_by.clone(),
+        reservation: s.reservation.clone(),
         state: s.state.clone(),
         age_ms: s
             .read_at
@@ -812,6 +825,7 @@ fn spawn(
         read_at: None,
         motion_blocked: false,
         held_by: None,
+        reservation: None,
     });
     let board = Arc::new(Board {
         id: id.clone(),
@@ -1370,6 +1384,7 @@ impl Rig {
                 bus: EventBus::new(),
                 images,
                 views: Mutex::default(),
+                admissions: Mutex::default(),
                 guard: OnceLock::new(),
             }),
         }

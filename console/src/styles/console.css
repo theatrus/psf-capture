@@ -915,6 +915,20 @@ dd {
   font-weight: 600;
 }
 
+button.run-access {
+  min-width: 0;
+  justify-content: stretch;
+  justify-items: start;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.run-access > strong { color: var(--color-primary); max-width: 100%; overflow-wrap: anywhere; }
+.run-access > strong svg { vertical-align: middle; }
+.run-access:hover strong { text-decoration: underline; }
+#run-access:focus-visible { outline-offset: 3px; }
+
 .exposure-clock {
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
@@ -1141,10 +1155,14 @@ dd {
   border-bottom: 1px solid var(--color-row-divider);
 }
 
-.run-rules { padding-bottom: .75rem; border-bottom: 1px solid var(--color-row-divider); }
-.run-rules form { padding-top: .5rem; }
-.run-rules .equal-fields { grid-template-columns: minmax(0, 1fr) 6.5rem; }
-.run-rules form input { width: 100%; }
+.run-sidebar .device-access, .run-rules { padding-bottom: .75rem; border-bottom: 1px solid var(--color-row-divider); }
+.timed-control { padding-top: .5rem; }
+.timed-control .equal-fields { grid-template-columns: minmax(0, 1fr) 6.5rem; }
+.timed-control .equal-fields:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.timed-control input { width: 100%; }
+.device-access .muted { margin-top: .4rem; font-size: .85rem; }
+.device-access summary, .run-rules summary { font-size: .9rem; }
+.card .device-access { margin-top: .75rem; }
 .paused-rule { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
 .paused-rule > div { min-width: 0; overflow-wrap: anywhere; }
 .paused-rule strong { color: var(--color-primary); }

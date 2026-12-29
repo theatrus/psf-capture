@@ -45,6 +45,7 @@ fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
         state: Some(state),
         age_ms: Some(0),
         held_by: None,
+        reservation: None,
         looks_through: Vec::new(),
     }
 }

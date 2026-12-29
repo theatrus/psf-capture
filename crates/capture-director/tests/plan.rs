@@ -1727,3 +1727,49 @@ async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
     assert!(done.policy_holds.is_empty());
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_pauses_a_guard_plan_at_a_light_boundary_and_needs_resume() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 3;
+    wanted[0].seconds = 0.65;
+    let b = Bench::new(all_night(), wanted).await;
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(at_first_light).await;
+    let operator = CommandActor {
+        source: CommandSource::Console,
+        account: Some("Observer".into()),
+        token_label: None,
+    };
+    let hold = capture_device::operator::run(operator.clone(), async {
+        b.director.reserve_device(ReserveDevice {
+            device: id("mount"),
+            seconds: 120,
+            reason: None,
+        })
+    })
+    .await
+    .unwrap();
+    let paused = b
+        .until(|r| matches!(&r.stage, PlanStage::Paused { .. }))
+        .await;
+    assert_eq!(paused.taken, 1);
+    refused(b.director.resume(), "Release");
+    capture_device::operator::run(operator, async {
+        b.rig.release_device(&ReleaseDevice {
+            device: id("mount"),
+            id: hold.id,
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(b.director.state().run.unwrap().stage, paused.stage);
+    b.director.resume().unwrap();
+    let waiting = b.until(waits_for_judgement).await;
+    assert_eq!(waiting.taken, 3);
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}

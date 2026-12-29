@@ -31,6 +31,7 @@ impl Checks {
 impl ExposureRuns {
     pub(super) fn run_checks(&self, request: &ExposureRequest) -> Checks {
         let mut checks = Checks::default();
+        checks.collect(self.check_available(&request.camera, request.guide.as_ref()));
         checks.collect(self.rig.storage_clear(&request.camera));
         checks.collect(self.check_settings(request, false));
         if needs_the_sky(request) {

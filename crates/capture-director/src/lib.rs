@@ -1087,6 +1087,9 @@ impl Director {
         {
             let mut now = shared.lock();
             shared.runs.check_automation()?;
+            shared
+                .runs
+                .check_available(&camera, settings.guide.as_ref())?;
             let running = Running {
                 bounds: Some(bounds),
                 since_ms: started_at_ms,

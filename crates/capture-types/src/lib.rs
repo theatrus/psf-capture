@@ -20,6 +20,7 @@ mod offsets;
 mod polar;
 mod policy;
 mod report;
+mod reservation;
 mod rotation;
 mod safety;
 mod setup;
@@ -37,6 +38,7 @@ pub use offsets::*;
 pub use polar::*;
 pub use policy::*;
 pub use report::*;
+pub use reservation::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
@@ -161,6 +163,10 @@ pub struct DeviceSummary {
     /// The operation that has the device to itself, such as Autofocus.
     /// Every other command is refused until it ends. An abort ends it.
     pub held_by: Option<String>,
+    /// An operator is waiting for or using this device for manual work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reservation: Option<DeviceReservation>,
     /// The last state read, if any read has answered.
     pub state: Option<DeviceState>,
     /// How long ago `state` was read, in milliseconds. A state that stops
@@ -808,6 +814,17 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    DeviceReserved {
+        reservation: DeviceReservation,
+    },
+    DeviceReady {
+        id: String,
+    },
+    DeviceReleased {
+        id: String,
+        actor: CommandActor,
+        expired: bool,
+    },
     PolicyPaused {
         run: PolicyRun,
         hold: PolicyHold,
@@ -2442,6 +2459,7 @@ mod tests {
             running: None,
             running_since_ms: None,
             held_by: None,
+            reservation: None,
             state: Some(DeviceState::Mount(MountState {
                 model: None,
                 ra_hours: 5.5,

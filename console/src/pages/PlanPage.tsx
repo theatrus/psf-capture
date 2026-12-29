@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { reserved } from '../reservations';
 import { pairDirector, refreshDirector, setDirector, startPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
@@ -156,6 +157,7 @@ const NO_FLIP = 'Flip off. Mount tracks past the meridian to its limits.';
 export function RunPart({ director, toolbar = false }: { director: DirectorState; toolbar?: boolean }) {
   const { devices, safety, automationHold } = useRig();
   const timed = devices.some(isTimed);
+  const taken = reserved(devices, director.camera, director.settings.guide?.settings.camera);
   const mayOperate = useMayOperate();
   const [attended, setAttended] = useState(false);
   const unwatched = safety?.verdict.is === 'unwatched';
@@ -214,7 +216,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               <button
                 type="button"
                 className="primary"
-                disabled={sending || !!automationHold || (unwatched && !attended)}
+                disabled={sending || taken || !!automationHold || (unwatched && !attended)}
                 onClick={() =>
                   void send(async () => {
                     await startPlan({ attended: unwatched && attended });

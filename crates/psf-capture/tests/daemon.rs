@@ -231,6 +231,11 @@ fn the_tracking_ends_when_no_daemon_comes_back() {
     let data = tempfile::tempdir().unwrap();
     let fake = fake_mount();
     let daemon = slewing(data.path(), &fake, "0");
+    // Even a new manual reservation with a handoff pending must not
+    // defer the independent watchdog when the service disappears.
+    let request = json!({"device":"mount","seconds":120});
+    let reservation = daemon.call("POST", "/automation/reservations", Some(request));
+    assert_eq!(reservation["ready"], false);
     // the mount is out of reach at first
     fake.plug(false);
     daemon.crash();

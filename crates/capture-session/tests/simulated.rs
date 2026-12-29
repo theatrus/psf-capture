@@ -4326,3 +4326,169 @@ async fn policy_pause_still_measures_drift_and_keeps_the_initial_and_requested_c
     assert_eq!(b.centerings().len(), 2);
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+fn observer(name: &str) -> CommandActor {
+    CommandActor {
+        source: CommandSource::Console,
+        account: Some(name.into()),
+        token_label: None,
+    }
+}
+
+#[tokio::test]
+async fn reservation_drains_the_active_light_but_not_an_independent_camera() {
+    use capture_device::{Claim, operator};
+    let b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let main = b.rig.get("camera").unwrap();
+    let f = b.rig.get("focuser").unwrap();
+    let req = ReserveDevice {
+        device: id("focuser"),
+        seconds: 90,
+        reason: Some("  Check travel ".into()),
+    };
+    refused(b.runs.reserve_device(req.clone()), "operator");
+    b.runs.start(request(vec![step(None, 0.75, 3)], 1)).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while main.snapshot().running.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let owner = observer("Rowan");
+    let r = operator::run(owner.clone(), async { b.runs.reserve_device(req.clone()) })
+        .await
+        .unwrap();
+    assert!(!r.ready);
+    assert_eq!(r.reason.as_deref(), Some("Check travel"));
+    let move_to = DeviceCommand::MoveFocuser { position: 4950 };
+    refused(
+        operator::run(owner.clone(), f.command(move_to.clone())).await,
+        "Wait",
+    );
+    assert!(Claim::take(b.rig.clone(), vec![camera.clone()], "Another operation").is_err());
+    b.runs
+        .start(ExposureRequest {
+            camera: id("other"),
+            ..request(vec![step(None, 0.1, 1)], 1)
+        })
+        .unwrap();
+    let (paused, _) = b.paused().await;
+    assert_eq!(paused.taken, [1]);
+    refused(b.runs.resume(&camera), "Release");
+    refused(b.runs.step(&camera), "Release");
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !f.summary().reservation.as_ref().unwrap().ready
+            || b.run("other").unwrap().taken != [1]
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let key = ReleaseDevice {
+        device: id("focuser"),
+        id: r.id,
+    };
+    let stranger = observer("Jules");
+    refused(
+        operator::run(stranger.clone(), async { b.rig.release_device(&key) }).await,
+        "owner",
+    );
+    refused(
+        operator::run(stranger.clone(), f.command(move_to.clone())).await,
+        "reserved",
+    );
+    refused(
+        operator::run(stranger.clone(), main.command(DeviceCommand::look(0.1))).await,
+        "reserved",
+    );
+    operator::run(owner.clone(), f.command(move_to))
+        .await
+        .unwrap();
+    let claim = operator::run(owner.clone(), async {
+        Claim::take(b.rig.clone(), vec![camera.clone(), id("focuser")], "Focus")
+    })
+    .await
+    .unwrap();
+    // Someone else can still stop the device and its claim.
+    operator::run(stranger, f.command(DeviceCommand::Abort {}))
+        .await
+        .unwrap();
+    assert_eq!(claim.ending(), capture_device::Ending::Stopped);
+    drop(claim);
+    operator::run(owner, async { b.rig.release_device(&key) })
+        .await
+        .unwrap();
+    assert!(f.snapshot().reservation.is_none());
+    assert_eq!(b.run("camera").unwrap().stage, paused.stage);
+    b.runs.resume(&camera).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [3]);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn reservation_expires_and_a_late_release_cannot_take_a_new_one() {
+    use capture_device::operator;
+    let b = bench(false, 0, &SOON).await;
+    let handle = b.rig.get("camera").unwrap();
+    let check = async {
+        let req = ReserveDevice {
+            device: id("camera"),
+            seconds: 1,
+            reason: None,
+        };
+        for seconds in [0, 43_201] {
+            refused(
+                b.runs.reserve_device(ReserveDevice {
+                    seconds,
+                    ..req.clone()
+                }),
+                "12 h",
+            );
+        }
+        let old = b.runs.reserve_device(req.clone()).unwrap();
+        assert!(old.ready);
+        refused(b.runs.reserve_device(req.clone()), "already");
+        refused(
+            b.runs.start(request(vec![step(None, 0.1, 1)], 1)),
+            "Release",
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while handle.summary().reservation.is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let entries = b.rig.journal().recent(None, 60).unwrap();
+        assert!(entries.iter().any(|e| {
+            matches!(&e.record, JournalRecord::DeviceReleased { expired: true, id, .. } if *id == old.id)
+        }));
+        let current = b
+            .runs
+            .reserve_device(ReserveDevice {
+                seconds: 120,
+                ..req
+            })
+            .unwrap();
+        refused(
+            b.rig.release_device(&ReleaseDevice {
+                device: id("camera"),
+                id: old.id,
+            }),
+            "reservation",
+        );
+        assert_eq!(handle.summary().reservation, Some(current.clone()));
+        b.rig
+            .release_device(&ReleaseDevice {
+                device: id("camera"),
+                id: current.id,
+            })
+            .unwrap();
+    };
+    operator::run(observer("Morgan"), check).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}

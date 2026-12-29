@@ -5,6 +5,8 @@ import type { DeviceSummary, ExposureRun } from '../api/types';
 import AbortControl from '../components/AbortControl';
 import CameraPicker from '../components/CameraPicker';
 import CaptureSettings from '../components/CaptureSettings';
+import DeviceAccess, { ReservationLink } from '../components/DeviceAccess';
+import { equipment } from '../reservations';
 import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameReview from '../components/FrameReview';
@@ -74,6 +76,8 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
     tone: undefined,
   } : cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
   const held = rig.automationHold && !preview;
+  const reservation = !held && !preview && !busy && (paused || mode === 'idle') &&
+    equipment(rig.devices, camera.id, guide?.settings.camera).find(d => d.reservation);
   const saved = !held && next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
   const ready = !mayOperate ? 'Waiting' : selected === 'manual' ? 'Expose' : selected === 'plan' ? 'Start plan'
     : firstStep(draft, run);
@@ -90,10 +94,10 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
           </span>
           <strong className={held && !busy && mode !== 'active' ? 'paused' : tone ?? mode} role="status">{held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now}</strong>
         </div>
-        <div className="run-next">
+        {reservation ? <ReservationLink device={reservation} /> : <div className="run-next">
           <span>{saved === null ? 'Next' : 'Saved'}</span>
           <strong>{held ? mode === 'active' ? 'Equipment hold' : 'Manual' : saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
-        </div>
+        </div>}
         {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
         {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
         {!preview && !aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
@@ -162,13 +166,14 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
   panel: Panel;
   onSelect: (panel: Panel) => void;
 }) {
-  const { director, autofocus, safety } = useRig();
+  const { director, autofocus, safety, devices } = useRig();
   const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
   const mayOperate = useMayOperate();
   const active = run && !runEnded(run.stage);
   const paused = run?.stage.stage === 'paused' || (director?.camera === camera.id && director.run?.stage.stage === 'paused');
   const plan = director?.camera === camera.id && director.link ? director : null;
   const planned = plan?.run && !planEnded(plan.run.stage);
+  const guide = planned || (!active && plan && panel === 'plan') ? plan.settings.guide?.settings.camera : run?.request.guide?.settings.camera;
   const [pausedPanel, setPausedPanel] = useState<Panel>('manual');
   const chosen = paused ? pausedPanel : panel;
   const setChosen = paused ? setPausedPanel : onSelect;
@@ -199,6 +204,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {planned && plan.run && <RunRules key={`plan-${plan.run.started_at_ms}`} camera={camera.id} run={plan.run} settings={plan.settings} />}
       {active && <RunRules key={`run-${run.started_at_ms}`} camera={camera.id} run={run} settings={run.request} />}
+      <DeviceAccess devices={equipment(devices, camera.id, guide)} offer={!!planned || !!active || tab === 'manual'} />
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (

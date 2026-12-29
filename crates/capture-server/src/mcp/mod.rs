@@ -1141,6 +1141,37 @@ impl Mcp {
             .await
     }
 
+    /// Reserve a device for manual work. Wait for reservation.ready on the device.
+    /// Runs using that camera or optical path pause after the current exposure.
+    #[tool(annotations(destructive_hint = true))]
+    async fn reserve_device(
+        &self,
+        Parameters(request): Parameters<capture_types::ReserveDevice>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(
+            &context,
+            "/automation/reservations",
+            Some(json_of(&request)),
+        )
+        .await
+    }
+
+    /// End your device reservation by ID. Resume paused runs separately.
+    #[tool(annotations(destructive_hint = true))]
+    async fn release_device(
+        &self,
+        Parameters(request): Parameters<capture_types::ReleaseDevice>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(
+            &context,
+            "/automation/reservations/release",
+            Some(json_of(&request)),
+        )
+        .await
+    }
+
     /// Pause one automatic focus, dither or drift rule for this run for up to 12 hours.
     /// Safety, required operations and manual interventions remain active.
     #[tool(annotations(destructive_hint = true))]
