@@ -160,6 +160,8 @@ struct Output {
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
     recorded_pulse: bool,
+    /// Backlash calibration leg under an exclusive focuser claim.
+    survey: bool,
     folder: Option<String>,
     metadata: Option<Box<Metadata>>,
     guiding: Option<Arc<Window>>,
@@ -554,9 +556,19 @@ impl DeviceHandle {
         command: DeviceCommand,
         folder: Option<String>,
     ) -> Result<(), DeviceError> {
+        self.run_held(command, folder, false).await
+    }
+
+    pub(crate) async fn run_held(
+        &self,
+        command: DeviceCommand,
+        folder: Option<String>,
+        survey: bool,
+    ) -> Result<(), DeviceError> {
         let sent = self.send(
             command,
             Output {
+                survey,
                 folder,
                 ..Default::default()
             },
@@ -951,6 +963,7 @@ impl Owner {
     fn execute(&mut self, command: DeviceCommand, mut output: Output) -> Result<(), DeviceError> {
         // A queue wait can be longer than the time to a limit. Commands
         // must still be allowed immediately before the driver runs them.
+        let survey = output.survey;
         let sky_flat = output
             .metadata
             .as_ref()
@@ -1034,6 +1047,9 @@ impl Owner {
                     _ => {
                         self.announce(&command);
                         began = Instant::now();
+                        if survey && let DeviceCommand::MoveFocuser { position } = &command {
+                            return self.driver.survey_move(*position, &self.interrupt);
+                        }
                         return self.driver.command(&command, &self.interrupt);
                     }
                 };
@@ -1107,7 +1123,7 @@ impl Owner {
                 measurements: result
                     .as_ref()
                     .ok()
-                    .and_then(|_| self.measurements(&command, began, driver)),
+                    .and_then(|_| self.measurements(&command, began, driver, survey)),
             },
         ) {
             tracing::error!(device = %self.id, error = %e, "journal");

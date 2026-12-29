@@ -97,6 +97,9 @@ impl Reference {
         if saved.version != report::VERSION {
             return Err(format!("Unsupported run version {}", saved.version));
         }
+        if saved.run.backlash.is_some() {
+            return Self::from_backlash(saved);
+        }
         let run = saved.run;
         let mut sweeps: Vec<Self> = Vec::new();
         for frame in saved.frames {
@@ -175,6 +178,78 @@ impl Reference {
             AutofocusStage::Failed { .. } => last.expected = Outcome::Rejected { reason: None },
             AutofocusStage::Measured { .. } => (),
             _ => return Err("Interrupted or unfinished focus run".into()),
+        }
+        Ok(sweeps)
+    }
+
+    // Calibration has no separate Start or Check exposure. Its saved
+    // direction changes delimit independent fits at repeated positions.
+    fn from_backlash(saved: Report) -> Result<Vec<Self>, String> {
+        let run = saved.run;
+        let b = run.backlash.ok_or("Missing backlash report")?;
+        if !matches!(run.stage, AutofocusStage::Calibrated {})
+            || !(2..=3).contains(&b.pairs)
+            || b.sweeps.len() != b.pairs as usize * 2
+        {
+            return Err("Incomplete backlash survey".into());
+        }
+        let mut frames = saved.frames.into_iter();
+        let mut sweeps = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (i, leg) in b.sweeps.into_iter().enumerate() {
+            let direction = if i % 2 == 0 { 1 } else { -1 };
+            if !(3..=10).contains(&run.request.side)
+                || leg.points.len() != 2 * run.request.side as usize + 1
+                || leg.direction.sign() != direction
+            {
+                return Err("Invalid backlash sweep".into());
+            }
+            let c = leg.curve.ok_or("Missing reference curve")?;
+            let mut sweep = Self {
+                version: 1,
+                source: format!(
+                    "{} · pair {} · {:?}",
+                    saved.software,
+                    i / 2 + 1,
+                    leg.direction
+                ),
+                seconds: run.request.seconds,
+                step: i32::try_from(run.request.step).map_err(|_| "Invalid step")?,
+                side: run.request.side as usize,
+                expected: Outcome::Focused {
+                    position: c.position,
+                    hfr: c.hfr,
+                },
+                frames: Vec::new(),
+            };
+            for (index, point) in leg.points.into_iter().enumerate() {
+                let frame = frames.next().ok_or("Missing survey exposure")?;
+                let file = frame.file.ok_or("Survey frame was never saved")?;
+                let expected = i64::from(run.start_position)
+                    + (index as i64 - sweep.side as i64)
+                        * i64::from(direction)
+                        * i64::from(sweep.step);
+                if frame.purpose != Purpose::Point
+                    || frame.position != point.position
+                    || i64::from(point.position) != expected
+                    || !seen.insert(file.clone())
+                {
+                    return Err(format!("Wrong survey frame at {expected}"));
+                }
+                sweep.frames.push(Sample {
+                    file,
+                    purpose: Purpose::Point,
+                    position: point.position,
+                    temperature_c: frame.temperature_c,
+                    hfr: point.hfr.map(|h| h.median),
+                    left_out: point.left_out,
+                    check_selection: true,
+                });
+            }
+            sweeps.push(sweep);
+        }
+        if frames.next().is_some() {
+            return Err("Extra survey exposure".into());
         }
         Ok(sweeps)
     }

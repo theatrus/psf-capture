@@ -71,7 +71,7 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   if (plan && !planEnded(plan.stage)) {
     const state = planState(plan);
     if (autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage)) {
-      return { ...state, now: `Autofocus · ${focusStage(autofocus.stage).text}` };
+      return { ...state, now: `${autofocus.backlash ? 'Backlash' : 'Autofocus'} · ${focusStage(autofocus.stage).text}` };
     }
     if (plan.stage.stage === 'paused' && running) return { ...state, now: commandText(running) };
     return state;
@@ -99,7 +99,7 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
     return { now: centeringStage(centering.stage).text, next: after };
   }
   if (focusing) {
-    return { now: `Autofocus · ${focusStage(autofocus.stage).text}`, next: after };
+    return { now: `${autofocus.backlash ? 'Backlash' : 'Autofocus'} · ${focusStage(autofocus.stage).text}`, next: after };
   }
   if (run?.stage.stage === 'paused' && run.stage.reason && !running) {
     const { text, tone } = runStage(run.stage);

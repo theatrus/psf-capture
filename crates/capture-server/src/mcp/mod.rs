@@ -904,6 +904,19 @@ impl Mcp {
         self.post(&context, "/autofocus", body).await
     }
 
+    /// Measure focuser backlash near best focus. Pause first. Sends 2–3 pairs
+    /// of outward and inward sweeps. Omit firmware if compensation is unknown.
+    /// Returns to the starting position. Never applies the suggestion.
+    #[tool(annotations(destructive_hint = true))]
+    async fn measure_backlash(
+        &self,
+        Parameters(request): Parameters<capture_types::BacklashRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/autofocus/backlash", Some(json_of(&request)))
+            .await
+    }
+
     /// Measure 2–5 pairs of autofocus sweeps (reference and filter slots
     /// count from zero), enable, disable or clear offsets. Pause first.
     /// Measure moves the wheel and focuser. Use cancel_autofocus to return.

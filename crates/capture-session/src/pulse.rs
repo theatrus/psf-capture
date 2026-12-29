@@ -26,10 +26,32 @@ impl PulseTest {
 }
 
 impl ExposureRuns {
+    pub fn measure_backlash(
+        &self,
+        input: capture_types::BacklashRequest,
+    ) -> Result<capture_types::AutofocusRun, DeviceError> {
+        let runs = lock(&self.runs);
+        self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
+        self.check_loops()?;
+        let permit = self
+            .pulse
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| rejected("Wait for the test pulse"))?;
+        self.focus
+            .measure_backlash(input, (self.safety.enlist(), permit))
+    }
+
     pub fn check_pulse(&self) -> Result<(), DeviceError> {
         if self.pulse.available_permits() == 0 {
             return Err(rejected(
                 if self
+                    .focus
+                    .latest()
+                    .is_some_and(|r| r.backlash.is_some() && !r.stage.ended())
+                {
+                    "Finish the focus test"
+                } else if self
                     .guider
                     .latest()
                     .is_some_and(|g| g.assistant.is_some() && !g.stage.ended())
@@ -49,7 +71,7 @@ impl ExposureRuns {
         request: capture_types::AssistantRequest,
     ) -> Result<capture_types::Guiding, DeviceError> {
         let runs = lock(&self.runs);
-        self.check_manual_guiding(runs.values().map(|k| &k.run.stage))?;
+        self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
         self.check_loops()?;
         let permit = self
             .pulse
@@ -60,7 +82,7 @@ impl ExposureRuns {
             .assistant(request, (self.safety.enlist(), permit))
     }
 
-    fn check_manual_guiding<'a>(
+    fn check_manual_test<'a>(
         &self,
         mut stages: impl Iterator<Item = &'a ExposureStage>,
     ) -> Result<(), DeviceError> {
@@ -90,7 +112,7 @@ impl ExposureRuns {
         if !(1..=LONGEST_PULSE_MS).contains(&milliseconds) {
             return Err(rejected(format!("Use 1 to {LONGEST_PULSE_MS} ms")));
         }
-        self.check_manual_guiding(runs.values().map(|k| &k.run.stage))?;
+        self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
         let current = self
             .rig
             .get(&mount.0)

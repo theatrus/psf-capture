@@ -818,6 +818,34 @@ mod tests {
     }
 
     #[test]
+    fn a_survey_sees_the_slack_and_a_normal_move_takes_it_back_up() {
+        use capture_device::{BacklashConfig, Compensated};
+        use capture_types::FocusDirection;
+        let link = FocusLink::default();
+        let mut f = Compensated::new(
+            Box::new(SimFocuser::new(2000, 5000, 40, link.clone())),
+            BacklashConfig {
+                approach: FocusDirection::Outward,
+                overshoot: 100,
+            },
+        );
+        let interrupt = Interrupt::default();
+        f.survey_move(1000, &interrupt).unwrap();
+        assert_eq!(link.optics(), 1000);
+        assert!(focuser_state(&mut f).uncompensated);
+        assert!(matches!(
+            f.survey_move(6000, &interrupt),
+            Err(DeviceError::Rejected(_))
+        ));
+        // Moving just ten steps outward hasn't taken up forty steps of slack.
+        f.survey_move(1010, &interrupt).unwrap();
+        assert_eq!(link.optics(), 1000);
+        move_to(&mut f, 1010);
+        assert_eq!(link.optics(), 970);
+        assert!(!focuser_state(&mut f).uncompensated);
+    }
+
+    #[test]
     fn the_last_direction_starts_unknown_and_cramped_moves_are_flagged() {
         use capture_device::{BacklashConfig, Compensated};
         use capture_types::FocusDirection;

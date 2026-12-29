@@ -22,6 +22,7 @@
 //! | `GET /api/v1/devices/{id}/frames/{run}-{sequence}` | A camera's newest frame, as a stretched JPEG |
 //! | `GET /api/v1/autofocus` | The autofocus run under way, or the last one |
 //! | `POST /api/v1/autofocus` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/autofocus/backlash` | Measure paired focuser sweeps and restore the starting position |
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
 //! | `GET /api/v1/autofocus/offsets` | Filter references, paired samples and estimates |
 //! | `POST /api/v1/autofocus/offsets` | Measure, enable, disable or clear filter offsets |
@@ -403,6 +404,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/devices/{id}/commands", post(command))
         .route("/devices/{id}/frames/{frame}", get(frame))
         .route("/autofocus", get(autofocus).post(start_autofocus))
+        .route("/autofocus/backlash", post(measure_backlash))
         .route(
             "/autofocus/offsets",
             get(filter_offsets).post(change_offsets),
@@ -933,6 +935,17 @@ async fn start_autofocus(
     let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(?request, "autofocus");
     Ok(ok(s.focus.start(request).map_err(ApiError::Device)?))
+}
+
+async fn measure_backlash(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::BacklashRequest>, JsonRejection>,
+) -> ApiResult<AutofocusRun> {
+    let Json(input) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .measure_backlash(input)
+        .map_err(ApiError::Device)?))
 }
 
 async fn cancel_autofocus(State(s): State<AppState>) -> ApiResult<()> {

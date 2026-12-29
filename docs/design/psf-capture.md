@@ -2224,13 +2224,34 @@ Focus page or the API.
   original wheel, slots, focuser and final position before every light.
   A restart discards the live reference position and keeps the measurements.
   Off-axis guiding holds for focus and settles before the next light.
+- **Backlash.** Pause first. On the active filter, run 2 or 3 pairs of
+  monotone outward and inward sweeps. Allow the larger of two steps or
+  the configured overshoot beyond both wings to take up slack. Bypass
+  only Capture's overshoot during measurement. Verify every position
+  and restore the start with the configured approach. The reported shift
+  is the mean outward vertex minus inward vertex. The uncertainty combines
+  pair scatter and both fits' errors in quadrature. Each fit uses the
+  largest of vertex uncertainty, leave-one-out scatter and half a motor
+  step. Reject unbracketed or flat curves, drift over 1 °C and scatter
+  exceeding one third of a step. Suggest the steadier approach, keeping
+  the configured direction on a tie. Round shift plus twice its uncertainty
+  up to whole steps for overshoot. Withhold it when firmware correction is
+  on or unknown, the shift is within twice the uncertainty, or the upper
+  estimate reaches the preload. Firmware status is operator supplied.
+- **Suggestions.** The verified AF check frame or nearest retained point
+  in each survey leg supplies the SNR of Seiza's 20th brightest star.
+  Scale exposure by (10 / SNR)², bounded to a fourfold change and at most
+  30 s. With fewer stars show the upper bound and flag the missing signal.
+  Find the fitted half-width at 3× minimum HFR, cap each side at 1.5×
+  the measured half-span and divide by 3.5. For pairs report the median
+  settings and worst vertex uncertainty as a fraction of step size.
+  Suggestions never change the equipment or automatic policy.
 - **[Replay](../focus-replay.md).** A read-only command compares recorded
   FITS frames and fitted positions with a saved run or an external reference.
   CI covers synthetic FITS and the measured points of one real report.
 - **Still to do** are approved real-frame replays against Hocus Focus,
-  deleting old runs' frames, turning the focuser's own temperature
-  compensation off, the rest of step 6 (the HFR ceiling, temperature compensation
-  and the saved reference), and step 7.
+  [retention](https://github.com/theatrus/psf-capture/issues/62),
+  [the HFR ceiling, temperature compensation and saved reference](https://github.com/theatrus/psf-capture/issues/61).
 
 ## The console
 

@@ -37,11 +37,11 @@ export default function RunFocus({ camera, run, plan, busy }: {
       {sweeping ? (
         <>
           <div className="row split">
-            <Link className="tool-link" to="/focus"><Focus size={16} />Autofocus</Link>
+            <Link className="tool-link" to="/focus"><Focus size={16} />{focus.backlash ? 'Backlash' : 'Autofocus'}</Link>
             {mayOperate && (
               <button type="button" disabled={sending || focus.stage.stage === 'returning'}
                 title="Cancel and restore focus" onClick={() => void send(cancelAutofocus)}>
-                Cancel AF
+                {focus.backlash ? 'Cancel test' : 'Cancel AF'}
               </button>
             )}
           </div>

@@ -7,8 +7,8 @@
 //! end the other way first passes the target by the overshoot, then comes
 //! back; see the design record's *Autofocus*, step 5.
 //!
-//! The wrapper sits between the owner and the driver, so every move gets
-//! it, whoever asked. It also keeps the last direction, which no focuser
+//! Only a claimed backlash survey bypasses the normal approach. The
+//! wrapper also keeps the last direction, which no focuser
 //! reports: unknown after connecting, and after a move that failed.
 
 use crate::{DeviceError, Driver, DriverInfo, Interrupt};
@@ -100,7 +100,12 @@ impl Compensated {
         }
     }
 
-    fn move_to(&mut self, target: i32, interrupt: &Interrupt) -> Result<(), DeviceError> {
+    fn move_to(
+        &mut self,
+        target: i32,
+        interrupt: &Interrupt,
+        overshoot: u32,
+    ) -> Result<(), DeviceError> {
         let DeviceState::Focuser(state) = self.inner.state()? else {
             return Err(DeviceError::Failed(
                 "The device did not report a focuser's state".into(),
@@ -116,7 +121,10 @@ impl Compensated {
             state.position,
             target,
             self.last,
-            self.config,
+            BacklashConfig {
+                overshoot,
+                ..self.config
+            },
             state.max_position,
         );
         let mut at = state.position;
@@ -165,9 +173,20 @@ impl Driver for Compensated {
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
         match *command {
-            DeviceCommand::MoveFocuser { position } => self.move_to(position, interrupt),
+            DeviceCommand::MoveFocuser { position } => {
+                self.move_to(position, interrupt, self.config.overshoot)
+            }
             _ => self.inner.command(command, interrupt),
         }
+    }
+
+    fn survey_move(&mut self, position: i32, interrupt: &Interrupt) -> Result<(), DeviceError> {
+        self.move_to(position, interrupt, 0)?;
+        // The test may have stopped partway through the slack. Require
+        // the normal approach on the next move, including restoration.
+        self.last = None;
+        self.uncompensated = true;
+        Ok(())
     }
 
     fn close(&mut self) {

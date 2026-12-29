@@ -6,6 +6,7 @@ import type { JournalEntry } from '../api/types';
 import { describe, measured, stepNames } from '../format';
 import { useRig } from '../hooks/useRig';
 
+const BacklashResults = lazy(async () => ({ default: (await import('../components/Backlash')).BacklashResults }));
 const AssistantReport = lazy(async () => ({ default: (await import('../components/GuideAssistant')).AssistantReport }));
 
 const FILTERS = ['All', 'Files', 'Alerts'] as const;
@@ -28,6 +29,9 @@ function SingleEvent({ seq }: { seq: number }) {
         <>
           <p>{new Date(entry.at_ms).toLocaleString()} · {entry.device ?? 'Rig'}</p>
           <p>{describe(entry.record).text}</p>
+          {entry.record.kind === 'autofocus_finished' && entry.record.run.backlash && (
+            <Suspense fallback={<p>Loading…</p>}><BacklashResults run={entry.record.run} /></Suspense>
+          )}
           {entry.record.kind === 'command_finished' && (
             <>
               {entry.record.measurements?.readings.map(r => <p key={r.step}>{stepNames[r.step]} · {measured(r)}</p>)}
@@ -56,6 +60,7 @@ export default function JournalPage() {
       seq, at, time, source, text, attention,
       file: 'file' in record,
       capture: record.kind === 'frame_saved' ? record.issued : undefined,
+      backlash: record.kind === 'autofocus_finished' && record.run.backlash,
       guide: record.kind === 'guiding_finished' && record.guiding.assistant ? record.guiding : undefined,
       search: `#${seq} ${time} ${source} ${text}`.toLowerCase(),
     };
@@ -90,7 +95,7 @@ export default function JournalPage() {
         <p className="empty">No matches</p>
       ) : (
         <ol className="journal" aria-label="Recent events">
-          {shown.map(({ seq, at, time, source, text, attention, capture, guide }) => (
+          {shown.map(({ seq, at, time, source, text, attention, capture, guide, backlash }) => (
             <li key={seq}>
               <time dateTime={at.toISOString()} title={at.toLocaleString()}>{time}</time>
               <span className="muted">#{seq}</span>
@@ -109,7 +114,7 @@ export default function JournalPage() {
               ) : (
                 <span className={attention ? 'attention' : undefined}>
                   {attention && <TriangleAlert size={16} aria-label="Alert" />}
-                  {capture ? <Link to={`/run?capture=${capture}`}>{text}</Link> : text}
+                  {backlash ? <Link to={`/journal?entry=${seq}`}>{text}</Link> : capture ? <Link to={`/run?capture=${capture}`}>{text}</Link> : text}
                 </span>
               )}
             </li>

@@ -106,6 +106,11 @@ pub trait Driver: Send {
         command: &DeviceCommand,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError>;
+    /// A calibration leg without Capture's normal approach correction.
+    /// The underlying driver must enforce its usual limits and stop handling.
+    fn survey_move(&mut self, position: i32, interrupt: &Interrupt) -> Result<(), DeviceError> {
+        self.command(&DeviceCommand::MoveFocuser { position }, interrupt)
+    }
     /// The newest frame, from a camera that has taken one. The owner saves
     /// it and has it measured; the driver need not.
     fn frame(&self) -> Option<Frame> {

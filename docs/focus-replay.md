@@ -15,6 +15,12 @@ pass `--steps 1 --hfr 0.01`. A point with fewer than two usable stars
 must match an unusable reference point. The report lists the fit after
 each point and distinguishes outliers from points outside the final window.
 
+For a completed backlash test, replay checks each direction separately.
+It verifies the positions and order of the saved point frames and compares
+each fitted vertex, HFR and point selection. The JSON download in the
+console contains the measured curves. For replay, use the full folder
+created with **Save frames** enabled.
+
 Each start frame begins a separate sweep. This keeps paired filter
 measurements apart. For reference-filter AF the comparison uses the
 position before the shift. A check frame supplies the final HFR if

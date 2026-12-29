@@ -155,8 +155,16 @@ impl Autofocus {
                 if reference == slot || !(2..=5).contains(&pairs) {
                     return Err(reject("Choose two filters and 2–5 pairs"));
                 }
-                let (run, _) =
-                    self.begin_with(request, None, None, Some((reference, slot, pairs)))?;
+                let (run, _) = self.begin_with(
+                    request,
+                    None,
+                    None,
+                    Some(super::Calibration::Offsets {
+                        reference,
+                        slot,
+                        pairs,
+                    }),
+                )?;
                 Ok(Some(run))
             }
             other => {

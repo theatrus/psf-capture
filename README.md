@@ -695,6 +695,31 @@ curl -X PUT -H 'content-type: application/json' \
   the old focus. **Stop** ends the run and refuses the light.
 - The settings are kept across restarts.
 
+To measure focuser backlash, pause the run and use **Setup → Focus**.
+
+1. Run **Autofocus** near best focus. Check the curve and set the
+   step, seconds and points per side. Enable **Save frames** for replay.
+2. Open **Backlash**. Choose two or three pairs. Leave **Firmware
+   correction** at **Unknown** unless you checked the driver or device.
+3. Check the displayed travel and frame count. **Measure backlash**
+   runs outward and inward sweeps through the current filter.
+   **Cancel & return** restores the starting position. **Stop** leaves
+   the focuser in place.
+4. Select each curve and review the shift and uncertainty in steps.
+   **Save JSON** exports the report. Reopen it in **Journal** by
+   searching for `Backlash`. Resume the run when ready.
+
+Capture skips its own overshoot during measurement and uses the normal
+approach on return. The test leaves your focus settings and queued AF
+alone. Capture suggests an overshoot only when the shift is clear and
+firmware compensation is confirmed off. Check the [measurement rules](docs/design/psf-capture.md#autofocus-as-built)
+before changing your setup.
+
+`POST /api/v1/autofocus/backlash` and MCP `measure_backlash` take
+`{"request":{"camera":"main-camera","seconds":2,"step":100,"side":4,"save":true},"pairs":2,"firmware":null}`.
+Use the camera ID from Devices. Watch `GET /api/v1/autofocus` and
+cancel with `POST /api/v1/autofocus/cancel`.
+
 Under **Focus → Filter offsets**, choose a reference and one filter, then
 **Measure**. Each pair runs autofocus once through each filter. Start near
 focus. Measure 2–5 pairs at a time. The table shows the median shift in

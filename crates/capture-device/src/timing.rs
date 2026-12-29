@@ -42,6 +42,7 @@ impl Owner {
         command: &DeviceCommand,
         began: Instant,
         driver: Option<Duration>,
+        survey: bool,
     ) -> Option<Measurements> {
         use TimedStep::*;
         let elapsed = began.elapsed();
@@ -58,7 +59,7 @@ impl Owner {
                             f.last_direction,
                             BacklashConfig {
                                 approach,
-                                overshoot: f.overshoot,
+                                overshoot: if survey { 0 } else { f.overshoot },
                             },
                             f.max_position,
                         )

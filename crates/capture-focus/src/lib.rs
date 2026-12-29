@@ -22,6 +22,8 @@
 //! the camera's [`AutofocusTriggers`] say it is due. The light waits for it
 //! in [`Autofocus::command`].
 
+mod advice;
+mod backlash;
 mod offsets;
 pub mod replay;
 mod report;
@@ -542,7 +544,7 @@ impl Autofocus {
         request: AutofocusRequest,
         reason: Option<AutofocusReason>,
         stops: Option<u64>,
-        measurement: Option<(u32, u32, u32)>,
+        measurement: Option<Calibration>,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
         let (camera, focuser, step) = self.check(&request)?;
         let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
@@ -563,10 +565,29 @@ impl Autofocus {
             )));
         }
         let filter = filter_behind(&self.rig, &request.camera);
-        let (offset_plan, offset) = self
-            .plan_offsets(&request, focuser.id(), measurement)?
-            .unzip();
+        let (offsets, backlash, reservation) = match measurement {
+            Some(Calibration::Backlash {
+                pairs,
+                firmware,
+                reservation,
+            }) => {
+                let report = backlash::plan(&request, &at, pairs, firmware)?;
+                (None, Some(Box::new(report)), Some(reservation))
+            }
+            Some(Calibration::Offsets {
+                reference,
+                slot,
+                pairs,
+            }) => (
+                self.plan_offsets(&request, focuser.id(), Some((reference, slot, pairs)))?,
+                None,
+                None,
+            ),
+            None => (self.plan_offsets(&request, focuser.id(), None)?, None, None),
+        };
+        let (offset_plan, offset) = offsets.unzip();
         let run = AutofocusRun {
+            backlash,
             offset,
             guide_error: None,
             focuser: focuser.id().clone(),
@@ -585,6 +606,7 @@ impl Autofocus {
         };
         self.rig
             .record(JournalRecord::AutofocusStarted {
+                backlash: run.backlash.clone(),
                 request: run.request.clone(),
                 focuser: run.focuser.clone(),
                 position: run.start_position,
@@ -597,6 +619,7 @@ impl Autofocus {
             })?;
         lock(&self.latest).end = Some(claim.end());
         let sweep = Sweep {
+            reservation,
             offset_plan,
             results: camera.analyses(),
             ahead: at.approach.unwrap_or(FocusDirection::Outward).sign(),
@@ -661,11 +684,15 @@ fn past_runs(
     rig: &Rig,
     last: Option<&AutofocusRun>,
 ) -> Result<HashMap<DeviceId, Watch>, StoreError> {
+    let last = last.filter(|r| !backlash::restored(r));
     let mut watches = HashMap::new();
     for entry in rig.journal().recent_of("autofocus_finished", PAST_RUNS)? {
         let JournalRecord::AutofocusFinished { run } = entry.record else {
             continue;
         };
+        if backlash::restored(&run) {
+            continue;
+        }
         let camera = &run.request.camera;
         let unfinished =
             last.filter(|last| last.request.camera == *camera && last.started_at_ms > entry.at_ms);
@@ -681,6 +708,9 @@ fn past_runs(
 /// What the triggers compare with after a run that ended at `at_ms`. None
 /// if it left the focuser neither in focus nor where it was before.
 fn conditions(run: &AutofocusRun, at_ms: u64) -> Option<Conditions> {
+    if run.backlash.is_some() {
+        return None;
+    }
     let counts = match run.stage {
         AutofocusStage::Focused { .. } => true,
         AutofocusStage::Failed { position, .. } | AutofocusStage::Cancelled { position } => {
@@ -713,6 +743,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(Some(*run));
     }
     let JournalRecord::AutofocusStarted {
+        backlash,
         request,
         focuser,
         position,
@@ -722,6 +753,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(None);
     };
     Ok(Some(AutofocusRun {
+        backlash,
         offset: None,
         guide_error: None,
         request,
@@ -758,9 +790,11 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
         let mut latest = lock(latest);
         latest.run = Some(run.clone());
         latest.end = None;
-        offsets::finished(&mut latest, &run);
-        let watch = latest.watches.entry(run.request.camera.clone());
-        watch.or_default().ran(conditions(&run, now_ms()));
+        if !backlash::restored(&run) {
+            offsets::finished(&mut latest, &run);
+            let watch = latest.watches.entry(run.request.camera.clone());
+            watch.or_default().ran(conditions(&run, now_ms()));
+        }
     }
     rig.bus()
         .publish(EventKind::Autofocus { run: Box::new(run) });
@@ -786,8 +820,22 @@ impl From<DeviceError> for Problem {
     }
 }
 
+enum Calibration {
+    Offsets {
+        reference: u32,
+        slot: u32,
+        pairs: u32,
+    },
+    Backlash {
+        reservation: Box<dyn Send + Sync>,
+        pairs: u32,
+        firmware: Option<bool>,
+    },
+}
+
 /// A run under way.
 struct Sweep {
+    reservation: Option<Box<dyn Send + Sync>>,
     offset_plan: Option<offsets::Plan>,
     rig: Arc<Rig>,
     claim: Claim,
@@ -905,7 +953,11 @@ impl Sweep {
         let stage = match hold {
             Err(e) => self.guide_failed(e),
             Ok(hold) => {
-                let stage = self.run_sweep().await;
+                let stage = if self.run.backlash.is_some() {
+                    self.run_backlash().await
+                } else {
+                    self.run_sweep().await
+                };
                 match hold {
                     Some(hold) if self.claim.ending() != Ending::Stopped => {
                         self.stage(AutofocusStage::SettlingGuide {});
@@ -939,12 +991,14 @@ impl Sweep {
         let Self {
             rig,
             claim,
+            reservation,
             latest,
             run,
             ..
         } = self;
         // whoever hears that it ended may command the devices
         drop(claim);
+        drop(reservation);
         finish(&rig, &latest, run);
     }
 
@@ -1033,7 +1087,10 @@ impl Sweep {
                         hfr.median
                     )));
                 }
-                _ => return Ok((self.at.position, hfr.median)),
+                _ => {
+                    self.suggest(&curve, self.frames.len() - 1);
+                    return Ok((self.at.position, hfr.median));
+                }
             }
         }
         unreachable!("the second look returns")
@@ -1281,6 +1338,7 @@ impl Sweep {
             (position, curve.fit.at(position))
         });
         FocusCurve {
+            advice: None,
             position: curve.fit.position,
             hfr: curve.fit.hfr,
             position_error: curve.fit.position_error,

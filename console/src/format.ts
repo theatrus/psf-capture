@@ -99,7 +99,7 @@ export function commandText(sent: DeviceCommand): string {
   }
 }
 
-export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'measured', 'failed', 'cancelled', 'stopped'].includes(stage);
+export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'measured', 'calibrated', 'failed', 'cancelled', 'stopped'].includes(stage);
 
 /** Where an autofocus run stands, and the notice it deserves. */
 export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 'error' } {
@@ -111,6 +111,8 @@ export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 
       return { text: `Measuring at ${at.position}` };
     case 'checking':
       return { text: `Checking focus at ${at.position}` };
+    case 'calibrated':
+      return { text: 'Test complete' };
     case 'measured':
       return { text: `Offset ${at.steps} steps · Scatter ${at.scatter.toFixed(1)}`, tone: 'good' };
     case 'switching':
@@ -480,6 +482,7 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'autofocus_started': {
       const { focuser, position, reason } = record;
       const trigger = reason ? ` · ${focusReason(reason)}` : '';
+      if (record.backlash) return line(`Backlash test · ${focuser} at ${position} · ${record.backlash.pairs} pairs`);
       return line(`Autofocus started · ${focuser} at ${position}${trigger}`);
     }
     case 'autofocus_triggers_set': {
@@ -498,6 +501,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     case 'autofocus_finished': {
       const { stage, points } = record.run;
       const { text, tone } = focusStage(stage);
+      const test = record.run.backlash;
+      if (test) {
+        const value = test.estimate;
+        const shift = value ? ` · ${value.steps.toFixed(1)} ± ${value.uncertainty.toFixed(1)} steps` : '';
+        return line(`Backlash · ${text}${shift}`, tone === 'error' || !!test.warning);
+      }
       return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
     }
     case 'polar_alignment': {

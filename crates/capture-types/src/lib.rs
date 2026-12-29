@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 mod assistant;
+mod backlash;
 mod camera;
 mod cloud;
 mod director;
@@ -16,6 +17,7 @@ mod flip;
 mod guide_darks;
 mod metrics;
 mod mount_limits;
+pub use backlash::*;
 mod offsets;
 mod polar;
 mod policy;
@@ -1026,6 +1028,9 @@ pub enum JournalRecord {
     /// An autofocus run is about to start, with its focuser at `position`.
     /// If the daemon stops during the run, that is where it was.
     AutofocusStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        backlash: Option<Box<BacklashReport>>,
         request: AutofocusRequest,
         focuser: DeviceId,
         position: i32,
@@ -1235,6 +1240,9 @@ pub enum AutofocusReason {
 pub struct AutofocusRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub backlash: Option<Box<BacklashReport>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub offset: Option<OffsetWork>,
     /// A guide failure always holds the next light, even on a routine sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1273,6 +1281,8 @@ pub struct AutofocusRun {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum AutofocusStage {
+    /// Survey finished, original focuser position restored.
+    Calibrated {},
     /// A calibration restored the original equipment settings.
     Measured {
         steps: i32,
@@ -1323,6 +1333,7 @@ impl AutofocusStage {
         matches!(
             self,
             Self::Focused { .. }
+                | Self::Calibrated { .. }
                 | Self::Measured { .. }
                 | Self::Failed { .. }
                 | Self::Cancelled { .. }
@@ -1359,6 +1370,9 @@ pub enum LeftOut {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FocusCurve {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub advice: Option<FocusAdvice>,
     /// Best focus, where the curve is lowest, and its half-flux radius.
     pub position: f64,
     pub hfr: f64,

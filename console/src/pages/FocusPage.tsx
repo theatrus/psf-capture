@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { cancelAutofocus, startAutofocus } from '../api/client';
 import type { AutofocusRun, DeviceSummary } from '../api/types';
 import FocusChart, { FocusTable } from '../components/FocusChart';
+import Backlash, { BacklashResults, Suggestions } from '../components/Backlash';
 import FocusTriggers from '../components/FocusTriggers';
 import OffsetSettings from '../components/OffsetSettings';
 import { planEnded } from '../plan';
@@ -54,6 +55,7 @@ function StartForm({ cameras }: { cameras: DeviceSummary[] }) {
             {error}
           </p>
         )}
+        <Backlash key={camera} request={request} disabled={!complete || sending} />
       </form>
       <FocusTriggers key={camera} request={request} complete={complete} />
       <OffsetSettings request={request} active={active} complete={complete} />
@@ -83,12 +85,13 @@ function Report({ run }: { run: AutofocusRun }) {
   const { curve, start_hfr, filter, temperature_c, stage, folder, not_saved, reason } = run;
   const started = new Date(run.started_at_ms);
   const offset = run.offset;
+  const single = !run.backlash || !focusEnded(stage);
   const facts: [string, string][] = [
     ['Started', `${started.toLocaleString()}, at ${run.start_position}`],
     ...(reason ? [['Trigger', focusReason(reason)] as [string, string]] : []),
     ...(start_hfr !== null ? [['Initial HFR', `${start_hfr.toFixed(2)} px`] as [string, string]] : []),
     ...(stage.stage === 'focused' ? [[offset?.mode === 'apply' ? 'Reference HFR' : 'Final HFR', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
-    ...(curve
+    ...(single && curve
       ? ([
           [
             'Best position',
@@ -109,6 +112,7 @@ function Report({ run }: { run: AutofocusRun }) {
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {run.backlash && <BacklashResults key={run.started_at_ms} run={run} />}
       {offset?.mode === 'measure' && (
         <p className="muted">
           {offset.reference} → {offset.filter} · Pair {offset.pair}/{offset.pairs}
@@ -126,7 +130,7 @@ function Report({ run }: { run: AutofocusRun }) {
           Save incomplete. {not_saved}.
         </p>
       )}
-      {run.points.length > 0 && <FocusChart run={run} />}
+      {single && run.points.length > 0 && <FocusChart run={run} />}
       <dl className="frame-facts">
         {facts.map(([name, value]) => (
           <div key={name}>
@@ -135,12 +139,13 @@ function Report({ run }: { run: AutofocusRun }) {
           </div>
         ))}
       </dl>
+      {stage.stage === 'focused' && curve?.advice && <Suggestions advice={curve.advice} />}
       {folder && (
         <p className="muted focus-folder">
           Folder · {folder}
         </p>
       )}
-      {run.points.length > 0 && <FocusTable run={run} />}
+      {single && run.points.length > 0 && <FocusTable run={run} />}
     </section>
   );
 }

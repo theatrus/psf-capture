@@ -4568,3 +4568,40 @@ async fn measured_timings_use_real_exposures_moves_and_journal_ids() {
     assert!(report.step_times.iter().all(|t| t.camera != id("other")));
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn backlash_holds_a_paused_run_and_does_not_consume_the_queue() {
+    let b = bench(true, 0, &SOON).await;
+    let id = id("camera");
+    let survey = || {
+        b.runs.measure_backlash(BacklashRequest {
+            request: sweep(),
+            pairs: 2,
+            firmware: None,
+        })
+    };
+    b.runs.start(request(vec![step(None, 0.35, 3)], 1)).unwrap();
+    refused(survey(), "Pause");
+    b.runs.pause(&id).unwrap();
+    let before = b.paused().await.0.taken;
+    b.runs.queue_focus(sweep()).unwrap();
+    survey().unwrap();
+    refused(b.runs.resume(&id), "focus test");
+    refused(b.runs.step(&id), "focus test");
+    assert!(b.focus.cancel());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !b.focus.latest().unwrap().stage.ended() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let after = b.run("camera").unwrap();
+    assert_eq!(after.taken, before);
+    assert_eq!(after.focus_next, Some(sweep()));
+    b.runs.remove_focus(&id).unwrap();
+    b.runs.resume(&id).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [3]);
+    b.rig.shutdown(Duration::from_secs(5));
+}

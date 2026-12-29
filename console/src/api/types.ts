@@ -547,7 +547,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
+sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", backlash?: BacklashReport, request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */
@@ -635,7 +635,7 @@ export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run",
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = { offset?: OffsetWork,
+export type AutofocusRun = { backlash?: BacklashReport, offset?: OffsetWork,
 /**
  * A guide failure always holds the next light, even on a routine sweep.
  */
@@ -676,7 +676,7 @@ not_saved: string | null,
  */
 reason: AutofocusReason | null, };
 
-export type AutofocusStage = { "stage": "measured", steps: number, scatter: number, } | { "stage": "switching", filter: string, } | { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "settling_guide", } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
+export type AutofocusStage = { "stage": "calibrated", } | { "stage": "measured", steps: number, scatter: number, } | { "stage": "switching", filter: string, } | { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "settling_guide", } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
 
 /**
  * One position an autofocus run measured.
@@ -704,7 +704,7 @@ export type LeftOut = "outlier" | "far";
 /**
  * Star size against focuser position, fitted to a run's points.
  */
-export type FocusCurve = {
+export type FocusCurve = { advice?: FocusAdvice,
 /**
  * Best focus, where the curve is lowest, and its half-flux radius.
  */
@@ -727,6 +727,57 @@ stability: number | null,
  * The curve itself, as (position, half-flux radius) along the points.
  */
 line: Array<[number, number]>, };
+
+/**
+ * A single repeatable change to try on the next sweep. Never applied
+ * automatically. The signal is from Seiza's flux-ranked star summaries.
+ */
+export type FocusAdvice = { step: number, step_limited: boolean, seconds: number, exposure_limited: boolean,
+/**
+ * The 20th brightest star in the frame nearest best focus.
+ */
+snr20: number | null,
+/**
+ * Vertex standard deviation divided by the sampled step. Lower is better.
+ */
+relative_error: number | null, };
+
+export type BacklashRequest = { request: AutofocusRequest,
+/**
+ * Two or three complete outward/inward pairs.
+ */
+pairs: number,
+/**
+ * Operator's check of compensation in the driver or focuser.
+ * Unknown suppresses a software overshoot recommendation.
+ */
+firmware: boolean | null, };
+
+export type BacklashReport = { pairs: number, firmware: boolean | null, approach: FocusDirection | null, overshoot: number,
+/**
+ * Unmeasured steps before the first point after a reversal.
+ */
+preload: number,
+/**
+ * Only true after the start position has been read back.
+ */
+restored: boolean,
+/**
+ * The live points and curve are on the enclosing run.
+ */
+direction: FocusDirection | null, sweeps: Array<FocusSweep>, estimate: BacklashEstimate | null, warning: string | null, };
+
+export type FocusSweep = { direction: FocusDirection, points: Array<FocusPoint>, curve: FocusCurve | null, temperature_c: number | null, };
+
+export type BacklashEstimate = {
+/**
+ * Mean outward minus inward vertex, in motor steps.
+ */
+steps: number,
+/**
+ * Uncertainty of one pair, including repeatability and fit error.
+ */
+uncertainty: number, approach: FocusDirection, overshoot: number | null, advice: FocusAdvice, };
 
 /**
  * Something in the sky, found by its name.

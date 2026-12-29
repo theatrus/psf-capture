@@ -331,6 +331,7 @@ async fn no_stars_is_said_so() {
 async fn a_run_the_daemon_did_not_finish_has_failed() {
     let bench = Setup::default().build().await;
     let record = JournalRecord::AutofocusStarted {
+        backlash: None,
         request: request(2.0, 100),
         focuser: id("focuser"),
         position: 4_700,
@@ -437,6 +438,9 @@ async fn a_saved_run_can_be_gone_through_again() {
     assert_eq!(report.run, run);
     assert_eq!(report.approach, Some(FocusDirection::Outward));
     assert_eq!((report.overshoot, report.max_position), (100, 10_000));
+    let advice = run.curve.as_ref().unwrap().advice.as_ref().unwrap();
+    let check = report.frames.last().unwrap().stats.as_ref().unwrap();
+    assert_eq!(advice.snr20, check.stars.get(19).map(|s| s.snr));
     let files = std::fs::read_dir(&folder).unwrap().count();
     assert_eq!(files, report.frames.len() + 1, "and nothing else");
     let count = |purpose| {
@@ -922,6 +926,7 @@ async fn a_run_that_finds_no_focus_is_not_tried_before_every_light() {
 
     // one the daemon did not live to finish does not count as a run
     let started = JournalRecord::AutofocusStarted {
+        backlash: None,
         request: request(5.0, 100),
         focuser: id("focuser"),
         position: 4_700,
@@ -1050,4 +1055,165 @@ async fn triggers_that_make_no_sense_are_refused() {
     }
     assert!(bench.focus.triggers().is_empty());
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn survey(seconds: f64) -> BacklashRequest {
+    BacklashRequest {
+        request: request(seconds, 80),
+        pairs: 2,
+        firmware: Some(false),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backlash_measures_slack_and_returns_to_the_normal_approach() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = Arc::new(ImageFolder::open(dir.path(), 0).unwrap());
+    let bench = Setup {
+        start: 5020,
+        images: Some(images),
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    let mut input = survey(5.);
+    input.request.save = true;
+    bench.focus.measure_backlash(input, ()).unwrap();
+    let run = bench.ended().await;
+    let b = run.backlash.as_ref().unwrap();
+    assert_eq!(run.stage, AutofocusStage::Calibrated {});
+    assert_eq!(bench.position(), 5020);
+    assert_eq!(bench.link.optics(), 4980);
+    assert!(b.restored && bench.free());
+    assert_eq!(b.sweeps.len(), 4);
+    assert_eq!(b.warning, None);
+    let v = b.estimate.as_ref().unwrap();
+    assert!((v.steps - 40.).abs() <= 8.);
+    assert!(v.uncertainty > 0.);
+    assert!(
+        v.overshoot
+            .is_some_and(|x| x as f64 > v.steps && x < b.preload)
+    );
+    assert!((80..=138).contains(&v.advice.step), "{v:?}");
+    assert!(v.advice.seconds > 0. && v.advice.seconds <= 20.);
+    assert!(v.advice.relative_error.is_some_and(|v| v < 0.1));
+    assert_eq!(run.not_saved, None);
+    let folder = dir.path().join(run.folder.as_ref().unwrap());
+    let checked = capture_focus::replay::replay(&folder, 0.01, 0.001).unwrap();
+    assert_eq!(checked.sweeps.len(), 4);
+    assert!(checked.matches(), "{checked:?}");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backlash_limits_are_checked_before_moving() {
+    let bench = Setup {
+        start: 400,
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    for (pairs, step) in [(2, 80), (2, i32::MAX as u32), (1, 10), (4, 10)] {
+        let mut test = survey(1.);
+        test.pairs = pairs;
+        test.request.step = step;
+        assert!(matches!(
+            bench.focus.measure_backlash(test, ()),
+            Err(DeviceError::Rejected(_))
+        ));
+        assert!(bench.free());
+    }
+    assert_eq!(bench.position(), 400);
+    assert!(bench.focus.latest().is_none());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backlash_cancel_returns_but_stop_never_moves_again() {
+    for stop in [false, true] {
+        let b = Setup {
+            start: 5020,
+            real_time: true,
+            ..Setup::default()
+        }
+        .build()
+        .await;
+        b.focus.measure_backlash(survey(60.), ()).unwrap();
+        b.until(|_| b.position() == 4700).await;
+        if stop {
+            b.rig
+                .get("camera")
+                .unwrap()
+                .command(DeviceCommand::Abort {})
+                .await
+                .unwrap();
+        } else {
+            assert!(b.focus.cancel());
+        }
+        let run = b.ended().await;
+        let report = run.backlash.unwrap();
+        assert!(report.estimate.is_none());
+        assert_eq!(report.restored, !stop);
+        if stop {
+            assert_eq!(
+                run.stage,
+                AutofocusStage::Stopped {
+                    position: Some(4700)
+                }
+            );
+        } else {
+            assert_eq!(
+                run.stage,
+                AutofocusStage::Cancelled {
+                    position: Some(5020)
+                }
+            );
+        }
+        assert!(b.free());
+        b.rig.shutdown(Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backlash_suppresses_correction_with_unknown_or_enabled_firmware() {
+    for firmware in [None, Some(true)] {
+        let b = Setup {
+            start: 5020,
+            ..Setup::default()
+        }
+        .build()
+        .await;
+        let mut input = survey(5.);
+        input.firmware = firmware;
+        b.focus.measure_backlash(input, ()).unwrap();
+        let run = b.ended().await;
+        let report = run.backlash.unwrap();
+        assert_eq!(run.stage, AutofocusStage::Calibrated {});
+        assert!(report.warning.is_some());
+        assert!(report.estimate.unwrap().overshoot.is_none());
+        b.rig.shutdown(Duration::from_secs(5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backlash_returns_early_on_weak_stars() {
+    let b = Setup {
+        start: 5020,
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    b.focus.measure_backlash(survey(0.0001), ()).unwrap();
+    let run = b.ended().await;
+    assert!(matches!(
+        run.stage,
+        AutofocusStage::Failed {
+            position: Some(5020),
+            ..
+        }
+    ));
+    let report = run.backlash.unwrap();
+    assert_eq!(report.sweeps.len(), 1);
+    assert!(report.restored && report.estimate.is_none());
+    b.rig.shutdown(Duration::from_secs(5));
 }

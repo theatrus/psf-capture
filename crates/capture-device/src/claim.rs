@@ -145,13 +145,28 @@ impl Claim {
 
     /// Runs a command on a held device. A cancel or an abort ends it.
     pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
-        self.run(id, command, Ending::Cancelled).await
+        self.run(id, command, Ending::Cancelled, false).await
+    }
+
+    /// Move along a backlash sweep, omitting only the software overshoot.
+    /// There is no corresponding manual device command.
+    pub async fn survey_move(&self, id: &DeviceId, position: i32) -> Result<(), DeviceError> {
+        if !self.devices.contains(id) {
+            return Err(DeviceError::Rejected("Claim the focuser first".into()));
+        }
+        self.run(
+            id,
+            DeviceCommand::MoveFocuser { position },
+            Ending::Cancelled,
+            true,
+        )
+        .await
     }
 
     /// Runs a command that puts something back. A cancel does not end it,
     /// but an abort does.
     pub async fn restore(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
-        self.run(id, command, Ending::Stopped).await
+        self.run(id, command, Ending::Stopped, false).await
     }
 
     /// Sends the guided mount a pulse. One under way when the operation
@@ -209,13 +224,14 @@ impl Claim {
         id: &DeviceId,
         command: DeviceCommand,
         ends_at: Ending,
+        survey: bool,
     ) -> Result<(), DeviceError> {
         debug_assert!(self.devices.contains(id), "{id} is not held");
         if self.ending() >= ends_at {
             return Err(ended());
         }
         let device = self.device(id)?;
-        let running = device.run(command, self.folder.clone());
+        let running = device.run_held(command, self.folder.clone(), survey);
         tokio::pin!(running);
         tokio::select! {
             result = &mut running => result,

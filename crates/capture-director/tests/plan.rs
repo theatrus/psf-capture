@@ -752,6 +752,16 @@ async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
         .await;
     bench.director.queue_focus(focus.clone()).unwrap();
     refused(bench.director.queue_focus(focus.clone()), "already");
+    refused(
+        bench
+            .director
+            .measure_backlash(capture_types::BacklashRequest {
+                request: focus.clone(),
+                pairs: 2,
+                firmware: None,
+            }),
+        "Pause the plan",
+    );
     let pausing = bench.director.pause().unwrap();
     assert_eq!(pausing.run.unwrap().stage, PlanStage::Pausing {});
     let run = bench.until(paused).await;

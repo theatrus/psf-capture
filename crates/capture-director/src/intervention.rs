@@ -200,6 +200,15 @@ impl Director {
         self.shared.runs.pulse_test(mount, direction, milliseconds)
     }
 
+    pub fn measure_backlash(
+        &self,
+        input: capture_types::BacklashRequest,
+    ) -> Result<capture_types::AutofocusRun, DeviceError> {
+        let now = self.shared.lock();
+        now.manual(&self.shared)?;
+        self.shared.runs.measure_backlash(input)
+    }
+
     pub fn guide_assistant(
         &self,
         request: capture_types::AssistantRequest,
