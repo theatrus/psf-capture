@@ -18,7 +18,7 @@ use capture_safety::Safety;
 use capture_session::ExposureRuns;
 use capture_store::Journal;
 use capture_types::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -354,6 +354,7 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         center_on: None,
         guide: None,
         flip: None,
+        limits: None,
     }
 }
 
@@ -362,6 +363,108 @@ fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
         Err(DeviceError::Rejected(e)) => assert!(e.contains(why), "{e}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_deadline_crosses_midnight_and_excludes_a_light_that_would_overrun() {
+    let mut bench = bench(true, 0, &SOON).await;
+    let midnight = 1_797_811_200_000;
+    let clock = Arc::new(AtomicU64::new(midnight - 300));
+    let read = clock.clone();
+    bench.runs = bench.runs.with_clock(move || read.load(Ordering::SeqCst));
+    let mut lights = request(vec![step(None, 0.5, 3)], 1);
+    lights.limits = Some(RunLimits {
+        stop_at_ms: Some(midnight + 400),
+        ..RunLimits::default()
+    });
+    bench.runs.start(lights).unwrap();
+    let handle = bench.rig.get("camera").unwrap();
+    bench.until(|_| handle.snapshot().running.is_some()).await;
+    clock.store(midnight + 10, Ordering::SeqCst);
+    let run = bench.until(|r| r.stage.ended()).await;
+    assert_eq!(run.taken, [1]);
+    assert_eq!(
+        run.stage,
+        ExposureStage::Limited {
+            reason: "Stop time".into()
+        }
+    );
+    assert_eq!(bench.files().len(), 1);
+    let last = bench
+        .rig
+        .journal()
+        .last_of("exposure_run")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        last.record,
+        JournalRecord::ExposureRun { run: Box::new(run) }
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resuming_after_dawn_keeps_the_original_night_even_after_restart() {
+    let mut bench = bench(true, 0, &SOON).await;
+    let midnight = 1_797_811_200_000;
+    bench.runs = bench.runs.with_clock(move || midnight);
+    let mut lights = request(vec![step(None, 0.2, 3)], 1);
+    lights.limits = Some(RunLimits {
+        dawn: true,
+        ..RunLimits::default()
+    });
+    refused(bench.runs.start(lights.clone()), "site");
+    bench.rig.set_site(51.5, 0.);
+    let started = bench.runs.start(lights).unwrap();
+    let dawn = started.deadline.unwrap();
+    assert_eq!(dawn.reason, "Dawn");
+    assert!(dawn.at_ms > midnight && dawn.at_ms < midnight + 9 * 3_600_000);
+    bench.runs.pause(&id("camera")).unwrap();
+    let (paused, _) = bench.paused().await;
+    let after = dawn.at_ms + 100;
+    bench.runs = ExposureRuns::new(
+        bench.rig.clone(),
+        bench.focus.clone(),
+        bench.pointing.clone(),
+        bench.guider.clone(),
+        bench.safety.clone(),
+    )
+    .with_clock(move || after);
+    bench.runs.resume(&id("camera")).unwrap();
+    let ended = bench.until(|r| r.stage.ended()).await;
+    assert_eq!(ended.deadline, Some(dawn));
+    assert_eq!(ended.taken, paused.taken);
+    assert_eq!(
+        ended.stage,
+        ExposureStage::Limited {
+            reason: "Dawn".into()
+        }
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn low_targets_end_before_moving_the_mount() {
+    let bench = bench(false, 0, &SOON).await;
+    bench.rig.set_site(60., 0.);
+    let mut lights = request(vec![step(None, 0.2, 3)], 1);
+    lights.limits = Some(RunLimits {
+        min_altitude_degrees: Some(45.),
+        ..RunLimits::default()
+    });
+    refused(bench.runs.start(lights.clone()), "target");
+    lights.center_on = target(Vec::new()).center_on;
+    bench.runs.start(lights).unwrap();
+    let run = bench.until(|r| r.stage.ended()).await;
+    assert_eq!(
+        run.stage,
+        ExposureStage::Limited {
+            reason: "Altitude 45°".into()
+        }
+    );
+    assert!(bench.centerings().is_empty());
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
 }
 
 #[tokio::test(flavor = "multi_thread")]

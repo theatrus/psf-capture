@@ -21,28 +21,28 @@ export type Connection = { "state": "connecting" } | { "state": "connected" } | 
 /**
  * One device as the console lists it.
  */
-export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection, 
+export type DeviceSummary = { id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
 /**
  * The command the device is running now. Its state is not read
  * meanwhile. Another command waits for this one to end; an abort ends
  * it early. `running_since_ms` is the start time in milliseconds since
  * the Unix epoch.
  */
-running: DeviceCommand | null, 
+running: DeviceCommand | null,
 /**
  * The operation that has the device to itself, such as Autofocus.
  * Every other command is refused until it ends. An abort ends it.
  */
-held_by: string | null, 
+held_by: string | null,
 /**
  * The last state read, if any read has answered.
  */
-state: DeviceState | null, 
+state: DeviceState | null,
 /**
  * How long ago `state` was read, in milliseconds. A state that stops
  * refreshing is stale, and a safety check counts it as unsafe.
  */
-age_ms: number | null, 
+age_ms: number | null,
 /**
  * For a camera, the devices it looks through: its mount, its focuser
  * and its filter wheel, as far as it has them.
@@ -56,34 +56,34 @@ export type DeviceState = { "class": "mount" } & MountState | { "class": "camera
  */
 export type FocusDirection = "inward" | "outward";
 
-export type FocuserState = { position: number, max_position: number, moving: boolean, temperature_c: number | null, 
+export type FocuserState = { position: number, max_position: number, moving: boolean, temperature_c: number | null,
 /**
  * The direction of the last move's final leg. None until a move has
  * finished since the daemon connected, or after a move failed: the
  * slack in the drive is then on an unknown side.
  */
-last_direction: FocusDirection | null, 
+last_direction: FocusDirection | null,
 /**
  * The direction moves end in, so the slack is always on one side.
  * None if the rig has not chosen one.
  */
-approach: FocusDirection | null, 
+approach: FocusDirection | null,
 /**
  * How many steps past its target a move the other way goes, before it
  * ends in the approach direction. 0 if the rig takes up no backlash.
  */
-overshoot: number, 
+overshoot: number,
 /**
  * The last move could not take up backlash, because the overshoot
  * would have passed the end of travel.
  */
 uncompensated: boolean, };
 
-export type FilterWheelState = { 
+export type FilterWheelState = {
 /**
  * The filter names, by slot from 0.
  */
-slots: Array<string>, 
+slots: Array<string>,
 /**
  * The slot in the light path; None while moving or unknown.
  */
@@ -102,64 +102,64 @@ export type PositionState = "known" | "assumed" | "unknown";
 
 export type PierSide = "east" | "west";
 
-export type MountState = { 
+export type MountState = {
 /**
  * What the mount says it is, with its firmware.
  */
-model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, homing: Homing, 
+model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, pier_side: PierSide | null, tracking: boolean, slewing: boolean, parked: boolean, at_home: boolean, homing: Homing,
 /**
  * Whether it can be told that it stands at home.
  */
-can_set_home: boolean, 
+can_set_home: boolean,
 /**
  * Whether it takes guide pulses.
  */
-can_guide: boolean, 
+can_guide: boolean,
 /**
  * How fast a guide pulse moves it, as a fraction of the sidereal rate,
  * if it says.
  */
-guide_rate: number | null, 
+guide_rate: number | null,
 /**
  * A moment at which its local sidereal time was 0 h, in milliseconds
  * since the Unix epoch. From it follows when it has a target on the
  * meridian. None if nobody knows where the mount stands.
  */
-sidereal_zero_ms: number | null, 
+sidereal_zero_ms: number | null,
 /**
  * A fault the mount latched, after which motion is refused until it is
  * connected again; or why the last home search failed, for a while.
  */
 fault: string | null, };
 
-export type CameraState = { 
+export type CameraState = {
 /**
  * What the camera says it is, with its serial.
  */
-model: string | null, width: number, height: number, 
+model: string | null, width: number, height: number,
 /**
  * None if the camera has no such setting.
  */
-gain: CameraSetting | null, offset: CameraSetting | null, 
+gain: CameraSetting | null, offset: CameraSetting | null,
 /**
  * The sensor's temperature. It is read every few seconds, but not
  * during an exposure.
  */
-temperature_c: number | null, 
+temperature_c: number | null,
 /**
  * None if the camera has no cooler.
  */
-cooler: Cooler | null, 
+cooler: Cooler | null,
 /**
  * The newest frame, if one has been taken.
  */
-last_frame: FrameSummary | null, 
+last_frame: FrameSummary | null,
 /**
  * The last frame whose measuring has ended. While its sequence is not
  * `last_frame`'s, the newest frame is still being measured. When
  * frames come faster than they can be measured, some are not.
  */
-last_analysis: FrameAnalysis | null, 
+last_analysis: FrameAnalysis | null,
 /**
  * How the last solve ended, in the same way. Only lights are solved.
  */
@@ -170,15 +170,15 @@ last_solve: FrameSolve | null, };
  */
 export type CameraSetting = { value: number, min: number, max: number, };
 
-export type Cooler = { 
+export type Cooler = {
 /**
  * What it cools to. None while it is off.
  */
-target_c: number | null, 
+target_c: number | null,
 /**
  * How hard it works, of 100.
  */
-power_percent: number | null, 
+power_percent: number | null,
 /**
  * The targets it takes.
  */
@@ -187,20 +187,20 @@ min_c: number, max_c: number, };
 /**
  * A frame a camera took.
  */
-export type FrameSummary = { 
+export type FrameSummary = {
 /**
  * Counts frames from this camera since the daemon started.
  */
-sequence: number, 
+sequence: number,
 /**
  * The frame's own size, which a driver may cut from the sensor's.
  * Star positions count its pixels from the top left.
  */
-width: number, height: number, exposure_seconds: number, 
+width: number, height: number, exposure_seconds: number,
 /**
  * When the exposure started, in milliseconds since the Unix epoch.
  */
-started_at_ms: number, image_type: ImageType, 
+started_at_ms: number, image_type: ImageType,
 /**
  * The file it was saved to, inside the image folder. None if it was
  * not to be saved, or could not be.
@@ -215,23 +215,23 @@ export type FrameAnalysis = { "result": "done", sequence: number, stats: FrameSt
 /**
  * What was measured on a frame.
  */
-export type FrameStats = { mean_adu: number, max_adu: number, 
+export type FrameStats = { mean_adu: number, max_adu: number,
 /**
  * The sky's level and the noise of one pixel, away from the stars.
  */
-background_adu: number, noise_adu: number, 
+background_adu: number, noise_adu: number,
 /**
  * How many stars were found, by Seiza's port of Hocus Focus 4.
  */
-star_count: number, 
+star_count: number,
 /**
  * How many of them are saturated.
  */
-saturated_count: number, 
+saturated_count: number,
 /**
  * How large the stars are. None without a star.
  */
-hfr: FrameHfr | null, 
+hfr: FrameHfr | null,
 /**
  * The brightest stars, brightest first, at most a hundred.
  */
@@ -241,12 +241,12 @@ stars: Array<StarSummary>, };
  * The size of a frame's stars, as their half-flux radius in the frame's
  * own pixels. Saturated stars are left out while 3 others remain.
  */
-export type FrameHfr = { median: number, 
+export type FrameHfr = { median: number,
 /**
  * How much it differs between stars: 1.483 × the median absolute
  * deviation, which is one standard deviation if they are normal.
  */
-spread: number, 
+spread: number,
 /**
  * How many stars it comes from.
  */
@@ -260,30 +260,30 @@ export type FrameSolve = { "result": "solved", sequence: number, solution: Plate
 /**
  * Where a frame points, from its stars.
  */
-export type PlateSolution = { 
+export type PlateSolution = {
 /**
  * The frame's centre, in J2000, unlike a mount's coordinates.
  */
-ra_hours: number, dec_degrees: number, 
+ra_hours: number, dec_degrees: number,
 /**
  * Arcseconds for each pixel.
  */
-scale_arcsec: number, 
+scale_arcsec: number,
 /**
  * Which way is up in the frame, from north through east, 0 to 360.
  */
-rotation_degrees: number, 
+rotation_degrees: number,
 /**
  * The sky appears as in a mirror.
  */
-mirrored: boolean, matched_stars: number, rms_arcsec: number, 
+mirrored: boolean, matched_stars: number, rms_arcsec: number,
 /**
  * How far from here the camera's mount said it pointed, even if it had
  * lost its position. None if it has no mount, or the mount moved.
  */
 mount_offset_arcsec: number | null, };
 
-export type StarSummary = { x: number, y: number, 
+export type StarSummary = { x: number, y: number,
 /**
  * The half-flux radius, in pixels.
  */
@@ -303,16 +303,16 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", seconds: number, 
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
-image_type: ImageType, 
+image_type: ImageType,
 /**
  * Save the frame as a FITS file. The exposure is not done until
  * the file is on the disk. Yes, if not given.
  */
-save: boolean, 
+save: boolean,
 /**
  * What is in the picture, for the file's header.
  */
@@ -326,58 +326,58 @@ export type Outcome = { "result": "done" } | { "result": "rejected", reason: str
 /**
  * One entry of the journal, the record a restart reads.
  */
-export type JournalEntry = { 
+export type JournalEntry = {
 /**
  * Counts entries in this journal, from 1, across restarts.
  */
-seq: number, 
+seq: number,
 /**
  * When it was written, in milliseconds since the Unix epoch.
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction, 
+export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
-problem: string | null, cause: SafetyCause, 
+problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped", 
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "plan_started", } | { "kind": "plan_resumed", } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
-motion: MountMotion, 
+motion: MountMotion,
 /**
  * Why it could not. It goes on trying for an hour.
  */
-problem: string | null, } | { "kind": "watchdog_closed", 
+problem: string | null, } | { "kind": "watchdog_closed",
 /**
  * Why it could not. It goes on trying for an hour.
  */
-problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, 
+problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number,
 /**
  * The file, inside the image folder.
  */
-file: string, bytes: number, 
+file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number, 
+sha256: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId, 
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
 /**
  * How far, in the guide camera's pixels.
  */
-pixels: number, 
+pixels: number,
 /**
  * How long it took to settle. None if it did not in the time it
  * had.
  */
-settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId, 
+settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
 /**
  * The side it is on now.
  */
@@ -386,20 +386,20 @@ pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "
 /**
  * A request to find best focus.
  */
-export type AutofocusRequest = { camera: DeviceId, 
+export type AutofocusRequest = { camera: DeviceId,
 /**
  * How long each exposure is.
  */
-seconds: number, 
+seconds: number,
 /**
  * How many focuser steps lie between points.
  */
-step: number, 
+step: number,
 /**
  * How many points to measure on each side of best focus. 4, if not
  * given.
  */
-side: number, 
+side: number,
 /**
  * Whether to save the frames, with the run's report. They are, if not
  * given.
@@ -414,24 +414,24 @@ save: boolean, };
  * or that could not put the focuser back, does not count: the next light
  * starts another.
  */
-export type AutofocusTriggers = { 
+export type AutofocusTriggers = {
 /**
  * The run they start, and the camera they are for.
  */
-request: AutofocusRequest, 
+request: AutofocusRequest,
 /**
  * When the light goes through another filter than the last run did.
  */
-filter: boolean, 
+filter: boolean,
 /**
  * When the focuser's temperature has changed by this many degrees
  * Celsius, either way.
  */
-degrees: number | null, 
+degrees: number | null,
 /**
  * When the last run ended this many minutes ago.
  */
-minutes: number | null, 
+minutes: number | null,
 /**
  * When the stars of the last three lights are larger than those of
  * the first three after the run, by this many percent. Lights are
@@ -448,38 +448,38 @@ export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run",
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = { request: AutofocusRequest, focuser: DeviceId, 
+export type AutofocusRun = { request: AutofocusRequest, focuser: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two runs share it.
  */
-started_at_ms: number, stage: AutofocusStage, 
+started_at_ms: number, stage: AutofocusStage,
 /**
  * Where the focuser was, and the size of the stars there, if any
  * were seen.
  */
-start_position: number, start_hfr: number | null, 
+start_position: number, start_hfr: number | null,
 /**
  * The focuser's temperature and the filter, as the run began.
  */
-temperature_c: number | null, filter: string | null, 
+temperature_c: number | null, filter: string | null,
 /**
  * In the order they were measured.
  */
-points: Array<FocusPoint>, 
+points: Array<FocusPoint>,
 /**
  * The curve through the points so far.
  */
-curve: FocusCurve | null, 
+curve: FocusCurve | null,
 /**
  * Where the frames and the report are, inside the image folder. None
  * if they are not saved.
  */
-folder: string | null, 
+folder: string | null,
 /**
  * Why something that was to be saved was not: the last such problem.
  * The run goes on without it.
  */
-not_saved: string | null, 
+not_saved: string | null,
 /**
  * Why it started by itself. None if someone asked for it.
  */
@@ -490,19 +490,19 @@ export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", 
 /**
  * One position an autofocus run measured.
  */
-export type FocusPoint = { 
+export type FocusPoint = {
 /**
  * As the focuser reported it.
  */
-position: number, 
+position: number,
 /**
  * None if there were too few stars to tell, or none were measured.
  */
-hfr: FrameHfr | null, 
+hfr: FrameHfr | null,
 /**
  * Why there is no `hfr`.
  */
-problem: string | null, 
+problem: string | null,
 /**
  * Why the curve does not use the point.
  */
@@ -513,25 +513,25 @@ export type LeftOut = "outlier" | "far";
 /**
  * Star size against focuser position, fitted to a run's points.
  */
-export type FocusCurve = { 
+export type FocusCurve = {
 /**
  * Best focus, where the curve is lowest, and its half-flux radius.
  */
-position: number, hfr: number, 
+position: number, hfr: number,
 /**
  * One standard deviation of `position`, in steps. None if the points
  * do not say.
  */
-position_error: number | null, 
+position_error: number | null,
 /**
  * How much of the points' variation the curve explains, 1 at best.
  */
-r_squared: number, 
+r_squared: number,
 /**
  * How far best focus moves when one point is left out: the standard
  * deviation, in steps. None with fewer than 5 points.
  */
-stability: number | null, 
+stability: number | null,
 /**
  * The curve itself, as (position, half-flux radius) along the points.
  */
@@ -540,23 +540,23 @@ line: Array<[number, number]>, };
 /**
  * Something in the sky, found by its name.
  */
-export type Target = { 
+export type Target = {
 /**
  * The name that matched, as the catalog writes it.
  */
-name: string, 
+name: string,
 /**
  * Another name it goes by.
  */
-also: string | null, 
+also: string | null,
 /**
  * What it is, for people.
  */
-kind: string, 
+kind: string,
 /**
  * In J2000.
  */
-ra_hours: number, dec_degrees: number, magnitude: number | null, 
+ra_hours: number, dec_degrees: number, magnitude: number | null,
 /**
  * How far across it is, the long way.
  */
@@ -565,24 +565,24 @@ size_arcmin: number | null, };
 /**
  * Where a camera is to point, and how to get there.
  */
-export type CenterOn = { 
+export type CenterOn = {
 /**
  * What is there, for people.
  */
-name: string | null, 
+name: string | null,
 /**
  * In J2000, as catalogs give it, unlike a mount's coordinates.
  */
-ra_hours: number, dec_degrees: number, 
+ra_hours: number, dec_degrees: number,
 /**
  * The exposure of the frames to solve. They are not saved.
  */
-seconds: number, 
+seconds: number,
 /**
  * The filter to take them through, by its name. None leaves whichever
  * is there.
  */
-filter: string | null, 
+filter: string | null,
 /**
  * How far off the frame's centre may end up. An arcminute, if not
  * given.
@@ -598,11 +598,11 @@ export type CenteringRequest = { camera: DeviceId, on: CenterOn, };
  * A centring, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type Centering = { request: CenteringRequest, mount: DeviceId, 
+export type Centering = { request: CenteringRequest, mount: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two share it.
  */
-started_at_ms: number, stage: CenteringStage, 
+started_at_ms: number, stage: CenteringStage,
 /**
  * The frames taken so far, in order.
  */
@@ -620,29 +620,29 @@ export type CenteringStage = { "stage": "slewing", } | { "stage": "looking", } |
 /**
  * How a camera guides its mount. What is not here is as PHD2 has it.
  */
-export type GuideSettings = { 
+export type GuideSettings = {
 /**
  * The guide camera. The mount is the one it looks through.
  */
-camera: DeviceId, 
+camera: DeviceId,
 /**
  * How long each of its exposures is.
  */
-seconds: number, 
+seconds: number,
 /**
  * Arcseconds for each of its pixels. The calibration's steps and the
  * smallest correction follow from it. None takes PHD2's defaults.
  */
-scale_arcsec: number | null, 
+scale_arcsec: number | null,
 /**
  * It has settled once the star was this close, in pixels, 1.5 if not
  * given,
  */
-settle_pixels: number, 
+settle_pixels: number,
 /**
  * for this long, 10 seconds if not given.
  */
-settle_seconds: number, 
+settle_seconds: number,
 /**
  * How long it has for that. A minute, if not given. It guides on if it
  * has not settled by then.
@@ -652,7 +652,7 @@ settle_within_seconds: number, };
 /**
  * A request to guide.
  */
-export type GuideRequest = { settings: GuideSettings, 
+export type GuideRequest = { settings: GuideSettings,
 /**
  * Calibrate again, even if the last calibration still holds.
  */
@@ -661,23 +661,23 @@ recalibrate: boolean, };
 /**
  * Guiding, as it stands.
  */
-export type Guiding = { request: GuideRequest, mount: DeviceId, 
+export type Guiding = { request: GuideRequest, mount: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two share it.
  */
-started_at_ms: number, stage: GuideStage, 
+started_at_ms: number, stage: GuideStage,
 /**
  * The calibration in use, once there is one.
  */
-calibration: GuideCalibration | null, 
+calibration: GuideCalibration | null,
 /**
  * How well it guided over `steps`.
  */
-rms: GuideRms | null, 
+rms: GuideRms | null,
 /**
  * The last thing that went wrong without ending it.
  */
-warning: string | null, 
+warning: string | null,
 /**
  * The newest corrections, at most [`GUIDE_STEPS`], the oldest first.
  */
@@ -688,26 +688,26 @@ export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", di
 /**
  * How a mount's guide pulses move the star on the guide camera.
  */
-export type GuideCalibration = { 
+export type GuideCalibration = {
 /**
  * When it was made, in milliseconds since the Unix epoch. One from an
  * earlier night is used again while it holds.
  */
-made_at_ms: number, 
+made_at_ms: number,
 /**
  * Which way an east and a north pulse move the star across the frame,
  * in degrees from right towards the last row.
  */
-ra_degrees: number, dec_degrees: number, 
+ra_degrees: number, dec_degrees: number,
 /**
  * How fast a pulse moves the star, in pixels a second. Right ascension
  * slows down towards the pole. None if declination does not guide.
  */
-ra_rate: number, dec_rate: number | null, 
+ra_rate: number, dec_rate: number | null,
 /**
  * The declination it was made at, in degrees.
  */
-declination: number | null, 
+declination: number | null,
 /**
  * Why it may be poor.
  */
@@ -716,25 +716,25 @@ problem: string | null, };
 /**
  * One guide frame, and what was done about it.
  */
-export type GuideStep = { 
+export type GuideStep = {
 /**
  * Counts the guide frames.
  */
-frame: number, at_ms: number, 
+frame: number, at_ms: number,
 /**
  * How far the star was from its place along each axis, in pixels. East
  * and north are positive: the way such a pulse moves it.
  */
-ra: number, dec: number, 
+ra: number, dec: number,
 /**
  * The pulses sent, in milliseconds. East and north are positive, so
  * they have the other sign than what they correct.
  */
-ra_pulse_ms: number, dec_pulse_ms: number, snr: number, 
+ra_pulse_ms: number, dec_pulse_ms: number, snr: number,
 /**
  * The star's half-flux diameter, in pixels.
  */
-hfd: number, 
+hfd: number,
 /**
  * It was not settled, so the step does not count in the RMS.
  */
@@ -743,7 +743,7 @@ settling: boolean, };
 /**
  * The root mean square of how far the star was from its place, in pixels.
  */
-export type GuideRms = { ra: number, dec: number, total: number, 
+export type GuideRms = { ra: number, dec: number, total: number,
 /**
  * Over how many steps.
  */
@@ -752,11 +752,11 @@ steps: number, };
 /**
  * Moving the guide star a little between frames.
  */
-export type Dither = { 
+export type Dither = {
 /**
  * After every so many lights.
  */
-every: number, 
+every: number,
 /**
  * At most this far along each axis, in the guide camera's pixels.
  */
@@ -765,7 +765,7 @@ pixels: number, };
 /**
  * How an exposure run guides.
  */
-export type RunGuiding = { settings: GuideSettings, 
+export type RunGuiding = { settings: GuideSettings,
 /**
  * None never dithers.
  */
@@ -776,12 +776,12 @@ dither: Dither | null, };
  * mount has to change to the other side of its pier. All of it is in
  * minutes by which the target is past the meridian; before it is negative.
  */
-export type MeridianFlip = { 
+export type MeridianFlip = {
 /**
  * When to flip. 5, if not given. A mount sent to a target nearer the
  * meridian may stay on the side it is on.
  */
-at_minutes: number, 
+at_minutes: number,
 /**
  * How far the mount may track without a flip. No light is begun that
  * would last longer, and tracking stops there until the flip. The same
@@ -792,31 +792,31 @@ track_until_minutes: number | null, };
 /**
  * A list of frames for the daemon to take by itself.
  */
-export type ExposureRequest = { camera: DeviceId, 
+export type ExposureRequest = { camera: DeviceId,
 /**
  * Taken in this order.
  */
-steps: Array<ExposureStep>, 
+steps: Array<ExposureStep>,
 /**
  * How often to go through the steps. Once, if not given.
  */
-rounds: number, 
+rounds: number,
 /**
  * Centred before the first light, whenever the run is resumed, and
  * when the mount was sent elsewhere between two frames. None leaves
  * the mount where it is.
  */
-center_on: CenterOn | null, 
+center_on: CenterOn | null,
 /**
  * Guides from before the first light until the run pauses or ends.
  * None leaves guiding as it is.
  */
-guide: RunGuiding | null, 
+guide: RunGuiding | null,
 /**
  * Flips the mount once the target has crossed the meridian. Needs
  * `center_on`. None lets the mount track on, as far as it does.
  */
-flip: MeridianFlip | null, };
+flip: MeridianFlip | null, limits?: RunLimits, };
 
 /**
  * Reusable exposure settings. A sequence never includes progress or
@@ -827,19 +827,41 @@ export type SavedSequence = { name: string, request: ExposureRequest, };
 /**
  * Frames of one kind in a run. All of them are saved.
  */
-export type ExposureStep = { 
+export type ExposureStep = {
 /**
  * The filter, by its name. None leaves whichever is there.
  */
-filter: string | null, seconds: number, 
+filter: string | null, seconds: number,
 /**
  * A light, if not given.
  */
-image_type: ImageType, 
+image_type: ImageType,
 /**
  * How many frames in each round.
  */
 count: number, };
+
+/**
+ * A frame must fit before all selected limits.
+ */
+export type RunLimits = {
+/**
+ * An absolute time in Unix milliseconds.
+ */
+stop_at_ms: number | null,
+/**
+ * Target altitude above the horizon, in degrees.
+ */
+min_altitude_degrees: number | null,
+/**
+ * Stop at nautical dawn, with the Sun 12 degrees below the horizon.
+ */
+dawn: boolean, };
+
+/**
+ * Earliest cutoff for the original night, also used after a restart.
+ */
+export type RunDeadline = { at_ms: number, reason: string, };
 
 /**
  * One operation to insert before a light. A flip waits for its
@@ -851,82 +873,82 @@ export type RunAction = "recenter" | "dither" | "flip";
  * An exposure run, as far as it has come. A queued `focus_next` runs
  * once before the next light, after selecting its filter.
  */
-export type ExposureRun = { request: ExposureRequest, 
+export type ExposureRun = { request: ExposureRequest,
 /**
  * In milliseconds since the Unix epoch.
  */
-started_at_ms: number, 
+started_at_ms: number,
 /**
  * How many frames of each step are on the disk, over all rounds.
  */
-taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, };
+taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, deadline?: RunDeadline, };
 
-export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
+export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
 
 /**
  * What the event stream carries. Each event has the rig's version, which
  * rises by one with every event; a client that reconnects names the last
  * version it saw and gets what it missed, or a fresh snapshot.
  */
-export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Array<DeviceSummary>, 
+export type RigEvent = { version: number, } & ({ "type": "snapshot", devices: Array<DeviceSummary>,
 /**
  * The autofocus run under way, or the last one.
  */
-autofocus: AutofocusRun | null, 
+autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>, 
+triggers: Array<AutofocusTriggers>,
 /**
  * The centring under way, or the last one.
  */
-centering: Centering | null, 
+centering: Centering | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, 
+exposure_runs: Array<ExposureRun>,
 /**
  * The guiding under way, or the last one.
  */
-guiding: Guiding | null, 
+guiding: Guiding | null,
 /**
  * What PSF Guard is to the rig, and what it plans.
  */
-director: DirectorState, 
+director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
-export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>, 
+export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>,
 /**
  * The autofocus run under way, or the last one.
  */
-autofocus: AutofocusRun | null, 
+autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>, 
+triggers: Array<AutofocusTriggers>,
 /**
  * The centring under way, or the last one.
  */
-centering: Centering | null, 
+centering: Centering | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
-exposure_runs: Array<ExposureRun>, 
+exposure_runs: Array<ExposureRun>,
 /**
  * The guiding under way, or the last one.
  */
-guiding: Guiding | null, 
+guiding: Guiding | null,
 /**
  * What PSF Guard is to the rig, and what it plans.
  */
-director: DirectorState, 
+director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.
@@ -941,16 +963,16 @@ export type Role = "view" | "operate" | "configure";
 /**
  * Who a client is to the daemon.
  */
-export type Session = { 
+export type Session = {
 /**
  * Whether the daemon has accounts. Without any, it trusts its own
  * computer.
  */
-accounts: boolean, 
+accounts: boolean,
 /**
  * The account's name, once signed in.
  */
-name: string | null, 
+name: string | null,
 /**
  * None until signed in.
  */
@@ -964,11 +986,11 @@ export type SignIn = { name: string, password: string, } | { code: string, };
 /**
  * Signs one other device in to the account that asked for it, once.
  */
-export type PairingCode = { code: string, 
+export type PairingCode = { code: string,
 /**
  * How long it holds.
  */
-seconds: number, 
+seconds: number,
 /**
  * Where another device reaches the daemon, such as
  * `http://192.168.1.20:7340/`. None if it serves this computer only.
@@ -978,30 +1000,30 @@ address: string | null, };
 /**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = { 
+export type Setup = {
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
  */
-simulate: boolean, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null, 
+simulate: boolean, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null,
 /**
  * A ZWO EAF.
  */
-focuser: FocuserSetup | null, 
+focuser: FocuserSetup | null,
 /**
  * A ZWO EFW.
  */
 filter_wheel: FilterWheelSetup | null, };
 
-export type MountSetup = { make: MountMake, connection: MountConnection, 
+export type MountSetup = { make: MountMake, connection: MountConnection,
 /**
  * Where it stands, in degrees, north positive.
  */
-latitude: number, 
+latitude: number,
 /**
  * In degrees, east positive.
  */
-longitude: number, 
+longitude: number,
 /**
  * If the daemon dies and is not back after so many minutes, the mount
  * stops tracking. A slew is stopped at once. 5, if not given.
@@ -1021,54 +1043,54 @@ export type MountMotion = "slew" | "tracking";
 /**
  * Where a mount is connected.
  */
-export type MountConnection = { "by": "serial", 
+export type MountConnection = { "by": "serial",
 /**
  * Such as COM4 or /dev/ttyUSB0.
  */
-port: string, 
+port: string,
 /**
  * Its rate, if it is not the make's usual one.
  */
-baud: number | null, } | { "by": "network", 
+baud: number | null, } | { "by": "network",
 /**
  * Such as 192.168.1.40:8899.
  */
 address: string, } | { "by": "simulated", };
 
-export type CameraSetup = { 
+export type CameraSetup = {
 /**
  * Its name as the search lists it, such as "ZWO ASI2600MM Pro".
  */
-model: string, 
+model: string,
 /**
  * Needed only to tell two cameras of one model apart.
  */
-serial: string | null, 
+serial: string | null,
 /**
  * Speaks to it over USB directly, without the maker's library.
  */
 direct_usb: boolean, };
 
-export type FocuserSetup = { 
+export type FocuserSetup = {
 /**
  * Needed only when more than one is connected.
  */
-serial: string | null, 
+serial: string | null,
 /**
  * The way its moves end, to take up backlash.
  */
-approach: FocusDirection, 
+approach: FocusDirection,
 /**
  * How far past the target, in steps, a move against the approach goes
  * before it comes back. 0 leaves backlash to the focuser itself.
  */
 overshoot: number, };
 
-export type FilterWheelSetup = { 
+export type FilterWheelSetup = {
 /**
  * Needed only when more than one is connected.
  */
-serial: string | null, 
+serial: string | null,
 /**
  * The filters' names, by slot.
  */
@@ -1077,11 +1099,11 @@ filters: Array<string>, };
 /**
  * The setup as it stands.
  */
-export type SetupState = { setup: Setup, 
+export type SetupState = { setup: Setup,
 /**
  * Why it cannot be changed here. None if it can.
  */
-fixed: string | null, 
+fixed: string | null,
 /**
  * What is wrong with it, so that the rig has none of it.
  */
@@ -1090,15 +1112,15 @@ problem: string | null, };
 /**
  * What a search found on the computer.
  */
-export type FoundEquipment = { cameras: Array<FoundCamera>, 
+export type FoundEquipment = { cameras: Array<FoundCamera>,
 /**
  * The serials of the ZWO EAFs.
  */
-focusers: Array<string>, 
+focusers: Array<string>,
 /**
  * The serials of the ZWO EFWs.
  */
-filter_wheels: Array<string>, serial_ports: Array<FoundPort>, 
+filter_wheels: Array<string>, serial_ports: Array<FoundPort>,
 /**
  * What could not be looked for, and why.
  */
@@ -1107,7 +1129,7 @@ problems: Array<string>, };
 /**
  * A camera the search found.
  */
-export type FoundCamera = { model: string, 
+export type FoundCamera = { model: string,
 /**
  * Found over USB directly, not by the maker's library.
  */
@@ -1121,28 +1143,28 @@ export type FoundPort = { port: string, what: string, };
 /**
  * The rig's tie to PSF Guard, and the plan that came by it.
  */
-export type DirectorState = { 
+export type DirectorState = {
 /**
  * None if the rig is not paired.
  */
-link: DirectorLink | null, settings: DirectorSettings, 
+link: DirectorLink | null, settings: DirectorSettings,
 /**
  * The camera the plan is for: the one in the settings, or else the
  * one that looks through the most equipment. None if the rig has none.
  */
-camera: DeviceId | null, 
+camera: DeviceId | null,
 /**
  * The newest plan. It is kept when PSF Guard cannot be reached.
  */
-plan: DirectorPlan | null, 
+plan: DirectorPlan | null,
 /**
  * Why PSF Guard has no plan for the rig, in its own words.
  */
-no_plan: string | null, 
+no_plan: string | null,
 /**
  * The plan being carried out, or the last one that was.
  */
-run: PlanRun | null, 
+run: PlanRun | null,
 /**
  * The plan's frames on their way to PSF Guard.
  */
@@ -1151,15 +1173,15 @@ uploads: FrameUploads, };
 /**
  * The rig carrying out its plan, for one night.
  */
-export type PlanRun = { 
+export type PlanRun = {
 /**
  * In milliseconds since the Unix epoch.
  */
-started_at_ms: number, stage: PlanStage, 
+started_at_ms: number, stage: PlanStage,
 /**
  * The frames taken since then.
  */
-taken: number, 
+taken: number,
 /**
  * The frame it is about to take, or takes.
  */
@@ -1170,7 +1192,7 @@ export type PlanFrame = { goal_id: string, target: string, filter: string, secon
 /**
  * How far a plan's run is.
  */
-export type PlanStage = { "stage": "working", step: PlanStep, } | { "stage": "waiting", reason: string, 
+export type PlanStage = { "stage": "working", step: PlanStep, } | { "stage": "waiting", reason: string,
 /**
  * When it goes on, if that is known.
  */
@@ -1182,11 +1204,11 @@ export type PlanStep = "asking" | "unparking" | "centering" | "guiding" | "dithe
  * The plan's frames on their way to PSF Guard, counted since the daemon
  * started, but for those that wait.
  */
-export type FrameUploads = { waiting: number, sent: number, 
+export type FrameUploads = { waiting: number, sent: number,
 /**
  * Those PSF Guard did not want. They stay on the rig.
  */
-refused: number, 
+refused: number,
 /**
  * Why they wait. None if they do not, or are being sent.
  */
@@ -1195,20 +1217,20 @@ problem: string | null, };
 /**
  * A pairing with one PSF Guard. The credential is not in it.
  */
-export type DirectorLink = { address: string, 
+export type DirectorLink = { address: string,
 /**
  * Whether what goes there, the rig's credential included, is not
  * encrypted on a network.
  */
-in_the_open: boolean, 
+in_the_open: boolean,
 /**
  * When it last answered, in milliseconds since the Unix epoch.
  */
-reached_at_ms: number | null, 
+reached_at_ms: number | null,
 /**
  * What went wrong the last time. None if nothing did.
  */
-problem: string | null, 
+problem: string | null,
 /**
  * What it has been told of the rig's equipment.
  */
@@ -1222,52 +1244,52 @@ export type EquipmentReport = { "standing": "waiting", reason: string, } | { "st
 /**
  * What the rig needs to know to run plans, which no plan says.
  */
-export type DirectorSettings = { 
+export type DirectorSettings = {
 /**
  * The camera plans are for. None takes the one that looks through the
  * most equipment.
  */
-camera: DeviceId | null, 
+camera: DeviceId | null,
 /**
  * The name of the filter in front of a camera without a filter wheel.
  * None says there is no filter.
  */
-filter: string | null, 
+filter: string | null,
 /**
  * The gain for exposures whose plan leaves it to the camera.
  */
-gain: number | null, 
+gain: number | null,
 /**
  * The offset for exposures whose plan leaves it to the camera.
  */
-offset: number | null, 
+offset: number | null,
 /**
  * How frames are guided, and how often PSF Guard is to plan a dither.
  * None does neither.
  */
-guide: RunGuiding | null, 
+guide: RunGuiding | null,
 /**
  * How the mount changes sides at the meridian. None never flips it.
  */
-flip: MeridianFlip | null, 
+flip: MeridianFlip | null,
 /**
  * The exposure of the frames to centre targets with, in seconds.
  */
-center_seconds: number, 
+center_seconds: number,
 /**
  * Frames are taken while the Sun is at least this many degrees below
  * the horizon.
  */
-sun_below_degrees: number, 
+sun_below_degrees: number,
 /**
  * Whether the mount parks once the night is over.
  */
-park: boolean, 
+park: boolean,
 /**
  * Whether a plan goes on by itself when the daemon is back after a
  * crash or a restart, for as long as its night lasts.
  */
-resume: boolean, 
+resume: boolean,
 /**
  * Whether the frames are sent to PSF Guard.
  */
@@ -1276,19 +1298,19 @@ upload: boolean, };
 /**
  * What PSF Guard wants of the rig, for the day from when it was made.
  */
-export type DirectorPlan = { 
+export type DirectorPlan = {
 /**
  * Another one whenever anything in the plan changed.
  */
-revision: string, 
+revision: string,
 /**
  * In milliseconds since the Unix epoch.
  */
-issued_at_ms: number, expires_at_ms: number, 
+issued_at_ms: number, expires_at_ms: number,
 /**
  * The most wanted first.
  */
-goals: Array<PlannedGoal>, 
+goals: Array<PlannedGoal>,
 /**
  * What PSF Guard left out, and why, in its own words.
  */
@@ -1308,35 +1330,35 @@ export type SafetyResponse = "hold" | "stop" | "park" | "close";
 /**
  * How a source is asked, and what it takes to believe it.
  */
-export type SafetyTiming = { 
+export type SafetyTiming = {
 /**
  * From one check to the next, in seconds.
  */
-poll_seconds: number, 
+poll_seconds: number,
 /**
  * How long one request may take.
  */
-timeout_seconds: number, 
+timeout_seconds: number,
 /**
  * How often a request that fails is sent in one check.
  */
-attempts: number, 
+attempts: number,
 /**
  * So many failed checks in a row are unsafe.
  */
-failed_checks: number, 
+failed_checks: number,
 /**
  * So many unsafe readings in a row are unsafe.
  */
-unsafe_readings: number, 
+unsafe_readings: number,
 /**
  * So many safe readings in a row are safe again.
  */
-safe_readings: number, 
+safe_readings: number,
 /**
  * How long a safe reading holds, from when it was asked for.
  */
-max_age_seconds: number, 
+max_age_seconds: number,
 /**
  * How long it has to go on being safe as well.
  */
@@ -1345,44 +1367,44 @@ hold_seconds: number, };
 /**
  * One device that says whether it is safe.
  */
-export type SafetySource = { 
+export type SafetySource = {
 /**
  * What it is called. No two have the same name.
  */
-name: string, kind: SafetyKind, 
+name: string, kind: SafetyKind,
 /**
  * Where its Alpaca server answers, such as http://192.168.1.30:11111.
  */
-address: string, 
+address: string,
 /**
  * Its number among the server's devices of this kind, from 0.
  */
-device: number, 
+device: number,
 /**
  * One that is not is not asked, and does not count.
  */
-enabled: boolean, 
+enabled: boolean,
 /**
  * Asks the server to connect the device if it is not connected. Leave
  * it off for a device that others look after. It is never disconnected.
  */
-connect: boolean, response: SafetyResponse, 
+connect: boolean, response: SafetyResponse,
 /**
  * The telescope fits under the roof wherever it points, so the mount
  * may move whatever the roof does. Only for a roof.
  */
-clears: boolean, 
+clears: boolean,
 /**
  * The daemon may close it: when a source asks for that or a person
  * does, at the end of a plan's night, and when the daemon dies. It never
  * opens it. Only for a roof.
  */
-closes: boolean, 
+closes: boolean,
 /**
  * It is a simulator, so a simulated mount may say that nothing is in
  * its way. Only for a roof.
  */
-simulated: boolean, 
+simulated: boolean,
 /**
  * The usual for its kind, if not given.
  */
@@ -1391,11 +1413,11 @@ timing: SafetyTiming | null, };
 /**
  * All that watches over the rig.
  */
-export type SafetySettings = { 
+export type SafetySettings = {
 /**
  * Every one that is enabled has to be safe.
  */
-sources: Array<SafetySource>, 
+sources: Array<SafetySource>,
 /**
  * A plan goes on once it has been safe again for so many minutes.
  */
@@ -1409,7 +1431,7 @@ export type RoofState = "open" | "closed" | "opening" | "closing" | "error";
 /**
  * What a source last said.
  */
-export type SafetyReading = { safe: boolean, 
+export type SafetyReading = { safe: boolean,
 /**
  * Only from a roof. It is safe while it is open.
  */
@@ -1423,28 +1445,28 @@ export type SafetyPhase = "unknown" | "confirming" | "safe" | "grace" | "doubtfu
 /**
  * How one source stands.
  */
-export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean, 
+export type SafetySourceState = { name: string, kind: SafetyKind, response: SafetyResponse, enabled: boolean,
 /**
  * The daemon may close this roof.
  */
-closes: boolean, 
+closes: boolean,
 /**
  * It counts as unsafe for a drill, whatever it says.
  */
-drill: boolean, phase: SafetyPhase, 
+drill: boolean, phase: SafetyPhase,
 /**
  * Whether it lets the rig take frames, by what it says alone.
  */
-permits: boolean, reason: string, reading: SafetyReading | null, 
+permits: boolean, reason: string, reading: SafetyReading | null,
 /**
  * When it was last asked with success, and when a safe reading was last
  * asked for, in milliseconds since the Unix epoch.
  */
-answered_at_ms: number | null, safe_at_ms: number | null, 
+answered_at_ms: number | null, safe_at_ms: number | null,
 /**
  * So many in a row.
  */
-failed_checks: number, unsafe_readings: number, safe_readings: number, 
+failed_checks: number, unsafe_readings: number, safe_readings: number,
 /**
  * Someone answers for it until then, whatever it says.
  */
@@ -1458,19 +1480,19 @@ export type SafetyVerdict = { "is": "unwatched", } | { "is": "safe", } | { "is":
 /**
  * The rig's safety.
  */
-export type SafetyState = { verdict: SafetyVerdict, sources: Array<SafetySourceState>, 
+export type SafetyState = { verdict: SafetyVerdict, sources: Array<SafetySourceState>,
 /**
  * Why the mount may not move, for the roof's sake.
  */
-blocked: string | null, 
+blocked: string | null,
 /**
  * The rig is being stopped or parked, or a roof closed.
  */
-acting: boolean, 
+acting: boolean,
 /**
  * How far that is.
  */
-step: SafetyStep | null, 
+step: SafetyStep | null,
 /**
  * What did not work of it the last time, until it does.
  */
@@ -1494,7 +1516,7 @@ export type SafetyStep = "stopping" | "parking" | "closing" | "waiting";
 /**
  * Has a source count as unsafe until the rig has done what it asks for.
  */
-export type SafetyDrill = { 
+export type SafetyDrill = {
 /**
  * The source's name.
  */
@@ -1503,11 +1525,11 @@ source: string, };
 /**
  * Answers for a source for a while, or no longer.
  */
-export type SafetyOverride = { 
+export type SafetyOverride = {
 /**
  * The source's name.
  */
-source: string, 
+source: string,
 /**
  * From now on, up to 720. 0 ends it.
  */
@@ -1516,7 +1538,7 @@ minutes: number, };
 /**
  * What one request to a source came to. It does not count for safety.
  */
-export type SafetyTest = { reading: SafetyReading | null, 
+export type SafetyTest = { reading: SafetyReading | null,
 /**
  * Why there is no reading.
  */
@@ -1525,7 +1547,7 @@ problem: string | null, milliseconds: number, };
 /**
  * How a plan is started.
  */
-export type PlanStart = { 
+export type PlanStart = {
 /**
  * Someone stays with the rig tonight and watches the weather and the
  * roof. Without it, a plan only starts if a safety source does.
@@ -1535,20 +1557,20 @@ attended: boolean, };
 /**
  * So many frames of one kind of one target.
  */
-export type PlannedGoal = { id: string, project: string, target: string, 
+export type PlannedGoal = { id: string, project: string, target: string,
 /**
  * In J2000. Where a comet is in the middle of the plan.
  */
-ra_hours: number, dec_degrees: number, 
+ra_hours: number, dec_degrees: number,
 /**
  * Whether it moves among the stars.
  */
-moves: boolean, filter: string, seconds: number, gain: number | null, offset: number | null, 
+moves: boolean, filter: string, seconds: number, gain: number | null, offset: number | null,
 /**
  * How many frames are wanted, how many of those PSF Guard has accepted,
  * and how many it has yet to judge.
  */
-wanted: number, accepted: number, pending: number, 
+wanted: number, accepted: number, pending: number,
 /**
  * Why this rig cannot take them. None if it can.
  */
@@ -1557,11 +1579,11 @@ problem: string | null, };
 /**
  * Pairs the rig with a PSF Guard.
  */
-export type DirectorPairing = { 
+export type DirectorPairing = {
 /**
  * Where it answers, such as http://192.168.1.30:3000.
  */
-address: string, 
+address: string,
 /**
  * The code it gives for this rig, good for an hour and one use.
  */

@@ -224,6 +224,7 @@ impl AppState {
 
     /// Says where the rig stands, in degrees, north and east positive.
     pub fn with_site(self, latitude: f64, longitude: f64) -> Self {
+        self.rig.set_site(latitude, longitude);
         self.director.stands_at(latitude, longitude);
         self
     }
@@ -576,6 +577,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
             sequences: s.exposures.sequences(),
+            site_configured: s.rig.site().is_some(),
             guiding: s.guider.latest().map(Box::new),
             director: Box::new(s.director.state()),
             safety: Box::new(s.safety.state()),

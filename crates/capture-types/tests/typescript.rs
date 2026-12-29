@@ -88,6 +88,8 @@ fn the_consoles_declarations_match_the_types() {
             ExposureRequest,
             SavedSequence,
             ExposureStep,
+            RunLimits,
+            RunDeadline,
             RunAction,
             ExposureRun,
             ExposureStage,
@@ -142,6 +144,13 @@ fn the_consoles_declarations_match_the_types() {
             DirectorPairing,
         ]
     );
+    // ts-rs inserts a space before each field's doc comment.
+    let text = text
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../console/src/api/types.ts");
     if std::env::var_os("UPDATE_TYPES").is_some() {
         std::fs::write(&path, &text).unwrap();

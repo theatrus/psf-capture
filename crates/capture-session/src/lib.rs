@@ -48,6 +48,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use turns::Turns;
 
+mod limits;
 mod meridian;
 mod ops;
 mod turns;
@@ -114,6 +115,7 @@ pub struct ExposureRuns {
     safety: Safety,
     runs: Arc<Mutex<Runs>>,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
+    clock: limits::Clock,
     turns: Turns,
     waits: Arc<[Duration]>,
     lost: Duration,
@@ -173,6 +175,7 @@ impl ExposureRuns {
         }
         Self {
             library: Mutex::new(library),
+            clock: Arc::new(now_ms),
             rig,
             focus,
             pointing,
@@ -184,6 +187,12 @@ impl ExposureRuns {
             lost,
             closing: watch::Sender::new(false),
         }
+    }
+
+    /// An observing clock in UTC milliseconds, for simulations.
+    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
     }
 
     /// Each camera's run: the one under way, or the last one.
@@ -262,6 +271,8 @@ impl ExposureRuns {
     /// progress. Must be called inside a Tokio runtime.
     pub fn start(&self, request: ExposureRequest) -> Result<ExposureRun, DeviceError> {
         self.check(&request)?;
+        let started_at_ms = (self.clock)();
+        let deadline = limits::resolve(&self.rig, &request, started_at_ms)?;
         let mut runs = lock(&self.runs);
         let camera = request.camera.clone();
         self.not_lent(&camera)?;
@@ -271,7 +282,8 @@ impl ExposureRuns {
             )));
         }
         let run = ExposureRun {
-            started_at_ms: now_ms(),
+            started_at_ms,
+            deadline,
             taken: vec![0; request.steps.len()],
             focus_next: None,
             action_next: None,
@@ -527,6 +539,11 @@ impl ExposureRuns {
         );
         ops.enlisted = needs_the_sky(&kept.run.request).then(|| self.safety.enlist());
         let worker = Worker {
+            cutoff: limits::Cutoff {
+                clock: self.clock.clone(),
+                deadline: kept.run.deadline.clone(),
+            },
+            alarm: kept.wanted.clone(),
             ops,
             undithered: 0,
             rig: self.rig.clone(),
@@ -552,6 +569,7 @@ impl ExposureRuns {
     }
 
     fn check_settings(&self, request: &ExposureRequest) -> Result<(), DeviceError> {
+        limits::check(&self.rig, request)?;
         let ExposureRequest {
             camera,
             steps,
@@ -559,6 +577,7 @@ impl ExposureRuns {
             center_on,
             guide,
             flip,
+            limits: _,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -719,6 +738,8 @@ struct Plan {
 
 /// Takes one run's frames until it pauses or ends.
 struct Worker {
+    cutoff: limits::Cutoff,
+    alarm: watch::Sender<Wanted>,
     ops: Operations,
     rig: Arc<Rig>,
     runs: Arc<Mutex<Runs>>,
@@ -737,7 +758,24 @@ impl Worker {
             // left in the journal as it was, so a restart finds it paused
             _ = closing.wait_for(|closing| *closing) => {}
             () = async {
-                self.take_all().await;
+                let cutoff = self.cutoff.clone();
+                let alarm = self.alarm.clone();
+                let run = async {
+                    let capture = self.take_all();
+                    tokio::pin!(capture);
+                    tokio::select! {
+                        () = &mut capture => {}
+                        () = cutoff.alarm() => {
+                            alarm.send_if_modified(|wanted| {
+                                if *wanted != Wanted::Frames { return false; }
+                                *wanted = Wanted::End;
+                                true
+                            });
+                            capture.await;
+                        }
+                    }
+                };
+                run.await;
                 self.ops.enlisted = None;
                 self.ops.stop_guiding().await;
                 let Plan { on, flip, .. } = self.plan();
@@ -831,11 +869,13 @@ impl Worker {
         // seen under the lock that changes it, so none is missed
         let wanted = *self.ops.wanted.borrow_and_update();
         let next = kept.run.next_step();
-        let stage = match (next, wanted) {
-            (None, _) => ExposureStage::Done {},
-            (_, Wanted::End) => ExposureStage::Ended {},
-            (_, Wanted::Pause) => ExposureStage::Paused { reason: None },
-            (Some(index), Wanted::Frames) => {
+        let limit = next.and_then(|i| self.cutoff.reached(kept.run.request.steps[i].seconds));
+        let stage = match (next, wanted, limit) {
+            (None, _, _) => ExposureStage::Done {},
+            (_, _, Some(stage)) => stage,
+            (_, Wanted::End, _) => ExposureStage::Ended {},
+            (_, Wanted::Pause, _) => ExposureStage::Paused { reason: None },
+            (Some(index), Wanted::Frames, None) => {
                 if kept.run.stage != (ExposureStage::Running {}) {
                     kept.run.stage = ExposureStage::Running {};
                     publish(&self.rig, &kept.run);
@@ -949,7 +989,7 @@ impl Worker {
             if there && !due && self.ops.stalled() {
                 return Err(Miss::Pause("The mount no longer tracks".into()));
             }
-            if self.ops.wanted() != Wanted::Frames {
+            if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
                 return Ok(false);
             }
             self.safe()?;
@@ -1033,7 +1073,7 @@ impl Worker {
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
-        if !self.ops.free().await? {
+        if !self.ops.free().await? || self.cutoff.reached(step.seconds).is_some() {
             return Ok(false);
         }
         let light = step.image_type == ImageType::Light;
@@ -1046,6 +1086,9 @@ impl Worker {
             self.safe()?;
         } else if let Some(filter) = &step.filter {
             self.ops.select_filter(filter).await?;
+        }
+        if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
+            return Ok(false);
         }
         let object = self.plan().on.and_then(|on| on.name).filter(|_| light);
         let taken = self.ops.expose(step.seconds, step.image_type, object);

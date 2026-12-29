@@ -64,7 +64,10 @@ export function RunProgress({ run, elapsed = 0 }: { run: ExposureRun; elapsed?: 
         <progress aria-label="Frames taken" max={total} value={runTaken(run)} />
         <span>
           {runTaken(run)} of {total}
-          {!ended && run.stage.stage !== 'ending' && remaining > 0 && ` · ${duration(remaining)} exposure left`}
+          {!ended && !run.deadline && run.stage.stage !== 'ending' && remaining > 0 && ` · ${duration(remaining)} exposure left`}
+          {!ended && run.deadline && ` · ${run.deadline.reason} · ${new Date(run.deadline.at_ms).toLocaleString()}`}
+          {!ended && !run.deadline && request.limits?.min_altitude_degrees != null &&
+            ` · Min ${request.limits.min_altitude_degrees}°`}
         </span>
       </div>
     </>

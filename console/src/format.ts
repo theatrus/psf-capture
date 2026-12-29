@@ -187,7 +187,7 @@ export function meridianAt(raHours: number, zero: number, now: number): number {
   return at + Math.round((now - at) / day) * day;
 }
 
-export const runEnded = ({ stage }: ExposureStage) => stage === 'done' || stage === 'ended';
+export const runEnded = ({ stage }: ExposureStage) => stage === 'done' || stage === 'ended' || stage === 'limited';
 
 /** How many frames a run has on the disk. */
 export const runTaken = ({ taken }: Pick<ExposureRun, 'taken'>) => taken.reduce((sum, n) => sum + n, 0);
@@ -234,6 +234,8 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
       return { text: 'Run complete', tone: 'good' };
     case 'ended':
       return { text: 'Ended early' };
+    case 'limited':
+      return { text: `Ended · ${at.reason}` };
   }
 }
 

@@ -1,6 +1,7 @@
 import { createContext, useContext, type Dispatch, type SetStateAction } from 'react';
 import type { ExposureRun, ExposureStep, ImageType } from '../api/types';
 import type { FlipDraft } from '../flip';
+import type { LimitDraft } from '../limits';
 import type { RunGuideDraft } from '../guide';
 import type { TargetDraft } from '../target';
 
@@ -28,6 +29,7 @@ interface Draft {
   draftTarget: TargetDraft;
   draftFlip: FlipDraft;
   draftGuide: RunGuideDraft;
+  draftLimits: LimitDraft;
 }
 
 export function stepOf(step: StepDraft): ExposureStep {

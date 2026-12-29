@@ -1,7 +1,7 @@
 //! When it is dark enough at the rig.
 
 use psf_guard_director_core::night::{NightDate, NightSky};
-use psf_guard_director_core::visibility::Site;
+pub use psf_guard_director_core::visibility::Site;
 use serde::{Deserialize, Serialize};
 
 const DAY_MS: u64 = 86_400_000;
@@ -10,14 +10,14 @@ const STEP_MS: u64 = 120_000;
 
 /// From dusk to dawn, in milliseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Night {
-    pub(crate) dusk_ms: u64,
-    pub(crate) dawn_ms: u64,
+pub struct Night {
+    pub dusk_ms: u64,
+    pub dawn_ms: u64,
 }
 
 /// The night under way, or the next one. The Sun is `sun_below` degrees
 /// under the horizon from its dusk to its dawn.
-pub(crate) fn night(site: Site, now_ms: u64, sun_below: f64) -> Result<Night, String> {
+pub fn night(site: Site, now_ms: u64, sun_below: f64) -> Result<Night, String> {
     let odd = |e: &dyn std::fmt::Debug| format!("The night cannot be worked out: {e:?}");
     let longitude = site.longitude_degrees;
     let date = NightDate::at(now_ms, longitude).ok_or_else(|| odd(&"no such date"))?;

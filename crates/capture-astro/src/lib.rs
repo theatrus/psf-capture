@@ -12,6 +12,7 @@
 use sofars::astro::{atci13, atic13};
 
 mod names;
+pub mod night;
 
 pub use names::Names;
 
@@ -67,6 +68,52 @@ pub fn hour_angle(ra_hours: f64, zero_ms: u64, at_ms: u64) -> f64 {
 /// `at_ms`.
 pub fn sidereal_zero(hours: f64, at_ms: u64) -> u64 {
     at_ms.saturating_sub((hours / SIDEREAL_RATE * HOUR_MS).round() as u64)
+}
+
+/// Apparent local sidereal time in degrees. Longitude is positive east.
+/// UTC approximates UT1 to within a second.
+pub fn local_sidereal(longitude: f64, at_ms: u64) -> f64 {
+    let (whole, part) = date(at_ms);
+    let gst = sofars::erst::gst06a(whole, at_ms as f64 / 86_400_000.0, whole, part);
+    (gst.to_degrees() + longitude).rem_euclid(360.)
+}
+
+/// Azimuth east of north and geometric altitude in degrees, for an
+/// apparent equatorial position in hours and degrees.
+pub fn horizontal(site: (f64, f64), ra_hours: f64, dec: f64, at_ms: u64) -> (f64, f64) {
+    let angle = local_sidereal(site.1, at_ms) - ra_hours * 15.;
+    let [az, alt] =
+        sofars::coords::hd2ae(angle.to_radians(), dec.to_radians(), site.0.to_radians());
+    (az.to_degrees(), alt.to_degrees())
+}
+
+/// The next time the target sinks below the floor. If already low, end
+/// now. A circumpolar target may clear it through lower culmination.
+pub fn sets_below(site: (f64, f64), target: Place, floor: f64, now: u64) -> Option<u64> {
+    let altitude = |at| {
+        let (ra, dec) = apparent(target, at);
+        horizontal(site, ra, dec, at).1
+    };
+    if altitude(now) < floor {
+        return Some(now);
+    }
+    let (ra, _) = apparent(target, now);
+    let ha = local_sidereal(site.1, now) - ra * 15.;
+    let until_low = (180. - ha).rem_euclid(360.) / 15. * HOUR_MS / SIDEREAL_RATE;
+    let mut low = now + until_low.round() as u64;
+    if altitude(low) >= floor {
+        return None;
+    }
+    let mut high = now;
+    while low - high > 100 {
+        let mid = high + (low - high) / 2;
+        if altitude(mid) < floor {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Some(high)
 }
 
 type Vector = [f64; 3];
@@ -160,6 +207,22 @@ mod tests {
         near(hour_angle(6.0, zero, AT_MS + 3_600_000), 1.002_738);
         near(hour_angle(23.0, zero, AT_MS), 7.0);
         near(hour_angle(18.5, zero, AT_MS), 11.5);
+    }
+
+    #[test]
+    fn altitude_floors_include_a_transit_and_polar_targets() {
+        let site = (0., 0.);
+        let ra = local_sidereal(0., AT_MS) / 15.;
+        let target = j2000(ra, 0., AT_MS);
+        assert!((horizontal(site, ra, 0., AT_MS).1 - 90.).abs() < 0.001);
+        let crossing = sets_below(site, target, 30., AT_MS).unwrap();
+        assert!(((crossing - AT_MS) as f64 / HOUR_MS - 4. / SIDEREAL_RATE).abs() < 0.001);
+        assert_eq!(
+            sets_below(site, target, 30., crossing + 1000),
+            Some(crossing + 1000)
+        );
+        let polar = j2000(ra, 80., AT_MS);
+        assert_eq!(sets_below((60., -120.), polar, 35., AT_MS), None);
     }
 
     #[test]

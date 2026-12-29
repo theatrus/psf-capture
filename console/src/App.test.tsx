@@ -849,6 +849,25 @@ describe('the console', () => {
     stage,
   });
 
+  it('sends a local stop time as an absolute cutoff and shows why the run ended', async () => {
+    const fetch = stubFetch([]);
+    open('/runs', [camera(null)]);
+    await userEvent.click(screen.getByText('Stop when'));
+    expect(screen.queryByLabelText(/Dawn/)).toBeNull();
+    const local = '2032-04-25T04:30';
+    const at_ms = new Date(local).getTime();
+    fireEvent.change(screen.getByLabelText('Stop time (local)'), { target: { value: local } });
+    await userEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures', expect.objectContaining({
+      body: expect.stringContaining('"stop_at_ms":' + at_ms),
+    }));
+    const run = { ...captureRun({ stage: 'running' }), deadline: { at_ms, reason: 'Stop time' } };
+    send({ type: 'exposure_run', run });
+    expect(screen.getByText(/3 of 8 · Stop time/)).toBeVisible();
+    send({ type: 'exposure_run', run: { ...run, stage: { stage: 'limited', reason: 'Stop time' } } });
+    expect(screen.getAllByText('Ended · Stop time').length).toBeGreaterThan(0);
+  });
+
   it('offers only supported actions and shows the pending operation in Next', async () => {
     const fetch = stubFetch([]);
     const run = captureRun({ stage: 'running' });

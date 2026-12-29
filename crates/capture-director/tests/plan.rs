@@ -421,6 +421,7 @@ async fn a_rig_without_leave_says_what_to_do() {
         center_on: None,
         guide: None,
         flip: None,
+        limits: None,
     };
     refused(bench.runs.start(request.clone()), "plan");
     bench.director.stop().unwrap();

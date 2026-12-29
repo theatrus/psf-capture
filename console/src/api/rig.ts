@@ -23,6 +23,7 @@ export interface RigState {
   /** Each camera's exposure run: the one under way, or the last one. */
   exposureRuns: readonly ExposureRun[];
   sequences: readonly SavedSequence[];
+  siteConfigured: boolean;
   /** The guiding under way, or the last one. */
   guiding: Guiding | null;
   /** What PSF Guard is to the rig, and what it plans. */
@@ -54,6 +55,7 @@ const EMPTY: RigState = {
   centering: null,
   exposureRuns: [],
   sequences: [],
+  siteConfigured: false,
   guiding: null,
   director: null,
   safety: null,
@@ -195,7 +197,7 @@ export class RigStore {
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, sequences: event.sequences ?? [], guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {

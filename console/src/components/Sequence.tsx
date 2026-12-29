@@ -3,6 +3,8 @@ import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
 import type { CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
 import FlipFields from './FlipFields';
+import LimitFields from './LimitFields';
+import { limitDraft, limitsOf, limitProblem } from '../limits';
 import SequenceLibrary from './SequenceLibrary';
 import { RunProgress } from './RunProgress';
 import RunGuideFields from './RunGuideFields';
@@ -43,6 +45,7 @@ function StartForm({
   /** How the mount was guided last. */
   guided: GuideSettings | undefined;
 }) {
+  const { siteConfigured } = useRig();
   const [draft, update] = useRunDraft(camera, last, {
     steps: last?.request.steps.map((s, key) => stepDraft(key, s)) ?? [stepDraft(0)],
     rounds: String(last?.request.rounds ?? 1),
@@ -50,6 +53,7 @@ function StartForm({
     draftTarget: targetDraft(last?.request.center_on ?? target),
     draftFlip: flipDraft(last?.request.flip, last?.request.center_on ? undefined : timed),
     draftGuide: runGuideDraft(guiders, last?.request.guide, guided),
+    draftLimits: limitDraft(last?.request.limits),
   });
   const { steps, rounds, center, draftTarget, draftFlip, draftGuide } = draft;
   const { sending, error, send } = useSend();
@@ -57,6 +61,8 @@ function StartForm({
   const flip = center ? flipOf(draftFlip) : null;
   const change = (key: number, to: Partial<StepDraft>) =>
     update({ steps: steps.map((s) => (s.key === key ? { ...s, ...to } : s)) });
+  const limits = limitsOf(draft.draftLimits);
+  const limitError = limitProblem(limits, siteConfigured, center);
   const request = {
     camera,
     steps: steps.map(stepOf),
@@ -64,6 +70,7 @@ function StartForm({
     center_on: center ? targetOf(draftTarget) : null,
     guide: guide ?? null,
     flip: flip ?? null,
+    ...(limits && { limits }),
   };
   const active = last && !runEnded(last.stage);
   const missing = new Set([
@@ -77,6 +84,7 @@ function StartForm({
   }
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
   const complete =
+    !limitError &&
     missing.size === 0 &&
     flip !== undefined &&
     (!center || request.center_on !== null) &&
@@ -96,6 +104,7 @@ function StartForm({
           draftTarget: targetDraft(r.center_on),
           draftFlip: flipDraft(r.flip),
           draftGuide: runGuideDraft(guiders, r.guide, guided),
+          draftLimits: limitDraft(r.limits),
         })}
       />
       <form
@@ -199,6 +208,9 @@ function StartForm({
         {(guiders.length > 0 || draftGuide.guides) && (
           <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
         )}
+        <LimitFields draft={draft.draftLimits} site={siteConfigured} center={center}
+          onChange={draftLimits => update({ draftLimits })} />
+        {limitError && <p className="command-error" role="alert">{limitError}</p>}
         <div className="run-total">
           <div>
             {complete && (

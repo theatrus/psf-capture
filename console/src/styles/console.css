@@ -1658,7 +1658,7 @@ dd {
 .library summary { cursor: pointer; color: var(--color-primary); font-weight: 600; }
 .library[open] > summary { margin-bottom: .8rem; }
 .library-save { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .65rem; align-items: end; }
-.library .controls :is(input, select) { width: 100%; min-width: 0; }
+.library .controls :is(input:not([type="checkbox"]), select) { width: 100%; min-width: 0; }
 .library .controls, .library .controls label { min-width: 0; }
 
 .run-steps {

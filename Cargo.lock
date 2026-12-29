@@ -334,7 +334,9 @@ name = "capture-astro"
 version = "0.1.0"
 dependencies = [
  "capture-types",
+ "psf-guard-director-core",
  "seiza",
+ "serde",
  "sofars",
  "tempfile",
 ]

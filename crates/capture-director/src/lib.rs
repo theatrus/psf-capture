@@ -39,7 +39,7 @@ use work::{Recovered, Work};
 mod changed;
 mod client;
 mod kept;
-mod night;
+use capture_astro::night;
 mod plan;
 mod report;
 mod session;

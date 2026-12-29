@@ -1247,6 +1247,11 @@ operations.
   steps, rounds, target, guiding and flip settings into a draft. Check the
   equipment, then choose **Start run**. **Update** changes the named draft
   for all consoles. Counts and pending actions stay with the current run.
+- **Stop when** sets a local date and time, a minimum target altitude,
+  or nautical dawn (Sun at −12°). The site comes from the configured
+  mount. The daemon records the earliest cutoff in UTC when the run starts
+  and keeps it through a restart. It checks that each frame still fits
+  after preparation. Run and Journal show which limit ended the run.
 - **Each frame is an ordinary command,** so all that holds for a single
   light holds here: autofocus runs first when it is due, a full disk
   refuses the exposure, and the frame is measured and solved.

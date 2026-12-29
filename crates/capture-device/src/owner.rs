@@ -1051,6 +1051,7 @@ impl Owner {
 
 /// Every device of the rig, with its journal and event bus.
 pub struct Rig {
+    site: OnceLock<(f64, f64)>,
     devices: Vec<DeviceHandle>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
@@ -1071,6 +1072,7 @@ impl Rig {
 
     fn build(journal: Arc<Journal>, images: Option<Arc<dyn Images>>) -> Self {
         Self {
+            site: OnceLock::new(),
             devices: Vec::new(),
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
@@ -1083,6 +1085,18 @@ impl Rig {
                 guard: OnceLock::new(),
             }),
         }
+    }
+
+    /// Set once at setup. A new setup builds a new rig.
+    pub fn set_site(&self, latitude: f64, longitude: f64) {
+        if (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude) {
+            let _ = self.site.set((latitude, longitude));
+        }
+    }
+
+    /// Geographic latitude and east longitude in degrees.
+    pub fn site(&self) -> Option<(f64, f64)> {
+        self.site.get().copied()
     }
 
     /// Has `guard` asked about every command from now on. There is one for

@@ -1345,6 +1345,28 @@ pub struct SavedSequence {
     pub request: ExposureRequest,
 }
 
+/// A frame must fit before all selected limits.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(default, deny_unknown_fields)]
+pub struct RunLimits {
+    /// An absolute time in Unix milliseconds.
+    pub stop_at_ms: Option<u64>,
+    /// Target altitude above the horizon, in degrees.
+    pub min_altitude_degrees: Option<f64>,
+    /// Stop at nautical dawn, with the Sun 12 degrees below the horizon.
+    pub dawn: bool,
+}
+
+/// Earliest cutoff for the original night, also used after a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunDeadline {
+    pub at_ms: u64,
+    pub reason: String,
+}
+
 /// A list of frames for the daemon to take by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1370,6 +1392,9 @@ pub struct ExposureRequest {
     /// `center_on`. None lets the mount track on, as far as it does.
     #[serde(default)]
     pub flip: Option<MeridianFlip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limits: Option<RunLimits>,
 }
 
 /// How a run takes its target past the meridian, where a German equatorial
@@ -1459,6 +1484,9 @@ pub struct ExposureRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub action_next: Option<RunAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub deadline: Option<RunDeadline>,
 }
 
 impl ExposureRun {
@@ -1497,6 +1525,8 @@ pub enum ExposureStage {
     /// Taking nothing until someone resumes it. `reason` is None if
     /// someone paused it.
     Paused { reason: Option<String> },
+    /// The next frame would cross the observing limit.
+    Limited { reason: String },
     /// Every frame is taken.
     Done {},
     /// Someone ended it before that.
@@ -1505,7 +1535,7 @@ pub enum ExposureStage {
 
 impl ExposureStage {
     pub fn ended(&self) -> bool {
-        matches!(self, Self::Done {} | Self::Ended {})
+        matches!(self, Self::Done {} | Self::Ended {} | Self::Limited { .. })
     }
 }
 
@@ -1543,6 +1573,7 @@ pub enum EventKind {
         /// What watches the weather and the roof, and what it says.
         safety: Box<SafetyState>,
         sequences: Vec<SavedSequence>,
+        site_configured: bool,
     },
     /// One device changed: its connection, its state, or its motion block.
     Device { device: Box<DeviceSummary> },
@@ -1747,11 +1778,13 @@ mod tests {
                 center_on: None,
                 guide: None,
                 flip: None,
+                limits: None,
             },
             started_at_ms: 0,
             taken: vec![0; 3],
             focus_next: None,
             action_next: None,
+            deadline: None,
             stage: ExposureStage::Running {},
         };
         let mut order = Vec::new();
