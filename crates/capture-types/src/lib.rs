@@ -1446,12 +1446,31 @@ impl CenteringStage {
     }
 }
 
+/// What to do with a suspect calibration before starting the next light.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CalibrationPolicy {
+    /// Use the result and show the problem. A failed measurement still stops guiding.
+    #[default]
+    Warn,
+    /// Discard the suspect result for this session and measure once. Hold on a second problem.
+    Recalibrate,
+    /// Require an operator to check the rig before continuing.
+    Hold,
+}
+
 /// How a camera guides its mount. What is not here is as PHD2 has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct GuideSettings {
+    /// Defaults to Warn for old runs and clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub poor_calibration: Option<CalibrationPolicy>,
     /// The guide camera shares the main focuser through an off-axis guider.
     #[serde(default)]
     pub off_axis: bool,
@@ -1494,6 +1513,7 @@ impl GuideSettings {
         Self {
             camera,
             seconds,
+            poor_calibration: None,
             off_axis: false,
             scale_arcsec: None,
             settle_pixels: settle_pixels(),
@@ -1519,6 +1539,10 @@ pub struct GuideRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Guiding {
+    /// A single new measurement was requested because of this problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub retry_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub correction: Option<GuideCorrection>,
@@ -1562,6 +1586,10 @@ pub enum GuideStage {
     Focusing {},
     /// The star is gone. It goes on looking for it.
     StarLost {},
+    /// A calibration check needs attention before any lights can start.
+    Held {
+        reason: String,
+    },
     /// Someone ended it.
     Ended {},
     /// Someone stopped the equipment.
@@ -1576,7 +1604,7 @@ impl GuideStage {
     pub fn ended(&self) -> bool {
         matches!(
             self,
-            Self::Ended {} | Self::Stopped {} | Self::Failed { .. }
+            Self::Ended {} | Self::Stopped {} | Self::Held { .. } | Self::Failed { .. }
         )
     }
 }
@@ -1632,6 +1660,21 @@ pub struct GuideView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GuideCalibration {
+    /// Pulses used to measure each axis. Old journal records lack these counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ra_steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub dec_steps: Option<u32>,
+    /// Deviation from perpendicular in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub axis_error: Option<f64>,
+    /// Side of the pier at measurement, before any transform for a flip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pier_side: Option<PierSide>,
     /// When it was made, in milliseconds since the Unix epoch. One from an
     /// earlier night is used again while it holds.
     pub made_at_ms: u64,

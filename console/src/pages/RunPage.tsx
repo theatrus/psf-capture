@@ -16,7 +16,7 @@ import RunActions from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
-import { focusEnded, polarActive, runEnded, runTaken, stepName } from '../format';
+import { focusEnded, guideDistance, guideEnded, guideStage, polarActive, runEnded, runTaken, stepName } from '../format';
 import { useCloudHold } from '../hooks/useCloudHold';
 import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
@@ -130,6 +130,26 @@ function Manual({ camera, paused, busy }: { camera: DeviceSummary; paused: boole
   );
 }
 
+function RunGuide({ camera, expected }: { camera: DeviceSummary; expected?: string }) {
+  const { guiding } = useRig();
+  if (!guiding || !camera.looks_through.includes(guiding.mount)) return null;
+  const { stage, calibration, rms, correction, request, retry_reason } = guiding;
+  const held = stage.stage === 'held';
+  if (guideEnded(stage) && !(held && expected === request.settings.camera)) return null;
+  const problem = held ? stage.reason : calibration?.problem ??
+    (retry_reason && (stage.stage === 'starting' || stage.stage === 'calibrating') ? 'Retrying calibration' : guiding.warning);
+  return (
+    <Link className="run-guide" to="/guiding" aria-label="Inspect guiding">
+      <span><Target size={16} aria-hidden="true" />{held ? 'Guide hold' : guideStage(stage).text}
+        {rms && !held && <strong>{guideDistance(rms.total, request.settings.scale_arcsec)} RMS</strong>}
+        <ArrowRight size={16} aria-hidden="true" />
+      </span>
+      {problem && <span className="attention">{problem}</span>}
+      {correction?.problem && <span className="attention">{correction.problem} · Raw</span>}
+    </Link>
+  );
+}
+
 function RunPanel({ camera, run, busy, panel, onSelect }: {
   camera: DeviceSummary;
   run?: ExposureRun;
@@ -164,6 +184,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       ) : (
         <h2>{planned ? 'Plan' : 'Sequence'}</h2>
       )}
+      <RunGuide camera={camera} expected={planned ? plan.settings.guide?.settings.camera : active ? run.request.guide?.settings.camera : undefined} />
       {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
         <RunFocus camera={camera} run={active ? run : undefined} plan={planned && plan.run ? plan.run : undefined} busy={busy} />
       )}

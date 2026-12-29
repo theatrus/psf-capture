@@ -83,14 +83,21 @@ impl Stored {
         let c = &self.saved.calibration;
         let problem = match self.saved.issue {
             CalibrationIssue::None => None,
-            CalibrationIssue::Steps => Some("It took too few steps to be exact"),
-            CalibrationIssue::Orthogonality => Some("The two axes are not square to each other"),
-            CalibrationIssue::Rates => Some(
-                "Right ascension and declination do not move as they should at its declination",
-            ),
-            CalibrationIssue::Different => Some("It differs much from the one before"),
+            CalibrationIssue::Steps => Some("Too few calibration steps"),
+            CalibrationIssue::Orthogonality => Some("Axes out of square"),
+            CalibrationIssue::Rates => Some("Unexpected RA and Dec rates"),
+            CalibrationIssue::Different => Some("Large change from last calibration"),
         };
+        let details = &self.saved.details;
         GuideCalibration {
+            ra_steps: u32::try_from(details.ra_step_count).ok(),
+            dec_steps: u32::try_from(details.dec_step_count).ok(),
+            axis_error: c.has_dec().then_some(details.orthogonality_error),
+            pier_side: match self.saved.original_pier_side {
+                transform::PierSide::East => Some(PierSide::East),
+                transform::PierSide::West => Some(PierSide::West),
+                transform::PierSide::Unknown => None,
+            },
             made_at_ms: self.made_at_ms,
             ra_degrees: c.x_angle.to_degrees(),
             dec_degrees: c.y_angle.to_degrees(),

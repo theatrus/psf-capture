@@ -207,6 +207,7 @@ impl Guider {
         let mut claim = Claim::take(self.rig.clone(), camera, NAME)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {
+            retry_reason: None,
             correction: None,
             lost_since_ms: None,
             mount: mount.id().clone(),
@@ -413,6 +414,7 @@ fn last(rig: &Rig) -> Result<Option<Guiding>, StoreError> {
         return Ok(None);
     };
     Ok(Some(Guiding {
+        retry_reason: None,
         correction: None,
         lost_since_ms: None,
         request,

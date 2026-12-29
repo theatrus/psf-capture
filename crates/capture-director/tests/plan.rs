@@ -140,6 +140,44 @@ async fn cooling_timeout_in_a_plan_keeps_the_goal_for_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn calibration_policy_holds_guard_before_the_first_light() {
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].requested = 1;
+    let bench = Bench::new(all_night(), wanted).await;
+    bench.guide_skew.store(true, Ordering::SeqCst);
+    let mut guide = guided();
+    guide.settings.poor_calibration = Some(CalibrationPolicy::Recalibrate);
+    bench
+        .director
+        .set(DirectorSettings {
+            guide: Some(guide),
+            ..bench.director.state().settings
+        })
+        .unwrap();
+    bench.director.refresh().await.unwrap();
+    bench.director.start(ATTENDED).unwrap();
+    let run = bench
+        .until(|r| paused(r) || r.stage.ended() || r.taken > 0)
+        .await;
+    assert!(
+        matches!(run.stage, PlanStage::Paused { reason: Some(ref why) } if why.contains("Check calibration")),
+        "{run:?}"
+    );
+    assert_eq!(run.taken, 0);
+    assert!(frames(&bench.story()).is_empty());
+    assert!(bench.guard.said().images.is_empty());
+    bench.guide_skew.store(false, Ordering::SeqCst);
+    bench.director.resume().unwrap();
+    let run = bench.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 1);
+    bench.heard(|s| s.images.len() == 1).await;
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn guide_loss_pauses_the_plan_then_only_uploads_the_replacement() {
     let mut wanted = goals();
     wanted.truncate(1);

@@ -258,6 +258,7 @@ struct Bench {
     runs: ExposureRuns,
     /// Neither the frames to centre with nor the guide camera see stars.
     clouds: Arc<AtomicBool>,
+    guide_skew: Arc<AtomicBool>,
     counts: StarCounts,
     drift: Arc<AtomicUsize>,
     /// The mount stays on its side of the pier.
@@ -317,6 +318,8 @@ async fn bench_with(
     let balks = Arc::new(AtomicBool::new(false));
     let lose_position = Arc::new(AtomicBool::new(false));
     let (shift, sky) = (Shift::default(), clouds.clone());
+    let guide_skew = Arc::new(AtomicBool::new(false));
+    let skew = guide_skew.clone();
     let seen = shift.clone();
     let unplug = Arc::new(AtomicBool::new(false));
     let guide = SimCamera::new(320, 240)
@@ -326,6 +329,11 @@ async fn bench_with(
                 return Some(Vec::new());
             }
             let (x, y) = *seen.lock().unwrap();
+            let x = if skew.load(Ordering::SeqCst) {
+                x + 0.42 * y
+            } else {
+                x
+            };
             Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
         }));
     let thermal = Arc::new(Mutex::new(CoolerFault::Normal));
@@ -393,6 +401,7 @@ async fn bench_with(
         pointing,
         guider,
         clouds,
+        guide_skew,
         counts,
         drift,
         balks,
@@ -2463,6 +2472,71 @@ async fn off_axis_stop_does_not_resume_corrections() {
         1
     );
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calibration_policy_holds_a_run_until_the_operator_remeasures() {
+    let b = bench(true, 0, &SOON).await;
+    b.guide_skew.store(true, Ordering::SeqCst);
+    let mut request = guided(1, None);
+    request.center_on = None;
+    request.guide.as_mut().unwrap().settings.poor_calibration = Some(CalibrationPolicy::Hold);
+    b.runs.start(request).unwrap();
+    let (run, reason) = b.paused().await;
+    assert!(reason.unwrap_or_default().contains("Check calibration"));
+    assert_eq!(run.taken, [0]);
+    assert!(!b.story().contains(&"light"));
+    assert!(matches!(
+        b.guider.latest().unwrap().stage,
+        GuideStage::Held { .. }
+    ));
+
+    // Even a manually started guider cannot bypass a stricter run.
+    b.guider
+        .start(GuideRequest {
+            settings: guiding(),
+            recalibrate: false,
+        })
+        .unwrap();
+    assert!(
+        b.guider
+            .settled(0)
+            .await
+            .unwrap()
+            .calibration
+            .unwrap()
+            .problem
+            .is_some()
+    );
+    b.runs.resume(&id("camera")).unwrap();
+    let (run, reason) = b.paused().await;
+    assert_eq!(run.taken, [0]);
+    assert!(reason.unwrap_or_default().contains("Recalibrate guider"));
+    assert!(b.guider.stop());
+    b.no_guiding().await;
+
+    b.guide_skew.store(false, Ordering::SeqCst);
+    b.guider
+        .start(GuideRequest {
+            settings: guiding(),
+            recalibrate: true,
+        })
+        .unwrap();
+    assert!(
+        b.guider
+            .settled(0)
+            .await
+            .unwrap()
+            .calibration
+            .unwrap()
+            .problem
+            .is_none()
+    );
+    b.runs.resume(&id("camera")).unwrap();
+    assert_eq!(b.until(|r| r.stage.ended()).await.taken, [1]);
+    b.guider.stop();
+    b.no_guiding().await;
+    b.rig.shutdown(Duration::from_secs(5));
 }
 
 #[tokio::test(flavor = "multi_thread")]

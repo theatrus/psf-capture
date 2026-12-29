@@ -88,7 +88,7 @@ impl Guider {
                     }
                     GuideStage::Failed { .. } => return Loss::Camera,
                     GuideStage::Stopped {} => return Loss::Aborted,
-                    GuideStage::Ended {} => return Loss::Stopped,
+                    GuideStage::Ended {} | GuideStage::Held { .. } => return Loss::Stopped,
                     _ => None,
                 }
             };

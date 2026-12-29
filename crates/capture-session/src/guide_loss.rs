@@ -31,6 +31,17 @@ impl Operations {
                 .latest()
                 .filter(|g| matches!(g.stage, GuideStage::Guiding {}))
                 .ok_or_else(|| Miss::Pause("Check guiding".into()))?;
+            // A manual session can have a looser policy. Never replace
+            // another operator's guide session or silently use its bad calibration.
+            if guide.settings.poor_calibration.unwrap_or_default()
+                != capture_types::CalibrationPolicy::Warn
+                && let Some(problem) = current
+                    .calibration
+                    .as_ref()
+                    .and_then(|c| c.problem.as_deref())
+            {
+                return Err(Miss::Pause(format!("Recalibrate guider · {problem}")));
+            }
             self.protection.owned = self.guided == Some(current.started_at_ms);
             self.protection.active = Some((current.started_at_ms, policy));
             self.protection.pending = None;

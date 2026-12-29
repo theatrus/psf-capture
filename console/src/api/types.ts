@@ -787,9 +787,18 @@ export type CenteringResult = { "result": "solved", off_arcsec: number, solution
 export type CenteringStage = { "stage": "rotating", measured: number, by: number, manual: boolean, } | { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
 
 /**
+ * What to do with a suspect calibration before starting the next light.
+ */
+export type CalibrationPolicy = "warn" | "recalibrate" | "hold";
+
+/**
  * How a camera guides its mount. What is not here is as PHD2 has it.
  */
 export type GuideSettings = {
+/**
+ * Defaults to Warn for old runs and clients.
+ */
+poor_calibration?: CalibrationPolicy,
 /**
  * The guide camera shares the main focuser through an off-axis guider.
  */
@@ -856,7 +865,11 @@ export type GuideCorrection = { id: number, mode: GuideDarkMode, problem: string
 /**
  * Guiding, as it stands.
  */
-export type Guiding = { correction?: GuideCorrection, lost_since_ms?: number, request: GuideRequest, mount: DeviceId,
+export type Guiding = {
+/**
+ * A single new measurement was requested because of this problem.
+ */
+retry_reason?: string, correction?: GuideCorrection, lost_since_ms?: number, request: GuideRequest, mount: DeviceId,
 /**
  * In milliseconds since the Unix epoch. No two share it.
  */
@@ -878,12 +891,24 @@ warning: string | null,
  */
 steps: Array<GuideStep>, };
 
-export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "focusing", } | { "stage": "star_lost", } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+export type GuideStage = { "stage": "starting", } | { "stage": "calibrating", direction: GuideDirection, step: number, } | { "stage": "settling", } | { "stage": "guiding", } | { "stage": "focusing", } | { "stage": "star_lost", } | { "stage": "held", reason: string, } | { "stage": "ended", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
 
 /**
  * How a mount's guide pulses move the star on the guide camera.
  */
 export type GuideCalibration = {
+/**
+ * Pulses used to measure each axis. Old journal records lack these counts.
+ */
+ra_steps?: number, dec_steps?: number,
+/**
+ * Deviation from perpendicular in degrees.
+ */
+axis_error?: number,
+/**
+ * Side of the pier at measurement, before any transform for a flip.
+ */
+pier_side?: PierSide,
 /**
  * When it was made, in milliseconds since the Unix epoch. One from an
  * earlier night is used again while it holds.

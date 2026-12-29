@@ -7,7 +7,8 @@ use crate::devices::{Camera, Devices, Mount};
 use crate::{Now, Shared, mount_state, plain, publish, settle};
 use capture_device::{Claim, DeviceError, Ending, Frame, Rig, frame::now_ms};
 use capture_types::{
-    EventKind, GUIDE_STEPS, GuideDirection, GuideRms, GuideStage, GuideStep, Guiding, JournalRecord,
+    CalibrationPolicy, EventKind, GUIDE_STEPS, GuideDirection, GuideRms, GuideStage, GuideStep,
+    Guiding, JournalRecord,
 };
 use std::fs::{self, File};
 use std::io::Write;
@@ -54,6 +55,9 @@ pub(crate) struct Work {
     /// The calibration in use, as it is kept.
     stored: Option<Stored>,
     rotation: Option<(u64, Option<f64>)>,
+    /// A rejected calibration ends this session before it can report
+    /// a successful settle to the capture loop.
+    held: Option<String>,
     /// The next one to be saved is new.
     fresh: bool,
     /// How far the last dither went, and when, until it has settled.
@@ -96,6 +100,7 @@ impl Work {
             frame: (0, 0),
             stored: None,
             rotation: None,
+            held: None,
             fresh: false,
             dither: None,
         }
@@ -104,6 +109,51 @@ impl Work {
     /// Guides until something ends it. The devices are let go as it
     /// returns.
     pub fn go(mut self) -> GuideStage {
+        let mut stage = self.attempt();
+        if self.can_retry(&stage) {
+            // The first runner has stopped. Keep the same exclusive claim
+            // and stop signal across the one permitted fresh measurement.
+            self.guiding.retry_reason = self.held.take();
+            self.stored = None;
+            self.fresh = false;
+            self.guiding.calibration = None;
+            self.stage(GuideStage::Starting {});
+            stage = self.attempt();
+        }
+        if let GuideStage::Failed { reason } | GuideStage::Held { reason } = &stage {
+            self.devices.history.loss(reason);
+        }
+        self.devices.history.finish();
+        stage
+    }
+
+    fn can_retry(&self, stage: &GuideStage) -> bool {
+        matches!(stage, GuideStage::Held { .. })
+            && self.guiding.request.settings.poor_calibration
+                == Some(CalibrationPolicy::Recalibrate)
+            && self.guiding.retry_reason.is_none()
+            && self.devices.claim.ending() == Ending::None
+    }
+
+    fn check_calibration(&mut self, problem: Option<String>) -> Option<String> {
+        if self
+            .guiding
+            .request
+            .settings
+            .poor_calibration
+            .unwrap_or_default()
+            == CalibrationPolicy::Warn
+        {
+            return None;
+        }
+        self.held = problem.map(|why| format!("Check calibration · {why}"));
+        self.held.clone()
+    }
+
+    fn attempt(&mut self) -> GuideStage {
+        if self.devices.claim.ending() != Ending::None {
+            return self.over(String::new());
+        }
         let clock = Arc::new(LocalClock::default());
         let session = match self.set_up(&clock) {
             Ok(session) => session,
@@ -130,13 +180,20 @@ impl Work {
             }
             Err(e) => self.over(format!("The guider did not start: {e:?}")),
         };
-        // ends the exposure under way, which nobody waits for now
-        self.devices.claim.end().cancel();
-        drop(runner.shutdown());
-        if let GuideStage::Failed { reason } = &stage {
-            self.devices.history.loss(reason);
+        let retry = self.can_retry(&stage);
+        if retry {
+            if let Some(live) = self.shared.lock().as_mut() {
+                live.guider = None;
+                live.inspection = None;
+            }
+        } else {
+            // End any exposure in flight when releasing this guide claim.
+            self.devices.claim.end().cancel();
         }
-        self.devices.history.finish();
+        drop(runner.shutdown());
+        if retry && self.devices.claim.ending() != Ending::None {
+            return self.over(String::new());
+        }
         stage
     }
 
@@ -177,7 +234,7 @@ impl Work {
             }
         }
         self.rotation = (degrees.is_some() || turned > 0).then_some((turned, degrees));
-        if !self.guiding.request.recalibrate {
+        if !self.guiding.request.recalibrate && self.guiding.retry_reason.is_none() {
             self.stored = self.calibrations.find(&Fits {
                 rotation: self.rotation,
                 camera: &settings.camera,
@@ -190,6 +247,14 @@ impl Work {
         }
         self.guiding.calibration = self.stored.as_ref().map(Stored::summary);
         self.publish();
+        let problem = self
+            .guiding
+            .calibration
+            .as_ref()
+            .and_then(|c| c.problem.clone());
+        if let Some(reason) = self.check_calibration(problem) {
+            return Err(DeviceError::Rejected(reason));
+        }
 
         let mut profile = self.profile(&frame, mount.guide_rate, mount.dec_degrees);
         profile.calibration = self.stored.as_ref().map(|s| s.saved.clone());
@@ -275,7 +340,10 @@ impl Work {
     ) -> Option<GuideLogWriter<Box<dyn Write + Send>>> {
         let folder = self.calibrations.folder()?.join("logs");
         let now = clock.timestamp();
-        let stamp = now.replace(' ', "_").replace(':', "");
+        let mut stamp = now.replace(' ', "_").replace(':', "");
+        if self.guiding.retry_reason.is_some() {
+            stamp.push_str("_retry");
+        }
         let camera = plain(&self.guiding.request.settings.camera);
         let open = || {
             fs::create_dir_all(&folder)?;
@@ -329,7 +397,12 @@ impl Work {
             Ending::Cancelled => GuideStage::Failed {
                 reason: "The mount was given something else to do".into(),
             },
-            Ending::None => GuideStage::Failed { reason: why },
+            Ending::None => match &self.held {
+                Some(reason) => GuideStage::Held {
+                    reason: reason.clone(),
+                },
+                None => GuideStage::Failed { reason: why },
+            },
         }
     }
 
@@ -378,8 +451,9 @@ impl Work {
                 self.stage(GuideStage::Calibrating { direction, step });
             }
             Event::CalibrationComplete => self.fresh = true,
-            Event::CalibrationSaved(saved) => self.calibrated(*saved),
+            Event::CalibrationSaved(saved) => return self.calibrated(*saved),
             Event::CalibrationFailed(why) => {
+                self.check_calibration(Some(why.clone()));
                 return Some(format!(
                     "{why}. See that the mount moves and the star is clear"
                 ));
@@ -467,7 +541,7 @@ impl Work {
         None
     }
 
-    fn calibrated(&mut self, saved: SavedCalibration) {
+    fn calibrated(&mut self, saved: SavedCalibration) -> Option<String> {
         let fresh = std::mem::take(&mut self.fresh);
         let made_at_ms = match &self.stored {
             // the same one, adjusted for where the mount points now
@@ -486,6 +560,7 @@ impl Work {
         self.calibrations.keep(&stored);
         let calibration = stored.summary();
         self.stored = Some(stored);
+        let problem = calibration.problem.clone();
         self.guiding.calibration = Some(calibration.clone());
         if fresh {
             self.record(JournalRecord::GuidingCalibrated {
@@ -494,6 +569,7 @@ impl Work {
             });
         }
         self.publish();
+        self.check_calibration(problem)
     }
 
     fn step(&mut self, event: &GuideStepEvent, unix_time: f64) {

@@ -4,13 +4,14 @@ import { dither, startGuiding, startLoop, stopGuiding } from '../api/client';
 import type { DeviceSummary, Guiding } from '../api/types';
 import GuideChart, { GuideTable } from '../components/GuideChart';
 import GuideFields from '../components/GuideFields';
+import CalibrationReport from '../components/CalibrationReport';
 import GuideFrame from '../components/GuideFrame';
 import GuideDarks from '../components/GuideDarks';
 import PulseTest from '../components/PulseTest';
 import LoopControls from '../components/LoopControls';
 import { activeLoop } from '../rig';
 import { guideDistance, guideEnded, guideStage } from '../format';
-import { guideCameras, guideDraft, guidedBy, settingsOf } from '../guide';
+import { guideCameras, guideDraft, guidedBy, policyLabel, settingsOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useSend } from '../hooks/useSend';
@@ -142,6 +143,7 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {loss?.now ?? text}
       </p>
+      {guiding.retry_reason && <p className="muted">Retry · {guiding.retry_reason}</p>}
       {warning && !guideEnded(stage) && <p className="attention">{warning}</p>}
       {guiding.correction?.problem && <p className="attention">{guiding.correction.problem} · Using raw frames</p>}
       {rms && (
@@ -186,17 +188,12 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
             </dd>
           </div>
         )}
-        {calibration && (
-          <div>
-            <dt>Calibrated</dt>
-            <dd>
-              {new Date(calibration.made_at_ms).toLocaleString()}, RA {calibration.ra_rate.toFixed(2)} px/s
-              {calibration.dec_rate !== null && `, Dec ${calibration.dec_rate.toFixed(2)} px/s`}
-            </dd>
-          </div>
-        )}
+        <div>
+          <dt>Poor calibration</dt>
+          <dd>{policyLabel(request.settings.poor_calibration)}</dd>
+        </div>
       </dl>
-      {calibration?.problem && <p className="attention">Check calibration. {calibration.problem}.</p>}
+      {calibration && <CalibrationReport calibration={calibration} held={stage.stage === 'held'} />}
       {steps.length > 0 && <GuideTable steps={steps} scale={scale} />}
     </section>
   );

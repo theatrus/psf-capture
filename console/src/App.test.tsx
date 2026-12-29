@@ -946,6 +946,41 @@ describe('the console', () => {
     expect(screen.getByLabelText('Scale (″/px)')).toHaveValue(4);
   });
 
+  it('reviews calibration quality, history and the retry decision on Run', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    const calibration = {
+      made_at_ms: Date.now() - 2 * 3600_000,
+      ra_steps: 12, dec_steps: 8, ra_rate: 2.1, dec_rate: 2.2, pier_side: 'west' as const,
+      ra_degrees: -110, dec_degrees: -8, declination: 23, axis_error: 12,
+      problem: 'Axes out of square',
+    };
+    const last = guiding({ stage: 'held', reason: 'Check calibration · Axes out of square' }, {
+      calibration, request: { settings: { ...settings, poor_calibration: 'hold' }, recalibrate: false },
+    });
+    open('/guiding', [main, guideCamera, mount], null, [], [], null, last);
+    const report = within(await screen.findByRole('region', { name: 'Calibration' }));
+    expect(report.getByText(/Pier west/)).toHaveTextContent('2 h ago');
+    expect(report.getByText(/Axis error/)).toHaveTextContent('Axis error 12.0°');
+    expect(report.getAllByRole('row')[1]).toHaveTextContent('RA12-110.0°2.10');
+    const policy = screen.getByRole('combobox', { name: 'Poor calibration' });
+    expect(policy).toHaveValue('hold');
+    await userEvent.selectOptions(policy, 'recalibrate');
+    expect(screen.getByText('Recalibrate once, then hold.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Start guiding' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/guiding',
+      expect.objectContaining({ body: JSON.stringify({ settings: { ...settings, poor_calibration: 'recalibrate' }, recalibrate: false }) }));
+    send({ type: 'guiding', guiding: guiding({ stage: 'guiding' }, {
+      calibration, rms: { ra: 0.15, dec: 0.2, total: 0.25, steps: 25 },
+    }) });
+    await userEvent.click(screen.getByRole('link', { name: 'Run' }));
+    const link = await screen.findByRole('link', { name: 'Inspect guiding' });
+    expect(link).toHaveTextContent('1.00″ RMS');
+    expect(link).toHaveTextContent('Axes out of square');
+    await userEvent.click(link);
+    expect(await screen.findByRole('region', { name: 'Calibration' })).toBeInTheDocument();
+  });
+
   it('starts a run that guides and dithers, and says what it waits for', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };

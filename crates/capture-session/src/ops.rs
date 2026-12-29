@@ -821,6 +821,7 @@ impl Operations {
                     self.stop_guiding().await;
                     Err(failed("The guide star is lost".into()))
                 }
+                Some(GuideStage::Held { reason }) => Err(Miss::Pause(reason)),
                 Some(GuideStage::Failed { reason }) => {
                     Err(failed(format!("Guiding failed: {reason}")))
                 }

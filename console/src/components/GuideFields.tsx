@@ -56,6 +56,17 @@ export default function GuideFields({
         {number('Scale (″/px)', 'scale', 'Solve a guide frame to measure scale.')}
       </div>
       {draft.path === 'off_axis' && <p className="muted">Guiding pauses during autofocus.</p>}
+      <label className="guide-choice">
+        Poor calibration
+        <select value={draft.policy ?? 'warn'} onChange={e => onChange({
+          ...draft, policy: e.target.value as GuideDraft['policy'],
+        })}>
+          <option value="warn">Warn</option>
+          <option value="recalibrate">Retry once</option>
+          <option value="hold">Hold</option>
+        </select>
+      </label>
+      {draft.policy === 'recalibrate' && <p className="muted">Recalibrate once, then hold.</p>}
       <details className="guide-settling">
         <summary>
           Settling · {draft.settlePixels} px for {draft.settleSeconds} s

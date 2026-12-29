@@ -1084,8 +1084,15 @@ frame, looks at it and sends the pulses, all through the devices' owners.
   Tomoshibi corrects a private copy of each matching guide frame. The
   guide report says which master it used or why it kept the raw frame.
   See the [bench procedure](../guide-darks.md).
-- **Open work.** Poor calibration policy, guiding settings, dithering
-  without a guide camera and the Guiding Assistant.
+- **[Calibration checks](https://github.com/theatrus/psf-capture/issues/46).**
+  Warn, retry once or hold for operator review. The checks apply before
+  restoring a calibration and before settling with a new one. Run shows
+  guide status, RMS and problems. Guiding shows the age, side of pier,
+  rates, pulse counts and axis error. The simulation can calibrate on
+  a synthetic guide field without a downloaded star catalog.
+- **Open work.** [Predictive PEC](https://github.com/theatrus/psf-capture/issues/48),
+  [dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50)
+  and the [Guiding Assistant](https://github.com/theatrus/psf-capture/issues/47).
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.

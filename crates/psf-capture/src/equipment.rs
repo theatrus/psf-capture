@@ -82,6 +82,34 @@ fn wander(run: Duration) -> (f64, f64) {
     )
 }
 
+/// A local synthetic field when there is no catalog. Project its original
+/// centre into the current frame so the simulator responds to real guide
+/// commands, including at RA wrap. A long slew starts a fresh field.
+#[derive(Default)]
+struct GuideField {
+    origin: Option<((f64, f64), (f64, f64))>,
+}
+
+impl GuideField {
+    fn shift(&mut self, center: (f64, f64), wander: (f64, f64)) -> (f64, f64) {
+        let ((ra, dec), (east, north)) = *self.origin.get_or_insert((center, wander));
+        let offset = (
+            (wander.0 - east) / SIM_GUIDE_SCALE,
+            (wander.1 - north) / SIM_GUIDE_SCALE,
+        );
+        let wcs =
+            seiza::Wcs::from_center_scale_rotation(center, offset, SIM_GUIDE_SCALE, 0., false);
+        if let Some((dx, dy)) = wcs.world_to_pixel(ra, dec)
+            && dx.abs() < 320.
+            && dy.abs() < 240.
+        {
+            return (dx, dy);
+        }
+        self.origin = Some((center, wander));
+        (0., 0.)
+    }
+}
+
 /// The real sky where the simulated mount points, for a simulated camera.
 /// The mount wanders from `since` on.
 fn sky_behind(
@@ -447,7 +475,21 @@ impl Parts {
                 None => camera,
             }
         };
-        let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480), false);
+        let guide = match (sky.is_none(), rig.get("mount")) {
+            (true, Some(mount)) if mount.info().backend == capture_types::Backend::Simulator => {
+                let view = mount.view();
+                let mut field = GuideField::default();
+                SimCamera::default().with_field_motion(move || {
+                    let Some(DeviceState::Mount(at)) = view().state else {
+                        return None;
+                    };
+                    let (dx, dy) =
+                        field.shift((at.ra_hours * 15., at.dec_degrees), wander(since.elapsed()));
+                    Some((dx, dy, at.pier_side == Some(capture_types::PierSide::East)))
+                })
+            }
+            _ => look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480), false),
+        };
         let main = look(
             SimCamera::new(800, 600).with_focus_field(),
             SIM_MAIN_SCALE,
@@ -718,6 +760,18 @@ mod tests {
     use crate::ImageArgs;
     use capture_server::Equipment;
     use capture_types::{CameraSetup, DeviceCommand, FocuserSetup, ImageType, JournalRecord};
+
+    #[test]
+    fn guide_field_tracks_mount_pulses_and_restarts_after_a_long_slew() {
+        let mut field = GuideField::default();
+        field.shift((359.999, 60.), (0., 180.));
+        let (dx, dy) = field.shift((0.001, 60.), (0., 180.));
+        assert!((dx - 0.9).abs() < 0.001 && dy.abs() < 0.001);
+        let (dx, dy) = field.shift((359.999, 60. + 12. / 3600.), (-4., 182.));
+        assert!((dx + 1.).abs() < 0.001 && (dy - 3.5).abs() < 0.001);
+        assert_eq!(field.shift((180., -30.), (0., 190.)), (0., 0.));
+        assert_eq!(field.shift((90., 20.), (0., 190.)), (0., 0.));
+    }
 
     fn parts(folder: Option<&Path>) -> Parts {
         Parts {

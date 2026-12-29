@@ -38,8 +38,9 @@ With `--simulate` the rig has:
 
 With Seiza's star catalog installed, both cameras see the stars where the
 mount points, so centring, solving and guiding work as on a real rig.
-Without it they see a made-up field that ignores the mount, and guiding
-cannot calibrate.
+Without a catalog, the guide camera follows the simulated mount on a
+synthetic star field. Try a 0.25 s exposure and 4″/px away from the
+pole. Solving and centring still need a catalog.
 
 regain's own devices run through `regain-device`, a worker that
 `cargo build` puts beside `psf-capture`. Build the workspace first:
@@ -676,10 +677,18 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 - It picks the star by itself, and uses several when it can. The first time
   it calibrates, which takes a few minutes. Do that away from the pole,
   where a mount's right ascension hardly moves a star.
-- The calibration is kept and used again, at any declination. Each side of
-  the pier has its own. A new one is made if the scale, the size of the
-  frames or the mount's guide rate has changed. **Recalibrate** makes one too;
-  do that after turning the guide camera.
+- **Calibration** shows the age, pier side, steps, rates and axis angles.
+  Each pier side has its own calibration. Capture checks the mount,
+  rotation, image scale, frame size and guide rate before reuse.
+  Choose **Recalibrate** after adjusting the guide camera.
+- **Poor calibration** applies to new and saved calibrations. **Warn**
+  keeps guiding with a warning. **Retry once** makes one new measurement
+  and holds on a second problem. **Hold** waits for operator review.
+  A failed measurement never counts as valid. A held local run or Guard
+  plan pauses before the next light. Check **Guiding**, adjust the rig,
+  start guiding with **Recalibrate**, check RMS and **Resume** on Run.
+  API clients can set `settings.poor_calibration` to `warn` (default),
+  `recalibrate` or `hold`. The `held` stage includes the reason.
 - **Dither** moves the star's place at random, by up to so many pixels along
   each axis, and the mount follows.
 - A lost star is waited for. A slew, a centring or parking goes ahead and

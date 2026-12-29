@@ -186,6 +186,29 @@ impl SimCamera {
         self
     }
 
+    /// Move the built-in star field in delivered pixels, with a possible
+    /// 180 degree flip. Wrap at the sensor edges to keep stars available.
+    pub fn with_field_motion(
+        self,
+        mut motion: impl FnMut() -> Option<(f64, f64, bool)> + Send + 'static,
+    ) -> Self {
+        let stars = self.stars.clone();
+        let (width, height) = (self.width as f64, self.height as f64);
+        self.looking_at(Box::new(move || {
+            let (dx, dy, flip) = motion()?;
+            let shift = |at: f64, delta: f64, size: f64| {
+                let pixel = at + delta;
+                (if flip { size - 1. - pixel } else { pixel }).rem_euclid(size)
+            };
+            Some(
+                stars
+                    .iter()
+                    .map(|&(x, y, flux, _)| (shift(x, dx, width), shift(y, dy, height), flux))
+                    .collect(),
+            )
+        }))
+    }
+
     /// A camera that sees what `view` says, not a fixed field.
     pub fn looking_at(mut self, view: View) -> Self {
         self.view = Some(view);

@@ -28,6 +28,8 @@ struct Sky {
     /// How far they drift with every frame.
     drift: (f64, f64),
     clouds: bool,
+    /// Non-perpendicular axes for calibration checks.
+    shear: f64,
     /// The mount ignores pulses.
     stuck: bool,
     guide_rate: f64,
@@ -100,6 +102,7 @@ async fn bench() -> Bench {
         drift: (0.03, -0.02),
         clouds: false,
         stuck: false,
+        shear: 0.0,
         guide_rate: 0.5,
         flipped: false,
         longest: 0,
@@ -122,6 +125,7 @@ async fn bench() -> Bench {
             };
             let (sin, cos) = (TURNED + over).sin_cos();
             let (x, y) = sky.at;
+            let x = x + y * sky.shear;
             let (dx, dy) = (x * cos - y * sin, x * sin + y * cos);
             // the camera makes them fainter for a short exposure
             let stars = [(150.0, 110.0, 60_000.0), (90.0, 160.0, 25_000.0)];
@@ -473,6 +477,101 @@ async fn a_lost_star_is_waited_for_and_none_at_all_ends_it() {
     };
     bench.guider.start(recalibrate).unwrap();
     failed(bench.over().await, "See that the mount moves");
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+fn policy(choice: CalibrationPolicy) -> GuideRequest {
+    let mut run = request();
+    run.settings.poor_calibration = Some(choice);
+    run
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn suspect_calibration_warns_holds_on_restore_then_measures_once() {
+    let mut bench = bench().await;
+    let folder = tempfile::tempdir().unwrap();
+    bench.guider.keep_in(folder.path().to_path_buf());
+    bench.sky.lock().unwrap().shear = 0.42;
+    let first = bench.guiding().await.calibration.unwrap();
+    assert!(first.axis_error.unwrap().abs() > 12.0, "{first:?}");
+    assert!(first.ra_steps.unwrap() > 0 && first.dec_steps.unwrap() > 0);
+    assert_eq!(first.pier_side, Some(PierSide::West));
+    assert_eq!(first.problem.as_deref(), Some("Axes out of square"));
+    bench.guider.stop();
+    bench.over().await;
+    assert_eq!(bench.calibrations(), 1);
+
+    // Reopen both the journal and the saved calibration. A strict run
+    // must not settle with a calibration accepted by the old policy.
+    bench.guider = Guider::new(bench.rig.clone());
+    bench.guider.keep_in(folder.path().to_path_buf());
+    bench.sky.lock().unwrap().longest = 0;
+    bench.guider.start(policy(CalibrationPolicy::Hold)).unwrap();
+    assert!(matches!(bench.over().await, GuideStage::Held { reason } if reason.contains("square")));
+    assert_eq!(bench.sky.lock().unwrap().longest, 0);
+    assert_eq!(bench.calibrations(), 1);
+    let journal = Guider::new(bench.rig.clone()).latest().unwrap();
+    assert_eq!(
+        journal.request.settings.poor_calibration,
+        Some(CalibrationPolicy::Hold)
+    );
+    assert_eq!(journal.calibration.unwrap().made_at_ms, first.made_at_ms);
+
+    bench.sky.lock().unwrap().shear = 0.0;
+    bench
+        .guider
+        .start(policy(CalibrationPolicy::Recalibrate))
+        .unwrap();
+    let fresh = bench.settled(0).await;
+    assert_eq!(fresh.stage, GuideStage::Guiding {}, "{fresh:?}");
+    assert!(fresh.retry_reason.is_some());
+    assert_eq!(fresh.calibration.unwrap().problem, None);
+    assert_eq!(bench.calibrations(), 2);
+    bench.guider.stop();
+    bench.over().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_bad_geometry_stops_after_one_retry_and_stop_can_interrupt_it() {
+    let bench = bench().await;
+    bench.sky.lock().unwrap().shear = 0.42;
+    let mut strict = policy(CalibrationPolicy::Recalibrate);
+    strict.recalibrate = true;
+    bench.guider.start(strict.clone()).unwrap();
+    let end = bench.settled(0).await;
+    assert!(matches!(end.stage, GuideStage::Held { .. }), "{end:?}");
+    assert!(end.retry_reason.is_some() && end.steps.is_empty());
+    assert_eq!(bench.calibrations(), 2);
+    bench.over().await;
+
+    bench.guider.start(strict).unwrap();
+    bench
+        .until(|g| g.retry_reason.is_some() && matches!(g.stage, GuideStage::Calibrating { .. }))
+        .await;
+    bench.guider.stop();
+    assert_eq!(bench.over().await, GuideStage::Ended {});
+    assert_eq!(bench.calibrations(), 3);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_calibration_never_settles_or_retries_forever() {
+    let bench = bench().await;
+    {
+        let mut sky = bench.sky.lock().unwrap();
+        sky.stuck = true;
+        sky.drift = (0.0, 0.0);
+    }
+    bench
+        .guider
+        .start(policy(CalibrationPolicy::Recalibrate))
+        .unwrap();
+    let end = bench.settled(0).await;
+    assert!(matches!(end.stage, GuideStage::Held { .. }), "{end:?}");
+    assert!(end.retry_reason.is_some());
+    assert_eq!(bench.calibrations(), 0);
+    bench.over().await;
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

@@ -263,7 +263,7 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
   }
 }
 
-export const guideEnded = ({ stage }: GuideStage) => ['ended', 'stopped', 'failed'].includes(stage);
+export const guideEnded = ({ stage }: GuideStage) => ['ended', 'stopped', 'held', 'failed'].includes(stage);
 
 /** Where guiding stands, and the notice it deserves. */
 export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'warning' | 'error' } {
@@ -280,6 +280,8 @@ export function guideStage(at: GuideStage): { text: string; tone?: 'good' | 'war
       return { text: 'Focus hold', tone: 'warning' };
     case 'star_lost':
       return { text: 'Star lost. Searching…', tone: 'warning' };
+    case 'held':
+      return { text: at.reason, tone: 'warning' };
     case 'ended':
       return { text: 'Guiding ended' };
     case 'stopped':

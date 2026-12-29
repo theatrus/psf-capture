@@ -192,6 +192,7 @@ pub struct Bench {
     /// The frames to centre with cannot be solved.
     pub clouds: Arc<AtomicBool>,
     pub guide_clouds: Arc<AtomicBool>,
+    pub guide_skew: Arc<AtomicBool>,
     pub no_stars: Arc<AtomicBool>,
     #[allow(dead_code)] // stuck pier is injected by the host matrix
     pub stuck: Arc<AtomicBool>,
@@ -301,6 +302,8 @@ impl Bench {
         let seen = shift.clone();
         let guide_clouds = Arc::new(AtomicBool::new(false));
         let obscured = guide_clouds.clone();
+        let guide_skew = Arc::new(AtomicBool::new(false));
+        let skew = guide_skew.clone();
         let guide = SimCamera::new(320, 240)
             .in_real_time()
             .looking_at(Box::new(move || {
@@ -308,6 +311,11 @@ impl Bench {
                     return Some(Vec::new());
                 }
                 let (x, y) = *seen.lock().unwrap();
+                let x = if skew.load(Ordering::SeqCst) {
+                    x + 0.42 * y
+                } else {
+                    x
+                };
                 Some(vec![(150.0 + x, 110.0 + y, 60_000.0 / GUIDE_SECONDS)])
             }));
         let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
@@ -406,6 +414,7 @@ impl Bench {
             director,
             clouds,
             guide_clouds,
+            guide_skew,
             no_stars,
             stuck,
             unplugged,

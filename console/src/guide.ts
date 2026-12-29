@@ -1,4 +1,7 @@
-import type { DeviceSummary, GuideSettings, RunGuiding } from './api/types';
+import type { CalibrationPolicy, DeviceSummary, GuideSettings, RunGuiding } from './api/types';
+
+export const policyLabel = (policy: GuideSettings['poor_calibration']) =>
+  policy === 'hold' ? 'Hold' : policy === 'recalibrate' ? 'Retry once' : 'Warn';
 
 /** How to guide, as it is typed. */
 export interface GuideDraft {
@@ -10,6 +13,7 @@ export interface GuideDraft {
   settlePixels: string;
   settleSeconds: string;
   settleWithin: string;
+  policy?: CalibrationPolicy;
 }
 
 /** The cameras that look through a mount, and so could guide it. The
@@ -41,6 +45,7 @@ export function guideDraft(cameras: readonly DeviceSummary[], last?: GuideSettin
     settlePixels: String(last?.settle_pixels ?? 1.5),
     settleSeconds: String(last?.settle_seconds ?? 10),
     settleWithin: String(last?.settle_within_seconds ?? 60),
+    policy: last?.poor_calibration ?? 'warn',
   };
 }
 
@@ -69,6 +74,7 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
     settle_pixels: pixels,
     settle_seconds: settle,
     settle_within_seconds: within,
+    ...(draft.policy && draft.policy !== 'warn' ? { poor_calibration: draft.policy } : {}),
   };
 }
 
