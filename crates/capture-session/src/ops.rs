@@ -798,6 +798,7 @@ impl Operations {
         seconds: f64,
         image_type: ImageType,
         object: Option<String>,
+        metadata: Option<capture_device::Metadata>,
     ) -> Result<capture_types::FrameSummary, DeviceError> {
         let expose = DeviceCommand::Expose {
             seconds,
@@ -806,7 +807,7 @@ impl Operations {
             object,
         };
         self.focus
-            .command_with_frame(&self.camera, expose, self.stops)
+            .command_with_metadata(&self.camera, expose, self.stops, metadata)
             .await?
             .ok_or_else(|| DeviceError::Failed("The camera returned no frame".into()))
     }

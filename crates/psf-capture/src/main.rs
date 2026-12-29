@@ -521,6 +521,7 @@ impl RunArgs {
         let guide = simulated(&regain.regain_guide_camera, &model);
         let real = Setup {
             simulate: false,
+            optics: None,
             mount: mount.setup(),
             main_camera: camera(&main, &regain.regain_camera_serial, regain.regain_direct),
             guide_camera: camera(

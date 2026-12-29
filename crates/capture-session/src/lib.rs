@@ -1111,8 +1111,15 @@ impl Worker {
         if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
             return Ok(false);
         }
-        let object = self.plan().on.and_then(|on| on.name).filter(|_| light);
-        let taken = self.ops.expose(step.seconds, step.image_type, object);
+        let target = self.plan().on.filter(|_| light);
+        let metadata = target.as_ref().map(|on| capture_device::Metadata {
+            target: Some((on.ra_hours * 15., on.dec_degrees)),
+            ..Default::default()
+        });
+        let object = target.and_then(|on| on.name);
+        let taken = self
+            .ops
+            .expose(step.seconds, step.image_type, object, metadata);
         let frame = taken.await?;
         if light {
             self.drift.captured(&frame);

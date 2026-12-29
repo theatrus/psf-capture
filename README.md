@@ -264,8 +264,16 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
 
 - A file appears under its name only once it is whole and on the disk,
   and none is ever replaced. The journal has its SHA-256.
-- The header has the keywords N.I.N.A. writes. What nothing reported, or
-  what changed during the exposure, is left out.
+- **Setup → Optics** adds the telescope, focal length and aperture to the
+  main camera’s FITS files. Match a filter name to its wheel slot for
+  bandwidth (`PGBAND`). Site and requested target coordinates are separate
+  from measured pointing.
+- Managed lights include their PSF Guard capture ID (`PGCAPID`).
+  `PGGRMS` is the total RMS in arcseconds from settled guide samples
+  during that exposure. Unavailable values are omitted. Star measurements
+  made after saving stay in the journal so the file and upload agree.
+- Run `uv run tools/check_fits.py` to check four simulated captures with
+  Astropy and compare them with the journal and upload.
 - An exposure to be saved is refused while the disk has less than 2 GB
   free; `--keep-free` changes that. The daemon deletes nothing.
 - Its stars are found afterwards, while the camera takes the next frame.

@@ -10,9 +10,11 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
+use crate::Metadata;
 use crate::analysis::{Analysts, Desk, Finding, InProcess, Job};
 use crate::bus::EventBus;
 use crate::claim::Hold;
+use crate::guide_window::{Window, Windows};
 use crate::images::{Exposure, Images};
 use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
@@ -68,6 +70,8 @@ const RESULTS: usize = 64;
 
 /// What the owners and the rig share: the journal and the bus.
 struct Shared {
+    site: OnceLock<(f64, f64)>,
+    optics: OnceLock<(DeviceId, capture_types::Optics)>,
     journal: Arc<Journal>,
     bus: EventBus,
     images: Option<Arc<dyn Images>>,
@@ -88,6 +92,7 @@ struct Views {
     devices: HashMap<DeviceId, (DriverInfo, watch::Receiver<Snapshot>)>,
     light_paths: HashMap<DeviceId, Vec<DeviceId>>,
     mount_moves: HashMap<DeviceId, u64>,
+    guides: Windows,
 }
 
 impl Shared {
@@ -135,11 +140,17 @@ impl Shared {
     }
 }
 
+#[derive(Default)]
+struct Output {
+    folder: Option<String>,
+    metadata: Option<Box<Metadata>>,
+    guiding: Option<Arc<Window>>,
+}
+
 enum Message {
     Run {
         command: DeviceCommand,
-        /// Where a frame it saves goes, if not in the usual folder.
-        folder: Option<String>,
+        output: Output,
         reply: oneshot::Sender<Result<Option<FrameSummary>, DeviceError>>,
     },
     Stop,
@@ -331,7 +342,7 @@ impl DeviceHandle {
             let held = self.held();
             self.halts.fetch_add(1, Ordering::SeqCst);
             self.admit(&held, &DeviceCommand::Abort {}, None)?;
-            self.send(DeviceCommand::Abort {}, None)?
+            self.send(DeviceCommand::Abort {}, Output::default())?
         };
         self.answer(sent).await.map(drop)
     }
@@ -396,10 +407,25 @@ impl DeviceHandle {
         command: DeviceCommand,
         stops: Option<u64>,
     ) -> Result<Option<FrameSummary>, DeviceError> {
+        self.command_with_metadata(command, stops, None).await
+    }
+
+    pub async fn command_with_metadata(
+        &self,
+        command: DeviceCommand,
+        stops: Option<u64>,
+        metadata: Option<Metadata>,
+    ) -> Result<Option<FrameSummary>, DeviceError> {
         let sent = {
             let held = self.held();
             self.admit(&held, &command, stops)?;
-            self.send(command, None)?
+            self.send(
+                command,
+                Output {
+                    metadata: metadata.map(Box::new),
+                    ..Default::default()
+                },
+            )?
         };
         self.answer(sent).await
     }
@@ -466,11 +492,17 @@ impl DeviceHandle {
         command: DeviceCommand,
         folder: Option<String>,
     ) -> Result<(), DeviceError> {
-        let sent = self.send(command, folder)?;
+        let sent = self.send(
+            command,
+            Output {
+                folder,
+                ..Default::default()
+            },
+        )?;
         self.answer(sent).await.map(drop)
     }
 
-    fn send(&self, command: DeviceCommand, folder: Option<String>) -> Result<Sent, DeviceError> {
+    fn send(&self, command: DeviceCommand, output: Output) -> Result<Sent, DeviceError> {
         self.may(&command)?;
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
@@ -482,7 +514,7 @@ impl DeviceHandle {
         self.messages
             .send(Message::Run {
                 command,
-                folder,
+                output,
                 reply,
             })
             .map_err(|_| DeviceError::Lost("The device's owner has stopped".into()))?;
@@ -762,13 +794,13 @@ impl Owner {
             match inbox.recv_timeout(wait) {
                 Ok(Message::Run {
                     command,
-                    folder,
+                    output,
                     reply,
                 }) => {
                     if matches!(command, DeviceCommand::Abort {}) {
                         self.interrupt.lower();
                     }
-                    let result = self.execute(command, folder).map(|()| {
+                    let result = self.execute(command, output).map(|()| {
                         self.unmeasured
                             .as_ref()
                             .map(|job| job.frame.summary.clone())
@@ -791,11 +823,7 @@ impl Owner {
     }
 
     /// Journals the intent, runs the command, journals the outcome.
-    fn execute(
-        &mut self,
-        command: DeviceCommand,
-        folder: Option<String>,
-    ) -> Result<(), DeviceError> {
+    fn execute(&mut self, command: DeviceCommand, mut output: Output) -> Result<(), DeviceError> {
         if command.routine() {
             let result = self.interrupt.check();
             let result = result.and_then(|()| self.guide(&command));
@@ -858,13 +886,26 @@ impl Owner {
                 }
                 let motion = self.shared.motion(&self.id);
                 let before = self.shared.light_path(&self.id);
+                if matches!(
+                    command,
+                    DeviceCommand::Expose {
+                        save: true,
+                        image_type: capture_types::ImageType::Light,
+                        ..
+                    }
+                ) && let Some(mount) = before
+                    .iter()
+                    .find(|device| device.class == DeviceClass::Mount)
+                {
+                    output.guiding = Some(self.shared.views().guides.open(mount.id.clone()));
+                }
                 self.announce(&command);
                 self.driver.command(&command, &self.interrupt)?;
                 let object = match &command {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
                 };
-                self.keep(images.as_deref(), issued, before, folder, object, motion)
+                self.keep(images.as_deref(), issued, before, output, object, motion)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -933,7 +974,7 @@ impl Owner {
         images: Option<&dyn Images>,
         issued: u64,
         before: Vec<DeviceSummary>,
-        folder: Option<String>,
+        output: Output,
         object: Option<String>,
         motion: u64,
     ) -> Result<(), DeviceError> {
@@ -946,9 +987,27 @@ impl Owner {
             after: self.shared.light_path(&self.id),
             before,
             frame,
-            folder,
+            folder: output.folder,
             object,
         };
+        if let Some(metadata) = output.metadata {
+            job.frame.metadata.target = metadata.target;
+            job.frame.metadata.plan_capture_id = metadata.plan_capture_id;
+            job.frame.metadata.site = metadata.site.or(job.frame.metadata.site);
+        }
+        if let Some((camera, optics)) = self.shared.optics.get()
+            && *camera == self.id
+        {
+            job.frame.metadata.optics.clone_from(optics);
+        }
+        job.frame.metadata.site = self.shared.site.get().copied().or(job.frame.metadata.site);
+        job.frame
+            .summary
+            .plan_capture_id
+            .clone_from(&job.frame.metadata.plan_capture_id);
+        job.frame.summary.guide_rms_arcsec = output
+            .guiding
+            .and_then(|window| window.rms(&job.frame.summary));
         job.frame.summary.object.clone_from(&job.object);
         let filter = |path: &[DeviceSummary]| {
             path.iter().find_map(|device| {
@@ -1137,7 +1196,6 @@ impl Owner {
 
 /// Every device of the rig, with its journal and event bus.
 pub struct Rig {
-    site: OnceLock<(f64, f64)>,
     devices: Vec<DeviceHandle>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     started: Instant,
@@ -1158,12 +1216,13 @@ impl Rig {
 
     fn build(journal: Arc<Journal>, images: Option<Arc<dyn Images>>) -> Self {
         Self {
-            site: OnceLock::new(),
             devices: Vec::new(),
             threads: Mutex::new(Vec::new()),
             started: Instant::now(),
             analysts: Arc::new(|| Box::new(InProcess)),
             shared: Arc::new(Shared {
+                site: OnceLock::new(),
+                optics: OnceLock::new(),
                 journal,
                 bus: EventBus::new(),
                 images,
@@ -1176,13 +1235,28 @@ impl Rig {
     /// Set once at setup. A new setup builds a new rig.
     pub fn set_site(&self, latitude: f64, longitude: f64) {
         if (-90.0..=90.0).contains(&latitude) && (-180.0..=180.0).contains(&longitude) {
-            let _ = self.site.set((latitude, longitude));
+            let _ = self.shared.site.set((latitude, longitude));
         }
+    }
+
+    /// The main telescope never supplies metadata to the guide camera.
+    pub fn set_optics(&self, camera: DeviceId, optics: capture_types::Optics) {
+        let _ = self.shared.optics.set((camera, optics));
     }
 
     /// Geographic latitude and east longitude in degrees.
     pub fn site(&self) -> Option<(f64, f64)> {
-        self.site.get().copied()
+        self.shared.site.get().copied()
+    }
+
+    /// Correlate settled guide samples with all lights on this mount.
+    pub fn guide_sample(
+        &self,
+        mount: &DeviceId,
+        step: &capture_types::GuideStep,
+        scale: Option<f64>,
+    ) {
+        self.shared.views().guides.step(mount, step, scale);
     }
 
     /// Has `guard` asked about every command from now on. There is one for

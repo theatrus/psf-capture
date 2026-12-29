@@ -198,8 +198,12 @@ impl Parts {
 
     pub fn build(&self, setup: &Setup) -> Result<Built> {
         let mut rig = self.empty();
+        if let Some(optics) = &setup.optics {
+            rig.set_optics(DeviceId::new("main-camera"), optics.clone());
+        }
         let real = Setup {
             simulate: false,
+            optics: None,
             ..setup.clone()
         };
         let workers = (!real.is_empty()).then(|| self.workers()).transpose()?;

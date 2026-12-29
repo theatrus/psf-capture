@@ -134,8 +134,11 @@ function Form({ state }: { state: SetupState }) {
   const navigate = useNavigate();
   const busy = search.sending || save.sending;
   const known = found ?? NOTHING_FOUND;
-  const { mount, main, guide, focuser, wheel } = draft;
+  const { mount, main, guide, focuser, wheel, optics } = draft;
   const change = (to: Partial<SetupDraft>) => setDraft({ ...draft, ...to });
+  const setOptics = (to: Partial<typeof optics>) => change({ optics: { ...optics, ...to } });
+  const setBand = (index: number, to: Partial<(typeof optics.filters)[number]>) =>
+    setOptics({ filters: optics.filters.map((f, i) => i === index ? { ...f, ...to } : f) });
   const setMount = (to: Partial<typeof mount>) => change({ mount: { ...mount, ...to } });
   const setFocuser = (to: Partial<typeof focuser>) => change({ focuser: { ...focuser, ...to } });
   const setWheel = (to: Partial<typeof wheel>) => change({ wheel: { ...wheel, ...to } });
@@ -290,6 +293,28 @@ function Form({ state }: { state: SetupState }) {
               </div>
             </Part>
           </>
+        )}
+        {(draft.simulate || main.on) && (
+          <Part name="Optics" on={optics.on} onSwitch={(on) => setOptics({ on })}>
+            <div className="row">
+              <Text label="Telescope" value={optics.name} onChange={(name) => setOptics({ name })} />
+              <Text label="Focal length (mm)" value={optics.focal} onChange={(focal) => setOptics({ focal })} />
+              <Text label="Aperture (mm)" value={optics.aperture} onChange={(aperture) => setOptics({ aperture })} />
+            </div>
+            {optics.filters.map(({ filter, width }, index) => (
+              <div className="row" key={index}>
+                <Text label="Filter" value={filter} placeholder="Ha" onChange={(filter) => setBand(index, { filter })} />
+                <Text label="Bandwidth (nm)" value={width} placeholder="3" onChange={(width) => setBand(index, { width })} />
+                <button type="button" aria-label={`Remove ${filter || 'filter'}`}
+                  onClick={() => setOptics({ filters: optics.filters.filter((_, i) => i !== index) })}>Remove</button>
+              </div>
+            ))}
+            <div className="row">
+              <button type="button" onClick={() => setOptics({ filters: [...optics.filters, { filter: '', width: '' }] })}>
+                Add bandwidth
+              </button>
+            </div>
+          </Part>
         )}
         <div className="row">
           <button type="submit" className="primary">Save & connect</button>

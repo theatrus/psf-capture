@@ -191,7 +191,15 @@ export type FrameSummary = {
 /**
  * The saved exposure's journal command ID, unique across restarts.
  */
-capture_id?: number, bayer?: string, object?: string, filter?: string,
+capture_id?: number,
+/**
+ * PSF Guard's receipt for a managed light. Independent of the journal ID.
+ */
+plan_capture_id?: string,
+/**
+ * RMS over the settled guide samples during this exposure, in arcseconds.
+ */
+guide_rms_arcsec?: number, bayer?: string, object?: string, filter?: string,
 /**
  * The mount moved during this exposure. Guide pulses are excluded.
  */
@@ -1019,7 +1027,11 @@ export type Setup = {
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
  */
-simulate: boolean, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null,
+simulate: boolean,
+/**
+ * Main telescope, independent of which driver supplies the camera.
+ */
+optics?: Optics, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null,
 /**
  * A ZWO EAF.
  */
@@ -1084,6 +1096,11 @@ serial: string | null,
  * Speaks to it over USB directly, without the maker's library.
  */
 direct_usb: boolean, };
+
+/**
+ * Header values for the main camera. Filter names match the wheel exactly.
+ */
+export type Optics = { telescope: string | null, focal_length_mm: number | null, aperture_mm: number | null, bandpass_nm: { [key in string]: number }, };
 
 export type FocuserSetup = {
 /**

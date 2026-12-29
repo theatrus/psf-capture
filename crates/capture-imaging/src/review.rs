@@ -72,6 +72,8 @@ pub(super) fn load(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, Str
         image_type,
         sensor,
     };
+    let plan = text("PGCAPID").map(str::to_owned);
+    let rms = fits.header_f64("PGGRMS");
     let moved = text("MOUNTMOV").is_some();
     let object = text("OBJECT").map(str::to_owned);
     let filter = text("FILTER").map(str::to_owned);
@@ -81,6 +83,8 @@ pub(super) fn load(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, Str
     let mut frame = Frame::new(fits.width, fits.height, pixels, shot).map_err(|e| e.to_string())?;
     frame.summary.file = Some(saved.file.clone());
     frame.summary.capture_id = Some(issued);
+    frame.summary.plan_capture_id = plan;
+    frame.summary.guide_rms_arcsec = rms;
     frame.summary.mount_moved = moved;
     frame.summary.object = object;
     frame.summary.filter = filter;

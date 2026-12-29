@@ -36,6 +36,21 @@ describe('the setup’s form', () => {
     expect(setupOf({ ...draftOf(RIG), simulate: true })).toEqual({ ...NOTHING, simulate: true });
   });
 
+  it('keeps measured optics and unique filter names with the main camera', () => {
+    const optics = { telescope: 'ED', focal_length_mm: 600, aperture_mm: 100, bandpass_nm: { R: 90, Ha: 3 } };
+    for (const setup of [{ ...RIG, optics }, { ...NOTHING, simulate: true, optics }]) {
+      expect(setupOf(draftOf(setup))).toEqual(setup);
+    }
+    const draft = draftOf({ ...RIG, optics });
+    draft.optics.filters.push({ filter: 'Ha ', width: '5' });
+    expect(() => setupOf(draft)).toThrow('Duplicate filter');
+    draft.optics.filters.pop();
+    draft.optics.focal = '0';
+    expect(() => setupOf(draft)).toThrow('Focal length');
+    draft.main.on = false;
+    expect(setupOf(draft).optics).toBeUndefined();
+  });
+
   it('says what is wrong with a number', () => {
     const draft = draftOf(RIG);
     const at = (latitude: string) => () => setupOf({ ...draft, mount: { ...draft.mount, latitude } });

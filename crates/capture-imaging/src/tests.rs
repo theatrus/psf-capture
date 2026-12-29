@@ -135,6 +135,59 @@ impl Folder {
 }
 
 #[test]
+fn provenance_and_scientific_units_are_bound_to_the_light() {
+    let folder = folder();
+    let mut light = frame(ImageType::Light);
+    light.metadata.site = Some((45.25, -120.005));
+    light.metadata.target = Some((359.999_999, -2.125));
+    light.metadata.optics = capture_types::Optics {
+        telescope: Some("Scope".into()),
+        focal_length_mm: Some(600.),
+        aperture_mm: Some(100.),
+        bandpass_nm: [("Hα/OIII".into(), 3.5)].into(),
+    };
+    let plan = "38204d00-fdd3-40a5-8711-e712ed869fe7";
+    light.metadata.plan_capture_id = Some(plan.into());
+    light.metadata.hfr_pixels = Some(2.35);
+    light.summary.guide_rms_arcsec = Some(0.72);
+    let saved = folder.save(&light, &rig(), &rig());
+    let image = folder.open(&saved);
+    let text = |key| image.header_str(key).map(str::trim_end);
+    assert_eq!(text("OBJCTRA"), Some("00 00 00.00"));
+    assert_eq!(text("OBJCTDEC"), Some("-02 07 30.00"));
+    assert_eq!(text("TELESCOP"), Some("Scope"));
+    assert_eq!(text("PGCAPID"), Some(plan));
+    assert!(image.header("PGCALID").is_none());
+    for (name, value) in [
+        ("SITELAT", 45.25),
+        ("SITELONG", -120.005),
+        ("FOCALLEN", 600.),
+        ("APTDIA", 100.),
+        ("FOCRATIO", 6.),
+        ("PGBAND", 3.5),
+        ("PGHFR", 2.35),
+        ("PGGRMS", 0.72),
+    ] {
+        assert_eq!(image.header_f64(name), Some(value), "{name}");
+    }
+    let loaded = folder.images.load(&saved, 12).unwrap();
+    assert_eq!(loaded.summary.plan_capture_id.as_deref(), Some(plan));
+    assert_eq!(loaded.summary.guide_rms_arcsec, Some(0.72));
+    light.summary.image_type = ImageType::Flat;
+    light.metadata.calibration_id = Some("flat-red".into());
+    let flat = folder.open(&folder.save(&light, &rig(), &[]));
+    assert_eq!(
+        flat.header_str("PGCALID").map(str::trim_end),
+        Some("flat-red")
+    );
+    for key in [
+        "PGGRMS", "PGCAPID", "OBJCTRA", "OBJCTDEC", "PGBAND", "PGHFR",
+    ] {
+        assert!(flat.header(key).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn a_review_verifies_the_recorded_file_and_restores_its_metadata() {
     let folder = folder();
     let frame = frame(ImageType::Light);

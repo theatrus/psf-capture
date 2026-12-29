@@ -364,14 +364,27 @@ impl Work {
         let left = self.ledger().unresolved_attempt()?;
         let mut found = None;
         if let Some(attempt) = left.filter(|a| a.evidence == Evidence::Reserved) {
-            // nothing but the plan has lights taken by this camera, so the
-            // first after that is the one
-            let after = |e: &&JournalEntry| {
+            // Only the reserved UUID identifies a managed light. Operator
+            // frames may have been saved on this camera in the meantime.
+            // For a legacy journal without frame metadata, retain its old
+            // recovery path when no tagged file can be found.
+            let candidates = saved.iter().rev().filter(|e| {
                 e.at_ms >= attempt.reserved_at_ms
                     && e.device.is_some()
                     && e.device.as_ref() == camera
-            };
-            let frame = saved.iter().rev().find(after);
+            });
+            let frame = candidates
+                .clone()
+                .find(|e| {
+                    matches!(&e.record,
+                JournalRecord::FrameSaved{frame:Some(frame),..}
+                if frame.plan_capture_id.as_deref()==Some(attempt.capture_id.as_str()))
+                })
+                .or_else(|| {
+                    candidates
+                        .into_iter()
+                        .find(|e| matches!(e.record, JournalRecord::FrameSaved { frame: None, .. }))
+                });
             let ended = match frame {
                 Some(_) => Ok(()),
                 None => Err(Miss::Uncertain(WHY.into())),

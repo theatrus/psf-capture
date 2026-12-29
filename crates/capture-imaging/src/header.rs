@@ -127,6 +127,7 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
     let seconds = summary.exposure_seconds;
 
     cards.text("IMAGETYP", image_type(summary.image_type));
+    provenance(exposure, &mut cards);
     // PSF Guard finds a frame's target by it
     cards.text("OBJECT", exposure.object.unwrap_or_default());
     cards.float("EXPOSURE", Some(seconds), "[s] Exposure duration");
@@ -179,6 +180,84 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
         concat!("PSF Capture ", env!("CARGO_PKG_VERSION")),
     );
     cards.0
+}
+
+/// Write requested coordinates separately from the mount's measured
+/// pointing. Round before splitting so the seconds never read 60.
+fn sexagesimal(value: f64, hours: bool) -> String {
+    let ticks = (value.abs() * 360000.).round() as u64;
+    let sign = if hours {
+        ""
+    } else if value.is_sign_negative() {
+        "-"
+    } else {
+        "+"
+    };
+    let whole = ticks / 360000;
+    let whole = if hours { whole % 24 } else { whole };
+    format!(
+        "{sign}{whole:02} {:02} {:02}.{:02}",
+        ticks / 6000 % 60,
+        ticks / 100 % 60,
+        ticks % 100
+    )
+}
+
+fn provenance(exposure: &Exposure, cards: &mut Cards) {
+    let frame = exposure.frame;
+    let meta = &frame.metadata;
+    let positive = |value: Option<f64>| value.filter(|v| v.is_finite() && *v > 0.);
+    if let Some((lat, lon)) = meta.site
+        && (-90.0..=90.).contains(&lat)
+        && (-180.0..=180.).contains(&lon)
+    {
+        cards.float("SITELAT", Some(lat), "[deg] Geographic latitude");
+        cards.float("SITELONG", Some(lon), "[deg] East longitude");
+    }
+    let optics = &meta.optics;
+    if let Some(name) = &optics.telescope {
+        cards.text("TELESCOP", name);
+    }
+    let length = positive(optics.focal_length_mm);
+    let diameter = positive(optics.aperture_mm);
+    cards.float("FOCALLEN", length, "[mm] Effective focal length");
+    cards.float("APTDIA", diameter, "[mm] Aperture diameter");
+    if let Some((f, d)) = length.zip(diameter) {
+        cards.float("FOCRATIO", Some(f / d), "Focal ratio");
+    }
+    if let Some(id) = &meta.calibration_id {
+        cards.text("PGCALID", id);
+    }
+    if let Some((filter_name, _)) = filter(exposure) {
+        cards.float(
+            "PGBAND",
+            positive(optics.bandpass_nm.get(filter_name).copied()),
+            "[nm] Filter bandpass",
+        );
+    }
+    if frame.summary.image_type != ImageType::Light {
+        return;
+    }
+    if let Some((ra, dec)) = meta.target
+        && ra.is_finite()
+        && (-90.0..=90.0).contains(&dec)
+    {
+        cards.text("OBJCTRA", &sexagesimal(ra.rem_euclid(360.) / 15., true));
+        cards.text("OBJCTDEC", &sexagesimal(dec, false));
+    }
+    if let Some(id) = &meta.plan_capture_id {
+        cards.text("PGCAPID", id);
+    }
+    cards.float(
+        "PGGRMS",
+        frame.summary.guide_rms_arcsec.filter(|v| *v >= 0.),
+        "[arcsec] Total guiding RMS during exposure",
+    );
+    cards.float(
+        "PGHFR",
+        positive(meta.hfr_pixels),
+        "[px] Half-flux radius of this frame",
+    );
 }
 
 fn focuser(exposure: &Exposure, cards: &mut Cards) {

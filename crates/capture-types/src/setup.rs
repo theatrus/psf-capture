@@ -13,6 +13,10 @@ pub struct Setup {
     /// Simulated equipment of every kind, to try things out. Nothing else
     /// may be given with it.
     pub simulate: bool,
+    /// Main telescope, independent of which driver supplies the camera.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub optics: Option<Optics>,
     pub mount: Option<MountSetup>,
     pub main_camera: Option<CameraSetup>,
     pub guide_camera: Option<CameraSetup>,
@@ -20,6 +24,43 @@ pub struct Setup {
     pub focuser: Option<FocuserSetup>,
     /// A ZWO EFW.
     pub filter_wheel: Option<FilterWheelSetup>,
+}
+
+/// Header values for the main camera. Filter names match the wheel exactly.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(default, deny_unknown_fields)]
+pub struct Optics {
+    pub telescope: Option<String>,
+    pub focal_length_mm: Option<f64>,
+    pub aperture_mm: Option<f64>,
+    pub bandpass_nm: std::collections::BTreeMap<String, f64>,
+}
+
+impl Optics {
+    fn check(&self) -> Result<(), String> {
+        let dimension = |amount: f64| amount.is_finite() && amount > 0. && amount <= 1_000_000.;
+        if self.telescope.as_ref().is_some_and(|s| {
+            s.trim().is_empty() || s.chars().count() > 60 || s.chars().any(char::is_control)
+        }) {
+            return Err("Give the telescope a name up to 60 characters".into());
+        }
+        if self
+            .focal_length_mm
+            .into_iter()
+            .chain(self.aperture_mm)
+            .any(|n| !dimension(n))
+        {
+            return Err("Check the telescope dimensions in millimetres".into());
+        }
+        for (name, width) in &self.bandpass_nm {
+            if name.trim().is_empty() || !dimension(*width) {
+                return Err("Give each filter a name and a positive bandwidth in nm".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Whose mount it is, which decides the language it speaks.
@@ -149,8 +190,15 @@ impl Setup {
 
     /// Whether this can be a rig, or what is wrong with it.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(optics) = &self.optics {
+            optics.check()?;
+            if !self.simulate && self.main_camera.is_none() {
+                return Err("Add a main camera to use these optics".into());
+            }
+        }
         let alone = Self {
             simulate: true,
+            optics: self.optics.clone(),
             ..Self::default()
         };
         if self.simulate && *self != alone {

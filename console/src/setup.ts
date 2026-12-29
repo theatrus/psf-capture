@@ -11,6 +11,13 @@ import type {
 /** A setup as its form has it: a part that is off keeps its fields. */
 export interface SetupDraft {
   simulate: boolean;
+  optics: {
+    on: boolean;
+    name: string;
+    focal: string;
+    aperture: string;
+    filters: { filter: string; width: string }[];
+  };
   mount: {
     on: boolean;
     make: MountMake;
@@ -42,10 +49,17 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
+    optics: {
+      on: !!optics,
+      name: optics?.telescope ?? '',
+      focal: String(optics?.focal_length_mm ?? ''),
+      aperture: String(optics?.aperture_mm ?? ''),
+      filters: Object.entries(optics?.bandpass_nm ?? {}).map(([filter, width]) => ({ filter, width: String(width) })),
+    },
     mount: {
       on: mount !== null,
       make: mount?.make ?? 'zwo',
@@ -101,14 +115,35 @@ function connectionOf({ by, port, baud, address }: SetupDraft['mount']): MountCo
   }
 }
 
+function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
+  if (!draft.on) return {};
+  const size = (value: string, name: string) => value.trim() ? number(value, name, 0.0001, 1_000_000) : null;
+  const widths = new Map<string, number>();
+  for (const entry of draft.filters) {
+    const name = entry.filter.trim();
+    if (!name) throw new Error('Enter a filter name.');
+    if (widths.has(name)) throw new Error(`Duplicate filter ${name}.`);
+    widths.set(name, number(entry.width, 'Bandwidth', 0.0001, 1_000_000));
+  }
+  return {
+    optics: {
+      telescope: draft.name.trim() || null,
+      focal_length_mm: size(draft.focal, 'Focal length'),
+      aperture_mm: size(draft.aperture, 'Aperture'),
+      bandpass_nm: Object.fromEntries(widths),
+    },
+  };
+}
+
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
   if (simulate) {
-    return { simulate, mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
+    ...(main.on ? opticsOf(optics) : {}),
     mount: mount.on
       ? {
           make: mount.make,

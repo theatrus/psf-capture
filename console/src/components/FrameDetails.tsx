@@ -68,6 +68,8 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
         <Fact name="Frame type">{words(frame.image_type)}</Fact>
         {frame.object && <Fact name="Target">{frame.object}</Fact>}
         {frame.filter && <Fact name="Filter">{frame.filter}</Fact>}
+        {frame.guide_rms_arcsec != null && <Fact name="Guide RMS">{frame.guide_rms_arcsec.toFixed(2)}″</Fact>}
+        {frame.plan_capture_id && <Fact name="Plan capture">{frame.plan_capture_id}</Fact>}
         {analysis?.sequence !== frame.sequence ? (
           <Fact name="Measured">{review ? 'Unavailable' : stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</Fact>
         ) : (

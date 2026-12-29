@@ -695,7 +695,16 @@ impl Session {
         self.step(PlanStep::Exposing);
         let began = Instant::now();
         let name = Some(target.name.clone());
-        let taken = self.ops.expose(seconds, ImageType::Light, name).await;
+        let metadata = capture_device::Metadata {
+            plan_capture_id: Some(capture.clone()),
+            site: Some((self.site.latitude_degrees, self.site.longitude_degrees)),
+            target: Some((on.ra_hours * 15., on.dec_degrees)),
+            ..Default::default()
+        };
+        let taken = self
+            .ops
+            .expose(seconds, ImageType::Light, name, Some(metadata))
+            .await;
         let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
         let recorded = work.exposed(&capture, elapsed, outcome(&taken, |_| true));

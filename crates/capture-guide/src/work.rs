@@ -425,6 +425,11 @@ impl Work {
             hfd: star.hfd,
             settling: self.settling,
         };
+        self.rig.guide_sample(
+            &self.guiding.mount,
+            &step,
+            self.guiding.request.settings.scale_arcsec,
+        );
         let steps = &mut self.guiding.steps;
         if steps.len() >= GUIDE_STEPS {
             steps.remove(0);

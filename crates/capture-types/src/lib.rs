@@ -403,6 +403,14 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub capture_id: Option<u64>,
+    /// PSF Guard's receipt for a managed light. Independent of the journal ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plan_capture_id: Option<String>,
+    /// RMS over the settled guide samples during this exposure, in arcseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub guide_rms_arcsec: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub bayer: Option<String>,

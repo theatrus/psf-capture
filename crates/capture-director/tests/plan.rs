@@ -95,6 +95,130 @@ async fn a_plan_is_carried_out_told_and_sent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fits_headers_follow_the_exact_exposure() {
+    use sha2::{Digest, Sha256};
+    let mut wanted = goals();
+    wanted.truncate(1);
+    wanted[0].seconds = 1.2;
+    wanted[0].requested = 1;
+    let bench = Bench::new(all_night(), wanted).await;
+    bench.rig.set_site(55., -1.25);
+    bench.rig.set_optics(
+        capture_types::DeviceId::new("camera"),
+        capture_types::Optics {
+            telescope: Some("Test scope".into()),
+            focal_length_mm: Some(600.),
+            aperture_mm: Some(100.),
+            bandpass_nm: [("R".into(), 85.)].into(),
+        },
+    );
+    let settings = DirectorSettings {
+        guide: Some(guided()),
+        ..bench.director.state().settings
+    };
+    bench.director.set(settings).unwrap();
+    bench.director.refresh().await.unwrap();
+    bench.director.start(ATTENDED).unwrap();
+    bench.until(waits_for_judgement).await;
+    bench.heard(|said| said.images.len() == 1).await;
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    let camera = bench.rig.get("camera").unwrap();
+    camera
+        .command(DeviceCommand::Expose {
+            seconds: 0.15,
+            image_type: ImageType::Light,
+            save: true,
+            object: Some("Manual".into()),
+        })
+        .await
+        .unwrap();
+    let sequence = json!({"camera":"camera","steps":[{"count":1,"seconds":0.2},{"count":1,"seconds":0.1,"image_type":"dark"}]});
+    bench
+        .runs
+        .start(serde_json::from_value(sequence).unwrap())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !bench
+            .runs
+            .latest()
+            .iter()
+            .any(|run| matches!(run.stage, ExposureStage::Done {}))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let story = bench.story();
+    let receipts: Vec<_> = story
+        .iter()
+        .filter_map(|r| match r {
+            JournalRecord::PlanFrame {
+                capture_id, file, ..
+            } => Some((capture_id, file)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    let (capture_id, planned) = receipts[0];
+    let files: Vec<_> = story
+        .iter()
+        .filter_map(|r| match r {
+            JournalRecord::FrameSaved {
+                frame: Some(frame),
+                file,
+                sha256,
+                ..
+            } => Some((frame, file, sha256)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(files.len(), 4);
+    let mut evidence = Vec::new();
+    for ((frame, file, sha256), kind) in files
+        .into_iter()
+        .zip(["guided", "manual", "unguided", "dark"])
+    {
+        let path = bench.rig.images().unwrap().path(file).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        assert_eq!(
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            *sha256
+        );
+        let header = String::from_utf8_lossy(&bytes[..5760]);
+        if kind == "guided" {
+            assert_eq!(file, planned);
+            assert_eq!(bytes, bench.guard.said().images[0].1);
+            assert_eq!(frame.plan_capture_id.as_ref(), Some(capture_id));
+            assert!(frame.guide_rms_arcsec.is_some(), "{frame:?}");
+            assert!(
+                header.contains("PGCAPID")
+                    && header.contains(capture_id)
+                    && header.contains("PGGRMS")
+            );
+        } else {
+            assert!(frame.plan_capture_id.is_none() && frame.guide_rms_arcsec.is_none());
+            assert!(!header.contains("PGCAPID") && !header.contains("PGGRMS"));
+        }
+        if let Some(folder) = std::env::var_os("CAPTURE_FITS_EVIDENCE") {
+            let folder = std::path::PathBuf::from(folder);
+            std::fs::write(folder.join(format!("{kind}.fits")), &bytes).unwrap();
+            evidence.push(json!({"kind":kind,"sha256":sha256,"frame":frame}));
+            std::fs::write(
+                folder.join("records.json"),
+                serde_json::to_vec(&evidence).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn at_dawn_the_mount_parks_and_the_work_goes_back() {
     let mut wanted = goals();
     wanted[0].requested = 1000;

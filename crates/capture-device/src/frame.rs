@@ -22,7 +22,24 @@ pub struct Frame {
     /// Row by row, from the top left.
     pub pixels: Arc<[u16]>,
     pub sensor: Sensor,
+    pub metadata: Metadata,
     pub summary: FrameSummary,
+}
+
+/// Information known at capture time. These values accompany the command
+/// to the device owner, so an intervening manual command never borrows them.
+#[derive(Debug, Clone, Default)]
+pub struct Metadata {
+    /// Geographic latitude and east longitude, in degrees.
+    pub site: Option<(f64, f64)>,
+    /// The requested target in J2000 degrees, independent of mount feedback.
+    pub target: Option<(f64, f64)>,
+    pub plan_capture_id: Option<String>,
+    /// A calibration identifier only when supplied by the producer.
+    pub calibration_id: Option<String>,
+    /// Half-flux radius measured on this raw frame before file creation.
+    pub hfr_pixels: Option<f64>,
+    pub optics: capture_types::Optics,
 }
 
 /// What the camera says about a frame. What it does not say stays out of
@@ -79,7 +96,10 @@ impl Frame {
             width,
             height,
             pixels: pixels.into(),
+            metadata: Metadata::default(),
             summary: FrameSummary {
+                plan_capture_id: None,
+                guide_rms_arcsec: None,
                 bayer: shot.sensor.bayer.map(str::to_owned),
                 object: None,
                 filter: None,

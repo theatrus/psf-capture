@@ -107,6 +107,7 @@ fn the_consoles_declarations_match_the_types() {
             MountMotion,
             MountConnection,
             CameraSetup,
+            Optics,
             FocuserSetup,
             FilterWheelSetup,
             SetupState,
