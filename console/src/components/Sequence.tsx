@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { startExposures } from '../api/client';
-import type { CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
+import StepCamera from './StepCamera';
+import { cameraProblem } from '../cameraModes';
+import type { CameraState, CenterOn, DeviceSummary, ExposureRun, GuideSettings, ImageType } from '../api/types';
 import FlipFields from './FlipFields';
 import LimitFields from './LimitFields';
 import { limitDraft, limitsOf, limitProblem } from '../limits';
@@ -23,6 +25,7 @@ const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
 const whole = (n: number) => Number.isInteger(n) && n > 0;
 
 function StartForm({
+  sensor,
   camera,
   filters,
   last,
@@ -33,6 +36,7 @@ function StartForm({
   busy,
 }: {
   camera: string;
+  sensor?: CameraState;
   busy: boolean;
   filters: string[];
   last: ExposureRun | undefined;
@@ -83,8 +87,9 @@ function StartForm({
     missing.add(draftGuide.guide.camera || 'Guide camera');
   }
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
+  const badStep = steps.findIndex(s => cameraProblem(sensor, s.settings));
   const complete =
-    !limitError &&
+    badStep === -1 && !limitError &&
     missing.size === 0 &&
     flip !== undefined &&
     (!center || request.center_on !== null) &&
@@ -173,6 +178,7 @@ function StartForm({
                   ))}
                 </select>
               </label>
+              <StepCamera camera={sensor} settings={step.settings} change={settings => change(step.key, { settings })} />
             </li>
           ))}
         </ol>
@@ -218,6 +224,8 @@ function StartForm({
             )}
             {missing.size > 0 ? (
               <p role="alert" className="command-error">Missing · {[...missing].join(', ')}</p>
+            ) : badStep !== -1 ? (
+              <p className="command-error">Step {badStep + 1} · {cameraProblem(sensor, steps[badStep].settings)}</p>
             ) : left.frames > 10_000 ? (
               <p className="command-error">10,000 frames max</p>
             ) : request.steps.some((s) => s.seconds > 3600) ? (
@@ -311,6 +319,7 @@ export default function Sequence({ camera, run, busy }: {
       {mayOperate && (
         <DraftPanel key={run?.started_at_ms} active={!ended}>
           <StartForm
+            sensor={camera.state?.class === 'camera' ? camera.state : undefined}
             camera={camera.id}
             filters={filtersOf(devices, camera.id)}
             last={run}

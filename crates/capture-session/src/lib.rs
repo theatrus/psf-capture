@@ -612,6 +612,14 @@ impl ExposureRuns {
             if step.image_type == ImageType::Focus {
                 return Err(rejected("Frames to focus on are autofocus's to take"));
             }
+            if let Some(settings) = step.settings {
+                let Some(capture_types::DeviceState::Camera(state)) =
+                    known.as_ref().and_then(|c| c.snapshot().state)
+                else {
+                    return Err(rejected("Connect the camera to verify step settings"));
+                };
+                state.readout(settings).map_err(rejected)?;
+            }
             if step.count == 0 {
                 return Err(rejected("Each step needs at least one frame"));
             }
@@ -1228,9 +1236,13 @@ impl Worker {
             ..Default::default()
         });
         let object = target.and_then(|on| on.name);
-        let taken = self
-            .ops
-            .expose(step.seconds, step.image_type, object, metadata);
+        let taken = self.ops.expose(
+            step.seconds,
+            step.image_type,
+            object,
+            metadata,
+            step.settings,
+        );
         let Some(frame) = taken.await? else {
             return Ok(false);
         };

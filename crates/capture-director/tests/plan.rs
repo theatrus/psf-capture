@@ -262,6 +262,7 @@ async fn a_late_local_save_counts_once_across_pause_and_restart() {
             .get("camera")
             .unwrap()
             .command(DeviceCommand::Expose {
+                settings: None,
                 seconds: 0.1,
                 image_type: ImageType::Dark,
                 save: true,
@@ -299,6 +300,11 @@ async fn fits_headers_follow_the_exact_exposure() {
     wanted[0].seconds = 1.2;
     wanted[0].requested = 1;
     let bench = Bench::new(all_night(), wanted).await;
+    {
+        let mut guard = bench.guard.said();
+        guard.readout = (2, 1);
+        guard.plan_anew(|_| {});
+    }
     bench.rig.set_site(55., -1.25);
     bench.rig.set_optics(
         capture_types::DeviceId::new("camera"),
@@ -323,6 +329,7 @@ async fn fits_headers_follow_the_exact_exposure() {
     let camera = bench.rig.get("camera").unwrap();
     camera
         .command(DeviceCommand::Expose {
+            settings: None,
             seconds: 0.15,
             image_type: ImageType::Light,
             save: true,
@@ -656,6 +663,7 @@ async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
     refused(bench.director.remove_focus(), "No autofocus");
     bench.director.queue_focus(focus.clone()).unwrap();
     let command = DeviceCommand::Expose {
+        settings: None,
         seconds: 0.35,
         image_type: ImageType::Light,
         save: true,
@@ -869,6 +877,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     let request = ExposureRequest {
         camera: id("camera"),
         steps: vec![ExposureStep {
+            settings: None,
             filter: None,
             seconds: 0.1,
             image_type: ImageType::Light,

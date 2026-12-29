@@ -118,6 +118,7 @@ export const camera = (
   running: null,
   state: {
     class: 'camera',
+    modes: { bins: [1], readout_modes: [0], region: null },
     model: null,
     gain: null,
     offset: null,

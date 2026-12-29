@@ -106,7 +106,17 @@ psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
 - Any of these may be off when the daemon starts, or go away. The daemon
   connects them when they answer, and a run goes on.
 - QHY cameras go through the same options, but have been tried even less.
-- Frames are always the full sensor, not binned.
+- Open **Camera** on a step to override gain, offset, binning, readout or
+  crop for those frames. Empty fields use the camera defaults. **Use
+  defaults** clears that step's overrides. Focus and test frames still use
+  your usual controls. A crop uses pixels after binning, from the top left.
+  For example, a step can include
+  `"settings":{"gain":120,"bin":2,"region":{"x":0,"y":0,"width":400,"height":300}}`.
+  The camera's `modes` lists its choices and alignment limits. The native
+  regain driver currently provides readout mode 0.
+- Open the frame details in **History** to verify the settings. FITS files
+  record the delivered dimensions, gain, offset, binning, readout mode
+  and the crop origin in unbinned sensor pixels.
 
 To **connect a mount** from the command line, give its make, where it is connected, and where it
 stands:

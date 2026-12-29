@@ -118,11 +118,25 @@ fn read(root: &Path, saved: &Saved, issued: u64) -> Result<Frame, String> {
     let bayer = ["RGGB", "BGGR", "GBRG", "GRBG"]
         .into_iter()
         .find(|p| text("BAYERPAT") == Some(*p));
+    let bin = (fits.header_f64("XBINNING").unwrap_or(1.) as u32).max(1);
+    let origin = |key| (fits.header_f64(key).unwrap_or(0.) as u32) / bin;
     let sensor = Sensor {
+        readout: fits
+            .header_f64("READMODE")
+            .map(|mode| capture_types::Readout {
+                bin,
+                readout_mode: mode as i16,
+                region: capture_types::Region {
+                    x: origin("XORGSUBF"),
+                    y: origin("YORGSUBF"),
+                    width: fits.width as u32,
+                    height: fits.height as u32,
+                },
+            }),
         model: text("INSTRUME").unwrap_or_default().into(),
         gain: fits.header_f64("GAIN").map(|n| n as i64),
         offset: fits.header_f64("OFFSET").map(|n| n as i64),
-        pixel_um: fits.header_f64("XPIXSZ"),
+        pixel_um: fits.header_f64("XPIXSZ").map(|um| um / f64::from(bin)),
         bayer,
         temperature_c: fits.header_f64("CCD-TEMP"),
         target_c: fits.header_f64("SET-TEMP"),

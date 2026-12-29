@@ -50,6 +50,8 @@ pub struct Metadata {
 /// the file's header.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sensor {
+    /// Actual bin, mode and binned sensor window, when known.
+    pub readout: Option<capture_types::Readout>,
     /// The camera's model.
     pub model: String,
     pub gain: Option<i64>,
@@ -90,7 +92,14 @@ impl Frame {
         pixels: Vec<u16>,
         shot: Shot,
     ) -> Result<Self, DeviceError> {
-        if pixels.is_empty() || pixels.len() != width * height {
+        if shot.sensor.readout.is_some_and(|r| {
+            r.bin == 0 || r.region.width as usize != width || r.region.height as usize != height
+        }) {
+            return Err(DeviceError::Failed(
+                "Camera returned a different frame size".into(),
+            ));
+        }
+        if pixels.is_empty() || Some(pixels.len()) != width.checked_mul(height) {
             return Err(DeviceError::Failed(format!(
                 "The frame has {} pixels where {width} × {height} were expected",
                 pixels.len()
@@ -102,6 +111,16 @@ impl Frame {
             pixels: pixels.into(),
             metadata: Metadata::default(),
             summary: FrameSummary {
+                settings: shot
+                    .sensor
+                    .readout
+                    .map(|r| capture_types::ExposureSettings {
+                        gain: shot.sensor.gain.and_then(|n| i32::try_from(n).ok()),
+                        offset: shot.sensor.offset.and_then(|n| i32::try_from(n).ok()),
+                        bin: Some(r.bin),
+                        readout_mode: Some(r.readout_mode),
+                        region: Some(r.region),
+                    }),
                 plan_capture_id: None,
                 run_frame: None,
                 guide_rms_arcsec: None,

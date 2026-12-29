@@ -279,6 +279,7 @@ async fn a_rig_that_stands_still_is_left_alone() {
     let bench = Bench::with(still, false, |s| s.weather(SafetyResponse::Park)).await;
     bench.until_safe().await;
     let dark = DeviceCommand::Expose {
+        settings: None,
         seconds: 1.5,
         image_type: ImageType::Dark,
         save: false,

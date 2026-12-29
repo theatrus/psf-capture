@@ -150,12 +150,34 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
 
     cards.text("INSTRUME", &sensor.model);
     cards.text("CAMERAID", &exposure.camera.0);
-    cards.integer("XBINNING", Some(1), "");
-    cards.integer("YBINNING", Some(1), "");
+    let bin = sensor.readout.map_or(1, |r| r.bin);
+    cards.integer("XBINNING", Some(i64::from(bin)), "");
+    cards.integer("YBINNING", Some(i64::from(bin)), "");
+    if let Some(r) = sensor.readout {
+        cards.integer("READMODE", Some(i64::from(r.readout_mode)), "Readout mode");
+        cards.integer(
+            "XORGSUBF",
+            Some(i64::from(r.region.x) * i64::from(bin)),
+            "Sensor X origin, unbinned",
+        );
+        cards.integer(
+            "YORGSUBF",
+            Some(i64::from(r.region.y) * i64::from(bin)),
+            "Sensor Y origin, unbinned",
+        );
+    }
     cards.integer("GAIN", sensor.gain, "Sensor gain");
     cards.integer("OFFSET", sensor.offset, "Sensor gain offset");
-    cards.float("XPIXSZ", sensor.pixel_um, "[um] Pixel X axis size");
-    cards.float("YPIXSZ", sensor.pixel_um, "[um] Pixel Y axis size");
+    cards.float(
+        "XPIXSZ",
+        sensor.pixel_um.map(|v| v * f64::from(bin)),
+        "[um] Pixel X axis size",
+    );
+    cards.float(
+        "YPIXSZ",
+        sensor.pixel_um.map(|v| v * f64::from(bin)),
+        "[um] Pixel Y axis size",
+    );
     cards.float("SET-TEMP", sensor.target_c, "[degC] CCD setpoint");
     cards.float("CCD-TEMP", sensor.temperature_c, "[degC] CCD temperature");
     cards.text("ROWORDER", "TOP-DOWN");

@@ -7,6 +7,7 @@ import type { TargetDraft } from '../target';
 
 export interface StepDraft {
   key: number;
+  settings?: ExposureStep['settings'];
   filter: string;
   seconds: string;
   type: ImageType;
@@ -15,6 +16,7 @@ export interface StepDraft {
 
 export const stepDraft = (key: number, step?: ExposureStep): StepDraft => ({
   key,
+  settings: step?.settings,
   filter: step?.filter ?? '',
   seconds: String(step?.seconds ?? 60),
   type: step?.image_type ?? 'light',
@@ -34,6 +36,7 @@ interface Draft {
 
 export function stepOf(step: StepDraft): ExposureStep {
   return {
+    ...(step.settings && { settings: step.settings }),
     filter: step.filter || null,
     seconds: Number(step.seconds),
     image_type: step.type,

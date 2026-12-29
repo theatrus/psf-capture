@@ -34,6 +34,7 @@ impl Devices {
     /// Takes one guide frame.
     pub fn look(&self, seconds: f64) -> Result<Frame, DeviceError> {
         let expose = DeviceCommand::Expose {
+            settings: None,
             seconds,
             image_type: ImageType::Guide,
             save: false,

@@ -31,6 +31,13 @@ def verify(folder: Path) -> None:
             assert pixels.dtype.name == "uint16"
             assert header["IMAGETYP"] == frame["image_type"].upper()
             assert header["EXPTIME"] == frame["exposure_seconds"]
+            settings = frame["settings"]
+            expected = (2, 1) if kind == "guided" else (1, 0)
+            assert (settings["bin"], settings["readout_mode"]) == expected
+            assert header["XBINNING"] == header["YBINNING"] == expected[0]
+            assert header["READMODE"] == expected[1]
+            assert header["XORGSUBF"] == settings["region"]["x"] * settings["bin"]
+            assert header["YORGSUBF"] == settings["region"]["y"] * settings["bin"]
             assert header["FILTER"] == frame["filter"] == "R"
             assert header.get("OBJECT") == frame.get("object")
             assert header["SITELAT"] == 55 and header["SITELONG"] == -1.25

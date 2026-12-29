@@ -557,6 +557,7 @@ fn triggers() -> AutofocusTriggers {
 /// A light that is to be saved.
 fn light(seconds: f64) -> DeviceCommand {
     DeviceCommand::Expose {
+        settings: None,
         seconds,
         image_type: ImageType::Light,
         save: true,

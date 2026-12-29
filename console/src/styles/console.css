@@ -1764,9 +1764,30 @@ dd {
 }
 
 .run-steps li:first-child { padding-top: 0; }
-.run-steps li:has(> label:nth-child(4):last-child) > label:last-child { grid-column: 1 / -1; }
+.run-steps li > label:nth-child(4):last-of-type { grid-column: 1 / -1; }
 
 .run-form .step-tools input, .controls .run-steps input { width: 100%; }
+
+.step-camera {
+  grid-column: 1 / -1;
+  font-size: 0.875rem;
+  min-width: 0;
+}
+.step-camera summary span { margin-left: 0.65rem; overflow-wrap: anywhere; }
+@container (max-width: 23rem) {
+  .step-camera summary span { display: block; margin: 0.2rem 0 0 1rem; }
+}
+.step-camera > .row { margin-top: 0.55rem; justify-content: space-between; }
+.step-camera button { font-size: inherit; padding-block: 0.35rem; }
+.camera-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 0.75rem;
+}
+.camera-grid :is(label, input, select) { min-width: 0; width: 100%; }
+@container (min-width: 35rem) {
+  .camera-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 
 .step-heading {
   grid-column: 1 / -1;
@@ -1789,7 +1810,7 @@ dd {
 
 @container (min-width: 35rem) {
   .run-steps li { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .run-steps li:has(> label:nth-child(4):last-child) > label:last-child { grid-column: span 2; }
+  .run-steps li > label:nth-child(4):last-of-type { grid-column: span 2; }
 }
 
 .run-total {

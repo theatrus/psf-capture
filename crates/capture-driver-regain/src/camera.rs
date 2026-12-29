@@ -1,8 +1,8 @@
 //! A camera through `regain-core`'s camera session.
 //!
 //! The session owns the worker process, its replacement after a fault, and
-//! the settings to re-apply to a new worker. This driver asks it for full
-//! frames.
+//! the settings to re-apply to a new worker. Bins and crops are specified
+//! in the coordinates of the returned image.
 //!
 //! The camera need not be there when the daemon starts, and is connected
 //! again when it is lost. An exposure connects it too, in regain's own way.
@@ -16,7 +16,8 @@ use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
 };
 use capture_types::{
-    Backend, CameraSetting, CameraState, Cooler, DeviceClass, DeviceCommand, DeviceState, ImageType,
+    Backend, CameraModes, CameraSetting, CameraState, Cooler, DeviceClass, DeviceCommand,
+    DeviceState, ExposureSettings, ImageType, Readout, Region, RegionLimits,
 };
 use chrono::{DateTime, Utc};
 use regain_core::cooling::CoolingError;
@@ -120,6 +121,8 @@ pub struct RegainCamera {
 
 struct Open {
     session: regain_core::Session,
+    // Restore before accepting another exposure, also after a worker restart.
+    restore_controls: Vec<(i32, i32)>,
     width: u32,
     height: u32,
     /// The session has lost its worker, and this driver has said so.
@@ -137,6 +140,33 @@ impl Open {
     fn alive(&self) -> bool {
         let status = self.session.snapshot();
         status.connected && status.control_connection_available
+    }
+
+    fn restore_controls(&mut self) -> Result<(), DeviceError> {
+        while let Some(&(control, value)) = self.restore_controls.last() {
+            self.set(control, value)?;
+            self.restore_controls.pop();
+        }
+        Ok(())
+    }
+
+    fn override_controls(
+        &mut self,
+        state: &CameraState,
+        settings: ExposureSettings,
+    ) -> Result<(), DeviceError> {
+        for (control, given, usual) in [
+            (GAIN, settings.gain, state.gain),
+            (OFFSET, settings.offset, state.offset),
+        ] {
+            if let (Some(value), Some(original)) = (given, usual)
+                && value != original.value
+            {
+                self.restore_controls.push((control, original.value));
+                self.set(control, value)?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes one of the camera's controls, and reads it back.
@@ -263,6 +293,7 @@ impl RegainCamera {
         let (width, height) = (dimension("width")?, dimension("height")?);
         let mut open = Open {
             session,
+            restore_controls: Vec::new(),
             width,
             height,
             failing: false,
@@ -335,7 +366,9 @@ impl RegainCamera {
             _ => self.connect().map_err(|e| self.retry.failed(&e))?,
         };
         self.retry.connected();
-        Ok(self.open.insert(open))
+        let open = self.open.insert(open);
+        open.restore_controls()?;
+        Ok(open)
     }
 
     fn change(
@@ -345,6 +378,7 @@ impl RegainCamera {
         let Some(open) = self.open.as_mut().filter(|open| open.alive()) else {
             return Err(self.retry.lost());
         };
+        open.restore_controls()?;
         let mut settings = self.settings.clone();
         change(open, &mut settings)?;
         settings.write(self.camera.settings.as_deref());
@@ -356,6 +390,7 @@ impl RegainCamera {
         &mut self,
         seconds: f64,
         image_type: ImageType,
+        settings: ExposureSettings,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
         if !(seconds > 0.0 && seconds <= MAX_EXPOSURE_SECONDS) {
@@ -363,25 +398,53 @@ impl RegainCamera {
                 "Exposure must be more than 0 and at most {MAX_EXPOSURE_SECONDS} s"
             )));
         }
+        let DeviceState::Camera(state) = self.state()? else {
+            unreachable!()
+        };
+        let readout = state.readout(settings).map_err(DeviceError::Rejected)?;
+        let result = self
+            .open
+            .as_mut()
+            .expect("connected")
+            .override_controls(&state, settings)
+            .and_then(|()| self.capture(seconds, image_type, readout, interrupt));
+        // A completed frame still belongs to this exposure if a control
+        // failed on the way back. The next state read retries restoration.
+        if let Some(open) = self.open.as_mut()
+            && let Err(e) = open.restore_controls()
+        {
+            tracing::warn!(error=%e,"waiting to restore camera settings");
+        }
+        result
+    }
+
+    fn capture(
+        &mut self,
+        seconds: f64,
+        image_type: ImageType,
+        readout: Readout,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
         // a camera with a shutter keeps it closed for these
         let dark = matches!(image_type, ImageType::Dark | ImageType::Bias);
         let Some(Open {
-            session,
-            width,
-            height,
-            runtime,
-            ..
+            session, runtime, ..
         }) = &mut self.open
         else {
             return Err(self.retry.lost());
         };
-        // cut to the sizes regain accepts
+        let Region {
+            x,
+            y,
+            width,
+            height,
+        } = readout.region;
         let exposure = Exposure {
-            width: *width - *width % 8,
-            height: *height - *height % 2,
-            bin: 1,
-            x: 0,
-            y: 0,
+            width,
+            height,
+            bin: readout.bin,
+            x,
+            y,
             microseconds: (seconds * 1e6).round().max(1.0) as u64,
             dark,
         };
@@ -404,6 +467,19 @@ impl RegainCamera {
             })
             .map_err(classify)?;
         let pixels = frame::pixels_from_le_bytes(&taken.pixels)?;
+        let e = &taken.exposure;
+        let mut sensor = sensor(&session.snapshot());
+        sensor.readout = Some(Readout {
+            bin: e.bin,
+            readout_mode: readout.readout_mode,
+            region: Region {
+                x: e.x,
+                y: e.y,
+                width: e.width,
+                height: e.height,
+            },
+        });
+        sensor.bayer = sensor.bayer.and_then(|bayer| shifted_bayer(bayer, e));
         self.sequence += 1;
         self.last = Some(Frame::new(
             taken.exposure.width as usize,
@@ -415,7 +491,7 @@ impl RegainCamera {
                 image_type,
                 // regain may have had to take it again, so its own time
                 started_at_ms: started(&taken.metadata).unwrap_or(asked_at_ms),
-                sensor: sensor(&session.snapshot()),
+                sensor,
             },
         )?);
         Ok(())
@@ -436,11 +512,57 @@ const COOLER_POWER: i32 = 15;
 const TARGET_TEMPERATURE: i32 = 16;
 const COOLER_ON: i32 = 17;
 
+fn modes(info: &serde_json::Value) -> CameraModes {
+    let number = |key: &str| {
+        info.get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+    };
+    let mut bins: Vec<u32> = info["bins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| u32::try_from(b.as_u64()?).ok())
+        .filter(|&b| b > 0)
+        .collect();
+    bins.sort_unstable();
+    bins.dedup();
+    let alignment = number("originAlignment");
+    CameraModes {
+        bins,
+        readout_modes: vec![0],
+        region: Some(RegionLimits {
+            min_width: number("minimumWidth").unwrap_or(8),
+            min_height: number("minimumHeight").unwrap_or(2),
+            x_alignment: alignment
+                .or_else(|| number("originAlignmentX"))
+                .unwrap_or(1),
+            y_alignment: number("originAlignmentY").unwrap_or(if alignment.is_some() {
+                2
+            } else {
+                1
+            }),
+            width_step: 8,
+            height_step: 2,
+        }),
+    }
+}
+
+// A shifted crop starts on a different colour. Do not guess a Bayer
+// pattern once the camera has combined sensor pixels.
+fn shifted_bayer(bayer: &str, e: &Exposure) -> Option<&'static str> {
+    let patterns = ["RGGB", "GRBG", "GBRG", "BGGR"];
+    let index = patterns.iter().position(|&p| p == bayer)?;
+    (e.bin == 1).then_some(patterns[index ^ (e.x as usize & 1) ^ ((e.y as usize & 1) << 1)])
+}
+
 /// What regain knows of the camera, for the frame's header.
 fn sensor(status: &regain_core::Status) -> Sensor {
     let info = &status.info;
     let value = |control| status.values.get(&control).copied();
     Sensor {
+        readout: None,
         model: info["name"].as_str().unwrap_or_default().into(),
         gain: value(GAIN),
         offset: value(OFFSET),
@@ -536,6 +658,7 @@ impl Driver for RegainCamera {
             }),
             width,
             height,
+            modes: modes(&status.info),
             gain: setting(GAIN),
             offset: setting(OFFSET),
             temperature_c: sensor(&status).temperature_c,
@@ -565,8 +688,9 @@ impl Driver for RegainCamera {
             DeviceCommand::Expose {
                 seconds,
                 image_type,
+                settings,
                 ..
-            } => self.expose(seconds, image_type, interrupt),
+            } => self.expose(seconds, image_type, settings.unwrap_or_default(), interrupt),
             DeviceCommand::SetCamera { gain, offset } => {
                 if gain.or(offset).is_none() {
                     return Err(DeviceError::Rejected(

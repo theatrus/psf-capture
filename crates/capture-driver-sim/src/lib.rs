@@ -16,8 +16,8 @@ use capture_device::{
     DeviceError, Driver, DriverInfo, Frame, Interrupt, Sensor, Shot, frame, not_for,
 };
 use capture_types::{
-    Backend, CameraSetting, CameraState, DeviceClass, DeviceCommand, DeviceState, FilterWheelState,
-    FocuserState, ImageType,
+    Backend, CameraModes, CameraSetting, CameraState, DeviceClass, DeviceCommand, DeviceState,
+    ExposureSettings, FilterWheelState, FocuserState, ImageType, Readout, RegionLimits,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -86,8 +86,7 @@ pub struct SimCamera {
     defocus: Option<Defocus>,
     /// Whether an exposure takes the time it asks for.
     real_time: bool,
-    /// Its gain and its offset, if it has them. They change nothing in the
-    /// picture.
+    /// Default gain and offset, if available.
     settings: Option<(i32, i32)>,
     sequence: u64,
     last: Option<Frame>,
@@ -175,6 +174,7 @@ impl SimCamera {
         &mut self,
         seconds: f64,
         image_type: ImageType,
+        settings: ExposureSettings,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
         if !(seconds > 0.0 && seconds <= MAX_EXPOSURE_SECONDS) {
@@ -182,6 +182,12 @@ impl SimCamera {
                 "Exposure must be more than 0 and at most {MAX_EXPOSURE_SECONDS} s"
             )));
         }
+        let DeviceState::Camera(camera) = self.state()? else {
+            unreachable!()
+        };
+        let readout = camera.readout(settings).map_err(DeviceError::Rejected)?;
+        let gain = settings.gain.or(camera.gain.map(|v| v.value));
+        let offset = settings.offset.or(camera.offset.map(|v| v.value));
         let started_at_ms = frame::now_ms();
         let seen = self.view.as_mut().and_then(|view| view());
         if self.real_time && !interrupt.sleep(Duration::from_secs_f64(seconds)) {
@@ -195,7 +201,7 @@ impl SimCamera {
             _ => 600.0,
         };
         let mut scene = Scene::new(self.width, self.height, level)
-            .with_noise(8.0, 1.0)
+            .with_noise(if readout.readout_mode == 1 { 4.0 } else { 8.0 }, 1.0)
             .with_hot_pixel(17, 23, 65_000);
         let blur = self.blur();
         let stars = match (image_type, seen) {
@@ -218,10 +224,20 @@ impl SimCamera {
                 sigma: sigma.hypot(blur),
             });
         }
+        let mut pixels = window(scene.render(self.sequence), self.width, readout);
+        if gain != Some(100) || offset != Some(30) {
+            let scale = 2f64.powf(f64::from(gain.unwrap_or(100) - 100) / 100.);
+            let bias = f64::from(offset.unwrap_or(30) - 30);
+            if scale != 1. || bias != 0. {
+                for p in &mut pixels {
+                    *p = (f64::from(*p) * scale + bias).round() as u16;
+                }
+            }
+        }
         self.last = Some(Frame::new(
-            self.width,
-            self.height,
-            scene.render(self.sequence),
+            readout.region.width as usize,
+            readout.region.height as usize,
+            pixels,
             Shot {
                 sequence: self.sequence,
                 seconds,
@@ -229,14 +245,38 @@ impl SimCamera {
                 started_at_ms,
                 sensor: Sensor {
                     model: self.name.clone(),
-                    gain: self.settings.map(|(gain, _)| gain.into()),
-                    offset: self.settings.map(|(_, offset)| offset.into()),
+                    readout: Some(readout),
+                    gain: gain.map(i64::from),
+                    offset: offset.map(i64::from),
                     ..Sensor::default()
                 },
             },
         )?);
         Ok(())
     }
+}
+
+fn window(full: Vec<u16>, stride: usize, readout: Readout) -> Vec<u16> {
+    let r = readout.region;
+    let bin = readout.bin as usize;
+    let (width, height) = (r.width as usize, r.height as usize);
+    if bin == 1 && width == stride && full.len() == width * height {
+        return full;
+    }
+    let mut out = Vec::with_capacity(width * height);
+    for y in 0..height {
+        for x in 0..width {
+            let top = ((r.y as usize + y) * stride + r.x as usize + x) * bin;
+            let sum: u32 = (0..bin)
+                .map(|row| {
+                    let i = top + row * stride;
+                    full[i..i + bin].iter().copied().map(u32::from).sum::<u32>()
+                })
+                .sum();
+            out.push((sum / (bin * bin) as u32) as u16);
+        }
+    }
+    out
 }
 
 impl Driver for SimCamera {
@@ -250,6 +290,14 @@ impl Driver for SimCamera {
 
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         Ok(DeviceState::Camera(CameraState {
+            modes: CameraModes {
+                bins: [1, 2, 4]
+                    .into_iter()
+                    .filter(|&b| b as usize <= self.width.min(self.height))
+                    .collect(),
+                readout_modes: vec![0, 1],
+                region: Some(RegionLimits::default()),
+            },
             width: self.width as u32,
             height: self.height as u32,
             gain: self.settings.map(|(gain, _)| setting(gain)),
@@ -272,8 +320,9 @@ impl Driver for SimCamera {
             DeviceCommand::Expose {
                 seconds,
                 image_type,
+                settings,
                 ..
-            } => self.expose(seconds, image_type, interrupt),
+            } => self.expose(seconds, image_type, settings.unwrap_or_default(), interrupt),
             DeviceCommand::SetCamera { gain, offset } if self.settings.is_some() => {
                 let values = gain.into_iter().chain(offset);
                 for value in values {

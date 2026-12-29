@@ -112,9 +112,14 @@ pub(crate) fn report(
         camera_id: camera.0.clone(),
         filter_wheel_id: wheel.map(|wheel| wheel.id().0.clone()),
         filters,
-        // the only ones the drivers have so far
-        binning_modes: vec![Binning { x: 1, y: 1 }],
-        readout_modes: vec![0],
+        binning_modes: state
+            .modes
+            .bins
+            .iter()
+            .filter_map(|&b| i16::try_from(b).ok())
+            .map(|b| Binning { x: b, y: b })
+            .collect(),
+        readout_modes: state.modes.readout_modes.clone(),
         gain: control(state.gain.as_ref()),
         offset: control(state.offset.as_ref()),
         exposure_min_ms: 1,

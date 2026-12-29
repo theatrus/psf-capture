@@ -76,3 +76,36 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await noOverflow();
   expect(errors).toEqual([]);
 });
+
+test('save a cropped light with step overrides', async ({ page, simulator }) => {
+  await page.goto(simulator.url);
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Seconds').fill('0.25');
+  await step.getByLabel('Frames').fill('1');
+  await step.getByText('Camera', { exact: true }).click();
+  await step.getByLabel('Gain').fill('155');
+  await step.getByLabel('Offset').fill('17');
+  await step.getByLabel('Binning').selectOption('2');
+  await step.getByLabel('Readout').selectOption('1');
+  await step.getByLabel('Crop').check();
+  await expect(step.getByLabel('Width')).toHaveValue('400');
+  await step.getByLabel('Left').fill('10');
+  const start = page.getByRole('button', { name: 'Start run' });
+  await expect(start).toBeDisabled();
+  await step.getByLabel('Width').fill('320');
+  await step.getByLabel('Height').fill('240');
+  await expect(start).toBeEnabled();
+  expect(await step.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await start.click();
+  await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+  await page.getByRole('button', { name: 'Frame history' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /#/ }).click();
+  await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await page.locator('.frame-info > summary').click();
+  const facts = page.getByLabel('Frame details');
+  await expect(facts).toContainText('Gain155');
+  await expect(facts).toContainText('Offset17');
+  await expect(facts).toContainText('Readout1');
+  await expect(facts).toContainText('Binning2×2');
+  await expect(facts).toContainText('320 × 240 at 10, 0');
+});

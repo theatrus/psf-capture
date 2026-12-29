@@ -103,8 +103,10 @@ impl Operations {
         image_type: ImageType,
         object: Option<String>,
         metadata: Option<Metadata>,
+        settings: Option<capture_types::ExposureSettings>,
     ) -> Result<Option<FrameSummary>, DeviceError> {
         let command = DeviceCommand::Expose {
+            settings,
             seconds,
             image_type,
             save: true,

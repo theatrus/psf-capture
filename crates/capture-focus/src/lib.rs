@@ -1111,6 +1111,7 @@ impl Sweep {
 
     async fn take(&self, save: bool) -> Result<(), DeviceError> {
         let command = DeviceCommand::Expose {
+            settings: None,
             seconds: self.run.request.seconds,
             image_type: ImageType::Focus,
             save,

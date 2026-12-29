@@ -226,6 +226,7 @@ async fn captured_lights_and_their_measurements_survive_a_restart() {
         let frame = camera
             .command_with_frame(
                 DeviceCommand::Expose {
+                    settings: None,
                     seconds: 1.0,
                     image_type: ImageType::Light,
                     save: true,

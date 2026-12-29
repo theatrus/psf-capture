@@ -237,7 +237,9 @@ async fn bench_with(
         best: 5_000,
         sigma_per_step: 0.01,
     };
-    let mut camera = SimCamera::new(320, 240).with_defocus("camera", defocus);
+    let mut camera = SimCamera::new(320, 240)
+        .with_settings()
+        .with_defocus("camera", defocus);
     if real_time {
         camera = camera.in_real_time();
     }
@@ -379,6 +381,7 @@ impl Bench {
 
 fn step(filter: Option<&str>, seconds: f64, count: u32) -> ExposureStep {
     ExposureStep {
+        settings: None,
         filter: filter.map(Into::into),
         seconds,
         image_type: ImageType::Light,
@@ -396,6 +399,142 @@ fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
         flip: None,
         limits: None,
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn step_overrides_are_scoped_to_one_light_even_after_a_pause() {
+    use capture_types::{ExposureSettings, Region};
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let overrides = ExposureSettings {
+        gain: Some(155),
+        offset: Some(17),
+        bin: Some(2),
+        readout_mode: Some(1),
+        region: Some(Region {
+            x: 3,
+            y: 2,
+            width: 120,
+            height: 84,
+        }),
+    };
+    let configured = |settings| ExposureStep {
+        settings: Some(settings),
+        ..step(None, 0.12, 1)
+    };
+    for bad in [
+        ExposureSettings {
+            bin: Some(4),
+            ..overrides
+        },
+        ExposureSettings {
+            readout_mode: Some(99),
+            ..overrides
+        },
+        ExposureSettings {
+            gain: Some(-1),
+            ..overrides
+        },
+        ExposureSettings {
+            region: Some(Region {
+                x: u32::MAX,
+                ..overrides.region.unwrap()
+            }),
+            ..overrides
+        },
+    ] {
+        assert!(matches!(
+            bench.runs.start(request(vec![configured(bad)], 1)),
+            Err(DeviceError::Rejected(_))
+        ));
+    }
+    bench
+        .runs
+        .start(request(
+            vec![
+                step(None, 0.6, 1),
+                configured(overrides),
+                step(None, 0.1, 1),
+            ],
+            1,
+        ))
+        .unwrap();
+    let handle = bench.rig.get("camera").unwrap();
+    bench
+        .until(|_| {
+            matches!(
+                handle.snapshot().running,
+                Some(DeviceCommand::Expose { .. })
+            )
+        })
+        .await;
+    bench.runs.pause(&camera).unwrap();
+    let (paused, _) = bench.paused().await;
+    assert_eq!(paused.taken, [1, 0, 0]);
+    bench
+        .command(
+            "camera",
+            DeviceCommand::SetCamera {
+                gain: Some(90),
+                offset: Some(24),
+            },
+        )
+        .await;
+    bench.runs.resume(&camera).unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    let journal = bench
+        .rig
+        .journal()
+        .captures(Some(&camera), None, 5)
+        .unwrap();
+    assert_eq!(journal.len(), 3);
+    let JournalRecord::FrameSaved {
+        frame: Some(frame),
+        file,
+        ..
+    } = &journal[1].record
+    else {
+        panic!()
+    };
+    assert_eq!(frame.settings, Some(overrides));
+    assert_eq!((frame.width, frame.height), (120, 84));
+    let bytes = std::fs::read(bench.dir.path().join(file)).unwrap();
+    for (key, value) in [
+        ("GAIN", 155),
+        ("OFFSET", 17),
+        ("XBINNING", 2),
+        ("YBINNING", 2),
+        ("XORGSUBF", 6),
+        ("YORGSUBF", 4),
+        ("READMODE", 1),
+        ("NAXIS1", 120),
+        ("NAXIS2", 84),
+    ] {
+        let card = bytes
+            .as_chunks::<80>()
+            .0
+            .iter()
+            .find(|c| c.starts_with(key.as_bytes()))
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&card[10..30]).unwrap().trim(),
+            value.to_string(),
+            "{key}"
+        );
+    }
+    let last = handle.frame().unwrap();
+    let defaults = last.summary.settings.unwrap();
+    assert_eq!((last.width, last.height), (320, 240));
+    assert_eq!(
+        (
+            defaults.gain,
+            defaults.offset,
+            defaults.bin,
+            defaults.readout_mode
+        ),
+        (Some(90), Some(24), Some(1), Some(0))
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
 }
 
 fn refused<T: std::fmt::Debug>(result: Result<T, DeviceError>, why: &str) {
@@ -936,6 +1075,7 @@ async fn queued_focus_runs_once_on_the_next_lights_filter() {
         .command(
             "camera",
             DeviceCommand::Expose {
+                settings: None,
                 seconds: 0.3,
                 image_type: ImageType::Light,
                 save: false,

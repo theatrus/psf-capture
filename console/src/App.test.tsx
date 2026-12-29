@@ -279,6 +279,51 @@ describe('the console', () => {
     expect(screen.queryByText(/Light pending/)).toBeNull();
   });
 
+  it('checks per-step camera overrides against the active sensor', async () => {
+    const fetch = stubFetch([]);
+    const main = camera(null, 'main');
+    if (main.state?.class !== 'camera') throw new Error('expected camera');
+    main.state.gain = { value: 70, min: 0, max: 180 };
+    main.state.modes = {
+      bins: [1, 2], readout_modes: [0, 3],
+      region: { min_width: 8, min_height: 2, width_step: 8, height_step: 2, x_alignment: 4, y_alignment: 2 },
+    };
+    open('/runs', [main]);
+    const form = within(screen.getByRole('form', { name: 'New run' }));
+    const start = form.getByRole('button', { name: 'Start run' });
+    const step = within(form.getByRole('listitem', { name: 'Step 1' }));
+    await userEvent.click(step.getByText('Camera'));
+    expect(step.queryByLabelText('Offset')).toBeNull();
+    const gain = step.getByLabelText('Gain');
+    expect(gain).toHaveAttribute('placeholder', '70');
+    await userEvent.type(gain, '200');
+    expect(start).toBeDisabled();
+    await userEvent.clear(gain);
+    await userEvent.type(gain, '0');
+    await userEvent.selectOptions(step.getByLabelText('Binning'), '2');
+    await userEvent.selectOptions(step.getByLabelText('Readout'), '3');
+    await userEvent.click(step.getByLabelText('Crop'));
+    expect(step.getByLabelText('Height')).toHaveValue(240);
+    const width = step.getByLabelText('Width');
+    expect(width).toHaveValue(320);
+    await userEvent.clear(width);
+    await userEvent.type(width, '159');
+    expect(start).toBeDisabled();
+    await userEvent.clear(width);
+    await userEvent.type(width, '160');
+    expect(start).toBeEnabled();
+    await userEvent.click(form.getByRole('button', { name: 'Add step' }));
+    const second = within(form.getByRole('listitem', { name: 'Step 2' }));
+    await userEvent.click(second.getByText('Camera'));
+    await userEvent.click(second.getByRole('button', { name: 'Use defaults' }));
+    await userEvent.click(start);
+    const body = JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    expect(body.steps[0].settings).toEqual({
+      bin: 2, gain: 0, readout_mode: 3, region: { x: 0, y: 0, width: 160, height: 240 },
+    });
+    expect(body.steps[1].settings).toBeUndefined();
+  });
+
   it('starts a run of exposures, shows how far it is, and pauses and ends it', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };

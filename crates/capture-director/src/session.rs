@@ -20,8 +20,8 @@ use capture_device::DeviceError;
 use capture_device::frame::now_ms;
 use capture_session::{Miss, Operations, Wanted};
 use capture_types::{
-    CenterOn, DeviceCommand, DirectorSettings, ImageType, JournalRecord, PlanFrame, PlanStage,
-    PlanStep, SafetyVerdict,
+    CenterOn, DeviceState, DirectorSettings, ExposureSettings, ImageType, JournalRecord, PlanFrame,
+    PlanStage, PlanStep, SafetyVerdict,
 };
 use psf_guard_director_core::Decision;
 use psf_guard_director_core::preparation::{Estimates, Next, Operation};
@@ -631,6 +631,16 @@ impl Session {
         let goal = self.wrote(work.goal(goal_id))?;
         let (target, recipe) = (goal.target.clone(), goal.recipe.clone());
         let configuration = goal.configuration.clone();
+        if recipe.binning.x != recipe.binning.y || recipe.binning.x < 1 {
+            return Err(failed("Use square binning"));
+        }
+        let settings = ExposureSettings {
+            bin: Some(recipe.binning.x as u32),
+            readout_mode: Some(recipe.readout_mode),
+            gain: recipe.gain,
+            offset: recipe.offset,
+            region: None,
+        };
         let seconds = recipe.exposure_ms as f64 / 1000.0;
         let place = target.position_at(now_ms() + recipe.exposure_ms / 2);
         let on = CenterOn {
@@ -729,7 +739,13 @@ impl Session {
         };
         let taken = self
             .ops
-            .expose(seconds, ImageType::Light, name, Some(metadata))
+            .expose(
+                seconds,
+                ImageType::Light,
+                name,
+                Some(metadata),
+                Some(settings),
+            )
             .await;
         if let Err(DeviceError::Storage(reason)) = &taken {
             // Leave the reservation open until the writer reports a
@@ -839,11 +855,12 @@ impl Session {
                 }
                 Ok(true)
             }
-            // the only one there is
-            Operation::SetReadoutMode { mode: 0 } => Ok(true),
-            Operation::SetReadoutMode { mode } => {
-                Err(failed(format!("The camera has no readout mode {mode}")))
-            }
+            // Validate preparation here. Apply it under the same camera
+            // command as the light, after any intervening focus frames.
+            Operation::SetReadoutMode { mode } => match self.ops.camera().snapshot().state {
+                Some(DeviceState::Camera(c)) if c.modes.readout_modes.contains(mode) => Ok(true),
+                _ => Err(failed(format!("The camera has no readout mode {mode}"))),
+            },
         }
     }
 
@@ -870,11 +887,6 @@ impl Session {
             return Ok(false);
         }
         self.step(PlanStep::Preparing);
-        if recipe.gain.is_some() || recipe.offset.is_some() {
-            let (gain, offset) = (recipe.gain, recipe.offset);
-            let set = DeviceCommand::SetCamera { gain, offset };
-            self.ops.camera().command(set).await?;
-        }
         if !self.ops.free().await? {
             return Ok(false);
         }

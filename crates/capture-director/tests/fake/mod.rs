@@ -36,6 +36,7 @@ pub struct Said {
     /// How often the plan was sent whole.
     pub sent: u32,
     pub revision: u32,
+    pub readout: (u32, i16),
     /// Why there is no plan.
     pub nothing: Option<String>,
     /// Answers nothing sensible.
@@ -139,6 +140,7 @@ impl Guard {
             anothers: false,
             sent: 0,
             revision: 1,
+            readout: (1, 0),
             nothing: None,
             down: false,
             goals: goals(),
@@ -363,8 +365,8 @@ impl Said {
             })),
             "recipes": each(&|g| json!({
                 "id": format!("recipe-{}", g.id), "exposure_ms": (g.seconds * 1000.0) as u64,
-                "filter_id": filter(g.filter), "binning": { "x": 1, "y": 1 }, "gain": null,
-                "offset": null, "readout_mode": 0, "dither_override": null,
+                "filter_id": filter(g.filter), "binning": { "x": self.readout.0, "y": self.readout.0 }, "gain": null,
+                "offset": null, "readout_mode": self.readout.1, "dither_override": null,
             })),
             "bindings": each(&|g| json!({
                 "goal_id": g.id, "target_id": format!("target-{}", g.id),

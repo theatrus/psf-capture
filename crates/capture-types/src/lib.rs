@@ -7,10 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
+mod camera;
 mod director;
 mod safety;
 mod setup;
 
+pub use camera::*;
 pub use director::*;
 pub use safety::*;
 pub use setup::*;
@@ -260,6 +262,8 @@ pub struct MountState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CameraState {
+    #[serde(default)]
+    pub modes: CameraModes,
     /// What the camera says it is, with its serial.
     #[serde(default)]
     pub model: Option<String>,
@@ -399,6 +403,10 @@ pub struct SavedCapture {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameSummary {
+    /// What the driver actually delivered, including gain and offset where known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub settings: Option<ExposureSettings>,
     /// The saved exposure's journal command ID, unique across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -495,6 +503,9 @@ pub enum DeviceCommand {
     },
     /// Camera: take one frame.
     Expose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        settings: Option<ExposureSettings>,
         seconds: f64,
         /// What the frame is of. A light, if not given.
         #[serde(default)]
@@ -580,6 +591,7 @@ impl DeviceCommand {
     /// A light that is not saved, to look at.
     pub fn look(seconds: f64) -> Self {
         Self::Expose {
+            settings: None,
             seconds,
             image_type: ImageType::Light,
             save: false,
@@ -1536,6 +1548,9 @@ impl MeridianFlip {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub settings: Option<ExposureSettings>,
     /// The filter, by its name. None leaves whichever is there.
     #[serde(default)]
     pub filter: Option<String>,
@@ -1869,6 +1884,7 @@ mod tests {
     #[test]
     fn a_run_goes_through_its_steps_round_by_round() {
         let step = |count| ExposureStep {
+            settings: None,
             filter: None,
             seconds: 1.0,
             image_type: ImageType::Light,

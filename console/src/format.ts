@@ -212,8 +212,8 @@ export function nextStep(run: ExposureRun): number | null {
 }
 
 /** A run's step, such as `Ha, 300 s` or `Dark, 60 s`. */
-export const stepName = ({ filter, seconds, image_type }: ExposureStep) =>
-  [filter, image_type === 'light' && filter ? null : words(image_type), `${seconds} s`].filter(Boolean).join(', ');
+export const stepName = ({ filter, seconds, image_type, settings }: ExposureStep) =>
+  [filter, image_type === 'light' && filter ? null : words(image_type), `${seconds} s`, settings?.bin && `${settings.bin}×${settings.bin}`].filter(Boolean).join(', ');
 
 /** Where an exposure run stands, and the notice it deserves. */
 export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'warning' } {

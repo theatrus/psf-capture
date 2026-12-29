@@ -32,6 +32,63 @@ fn state(rig: &Rig, id: &str) -> DeviceState {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_temporary_readout_preserves_the_manual_controls() {
+    use capture_types::{ExposureSettings, ImageType, Region};
+    let mut rig = Rig::in_memory().unwrap();
+    let driver = RegainCamera::new(&workers(), CameraSelection::simulated());
+    rig.add(DeviceId::new("camera"), Box::new(driver), config())
+        .unwrap();
+    let handle = rig.get("camera").unwrap();
+    assert!(handle.settled(Duration::from_secs(10)).await);
+    let before = camera(&rig);
+    assert_eq!(before.modes.bins, [1, 2, 4]);
+    assert_eq!(before.modes.readout_modes, [0]);
+    let region = Region {
+        x: 16,
+        y: 4,
+        width: 160,
+        height: 80,
+    };
+    let settings = ExposureSettings {
+        gain: Some(151),
+        offset: Some(35),
+        bin: Some(2),
+        readout_mode: Some(0),
+        region: Some(region),
+    };
+    let command = |s| DeviceCommand::Expose {
+        seconds: 0.01,
+        image_type: ImageType::Light,
+        save: false,
+        object: None,
+        settings: Some(s),
+    };
+    let bad = ExposureSettings {
+        region: Some(Region {
+            width: 159,
+            ..region
+        }),
+        ..settings
+    };
+    assert!(matches!(
+        handle.command(command(bad)).await,
+        Err(DeviceError::Rejected(_))
+    ));
+    handle.command(command(settings)).await.unwrap();
+    let frame = handle.frame().unwrap();
+    assert_eq!((frame.width, frame.height), (160, 80));
+    assert_eq!(frame.summary.settings, Some(settings));
+    assert!(frame.sensor.bayer.is_none());
+    handle.command(DeviceCommand::look(0.01)).await.unwrap();
+    let next = handle.frame().unwrap();
+    assert_eq!((next.width, next.height), (960, 640));
+    assert_eq!(next.sensor.gain, before.gain.map(|s| s.value.into()));
+    assert_eq!(next.sensor.offset, before.offset.map(|s| s.value.into()));
+    assert_eq!(next.sensor.bayer, Some("RGGB"));
+    rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_simulated_camera_takes_frames() {
     let camera = RegainCamera::new(&workers(), CameraSelection::simulated());
     let mut rig = Rig::in_memory().unwrap();

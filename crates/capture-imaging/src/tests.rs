@@ -19,6 +19,7 @@ fn frame(image_type: ImageType) -> Frame {
         image_type,
         started_at_ms: STARTED,
         sensor: Sensor {
+            readout: None,
             model: "ZWO ASI2600MC Pro".into(),
             gain: Some(100),
             offset: Some(50),

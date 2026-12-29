@@ -2006,6 +2006,7 @@ mod tests {
             assert!(device.settled(Duration::from_secs(5)).await);
         }
         let save = DeviceCommand::Expose {
+            settings: None,
             seconds: 1.0,
             image_type: ImageType::Light,
             save: true,
@@ -2253,6 +2254,7 @@ mod tests {
         };
         let expose = async |image_type| {
             let command = DeviceCommand::Expose {
+                settings: None,
                 seconds: 1.0,
                 image_type,
                 save: false,

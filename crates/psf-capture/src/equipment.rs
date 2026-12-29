@@ -602,6 +602,7 @@ mod tests {
             assert!(rig.get(id).unwrap().settled(Duration::from_secs(5)).await);
         }
         let expose = DeviceCommand::Expose {
+            settings: None,
             seconds: 0.01,
             image_type: ImageType::Light,
             save: true,

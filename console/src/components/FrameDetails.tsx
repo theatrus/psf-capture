@@ -67,6 +67,11 @@ export default function FrameDetails({ frame, analysis, solve, review = false }:
           #{frame.sequence}, {frame.exposure_seconds} s
         </Fact>
         <Fact name="Frame type">{words(frame.image_type)}</Fact>
+        {frame.settings?.gain != null && <Fact name="Gain">{frame.settings.gain}</Fact>}
+        {frame.settings?.offset != null && <Fact name="Offset">{frame.settings.offset}</Fact>}
+        {frame.settings?.bin && <Fact name="Binning">{frame.settings.bin}×{frame.settings.bin}</Fact>}
+        {frame.settings?.readout_mode != null && <Fact name="Readout">{frame.settings.readout_mode}</Fact>}
+        {frame.settings?.region && <Fact name="Region">{frame.width} × {frame.height} at {frame.settings.region.x}, {frame.settings.region.y}</Fact>}
         {frame.object && <Fact name="Target">{frame.object}</Fact>}
         {frame.filter && <Fact name="Filter">{frame.filter}</Fact>}
         {frame.guide_rms_arcsec != null && <Fact name="Guide RMS">{frame.guide_rms_arcsec.toFixed(2)}″</Fact>}

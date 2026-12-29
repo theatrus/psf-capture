@@ -132,7 +132,38 @@ sidereal_zero_ms: number | null,
  */
 fault: string | null, };
 
-export type CameraState = {
+export type CameraModes = {
+/**
+ * The first entry is the default.
+ */
+bins: Array<number>, readout_modes: Array<number>,
+/**
+ * None for full-frame-only cameras.
+ */
+region: RegionLimits | null, };
+
+export type Region = { x: number, y: number, width: number, height: number, };
+
+export type RegionLimits = {
+/**
+ * Minimum sensor area and origin alignment, in unbinned pixels.
+ */
+min_width: number, min_height: number, x_alignment: number, y_alignment: number,
+/**
+ * Size increments, in binned pixels.
+ */
+width_step: number, height_step: number, };
+
+/**
+ * Per-exposure overrides. A missing field uses the camera's usual value.
+ */
+export type ExposureSettings = { gain?: number, offset?: number, bin?: number, readout_mode?: number,
+/**
+ * In binned pixels, from the top left. Omit for the largest aligned frame.
+ */
+region?: Region, };
+
+export type CameraState = { modes: CameraModes,
 /**
  * What the camera says it is, with its serial.
  */
@@ -188,6 +219,10 @@ min_c: number, max_c: number, };
  * A frame a camera took.
  */
 export type FrameSummary = {
+/**
+ * What the driver actually delivered, including gain and offset where known.
+ */
+settings?: ExposureSettings,
 /**
  * The saved exposure's journal command ID, unique across restarts.
  */
@@ -333,7 +368,7 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", seconds: number,
+export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
@@ -875,7 +910,7 @@ export type SavedSequence = { name: string, request: ExposureRequest, };
 /**
  * Frames of one kind in a run. All of them are saved.
  */
-export type ExposureStep = {
+export type ExposureStep = { settings?: ExposureSettings,
 /**
  * The filter, by its name. None leaves whichever is there.
  */

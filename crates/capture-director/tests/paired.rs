@@ -81,6 +81,14 @@ async fn a_paired_rig_says_what_it_has_and_gets_a_plan() {
     let report = guard.said().reports[0].clone();
     assert_eq!(report["configuration"]["camera_id"], "main");
     assert_eq!(report["configuration"]["filter_wheel_id"], "wheel");
+    assert_eq!(
+        report["configuration"]["binning_modes"],
+        serde_json::json!([{"x":1,"y":1},{"x":2,"y":2},{"x":4,"y":4}])
+    );
+    assert_eq!(
+        report["configuration"]["readout_modes"],
+        serde_json::json!([0, 1])
+    );
     assert_eq!(report["filter_names"]["filter-0"], "L");
     assert_eq!(
         report["filter_names"]["filter-1"], "Filter 2",
