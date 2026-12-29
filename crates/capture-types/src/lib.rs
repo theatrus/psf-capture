@@ -499,6 +499,9 @@ pub enum FrameAnalysis {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameStats {
+    /// Older measurements used Standard.
+    #[serde(default)]
+    pub star_profile: StarProfile,
     pub mean_adu: f64,
     pub max_adu: u16,
     /// The sky's level and the noise of one pixel, away from the stars.

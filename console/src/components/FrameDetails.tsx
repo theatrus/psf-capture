@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { FrameAnalysis, FrameSolve, FrameSummary } from '../api/types';
-import { angle, dms, exposureTime, hms, words } from '../format';
+import { angle, dms, exposureTime, hms, starProfiles, words } from '../format';
 
 function Fact({ name, attention, children }: { name: string; attention?: boolean; children: ReactNode }) {
   return (
@@ -99,6 +99,7 @@ export default function FrameDetails({ frame, analysis, solve, showStars, review
             {showStars && stats.star_count > stats.stars.length && `, brightest ${stats.stars.length} marked`}
           </Fact>
         )}
+        {stats && <Fact name="Star detection">{starProfiles[stats.star_profile ?? 'standard']}</Fact>}
         {stats?.hfr && (
           <Fact name="HFR">
             {stats.hfr.median.toFixed(2)} ± {stats.hfr.spread.toFixed(2)} px

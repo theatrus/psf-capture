@@ -497,6 +497,19 @@ async fn a_saved_run_can_be_gone_through_again() {
     assert!(result.matches(), "{result:?}");
     assert_eq!(report.run, run);
     let settings = report.measurement.as_ref().unwrap();
+    assert_eq!(settings.star_profile, capture_types::StarProfile::Standard);
+    // Native reports and journal measurements before profiles were Standard.
+    let mut legacy = serde_json::to_value(&report).unwrap();
+    legacy["measurement"]
+        .as_object_mut()
+        .unwrap()
+        .remove("star_profile");
+    for item in legacy["frames"].as_array_mut().unwrap() {
+        if let Some(stats) = item["stats"].as_object_mut() {
+            stats.remove("star_profile");
+        }
+    }
+    assert_eq!(serde_json::from_value::<Report>(legacy).unwrap(), report);
     assert!(settings.defocus && settings.detector.starts_with("seiza-stars "));
     assert_eq!(settings.step, f64::from(run.request.step));
     for item in &report.frames {
@@ -1408,11 +1421,36 @@ async fn absolute_hfr_holds_a_poor_or_failed_sweep_across_restart_until_manual_r
 
 #[tokio::test(flavor = "multi_thread")]
 async fn xisf_focus_reports_replay_without_converting_samples() {
+    for profile in [
+        capture_types::StarProfile::WideField,
+        capture_types::StarProfile::LongFocal,
+    ] {
+        replay_xisf(profile).await;
+    }
+}
+
+async fn replay_xisf(profile: capture_types::StarProfile) {
     let dir = tempfile::tempdir().unwrap();
     let images = ImageFolder::open(dir.path(), 0)
         .unwrap()
         .with_format(ImageFormat::Xisf);
-    let run = run_into(Arc::new(images), saving(5.)).await;
+    let b = Setup {
+        images: Some(Arc::new(images)),
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    let request = saving(5.);
+    b.rig.set_optics(
+        request.camera.clone(),
+        capture_types::Optics {
+            star_profile: Some(profile),
+            ..Default::default()
+        },
+    );
+    b.focus.start(request).unwrap();
+    let run = b.ended().await;
+    b.rig.shutdown(Duration::from_secs(5));
     assert!(
         matches!(run.stage, AutofocusStage::Focused { .. }),
         "{run:?}"
@@ -1428,6 +1466,26 @@ async fn xisf_focus_reports_replay_without_converting_samples() {
             .iter()
             .all(|f| f.file.as_ref().unwrap().ends_with(".xisf"))
     );
+    assert_eq!(report.measurement.as_ref().unwrap().star_profile, profile);
+    assert!(
+        report
+            .frames
+            .iter()
+            .all(|f| f.stats.as_ref().unwrap().star_profile == profile)
+    );
     let replay = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
     assert!(replay.matches(), "{replay:?}");
+    assert!(replay.sweeps.iter().all(|s| s.star_profile == profile));
+    let mut switched = report;
+    switched.measurement.as_mut().unwrap().star_profile = capture_types::StarProfile::Standard;
+    for sample in &mut switched.frames {
+        sample.stats.as_mut().unwrap().star_profile = capture_types::StarProfile::Standard;
+    }
+    std::fs::write(
+        folder.join("run.json"),
+        serde_json::to_vec(&switched).unwrap(),
+    )
+    .unwrap();
+    let error = capture_focus::replay::replay(&folder, 2., 0.05).unwrap_err();
+    assert!(error.contains("Expected star profile"), "{error}");
 }

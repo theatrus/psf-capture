@@ -1433,6 +1433,13 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
     await page.goto(simulator.url + '/#/setup');
     await expect(format).toHaveValue(next === 'xisf' ? 'fits' : 'xisf');
     await format.selectOption(next);
+    const optics = page.getByRole('checkbox', { name: 'Optics' });
+    await optics.check();
+    const stars = page.getByRole('combobox', { name: 'Star detection' });
+    await expect(stars).toHaveValue(next === 'xisf' ? 'standard' : 'widefield');
+    await stars.scrollIntoViewIfNeeded();
+    await expect(stars).toBeInViewport({ ratio: 1 });
+    await stars.selectOption(next === 'xisf' ? 'widefield' : 'longfocal');
     await fits();
     await button('Save & connect').click();
     await expect(page).toHaveURL(/#\/devices$/);
@@ -1443,6 +1450,8 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
     await button('Start run').click();
     await expect.poll(async () => (await captures())[0]?.record.file).toMatch(new RegExp('\\.' + next + '$'));
     await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+    await page.locator('.frame-info summary').click();
+    await expect(page.getByLabel('Frame details')).toContainText(next === 'xisf' ? 'Wide field' : 'Long focal length');
   }
   await simulator.stop();
   await simulator.start('saved');
@@ -1451,6 +1460,7 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   const caption = page.locator('.review-caption');
   const image = page.getByRole('img', { name: /^Frame / });
   await expect(caption).toContainText('Last saved · FITS');
+  await expect(page.getByLabel('Frame details')).toContainText('Long focal length');
   await expect(caption.locator('time')).toHaveAttribute('datetime', new Date(latest.frame.started_at_ms).toISOString());
   await expect(image).toHaveAttribute('src', 'api/v1/captures/' + latest.issued + '/preview');
   await expect(image).toHaveJSProperty('naturalWidth', 800);
@@ -1465,6 +1475,7 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await fits();
   await dialog.getByRole('button', { name: /XISF/ }).click();
   await expect(page.locator('.review-caption')).toContainText('XISF');
+  await expect(page.getByLabel('Frame details')).toContainText('Wide field');
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   await button('100%').click();
   await expect(page.locator('.frame-tile').first()).toHaveJSProperty('naturalWidth', 768);

@@ -612,9 +612,13 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
 - Its stars are found afterwards, while the camera takes the next frame.
   When frames come faster than that, some are saved but not measured.
 
-Each frame is measured with Seiza's port of Hocus Focus 4's star detector:
-how many stars it has, their half-flux radius (HFR) and how much that
-differs between them, the background and the noise.
+Seiza’s Hocus Focus 4 detector measures star count, half-flux radius
+(HFR), HFR spread, background and noise. **Setup → Optics → Star detection**
+sets the main camera’s preset. Start with **Standard**. For stars covering
+few pixels try **Wide field** (around 1.2″/px or higher). For stars covering
+many pixels try **Long focal length** (around 0.6″/px or lower).
+Frame details show the preset. Solving, cropping and binning leave it
+unchanged. Recheck any HFR limits after switching presets.
 
 A light is also plate solved, with Seiza, and the console shows where it
 points, its scale and rotation, and how far off the mount was. This needs

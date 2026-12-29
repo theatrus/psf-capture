@@ -2771,8 +2771,8 @@ happens in a process of its own, while the camera takes its next frame.
 #### Measuring stars
 
 Frames are measured with Seiza's port of Hocus Focus 4's star detector,
-`seiza-stars`, with the plugin's settings for a typical telescope and its
-defocus options off. The guider's star finder did this at first; it is
+`seiza-stars`, with the selected telescope class. Only focus frames
+use the defocus options. The guider's star finder did this at first; it is
 made for a dozen stars on a small sensor, and stays with the guider.
 
 - **What it gives:** the number of stars and of saturated ones, the
@@ -2804,9 +2804,11 @@ made for a dozen stars on a small sensor, and stays with the guider.
   focus, the simulated focuser's sweep gives a clean V, from 4.1 through
   2.0 to 5.0 px. Autofocus's frames are measured with the detector's
   defocus settings, which find [the larger ones](#autofocus).
-- **Still to do:** the detector's settings for wide fields and long focal
-  lengths, once a rig says which it has. They change the HFR, so they are
-  not switched when a solve finds the scale.
+- **Star detection** under Optics sets Seiza’s Standard, Wide field or
+  Long focal length preset for the main camera. Solves and bin changes
+  leave it fixed. The worker, in-process detector and focus replay use
+  the same Hocus Focus 4 preset. Frame statistics, the image’s `PSFSTAR`
+  keyword and the run report record the choice.
 
 #### Solving frames
 

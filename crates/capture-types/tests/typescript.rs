@@ -232,6 +232,7 @@ fn the_consoles_declarations_match_the_types() {
             Discovery,
             FoundDriver,
             CameraSetup,
+            StarProfile,
             Optics,
             FocuserSetup,
             FilterWheelSetup,

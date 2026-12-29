@@ -416,6 +416,7 @@ async fn fits_headers_follow_the_exact_exposure() {
         capture_types::DeviceId::new("camera"),
         capture_types::Optics {
             telescope: Some("Test scope".into()),
+            star_profile: None,
             focal_length_mm: Some(600.),
             aperture_mm: Some(100.),
             bandpass_nm: [("R".into(), 85.)].into(),

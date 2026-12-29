@@ -5,7 +5,8 @@ import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { changeSetup, findEquipment, getSetup } from '../api/client';
-import type { FoundEquipment, MountConnection, MountMake, SetupState } from '../api/types';
+import type { FoundEquipment, MountConnection, MountMake, SetupState, StarProfile } from '../api/types';
+import { starProfiles } from '../format';
 import { useMayConfigure } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { draftOf, foundLines, limitsOf, setupOf, withModel, type CameraDraft, type SetupDraft } from '../setup';
@@ -429,6 +430,16 @@ function Form({ state }: { state: SetupState }) {
               <Text label="Telescope" value={optics.name} onChange={(name) => setOptics({ name })} />
               <Text label="Focal length (mm)" value={optics.focal} onChange={(focal) => setOptics({ focal })} />
               <Text label="Aperture (mm)" value={optics.aperture} onChange={(aperture) => setOptics({ aperture })} />
+            </div>
+            <div className="row">
+              <label>
+                Star detection
+                <select value={optics.stars} onChange={e => setOptics({ stars: e.target.value as StarProfile })}>
+                  <option value="standard">{starProfiles.standard}</option>
+                  <option value="widefield">{starProfiles.widefield} · ≥ 1.2″/px</option>
+                  <option value="longfocal">{starProfiles.longfocal} · ≤ 0.6″/px</option>
+                </select>
+              </label>
             </div>
             {optics.filters.map(({ filter, width }, index) => (
               <div className="row" key={index}>

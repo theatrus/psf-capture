@@ -17,6 +17,8 @@ use std::path::{Component, Path};
 struct Reference {
     version: u32,
     source: String,
+    #[serde(default)]
+    star_profile: capture_types::StarProfile,
     seconds: f64,
     step: i32,
     side: usize,
@@ -72,6 +74,7 @@ impl Comparison {
 #[derive(Debug, Serialize)]
 pub struct SweepResult {
     pub source: String,
+    pub star_profile: capture_types::StarProfile,
     pub seconds: f64,
     pub expected: Outcome,
     pub measured: Outcome,
@@ -97,8 +100,21 @@ impl Reference {
         if saved.version != report::VERSION {
             return Err(format!("Unsupported run version {}", saved.version));
         }
+        let star_profile = saved
+            .measurement
+            .as_ref()
+            .map(|m| m.star_profile)
+            .unwrap_or_default();
+        if saved
+            .frames
+            .iter()
+            .filter_map(|f| f.stats.as_ref())
+            .any(|stats| stats.star_profile != star_profile)
+        {
+            return Err("Star profile differs within the report".into());
+        }
         if saved.run.backlash.is_some() {
-            return Self::from_backlash(saved);
+            return Self::from_backlash(saved, star_profile);
         }
         let run = saved.run;
         let mut sweeps: Vec<Self> = Vec::new();
@@ -107,6 +123,7 @@ impl Reference {
                 sweeps.push(Self {
                     version: 1,
                     source: saved.software.clone(),
+                    star_profile,
                     seconds: run.request.seconds,
                     step: i32::try_from(run.request.step).map_err(|_| "Invalid step")?,
                     side: run.request.side as usize,
@@ -184,7 +201,10 @@ impl Reference {
 
     // Calibration has no separate Start or Check exposure. Its saved
     // direction changes delimit independent fits at repeated positions.
-    fn from_backlash(saved: Report) -> Result<Vec<Self>, String> {
+    fn from_backlash(
+        saved: Report,
+        star_profile: capture_types::StarProfile,
+    ) -> Result<Vec<Self>, String> {
         let run = saved.run;
         let b = run.backlash.ok_or("Missing backlash report")?;
         if !matches!(run.stage, AutofocusStage::Calibrated {})
@@ -207,6 +227,7 @@ impl Reference {
             let c = leg.curve.ok_or("Missing reference curve")?;
             let mut sweep = Self {
                 version: 1,
+                star_profile,
                 source: format!(
                     "{} · pair {} · {:?}",
                     saved.software,
@@ -299,7 +320,12 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHfr>, String> {
+fn measure(
+    folder: &Path,
+    frame: &Sample,
+    seconds: f64,
+    star_profile: capture_types::StarProfile,
+) -> Result<Option<FrameHfr>, String> {
     let mut parts = Path::new(&frame.file).components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
         || parts.next().is_some()
@@ -324,6 +350,14 @@ fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHf
         capture_types::ImageFormat::Fits
     };
     let image = capture_imaging::decode(&read(&path, 512 * 1024 * 1024)?, format)?;
+    if let Some(profile) = image.header_str("PSFSTAR")
+        && profile.trim() != star_profile.as_str()
+    {
+        return Err(format!(
+            "Expected star profile {}, found {profile}",
+            star_profile.as_str()
+        ));
+    }
     let exposure = image.header_f64("EXPTIME").ok_or("Missing EXPTIME")?;
     if !exposure.is_finite() || (exposure - seconds).abs() > seconds * 1e-5 + 1e-8 {
         return Err(format!("Expected {seconds} s, found {exposure} s"));
@@ -340,7 +374,14 @@ fn measure(folder: &Path, frame: &Sample, seconds: f64) -> Result<Option<FrameHf
     let Pixels::U16(ref pixels) = image.pixels else {
         return Err("Expected 16-bit FITS or XISF".into());
     };
-    let stats = capture_device::frame::measure(image.width, image.height, pixels, bayer, true)?;
+    let stats = capture_device::frame::measure_with_profile(
+        image.width,
+        image.height,
+        pixels,
+        bayer,
+        true,
+        star_profile,
+    )?;
     Ok(usable(stats.hfr).ok())
 }
 
@@ -396,8 +437,8 @@ fn compare(
     let mut check = None;
     let mut curve = None;
     for frame in &sweep.frames {
-        let measured =
-            measure(folder, frame, sweep.seconds).map_err(|e| format!("{}: {e}", frame.file))?;
+        let measured = measure(folder, frame, sweep.seconds, sweep.star_profile)
+            .map_err(|e| format!("{}: {e}", frame.file))?;
         let value = measured.map(|h| h.median);
         let same = match (frame.hfr, value) {
             (Some(a), Some(b)) => (a - b).abs() <= tolerance,
@@ -470,6 +511,7 @@ fn compare(
     }
     Ok(SweepResult {
         source: sweep.source,
+        star_profile: sweep.star_profile,
         seconds: sweep.seconds,
         expected: sweep.expected,
         measured,

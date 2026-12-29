@@ -261,6 +261,7 @@ fn provenance(exposure: &Exposure, cards: &mut Cards) {
         cards.float("SITELONG", Some(lon), "[deg] East longitude");
     }
     let optics = &meta.optics;
+    cards.text("PSFSTAR", optics.star_profile.unwrap_or_default().as_str());
     if let Some(name) = &optics.telescope {
         cards.text("TELESCOP", name);
     }

@@ -65,12 +65,13 @@ pub struct InProcess;
 
 impl Analyst for InProcess {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
-        crate::frame::measure(
+        crate::frame::measure_with_profile(
             frame.width,
             frame.height,
             &frame.pixels,
             frame.sensor.bayer,
             frame.summary.image_type == ImageType::Focus,
+            frame.metadata.optics.star_profile.unwrap_or_default(),
         )
     }
 }

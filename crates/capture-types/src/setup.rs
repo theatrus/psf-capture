@@ -196,12 +196,45 @@ pub struct Setup {
     pub filter_wheel: Option<FilterWheelSetup>,
 }
 
-/// Header values for the main camera. Filter names match the wheel exactly.
+/// Seiza's Hocus Focus 4 telescope class. The operator fixes it for the
+/// optical train so a solution or a change of binning never switches it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum StarProfile {
+    WideField,
+    #[default]
+    Standard,
+    LongFocal,
+}
+
+impl StarProfile {
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Standard, Self::WideField, Self::LongFocal]
+            .into_iter()
+            .find(|p| p.as_str() == name)
+    }
+
+    /// Seiza preset name, also recorded in PSFSTAR in the image.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WideField => "widefield",
+            Self::Standard => "standard",
+            Self::LongFocal => "longfocal",
+        }
+    }
+}
+
+/// Optics and star measurements for the main camera. Filter names match the wheel exactly.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct Optics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub star_profile: Option<StarProfile>,
     pub telescope: Option<String>,
     pub focal_length_mm: Option<f64>,
     pub aperture_mm: Option<f64>,

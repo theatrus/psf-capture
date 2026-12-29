@@ -62,6 +62,24 @@ fn kill(process: u32) {
 }
 
 #[test]
+fn worker_and_in_process_use_each_rigs_star_profile_even_in_focus_mode() {
+    use capture_device::InProcess;
+    use capture_types::StarProfile::*;
+    let mut sky = sky();
+    let mut worker = worker(PROGRAM, &["worker"], Duration::from_secs(30));
+    for kind in [ImageType::Light, ImageType::Focus] {
+        sky.summary.image_type = kind;
+        for profile in [WideField, LongFocal, Standard] {
+            sky.metadata.optics.star_profile = Some(profile);
+            let here = InProcess.analyse(&sky).unwrap();
+            assert_eq!(here.star_profile, profile);
+            let there = worker.analyse(&sky).unwrap();
+            assert_eq!(there, here);
+        }
+    }
+}
+
+#[test]
 fn a_worker_measures_as_the_daemon_would_and_is_replaced_when_it_dies() {
     let sky = sky();
     let here = frame::measure(sky.width, sky.height, &sky.pixels, None, false).unwrap();

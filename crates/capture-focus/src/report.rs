@@ -71,6 +71,8 @@ pub enum Purpose {
 pub struct Measurement {
     pub detector: String,
     pub profile: String,
+    #[serde(default)]
+    pub star_profile: capture_types::StarProfile,
     pub defocus: bool,
     pub min_stars: u32,
     pub step: f64,
@@ -83,11 +85,12 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    pub(super) fn of(step: i32) -> Self {
+    pub(super) fn of(step: i32, star_profile: capture_types::StarProfile) -> Self {
         let rules = focus_curve::Rules::new(f64::from(step));
         Self {
             detector: "seiza-stars 0.8.0".into(),
             profile: "Hocus Focus 4".into(),
+            star_profile,
             defocus: true,
             min_stars: super::FEWEST_STARS,
             step: rules.step,
@@ -125,7 +128,7 @@ impl Receipt {
 
 #[test]
 fn detector_version_matches_the_pinned_dependency() {
-    let name = Measurement::of(100).detector;
+    let name = Measurement::of(100, Default::default()).detector;
     let (detector, version) = name.split_once(' ').unwrap();
     let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
     assert!(lock.contains(&format!("name = \"{detector}\"\nversion = \"{version}\"")));

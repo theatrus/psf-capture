@@ -1022,7 +1022,10 @@ impl Sweep {
         };
         let report = Report {
             version: report::VERSION,
-            measurement: Some(Measurement::of(self.step)),
+            measurement: Some(Measurement::of(
+                self.step,
+                self.rig.star_profile(&self.run.request.camera),
+            )),
             software: concat!("PSF Capture ", env!("CARGO_PKG_VERSION")).into(),
             run: self.run.clone(),
             max_position: self.at.max_position,

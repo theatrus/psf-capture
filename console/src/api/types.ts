@@ -398,7 +398,11 @@ export type FrameAnalysis = { "result": "done", sequence: number, stats: FrameSt
 /**
  * What was measured on a frame.
  */
-export type FrameStats = { mean_adu: number, max_adu: number,
+export type FrameStats = {
+/**
+ * Older measurements used Standard.
+ */
+star_profile: StarProfile, mean_adu: number, max_adu: number,
 /**
  * The sky's level and the noise of one pixel, away from the stars.
  */
@@ -1924,9 +1928,15 @@ serial: string | null,
 direct_usb: boolean, };
 
 /**
- * Header values for the main camera. Filter names match the wheel exactly.
+ * Seiza's Hocus Focus 4 telescope class. The operator fixes it for the
+ * optical train so a solution or a change of binning never switches it.
  */
-export type Optics = { telescope: string | null, focal_length_mm: number | null, aperture_mm: number | null, bandpass_nm: { [key in string]: number }, };
+export type StarProfile = "widefield" | "standard" | "longfocal";
+
+/**
+ * Optics and star measurements for the main camera. Filter names match the wheel exactly.
+ */
+export type Optics = { star_profile?: StarProfile, telescope: string | null, focal_length_mm: number | null, aperture_mm: number | null, bandpass_nm: { [key in string]: number }, };
 
 export type FocuserSetup = { driver?: DriverChoice,
 /**

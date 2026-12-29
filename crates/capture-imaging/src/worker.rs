@@ -62,6 +62,8 @@ enum Request {
         bayer: Option<String>,
         /// Look for stars far out of focus too.
         defocused: bool,
+        #[serde(default)]
+        star_profile: capture_types::StarProfile,
     },
     /// Solves the frame measured last.
     Solve(Hint),
@@ -227,6 +229,7 @@ impl Analyst for Worker {
             height: frame.height,
             bayer: frame.sensor.bayer.map(Into::into),
             defocused: frame.summary.image_type == ImageType::Focus,
+            star_profile: frame.metadata.optics.star_profile.unwrap_or_default(),
         };
         let within = self.within(frame);
         self.ask(running, &request, &frame.pixels, within)
@@ -275,6 +278,7 @@ pub fn serve(
                 height,
                 bayer,
                 defocused,
+                star_profile,
             } => {
                 // the last frame goes first: the next may be as large
                 drop(last.take());
@@ -285,7 +289,14 @@ pub fn serve(
                 let pixels = read_pixels(&mut input, pixels)?;
                 write_json(
                     &mut output,
-                    &frame::measure(width, height, &pixels, bayer.as_deref(), defocused),
+                    &frame::measure_with_profile(
+                        width,
+                        height,
+                        &pixels,
+                        bayer.as_deref(),
+                        defocused,
+                        star_profile,
+                    ),
                 )?;
                 last = Some((width, height, pixels));
             }
@@ -352,6 +363,7 @@ mod tests {
                 height: 48,
                 bayer: None,
                 defocused: false,
+                star_profile: Default::default(),
             };
             write_json(&mut request, &header).unwrap();
             request.extend(pixels.iter().flat_map(|p| p.to_le_bytes()));
@@ -376,6 +388,7 @@ mod tests {
             height: 2,
             bayer: None,
             defocused: false,
+            star_profile: Default::default(),
         };
         write_json(&mut absurd, &header).unwrap();
         assert!(serve(absurd.as_slice(), Vec::new(), None).is_err());

@@ -36,6 +36,7 @@ For another program, pass the path to a JSON file with these fields.
 | --- | --- |
 | `version` | `1` |
 | `source` | Reference program and version, or a fixture name |
+| `star_profile` | Optional Seiza preset `standard` (default), `widefield` or `longfocal` |
 | `step`, `side` | Steps per point and points per side (3–10) |
 | `seconds` | Exposure per frame, matching `EXPTIME` |
 | `expected` | `{"result":"focused","position":5000,"hfr":2.09}` or `{"result":"rejected","reason":"uneven"}` |
@@ -48,7 +49,9 @@ Example frame
 ```
 
 Use unsigned 16-bit FITS or monolithic XISF images in the same directory, up to 512 MiB
-per frame. `FOCPOS`, if present, must agree with `position`. A Bayer
+per frame. `FOCPOS`, if present, must agree with `position`. If the image has
+`PSFSTAR`, replay checks that it matches the report’s `star_profile`. Reports
+from before preset selection use `standard`. A Bayer
 pattern in `BAYERPAT` selects the same luminance conversion as live AF.
 Use `start`, `point` or `check` as the purpose. Use `null` for an
 unusable HFR. Optionally specify `left_out` as `outlier` or `far`.

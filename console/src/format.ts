@@ -4,6 +4,7 @@ import type {
   AutofocusTriggers,
   CenteringStage,
   PolarAlignment,
+  StarProfile,
   PointingSurvey,
   DeviceCommand,
   ExposureRun,
@@ -11,6 +12,10 @@ import type {
   ExposureStep,
   GuideStage, JournalRecord, CommandActor, RunPolicy, TimedStep, StepTime,
 } from './api/types';
+
+export const starProfiles: Record<StarProfile, string> = {
+  standard: 'Standard', widefield: 'Wide field', longfocal: 'Long focal length',
+};
 
 const two = (n: number) => String(n).padStart(2, '0');
 

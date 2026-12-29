@@ -149,6 +149,7 @@ fn provenance_and_scientific_units_are_bound_to_the_light() {
     light.metadata.target = Some((359.999_999, -2.125));
     light.metadata.optics = capture_types::Optics {
         telescope: Some("Scope".into()),
+        star_profile: Some(capture_types::StarProfile::WideField),
         focal_length_mm: Some(600.),
         aperture_mm: Some(100.),
         bandpass_nm: [("Hα/OIII".into(), 3.5)].into(),
@@ -163,6 +164,7 @@ fn provenance_and_scientific_units_are_bound_to_the_light() {
     assert_eq!(text("OBJCTRA"), Some("00 00 00.00"));
     assert_eq!(text("OBJCTDEC"), Some("-02 07 30.00"));
     assert_eq!(text("TELESCOP"), Some("Scope"));
+    assert_eq!(text("PSFSTAR"), Some("widefield"));
     assert_eq!(text("PGCAPID"), Some(plan));
     assert!(image.header("PGCALID").is_none());
     for (name, value) in [
@@ -429,6 +431,7 @@ fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
     light.metadata.target = Some((359.999_999, -2.125));
     light.metadata.hfr_pixels = Some(2.35);
     light.metadata.sky_angles = Some((80., 80.1));
+    light.metadata.optics.star_profile = Some(capture_types::StarProfile::LongFocal);
     light.summary.guide_rms_arcsec = Some(0.72);
     let first = folder.save(&light, &rig(), &rig());
     assert!(first.file.ends_with(".fits"));
@@ -447,6 +450,7 @@ fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
     let fits = folder.open(&first);
     for key in [
         "OBJECT", "OBJCTRA", "OBJCTDEC", "FILTER", "BAYERPAT", "IMAGETYP", "DATE-OBS", "INSTRUME",
+        "PSFSTAR",
     ] {
         let original = fits.header_str(key).unwrap().trim_end();
         assert_eq!(
@@ -464,6 +468,10 @@ fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
     for saved in [first, x] {
         let loaded = folder.images.load(&saved, 37).unwrap();
         assert_eq!(loaded.pixels, light.pixels);
+        assert_eq!(
+            loaded.metadata.optics.star_profile,
+            light.metadata.optics.star_profile
+        );
         assert_eq!(loaded.sensor.bayer, Some("RGGB"));
         assert_eq!(loaded.summary.started_at_ms, STARTED);
         assert_eq!(loaded.summary.guide_rms_arcsec, Some(0.72));

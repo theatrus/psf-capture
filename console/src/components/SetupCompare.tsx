@@ -1,4 +1,5 @@
 import type { DriverChoice, Setup } from '../api/types';
+import { starProfiles } from '../format';
 
 const make = { zwo: 'ZWO AM', ioptron: 'iOptron', skywatcher: 'Sky-Watcher', ten_micron: '10Micron', other: '' };
 const join = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' · ');
@@ -39,6 +40,7 @@ function parts(s: Setup): Record<keyof Setup, string> {
     rotator: travel ? join(motor, `${travel.min_degrees}° to ${travel.max_degrees}°`, travel.reversed && 'Reversed') : '',
     optics: optics ? join(optics.telescope, optics.focal_length_mm ? `Focal ${optics.focal_length_mm} mm` : '',
       optics.aperture_mm ? `Aperture ${optics.aperture_mm} mm` : '',
+      starProfiles[optics.star_profile ?? 'standard'],
       ...Object.entries(optics.bandpass_nm).map(([filter, width]) => `${filter} ${width} nm`)) || 'Default' : '',
   };
 }

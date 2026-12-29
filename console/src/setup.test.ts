@@ -56,7 +56,12 @@ describe('the setup’s form', () => {
     for (const setup of [{ ...RIG, optics }, { ...NOTHING, simulate: true, optics }]) {
       expect(setupOf(draftOf(setup))).toEqual(setup);
     }
+    for (const star_profile of ['widefield', 'longfocal'] as const) {
+      const configured = { ...RIG, optics: { ...optics, star_profile } };
+      expect(setupOf(draftOf(configured))).toEqual(configured);
+    }
     const draft = draftOf({ ...RIG, optics });
+    expect(draft.optics.stars).toBe('standard');
     draft.optics.filters.push({ filter: 'Ha ', width: '5' });
     expect(() => setupOf(draft)).toThrow('Duplicate filter');
     draft.optics.filters.pop();

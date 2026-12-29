@@ -1597,6 +1597,16 @@ impl Rig {
         let _ = self.shared.optics.set((camera, optics));
     }
 
+    /// The same preset used on the camera's analysis desk.
+    pub fn star_profile(&self, camera: &DeviceId) -> capture_types::StarProfile {
+        self.shared
+            .optics
+            .get()
+            .filter(|(configured, _)| configured == camera)
+            .and_then(|(_, optics)| optics.star_profile)
+            .unwrap_or_default()
+    }
+
     /// Geographic latitude and east longitude in degrees.
     pub fn site(&self) -> Option<(f64, f64)> {
         self.shared.site.get().copied()

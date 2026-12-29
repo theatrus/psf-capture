@@ -156,11 +156,15 @@ fn read(root: &Path, saved: &Saved, issued: u64, format: ImageFormat) -> Result<
     let moved = text("MOUNTMOV").is_some();
     let object = text("OBJECT").map(str::to_owned);
     let filter = text("FILTER").map(str::to_owned);
+    let star_profile = text("PSFSTAR")
+        .map(|name| capture_types::StarProfile::from_name(name).ok_or("Unknown star profile"))
+        .transpose()?;
     let guide_lost = text("GUIDELOS").is_some();
     let Pixels::U16(pixels) = fits.pixels else {
         return Err("Expected a 16-bit capture".into());
     };
     let mut frame = Frame::new(fits.width, fits.height, pixels, shot).map_err(|e| e.to_string())?;
+    frame.metadata.optics.star_profile = star_profile;
     frame.summary.file = Some(saved.file.clone());
     frame.summary.capture_id = Some(issued);
     frame.summary.plan_capture_id = plan;

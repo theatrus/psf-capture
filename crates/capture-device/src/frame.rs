@@ -1,16 +1,15 @@
 //! A frame a camera driver took, and how frames are measured.
 //!
-//! Every camera's frames are measured the same way, with Seiza's port of
-//! Hocus Focus 4's star detector at its settings for a typical telescope,
-//! as PSF Guard can. The guider has a star finder of its own. See
+//! Capture uses Seiza's Hocus Focus 4 detector with the rig's star
+//! profile. The guider has a star finder of its own. See
 //! [`crate::analysis`] for where that happens.
 
 use crate::DeviceError;
 pub use capture_store::now_ms;
-use capture_types::{FrameHfr, FrameStats, FrameSummary, ImageType, StarSummary};
+use capture_types::{FrameHfr, FrameStats, FrameSummary, ImageType, StarProfile, StarSummary};
 use seiza_fits::{BayerPattern, debayer_rgb16};
 use seiza_stars::hocus_focus_star_detection::{
-    DefocusOptions, HocusFocusParams, HocusFocusStar, detect_stars_hocus_focus,
+    DefocusOptions, HocusFocusParams, HocusFocusStar, TelescopeClass, detect_stars_hocus_focus,
 };
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -225,6 +224,25 @@ pub fn measure(
     bayer: Option<&str>,
     defocused: bool,
 ) -> Result<FrameStats, String> {
+    measure_with_profile(
+        width,
+        height,
+        pixels,
+        bayer,
+        defocused,
+        StarProfile::Standard,
+    )
+}
+
+/// Keep a single telescope class throughout the night and in offline replays.
+pub fn measure_with_profile(
+    width: usize,
+    height: usize,
+    pixels: &[u16],
+    bayer: Option<&str>,
+    defocused: bool,
+    star_profile: StarProfile,
+) -> Result<FrameStats, String> {
     if pixels.is_empty() || width.checked_mul(height) != Some(pixels.len()) {
         return Err(format!(
             "The frame could not be measured: it has {} pixels, not {width} × {height}",
@@ -237,9 +255,11 @@ pub fn measure(
     let luma = bayer
         .and_then(BayerPattern::parse)
         .map(|pattern| debayer_rgb16(pixels, width, height, pattern, 0, 0).to_luma_u16());
+    let class =
+        TelescopeClass::from_name(star_profile.as_str()).ok_or("Unknown Seiza star profile")?;
     let params = HocusFocusParams {
         defocus: defocused.then(DefocusOptions::default),
-        ..HocusFocusParams::v4()
+        ..HocusFocusParams::v4_for_telescope_class(class)
     };
     let full = params.saturation_threshold;
     let mut found =
@@ -261,6 +281,7 @@ pub fn measure(
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let named = found.stars.iter().take(NAMED_STARS);
     Ok(FrameStats {
+        star_profile,
         mean_adu: sum as f64 / pixels.len() as f64,
         max_adu: pixels.iter().copied().max().unwrap_or(0),
         background_adu: finite(found.background_mean),
@@ -393,6 +414,28 @@ mod tests {
             }
         }
         pixels
+    }
+
+    #[test]
+    fn optics_select_the_detector_and_do_not_just_label_the_result() {
+        let pixels = sky(
+            &[
+                (150.25, 100.5, 20_000.0),
+                (250., 60., 15_000.),
+                (80., 180., 10_000.),
+                (240., 190., 5_000.),
+            ],
+            2.,
+        );
+        let measured =
+            |profile| measure_with_profile(320, 240, &pixels, None, false, profile).unwrap();
+        let standard = measured(StarProfile::Standard);
+        assert_eq!(standard, measure(320, 240, &pixels, None, false).unwrap());
+        let wide = measured(StarProfile::WideField);
+        let long = measured(StarProfile::LongFocal);
+        assert_eq!(wide.star_count, 4);
+        assert_eq!(long.star_count, 4);
+        assert_ne!(wide.hfr, standard.hfr);
     }
 
     #[test]

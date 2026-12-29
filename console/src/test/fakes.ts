@@ -80,6 +80,7 @@ export const analysis = (sequence: number, change: Partial<FrameStats> = {}): Fr
     background_adu: 602.2,
     noise_adu: 8.13,
     star_count: 1,
+    star_profile: 'standard',
     saturated_count: 0,
     hfr: { median: 1.75, spread: 0, stars: 1 },
     stars: [{ x: 100, y: 50, hfr: 1.75, snr: 40, saturated: false }],

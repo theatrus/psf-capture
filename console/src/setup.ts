@@ -9,6 +9,7 @@ import type {
   MountMake,
   MountLimits,
   Setup,
+  StarProfile,
 } from './api/types';
 
 /** A setup as its form has it: a part that is off keeps its fields. */
@@ -33,6 +34,7 @@ export interface SetupDraft {
   };
   optics: {
     on: boolean;
+    stars: StarProfile;
     name: string;
     focal: string;
     aperture: string;
@@ -119,6 +121,7 @@ export function draftOf({ simulate, image_format, rotator, clearance, optics, mo
     },
     optics: {
       on: !!optics,
+      stars: optics?.star_profile ?? 'standard',
       name: optics?.telescope ?? '',
       focal: String(optics?.focal_length_mm ?? ''),
       aperture: String(optics?.aperture_mm ?? ''),
@@ -260,6 +263,7 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
   }
   return {
     optics: {
+      ...(draft.stars !== 'standard' && { star_profile: draft.stars }),
       telescope: draft.name.trim() || null,
       focal_length_mm: size(draft.focal, 'Focal length'),
       aperture_mm: size(draft.aperture, 'Aperture'),
