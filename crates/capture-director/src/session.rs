@@ -630,7 +630,7 @@ impl Session {
         let taken = self.ops.expose(seconds, ImageType::Light, name).await;
         let taken = self.judged(taken.map_err(Miss::from));
         let elapsed = began.elapsed().as_millis() as u64;
-        let recorded = work.exposed(&capture, elapsed, outcome(&taken, |()| true));
+        let recorded = work.exposed(&capture, elapsed, outcome(&taken, |_| true));
         self.wrote(recorded)?;
         taken?;
         self.failures = 0;

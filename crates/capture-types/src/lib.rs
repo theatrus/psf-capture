@@ -388,6 +388,13 @@ pub struct FrameHfr {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameSummary {
+    /// The saved exposure's journal command ID, unique across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub capture_id: Option<u64>,
+    /// The mount moved during this exposure. Guide pulses are excluded.
+    #[serde(default)]
+    pub mount_moved: bool,
     /// Counts frames from this camera since the daemon started.
     pub sequence: u64,
     /// The frame's own size, which a driver may cut from the sensor's.
@@ -719,6 +726,9 @@ pub enum JournalRecord {
     /// `issued`.
     FrameSaved {
         issued: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        frame: Option<Box<FrameSummary>>,
         /// The file, inside the image folder.
         file: String,
         bytes: u64,
@@ -792,6 +802,13 @@ pub enum JournalRecord {
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
     ExposureRun { run: Box<ExposureRun> },
+    /// A solved light missed its intended target. The next light waits
+    /// for centering. The original file stays on disk.
+    PointingDrift {
+        issued: u64,
+        off_arcsec: f64,
+        tolerance_arcsec: f64,
+    },
     /// A named sequence was saved or removed.
     SequenceChanged {
         name: String,

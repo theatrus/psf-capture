@@ -48,6 +48,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use turns::Turns;
 
+mod drift;
 mod limits;
 mod meridian;
 mod ops;
@@ -539,6 +540,7 @@ impl ExposureRuns {
         );
         ops.enlisted = needs_the_sky(&kept.run.request).then(|| self.safety.enlist());
         let worker = Worker {
+            drift: drift::Drift::new(ops.camera().saved_solves()),
             cutoff: limits::Cutoff {
                 clock: self.clock.clone(),
                 deadline: kept.run.deadline.clone(),
@@ -738,6 +740,7 @@ struct Plan {
 
 /// Takes one run's frames until it pauses or ends.
 struct Worker {
+    drift: drift::Drift,
     cutoff: limits::Cutoff,
     alarm: watch::Sender<Wanted>,
     ops: Operations,
@@ -995,14 +998,20 @@ impl Worker {
             self.safe()?;
             let manual =
                 self.consume(RunAction::Recenter) || (due && self.consume(RunAction::Flip));
+            let drift = on
+                .as_ref()
+                .is_some_and(|on| self.drift.correction_due(&self.rig, on));
             if let Some(on) = &on
-                && (manual || due || !centred && self.ops.astray())
+                && (manual || drift || due || !centred && self.ops.astray())
             {
                 let result = self.ops.center(on, flip.map(|(_, flip)| flip)).await;
-                if manual && let Err(Miss::Failed(e)) = &result {
+                if (manual || drift)
+                    && let Err(Miss::Failed(e)) = &result
+                {
                     return Err(Miss::Pause(e.to_string()));
                 }
                 result?;
+                self.drift.centered();
                 centred = true;
                 // a person may have paused it meanwhile
                 if self.ops.wanted() != Wanted::Frames {
@@ -1052,6 +1061,13 @@ impl Worker {
             if self.ops.wanted() != Wanted::Frames {
                 return Ok(false);
             }
+            // A solve may have arrived while we focused or settled.
+            if on
+                .as_ref()
+                .is_some_and(|on| self.drift.correction_due(&self.rig, on))
+            {
+                continue;
+            }
             let Some((on, flip)) = flip else {
                 return Ok(true);
             };
@@ -1092,8 +1108,9 @@ impl Worker {
         }
         let object = self.plan().on.and_then(|on| on.name).filter(|_| light);
         let taken = self.ops.expose(step.seconds, step.image_type, object);
-        taken.await?;
+        let frame = taken.await?;
         if light {
+            self.drift.captured(&frame);
             self.undithered += 1;
         }
         Ok(true)

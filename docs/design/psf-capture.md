@@ -1258,6 +1258,11 @@ operations.
 - **It claims no device.** Between two frames anyone may use the
   equipment, and the run waits until they are done. It then selects its
   filter again, and centres its target again if the mount was moved.
+- **Pointing drift** compares the solved centre of each available saved
+  light with the run target. Outside the target tolerance, it centres again
+  before the next eligible light. Solutions from before a correction,
+  another run or a moving mount cannot trigger a correction. The console,
+  journal and FITS header flag frames taken during mount motion.
 - **A frame counts once it is on the disk.** The journal has the whole run
   after each one, which is how a restart knows where it was. If the daemon
   dies between the two, that frame is taken once more; none is missing.

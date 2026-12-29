@@ -232,11 +232,22 @@ impl Autofocus {
         command: DeviceCommand,
         stops: u64,
     ) -> Result<(), DeviceError> {
+        self.command_with_frame(id, command, stops).await.map(drop)
+    }
+
+    /// The exact exposure receipt is needed when associating an
+    /// asynchronous measurement with its run.
+    pub async fn command_with_frame(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+        stops: u64,
+    ) -> Result<Option<FrameSummary>, DeviceError> {
         let Some(device) = self.rig.get(&id.0) else {
             return Err(DeviceError::Rejected(format!("The rig has no device {id}")));
         };
         if matches!(command, DeviceCommand::Abort {}) {
-            return device.command(command).await;
+            return device.command(command).await.map(|()| None);
         }
         let light = match command {
             DeviceCommand::Expose {
@@ -248,10 +259,10 @@ impl Autofocus {
             _ => None,
         };
         let (Some(seconds), Some(gate)) = (light, self.gates.get(id)) else {
-            return device.command_unless_stopped(command, stops).await;
+            return device.command_with_frame(command, stops).await;
         };
         if self.triggers_of(id).is_none() {
-            return device.command_unless_stopped(command, stops).await;
+            return device.command_with_frame(command, stops).await;
         }
 
         let ready = async {
@@ -269,15 +280,13 @@ impl Autofocus {
             ready = ready => ready?,
         };
         let filter = filter_behind(&self.rig, id);
-        device.command_unless_stopped(command, stops).await?;
-        if let Some(DeviceState::Camera(camera)) = device.snapshot().state
-            && let Some(frame) = camera.last_frame
-        {
+        let receipt = device.command_with_frame(command, stops).await?;
+        if let Some(frame) = &receipt {
             let mut latest = lock(&self.latest);
             let watch = latest.watches.entry(id.clone()).or_default();
             watch.took(frame.sequence, filter, seconds);
         }
-        Ok(())
+        Ok(receipt)
     }
 
     /// A camera's triggers, if any is on.

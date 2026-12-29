@@ -350,7 +350,9 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         : line(`${words(outcome.result)} (#${issued}): ${outcome.reason}`, outcome.result !== 'aborted');
     }
     case 'frame_saved':
-      return line(`Saved ${record.file} (#${record.issued})`);
+      return line(`Saved ${record.file} (#${record.issued})${record.frame?.mount_moved ? ' · Mount moved' : ''}`, !!record.frame?.mount_moved);
+    case 'pointing_drift':
+      return line(`#${record.issued} · Drift ${angle(record.off_arcsec)} · Recenter`, true);
     case 'connection_changed': {
       const { connection } = record;
       return 'reason' in connection

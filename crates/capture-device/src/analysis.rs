@@ -120,7 +120,7 @@ impl Desk {
     pub(crate) fn open(
         name: String,
         mut analyst: Box<dyn Analyst>,
-        done: impl Fn(Finding) + Send + 'static,
+        done: impl Fn(Option<u64>, Finding) + Send + 'static,
     ) -> std::io::Result<Self> {
         let slot = Arc::new(Slot::default());
         let own = slot.clone();
@@ -134,7 +134,8 @@ impl Desk {
                         (FrameAnalysis::Failed { sequence, reason }, failed)
                     }
                 };
-                done(Finding::Analysis(analysis));
+                let issued = job.frame.summary.capture_id;
+                done(issued, Finding::Analysis(analysis));
                 if job.frame.summary.image_type != ImageType::Light || own.busy() {
                     continue;
                 }
@@ -150,10 +151,13 @@ impl Desk {
                         object: job.object.as_deref(),
                     }),
                 };
-                done(Finding::Solve(match solved {
-                    Ok(solution) => FrameSolve::Solved { sequence, solution },
-                    Err(reason) => FrameSolve::Failed { sequence, reason },
-                }));
+                done(
+                    issued,
+                    Finding::Solve(match solved {
+                        Ok(solution) => FrameSolve::Solved { sequence, solution },
+                        Err(reason) => FrameSolve::Failed { sequence, reason },
+                    }),
+                );
             }
         })?;
         Ok(Self(slot))

@@ -169,7 +169,11 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
         cards.text("FILTER", filter);
     }
     focuser(exposure, &mut cards);
-    mount(exposure, &mut cards);
+    if exposure.frame.summary.mount_moved {
+        cards.text("MOUNTMOV", "Moved");
+    } else {
+        mount(exposure, &mut cards);
+    }
     cards.text(
         "SWCREATE",
         concat!("PSF Capture ", env!("CARGO_PKG_VERSION")),
@@ -210,6 +214,9 @@ fn pointed<'a>(
     exposure: &Exposure<'a>,
     counts: impl Fn(&MountState) -> bool,
 ) -> Option<((f64, f64), &'a MountState)> {
+    if exposure.frame.summary.mount_moved {
+        return None;
+    }
     let (_, mount, _) = steady(exposure, |s| match s {
         DeviceState::Mount(s) if !s.slewing && counts(s) => Some(s),
         _ => None,

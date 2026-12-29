@@ -189,6 +189,14 @@ min_c: number, max_c: number, };
  */
 export type FrameSummary = {
 /**
+ * The saved exposure's journal command ID, unique across restarts.
+ */
+capture_id?: number,
+/**
+ * The mount moved during this exposure. Guide pulses are excluded.
+ */
+mount_moved: boolean,
+/**
  * Counts frames from this camera since the daemon started.
  */
 sequence: number,
@@ -356,7 +364,7 @@ problem: string | null, } | { "kind": "watchdog_closed",
 /**
  * Why it could not. It goes on trying for an hour.
  */
-problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number,
+problem: string | null, } | { "kind": "device_added", class: DeviceClass, name: string, backend: Backend, } | { "kind": "command_issued", command: DeviceCommand, } | { "kind": "command_finished", issued: number, outcome: Outcome, } | { "kind": "frame_saved", issued: number, frame?: FrameSummary,
 /**
  * The file, inside the image folder.
  */
@@ -381,7 +389,7 @@ settled_seconds: number | null, } | { "kind": "meridian_flipped", camera: Device
 /**
  * The side it is on now.
  */
-pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
+pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "pointing_drift", issued: number, off_arcsec: number, tolerance_arcsec: number, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
 
 /**
  * A request to find best focus.

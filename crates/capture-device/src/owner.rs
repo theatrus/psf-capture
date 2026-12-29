@@ -18,8 +18,8 @@ use crate::{DeviceError, Driver, DriverInfo, Frame, Interrupt};
 use capture_store::{Journal, StoreError};
 use capture_types::{
     CameraState, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, DeviceSummary,
-    EventKind, FrameAnalysis, FrameSolve, Health, JournalEntry, JournalRecord, LONGEST_PULSE_MS,
-    Outcome, PlateSolution, PositionState,
+    EventKind, FrameAnalysis, FrameSolve, FrameSummary, Health, JournalEntry, JournalRecord,
+    LONGEST_PULSE_MS, Outcome, PlateSolution, PositionState,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -87,6 +87,7 @@ pub trait Guard: Send + Sync {
 struct Views {
     devices: HashMap<DeviceId, (DriverInfo, watch::Receiver<Snapshot>)>,
     light_paths: HashMap<DeviceId, Vec<DeviceId>>,
+    mount_moves: HashMap<DeviceId, u64>,
 }
 
 impl Shared {
@@ -112,6 +113,17 @@ impl Shared {
     }
 
     /// The devices in a camera's light path, as they stand.
+    fn motion(&self, camera: &DeviceId) -> u64 {
+        let views = self.views();
+        views
+            .light_paths
+            .get(camera)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| views.mount_moves.get(id))
+            .sum()
+    }
+
     fn light_path(&self, camera: &DeviceId) -> Vec<DeviceSummary> {
         let views = self.views();
         let path = views.light_paths.get(camera).into_iter().flatten();
@@ -128,7 +140,7 @@ enum Message {
         command: DeviceCommand,
         /// Where a frame it saves goes, if not in the usual folder.
         folder: Option<String>,
-        reply: oneshot::Sender<Result<(), DeviceError>>,
+        reply: oneshot::Sender<Result<Option<FrameSummary>, DeviceError>>,
     },
     Stop,
 }
@@ -296,7 +308,7 @@ impl DeviceHandle {
     /// Guiding a mount refuses only guide pulses, and whatever may move the
     /// mount ends it.
     pub async fn command(&self, command: DeviceCommand) -> Result<(), DeviceError> {
-        self.command_if(command, None).await
+        self.command_if(command, None).await.map(drop)
     }
 
     /// How many times someone has aborted the device, for
@@ -321,7 +333,7 @@ impl DeviceHandle {
             self.admit(&held, &DeviceCommand::Abort {}, None)?;
             self.send(DeviceCommand::Abort {}, None)?
         };
-        self.answer(sent).await
+        self.answer(sent).await.map(drop)
     }
 
     /// Waits until someone aborts the device, since
@@ -350,7 +362,22 @@ impl DeviceHandle {
         command: DeviceCommand,
         stops: u64,
     ) -> Result<(), DeviceError> {
+        self.command_if(command, Some(stops)).await.map(drop)
+    }
+
+    /// Return the exact frame produced by this command, even if the
+    /// camera has already started another one when the caller wakes up.
+    pub async fn command_with_frame(
+        &self,
+        command: DeviceCommand,
+        stops: u64,
+    ) -> Result<Option<FrameSummary>, DeviceError> {
         self.command_if(command, Some(stops)).await
+    }
+
+    /// Solves of saved frames on this camera, keyed by journal ID.
+    pub fn saved_solves(&self) -> broadcast::Receiver<(u64, FrameSolve)> {
+        self.board.solves.subscribe()
     }
 
     /// Waits until the device runs no command, or until the one it runs
@@ -368,7 +395,7 @@ impl DeviceHandle {
         &self,
         command: DeviceCommand,
         stops: Option<u64>,
-    ) -> Result<(), DeviceError> {
+    ) -> Result<Option<FrameSummary>, DeviceError> {
         let sent = {
             let held = self.held();
             self.admit(&held, &command, stops)?;
@@ -440,7 +467,7 @@ impl DeviceHandle {
         folder: Option<String>,
     ) -> Result<(), DeviceError> {
         let sent = self.send(command, folder)?;
-        self.answer(sent).await
+        self.answer(sent).await.map(drop)
     }
 
     fn send(&self, command: DeviceCommand, folder: Option<String>) -> Result<Sent, DeviceError> {
@@ -466,7 +493,7 @@ impl DeviceHandle {
         })
     }
 
-    async fn answer(&self, sent: Sent) -> Result<(), DeviceError> {
+    async fn answer(&self, sent: Sent) -> Result<Option<FrameSummary>, DeviceError> {
         let Sent {
             answer,
             deadline,
@@ -495,7 +522,7 @@ impl DeviceHandle {
 
 /// A command that is on its way.
 struct Sent {
-    answer: oneshot::Receiver<Result<(), DeviceError>>,
+    answer: oneshot::Receiver<Result<Option<FrameSummary>, DeviceError>>,
     deadline: Duration,
     moves: bool,
 }
@@ -555,6 +582,7 @@ struct Board {
     shared: Arc<Shared>,
     findings: Mutex<Findings>,
     analyses: broadcast::Sender<FrameAnalysis>,
+    solves: broadcast::Sender<(u64, FrameSolve)>,
 }
 
 /// The last of each thing a camera's desk found.
@@ -593,7 +621,7 @@ impl Board {
     }
 
     /// Publishes what the desk found, whatever the owner is doing.
-    fn found(&self, finding: Finding) {
+    fn found(&self, issued: Option<u64>, finding: Finding) {
         let mut findings = self.lock();
         match finding {
             Finding::Analysis(analysis) => {
@@ -607,6 +635,9 @@ impl Board {
             Finding::Solve(solve) => {
                 if let FrameSolve::Failed { sequence, reason } = &solve {
                     tracing::info!(device = %self.id, sequence, reason, "frame not solved");
+                }
+                if let Some(issued) = issued {
+                    let _ = self.solves.send((issued, solve.clone()));
                 }
                 findings.solve = Some(solve);
             }
@@ -629,8 +660,8 @@ struct Owner {
     interrupt: Interrupt,
     shared: Arc<Shared>,
     blocked: bool,
-    /// The newest saved frame's sequence, and its file.
-    saved: Option<(u64, String)>,
+    /// Enriched summary kept alongside the driver's newest frame.
+    saved: Option<FrameSummary>,
     /// A camera's desk, where its frames are measured.
     desk: Option<Desk>,
     /// A frame to leave there once it has been published.
@@ -662,6 +693,7 @@ fn spawn(
         shared: shared.clone(),
         findings: Mutex::default(),
         analyses: broadcast::channel(RESULTS).0,
+        solves: broadcast::channel(RESULTS).0,
     });
     let desk = match info.class {
         DeviceClass::Camera => {
@@ -669,8 +701,8 @@ fn spawn(
             Some(Desk::open(
                 format!("analysis {id}"),
                 analysts(),
-                move |f| {
-                    board.found(f);
+                move |issued, f| {
+                    board.found(issued, f);
                 },
             )?)
         }
@@ -727,7 +759,11 @@ impl Owner {
                     if matches!(command, DeviceCommand::Abort {}) {
                         self.interrupt.lower();
                     }
-                    let result = self.execute(command, folder);
+                    let result = self.execute(command, folder).map(|()| {
+                        self.unmeasured
+                            .as_ref()
+                            .map(|job| job.frame.summary.clone())
+                    });
                     // read back first, so the caller sees the state the
                     // command left
                     self.refresh();
@@ -811,6 +847,7 @@ impl Owner {
                     }
                     None => {}
                 }
+                let motion = self.shared.motion(&self.id);
                 let before = self.shared.light_path(&self.id);
                 self.announce(&command);
                 self.driver.command(&command, &self.interrupt)?;
@@ -818,7 +855,7 @@ impl Owner {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
                 };
-                self.keep(images.as_deref(), issued, before, folder, object)
+                self.keep(images.as_deref(), issued, before, folder, object, motion)
             })
         };
         if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
@@ -889,12 +926,13 @@ impl Owner {
         before: Vec<DeviceSummary>,
         folder: Option<String>,
         object: Option<String>,
+        motion: u64,
     ) -> Result<(), DeviceError> {
         let frame = self
             .driver
             .frame()
             .ok_or_else(|| DeviceError::Failed("The camera gave no frame".into()))?;
-        let job = Job {
+        let mut job = Job {
             camera: self.id.clone(),
             after: self.shared.light_path(&self.id),
             before,
@@ -902,17 +940,23 @@ impl Owner {
             folder,
             object,
         };
-        let saved = images.map(|images| self.save(images, &job, issued));
-        let sequence = job.frame.summary.sequence;
+        let moving = |d: &DeviceSummary| {
+            d.class == DeviceClass::Mount
+                && (d.running.as_ref().is_some_and(DeviceCommand::moves)
+                    || matches!(&d.state, Some(DeviceState::Mount(m)) if m.slewing))
+        };
+        job.frame.summary.mount_moved = motion != self.shared.motion(&self.id)
+            || job.before.iter().chain(&job.after).any(moving);
+        let saved = images
+            .map(|images| self.save(images, &mut job, issued))
+            .transpose();
+        self.saved = Some(job.frame.summary.clone());
         self.unmeasured = Some(job);
-        if let Some(file) = saved.transpose()? {
-            self.saved = Some((sequence, file));
-        }
-        Ok(())
+        saved.map(drop)
     }
 
     /// Saves a frame, journals its file, and returns the file's name.
-    fn save(&self, images: &dyn Images, job: &Job, issued: u64) -> Result<String, DeviceError> {
+    fn save(&self, images: &dyn Images, job: &mut Job, issued: u64) -> Result<(), DeviceError> {
         let saved = images
             .save(&Exposure {
                 camera: &self.id,
@@ -925,10 +969,13 @@ impl Owner {
             .map_err(|e| {
                 DeviceError::Failed(format!("The frame was taken, but could not be saved: {e}"))
             })?;
+        job.frame.summary.capture_id = Some(issued);
+        job.frame.summary.file = Some(saved.file.clone());
         if let Err(e) = self.shared.record(
             Some(&self.id),
             JournalRecord::FrameSaved {
                 issued,
+                frame: Some(Box::new(job.frame.summary.clone())),
                 file: saved.file.clone(),
                 bytes: saved.bytes,
                 sha256: saved.sha256,
@@ -936,13 +983,16 @@ impl Owner {
         ) {
             tracing::error!(device = %self.id, error = %e, "journal");
         }
-        Ok(saved.file)
+        Ok(())
     }
 
-    /// The file a frame was saved to. Only the newest frame's is kept.
-    fn file(&self, sequence: u64) -> Option<String> {
-        let (saved, file) = self.saved.as_ref()?;
-        (*saved == sequence).then(|| file.clone())
+    fn enrich(&self, frame: &mut FrameSummary) {
+        if let Some(kept) = &self.saved
+            && kept.sequence == frame.sequence
+            && kept.started_at_ms == frame.started_at_ms
+        {
+            frame.clone_from(kept);
+        }
     }
 
     /// Publishes that a command is running. An abort is over at once, and a
@@ -953,6 +1003,16 @@ impl Owner {
             DeviceCommand::Abort {} | DeviceCommand::PulseGuide { .. }
         ) {
             return;
+        }
+        if self.info.class == DeviceClass::Mount
+            && (command.moves() || matches!(command, DeviceCommand::Tracking { .. }))
+        {
+            *self
+                .shared
+                .views()
+                .mount_moves
+                .entry(self.id.clone())
+                .or_default() += 1;
         }
         let _lock = self.board.lock();
         self.board.snapshot.send_modify(|s| {
@@ -970,12 +1030,12 @@ impl Owner {
         if let Ok(DeviceState::Camera(camera)) = &mut read {
             findings.fill(camera);
             if let Some(frame) = &mut camera.last_frame {
-                frame.file = self.file(frame.sequence);
+                self.enrich(frame);
             }
         }
         // kept before the state that names it is published
         if let Some(mut frame) = self.driver.frame() {
-            frame.summary.file = self.file(frame.summary.sequence);
+            self.enrich(&mut frame.summary);
             self.frame.send_if_modified(|kept| {
                 let newer = kept
                     .as_ref()

@@ -102,7 +102,7 @@ impl Driver for Mount {
 
 /// Measures frames, and says the camera points a degree from where the
 /// mount says, or fails for as long as there are clouds.
-struct Solves(Arc<AtomicBool>);
+struct Solves(Arc<AtomicBool>, Arc<AtomicUsize>);
 
 impl Analyst for Solves {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
@@ -119,9 +119,15 @@ impl Analyst for Solves {
         let mount = mount.ok_or("There is no mount")?;
         let at_ms = exposure.frame.summary.started_at_ms;
         let (ra, dec) = capture_astro::j2000(mount.ra_hours, mount.dec_degrees, at_ms);
+        // Displace exactly one saved light, never a centering exposure.
+        let drift = if exposure.frame.summary.capture_id.is_some() {
+            self.1.swap(0, Ordering::SeqCst) as f64 / 3600.
+        } else {
+            0.
+        };
         Ok(PlateSolution {
             ra_hours: ra / 15.0,
-            dec_degrees: dec + 1.0,
+            dec_degrees: dec + 1.0 + drift,
             scale_arcsec: 1.0,
             rotation_degrees: 0.0,
             mirrored: false,
@@ -165,6 +171,7 @@ struct Bench {
     runs: ExposureRuns,
     /// Neither the frames to centre with nor the guide camera see stars.
     clouds: Arc<AtomicBool>,
+    drift: Arc<AtomicUsize>,
     /// The mount stays on its side of the pier.
     balks: Arc<AtomicBool>,
     /// Where the frames go.
@@ -235,7 +242,11 @@ async fn bench_with(
     ];
     let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), Arc::new(images));
     let sky = clouds.clone();
-    rig.set_analysts(Arc::new(move || Box::new(Solves(sky.clone()))));
+    let drift = Arc::new(AtomicUsize::new(0));
+    let offset = drift.clone();
+    rig.set_analysts(Arc::new(move || {
+        Box::new(Solves(sky.clone(), offset.clone()))
+    }));
     for (name, driver) in devices {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
     }
@@ -263,6 +274,7 @@ async fn bench_with(
         pointing,
         guider,
         clouds,
+        drift,
         balks,
         rig,
         focus,
@@ -1293,6 +1305,68 @@ async fn it_centres_its_target_and_again_once_the_mount_was_moved() {
     let files = bench.files();
     assert_eq!(files.len(), 7, "{files:?}");
     assert_eq!(files.iter().filter(|f| f.contains("_Ha_")).count(), 6);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn solved_lights_detect_drift_even_when_the_mount_has_not_moved() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.drift.store(200, Ordering::SeqCst);
+    bench.runs.start(target(vec![step(None, 0.3, 5)])).unwrap();
+    let run = bench.until(|r| r.stage.ended()).await;
+    assert_eq!(run.taken, [5]);
+    assert_eq!(bench.centerings().len(), 2);
+    let events = bench.rig.journal().recent_of("pointing_drift", 10).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(
+        matches!(events[0].record, JournalRecord::PointingDrift { off_arcsec, .. } if (off_arcsec - 200.).abs() < 1.)
+    );
+    assert_eq!(bench.files().len(), 5);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_drift_correction_pauses_without_discarding_the_original_light() {
+    let bench = bench(true, 0, &SOON).await;
+    bench.drift.store(200, Ordering::SeqCst);
+    bench.runs.start(target(vec![step(None, 0.5, 5)])).unwrap();
+    bench
+        .until(|_| bench.drift.load(Ordering::SeqCst) == 0)
+        .await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    let (run, why) = bench.paused().await;
+    assert!(why.unwrap().contains("centred"));
+    assert!((1..5).contains(&run.taken[0]));
+    assert_eq!(bench.files().len(), run.taken[0] as usize);
+    assert_eq!(bench.centerings().len(), 2);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slew_during_a_light_is_flagged_in_the_recording() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = bench.rig.get("camera").unwrap();
+    bench
+        .runs
+        .start(request(vec![step(None, 0.6, 1)], 1))
+        .unwrap();
+    bench.until(|_| camera.snapshot().running.is_some()).await;
+    bench
+        .command(
+            "mount",
+            DeviceCommand::Slew {
+                ra_hours: 4.,
+                dec_degrees: 20.,
+            },
+        )
+        .await;
+    bench.until(|r| r.stage.ended()).await;
+    assert!(camera.frame().unwrap().summary.mount_moved);
+    let entry = bench.rig.journal().last_of("frame_saved").unwrap().unwrap();
+    assert!(
+        matches!(entry.record, JournalRecord::FrameSaved { issued, frame: Some(f), .. } if f.capture_id == Some(issued) && f.mount_moved)
+    );
+    assert_eq!(bench.files().len(), 1);
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

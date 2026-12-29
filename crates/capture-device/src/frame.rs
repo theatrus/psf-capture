@@ -81,6 +81,8 @@ impl Frame {
             pixels: pixels.into(),
             sensor: shot.sensor,
             summary: FrameSummary {
+                capture_id: None,
+                mount_moved: false,
                 sequence: shot.sequence,
                 width: width as u32,
                 height: height as u32,

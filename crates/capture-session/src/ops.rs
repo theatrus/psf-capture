@@ -773,7 +773,7 @@ impl Operations {
         seconds: f64,
         image_type: ImageType,
         object: Option<String>,
-    ) -> Result<(), DeviceError> {
+    ) -> Result<capture_types::FrameSummary, DeviceError> {
         let expose = DeviceCommand::Expose {
             seconds,
             image_type,
@@ -781,7 +781,8 @@ impl Operations {
             object,
         };
         self.focus
-            .command_unless_stopped(&self.camera, expose, self.stops)
-            .await
+            .command_with_frame(&self.camera, expose, self.stops)
+            .await?
+            .ok_or_else(|| DeviceError::Failed("The camera returned no frame".into()))
     }
 }
