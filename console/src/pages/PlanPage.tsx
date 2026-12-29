@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { lazy, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { reserved } from '../reservations';
 import { pairDirector, refreshDirector, setDirector, startPlan, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
@@ -407,14 +407,19 @@ function SettingsForm({ director }: { director: DirectorState }) {
   );
 }
 
+const Routines = lazy(() => import('../components/Routines'));
+
 /** What PSF Guard plans for the rig, and the tie to it. */
 export default function PlanPage() {
   const { director, loaded } = useRig();
+  const [params] = useSearchParams();
   const mayConfigure = useMayConfigure();
   if (!director || !loaded) return <p className="empty">Connecting…</p>;
   const { link, plan, no_plan: why, settings } = director;
+  if (params.get('view') === 'routines') return <Routines camera={params.get('camera')} />;
   return (
     <div className="workspace director">
+      <Link className="tool-link" to="/plan?view=routines">Routines</Link>
       {link ? (
         <>
           <RunPart director={director} />

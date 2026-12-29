@@ -1,6 +1,7 @@
 import { TriangleAlert } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { RoutineReport } from '../components/RoutineProgress';
 import { getEvent } from '../api/client';
 import type { JournalEntry } from '../api/types';
 import { describe, measured, stepNames } from '../format';
@@ -29,6 +30,7 @@ function SingleEvent({ seq }: { seq: number }) {
         <>
           <p>{new Date(entry.at_ms).toLocaleString()} · {entry.device ?? 'Rig'}</p>
           <p>{describe(entry.record).text}</p>
+          {entry.record.kind === 'routine_progress' && <RoutineReport run={entry.record.run} />}
           {entry.record.kind === 'autofocus_finished' && entry.record.run.backlash && (
             <Suspense fallback={<p>Loading…</p>}><BacklashResults run={entry.record.run} /></Suspense>
           )}
@@ -60,7 +62,7 @@ export default function JournalPage() {
       seq, at, time, source, text, attention,
       file: 'file' in record,
       capture: record.kind === 'frame_saved' ? record.issued : undefined,
-      backlash: record.kind === 'autofocus_finished' && record.run.backlash,
+      details: record.kind === 'routine_progress' || (record.kind === 'autofocus_finished' && record.run.backlash),
       guide: record.kind === 'guiding_finished' && record.guiding.assistant ? record.guiding : undefined,
       search: `#${seq} ${time} ${source} ${text}`.toLowerCase(),
     };
@@ -95,7 +97,7 @@ export default function JournalPage() {
         <p className="empty">No matches</p>
       ) : (
         <ol className="journal" aria-label="Recent events">
-          {shown.map(({ seq, at, time, source, text, attention, capture, guide, backlash }) => (
+          {shown.map(({ seq, at, time, source, text, attention, capture, guide, details }) => (
             <li key={seq}>
               <time dateTime={at.toISOString()} title={at.toLocaleString()}>{time}</time>
               <span className="muted">#{seq}</span>
@@ -114,7 +116,7 @@ export default function JournalPage() {
               ) : (
                 <span className={attention ? 'attention' : undefined}>
                   {attention && <TriangleAlert size={16} aria-label="Alert" />}
-                  {backlash ? <Link to={`/journal?entry=${seq}`}>{text}</Link> : capture ? <Link to={`/run?capture=${capture}`}>{text}</Link> : text}
+                  {details ? <Link to={`/journal?entry=${seq}`}>{text}</Link> : capture ? <Link to={`/run?capture=${capture}`}>{text}</Link> : text}
                 </span>
               )}
             </li>

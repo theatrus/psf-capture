@@ -1717,10 +1717,9 @@ commands to the mount.
 
 ### Policies, hooks and routines
 
-**Proposed: PSF Capture has no sequence editor.** A N.I.N.A. sequence is a
-user-built program, and most of its fragility comes from that: order,
-nesting and triggers that the tool cannot check. PSF Capture splits the
-same needs three ways.
+**As built.** Local sequences describe exposures. Guard chooses plan
+lights. Both use checked [routines](../routines.md) for supporting work.
+The three kinds of control have separate jobs.
 
 - **The session** decides what to shoot. It is goal-driven: the Director
   shared core chooses the next exposure from the program and the rig's
@@ -1730,7 +1729,7 @@ same needs three ways.
   recenter on drift; flip timing; what to do when guiding or solving
   fails. A policy is settings on the rig, with inheritance from PSF
   Guard's project and rig scopes where Director already defines it.
-- **Routines** are the escape hatch. A routine is a named, ordered list of
+- **Routines** are named, ordered lists of
   operations with parameters: no loops and no conditions. Routines attach
   to hooks: session start and end, the seven Target Scheduler-style
   boundaries Director already uses (**Before Wait**, **After Wait**,
@@ -2831,10 +2830,11 @@ rig's own PHD2 logs.
   typed status report, and the tunnel from **Rigs › Live** to a rig.
 - The session executor and Director client: pairing, equipment reports,
   program, workloads, receipts, check-in, status and uploads; offline
-  work; reconcile. [They exist](#carrying-out-a-plan-as-built), without
-  hooks and rotation.
+  work and reconciliation. [Implementation](#carrying-out-a-plan-as-built)
+  includes target, light and wait hooks.
 - Hooks and routines, ad hoc runs on the executor, flats and darks. A
-  simple exposure run [exists already](#exposure-runs-as-built).
+  [local run](#exposure-runs-as-built) shares [checked routines](../routines.md)
+  with managed plans.
 - The guider: predictive PEC with its tests, and the guiding assistant.
 
 Exit: the Director plugin's 13-scenario host matrix passes against PSF

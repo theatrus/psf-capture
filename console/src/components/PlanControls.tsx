@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { pausePlan, resumePlan, stopPlan } from '../api/client';
 import type { PlanRun } from '../api/types';
@@ -6,7 +7,7 @@ import { reserved } from '../reservations';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
-export default function PlanControls({ run, busy = false }: { run: PlanRun; busy?: boolean }) {
+export default function PlanControls({ run, busy = false, children }: { run: PlanRun; busy?: boolean; children?: ReactNode }) {
   const { link, safety, automationHold, devices, director } = useRig();
   const taken = reserved(devices, director?.camera, director?.settings.guide?.settings.camera);
   const { sending, send, error } = useSend();
@@ -28,6 +29,7 @@ export default function PlanControls({ run, busy = false }: { run: PlanRun; busy
         )}
         <button type="button" disabled={blocked} title="Finish this frame and leave the mount in place"
           onClick={() => void send(stopPlan)}>Stop plan</button>
+        {children}
       </div>
       {error && <p className="command-error" role="alert">{error}</p>}
     </div>

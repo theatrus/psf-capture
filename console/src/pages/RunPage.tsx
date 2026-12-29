@@ -18,6 +18,8 @@ import RunRules from '../components/RunRules';
 import RunActions, { PlanActions } from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
+import { ManualRoutine, RoutineAction, RoutineStatus } from '../components/RoutineProgress';
+import { routineStatus } from '../routines';
 import TestFrame from '../components/TestFrame';
 import { focusEnded, guideDistance, guideEnded, guideStage, polarActive, runEnded, runTaken, stepName } from '../format';
 import { useCloudHold } from '../hooks/useCloudHold';
@@ -70,11 +72,17 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const cloud = useCloudHold(managed ? (plan.stage.stage === 'working' || plan.stage.stage === 'waiting' ? plan.cloud : undefined)
     : run?.stage.stage === 'running' ? run.cloud : undefined);
   const preview = activeLoop(rig.cameraLoops, camera.id);
+  const routine = rig.routines?.active.find(r => r.camera === camera.id && r.hook !== 'safe' && r.hook !== 'unsafe');
+  const review = rig.routines?.interrupted.find(r => r.camera === camera.id);
   const { now, next, tone } = preview ? {
     now: preview.stage.stage === 'finishing' ? 'Ending loop' : `Loop · ${preview.request.seconds} s`,
     next: preview.stage.stage === 'finishing' ? 'Manual' : `Preview #${preview.frames + (camera.running?.command === 'expose' ? 2 : 1)} · Unsaved`,
     tone: undefined,
-  } : cloud ?? loss ?? runState(rig, camera, showRun ? run : undefined);
+  } : cloud ?? loss ?? (routine ? routineStatus(routine, paused)
+    : review ? { now: 'Check equipment', next: 'Review ' + review.name, tone: 'paused' }
+    : runState(rig, camera, showRun ? run : undefined));
+  const action = routine ?? review;
+  const routineControl = action && mayOperate ? <RoutineAction run={action} /> : null;
   const held = rig.automationHold && !preview;
   const reservation = !held && !preview && !busy && (paused || mode === 'idle') &&
     equipment(rig.devices, camera.id, guide?.settings.camera).find(d => d.reservation);
@@ -100,13 +108,14 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
         </div>}
         {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
         {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
-        {!preview && !aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
+        {!preview && routineControl && mode === 'idle' && <div className="controls run-actions"><div className="row">{routineControl}</div></div>}
+        {!preview && !aligning && !action && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
           <TestFrame key={camera.id} camera={camera} blocked={busy} />
         )}
-        {!preview && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
+        {!preview && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy || !!review}>{routineControl}</PlanControls>}
         {!preview && active && mayOperate && (
-          <RunControls key={camera.id} run={run} busy={busy}>
-            {!focusing && <AbortControl device={camera} />}
+          <RunControls key={camera.id} run={run} busy={busy || !!review}>
+            {routineControl ?? (!focusing && <AbortControl device={camera} />)}
           </RunControls>
         )}
         {active && <RunProgress run={run} elapsed={elapsed} />}
@@ -194,6 +203,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       ) : (
         <h2>{planned ? 'Plan' : 'Sequence'}</h2>
       )}
+      <RoutineStatus camera={camera.id} toolbar />
       <RunGuide camera={camera} expected={planned ? plan.settings.guide?.settings.camera : active ? run.request.guide?.settings.camera : undefined} />
       {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
         <RunFocus camera={camera} run={active ? run : undefined} plan={planned && plan.run ? plan.run : undefined} busy={busy} />
@@ -205,6 +215,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {planned && plan.run && <RunRules key={`plan-${plan.run.started_at_ms}`} camera={camera.id} run={plan.run} settings={plan.settings} />}
       {active && <RunRules key={`run-${run.started_at_ms}`} camera={camera.id} run={run} settings={run.request} />}
       <DeviceAccess devices={equipment(devices, camera.id, guide)} offer={!!planned || !!active || tab === 'manual'} />
+      {tab === 'manual' && <ManualRoutine camera={camera.id} busy={busy} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (
@@ -251,7 +262,8 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const state = camera.state?.class === 'camera' ? camera.state : null;
   const frame = state?.last_frame;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
-  const busy = rig.link !== 'live' || aligning === camera.id || focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
+  const routineBusy = rig.routines?.active.some(r => r.camera === camera.id && r.hook !== 'safe' && r.hook !== 'unsafe');
+  const busy = rig.link !== 'live' || !!routineBusy || aligning === camera.id || focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
     devices.some((d) => camera.looks_through.includes(d.id) && (
       (d.class !== 'mount' && (!!d.running || !!d.held_by)) ||
       (d.state?.class === 'focuser' && d.state.moving) ||

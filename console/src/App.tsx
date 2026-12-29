@@ -91,9 +91,11 @@ function RunDraftProvider({ children }: { children: ReactNode }) {
 function Console() {
   const { link, loaded, session, run, liveError, automationHold } = useRig();
   const mayOperate = useMayOperate();
-  const page = useLocation().pathname.split('/')[1];
+  const { pathname, search } = useLocation();
+  const page = pathname.split('/')[1];
   const setup = SETUP.find(({ to }) => to === '/' + page);
-  const title = page === 'journal' ? 'Journal' : setup?.label;
+  const routines = page === 'plan' && new URLSearchParams(search).get('view') === 'routines';
+  const title = page === 'journal' ? 'Journal' : routines ? undefined : setup?.label;
   if ((liveRig() || session?.live) && (!session?.role || page === 'pair')) {
     return (
       <div className="app">

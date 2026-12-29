@@ -191,6 +191,17 @@ manual work. Pass `device` and the reservation's `id` to
 `POST /api/v1/automation/reservations/release`. The MCP tools are
 `reserve_device` and `release_device`.
 
+### Routines
+
+Open **Setup → Plan → Routines**. Pick a camera, select **New routine**
+and add steps. Leave **When** on **Manual only** or choose events.
+**Check** shows who handles each duty. **Save** applies the list.
+
+Use **Run → Manual → Run once** while idle or paused. Follow the
+current and next steps above the preview. **Cancel routine** ends the
+list. For a restart, use **Review**, inspect the equipment, then choose
+**Reviewed**. See [Routines](docs/routines.md) for triggers and results.
+
 ### Pause rules
 
 In **Run**, open **Pause rules**. Choose a rule, set **Minutes**, and

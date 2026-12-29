@@ -21,6 +21,7 @@ import type {
   CameraLoop,
   LoopRequest,
   RigReport,
+  RoutineBook, RoutineRun, RoutineState, InvokeRoutine,
   TimingReport,
   SavedSequence,
   SavedCapture,
@@ -122,7 +123,18 @@ export function listCaptures(camera?: DeviceId, before?: number) {
 
 export const EVENTS_URL = `${API}/events`;
 
-/** Who this browser is to the daemon. */
+function routineAction<T>(path: string, body: unknown, method = 'POST') {
+  return request<T>('/routines' + path, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+export const getRoutines = () => request<RoutineState>('/routines');
+export const saveRoutines = (book: RoutineBook) => routineAction<RoutineState>('', book, 'PUT');
+export const checkRoutines = (book: RoutineBook) => routineAction<RoutineState>('/check', book);
+export const runRoutine = (choice: InvokeRoutine) => routineAction<RoutineRun>('/start', choice);
+export const cancelRoutine = (id: string) => routineAction<RoutineRun>('/cancel', { id });
+export const reviewRoutine = (id: string) => routineAction<RoutineRun>('/ack', { id });
+
 export const getTimings = (setup?: number) => request<TimingReport>(setup == null ? '/timings' : `/timings?setup=${setup}`);
 export const getEvent = async (seq: number) => {
   const [entry] = await request<JournalEntry[]>(`/journal?limit=1&before=${seq + 1}`);
@@ -130,6 +142,8 @@ export const getEvent = async (seq: number) => {
   return entry;
 };
 export const getReport = () => request<RigReport>('/report');
+
+/** Who this browser is to the daemon. */
 export const getSession = () => request<Session>(SESSION);
 export const listSessions = () => request<SignedInDevice[]>('/session/devices');
 export const endSession = (id: string) =>

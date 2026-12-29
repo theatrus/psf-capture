@@ -2404,3 +2404,87 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
 .driver-bits button { min-height: 2.75rem; min-width: 4.5rem; }
 .driver-selection { overflow-wrap: anywhere; }
 .driver-result span { color: var(--color-text-secondary); }
+
+/* Routines live in setup. Run keeps the current step and a single way to interrupt it. */
+.routine-heading, .routine-library > .row, .routine-live > .row { align-items: center; }
+.routine-heading h2 { margin-right: auto; font-size: 1.15rem; }
+.routine-heading select { flex: 1 1 14rem; max-width: 21rem; }
+.routine-heading select, .manual-routine select { min-width: 0; }
+.manual-routine select { max-width: 100%; }
+.routine-library > .row h3, .routine-live > .row strong { margin-right: auto; }
+.routine-work, .routine-side, .routine-item, .routine-live, .routine-report, .manual-routine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .65rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  align-content: start;
+}
+.routine-work, .routine-side { gap: 1rem; }
+.routine-work { align-items: start; }
+.routine-item, .manual-routine {
+  padding-top: .7rem;
+  border-top: 1px solid var(--color-row-divider);
+}
+.routine-item .row { align-items: center; }
+.routine-item .row button:first-child { color: var(--color-primary); }
+.routine-editor { container: routine / inline-size; align-items: end; }
+.routine-editor :is(input:not([type=checkbox]), select) { width: 100%; min-width: 0; }
+.routine-editor > button { justify-self: start; }
+.routine-editor fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(10.5rem, 100%), 1fr));
+  column-gap: .6rem;
+  min-width: 0;
+  margin: 0 0 .55rem;
+  border: 0;
+  padding: 0;
+}
+.routine-editor legend, .routine-report p, .routine-duties dt { font-size: .83rem; color: var(--color-text-secondary); }
+.routine-boundaries > summary, .routine-item > summary, .routine-side summary, .manual-routine summary {
+  min-height: var(--control-height);
+  line-height: 1.45;
+  padding-block: .55rem;
+}
+.routine-boundaries summary span, .routine-side summary span { margin-left: .55rem; font-size: .83rem; }
+.routine-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--color-row-divider);
+}
+.routine-operation {
+  display: grid;
+  grid-template-columns: 1.3rem minmax(0, 1fr) repeat(3, var(--control-height));
+  align-items: center;
+  gap: .4rem;
+}
+.routine-operation span { text-align: center; color: var(--color-text-secondary); }
+.routine-operation button { padding-inline: 0; min-width: 0; }
+.routine-inputs { display: grid; gap: .6rem; align-items: end; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.routine-save { padding-top: .75rem; border-top: 1px solid var(--color-row-divider); }
+.routine-duties { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: .6rem 1rem; margin: .85rem 0 0; }
+.routine-duties dd { margin: 0; }
+.routine-live {
+  padding: .75rem;
+  border: 1px solid var(--color-primary);
+  border-radius: .5rem;
+  background: var(--color-bg-secondary);
+}
+.routine-report ol, .manual-routine ol, .routine-item ol { margin: 0; padding-left: 1.45rem; }
+.routine-report li + li { margin-top: .45rem; }
+.routine-report li span { display: block; color: var(--color-text-secondary); font-size: .8rem; }
+.routine-report li[aria-current] { color: var(--color-primary); }
+.routine-report .command-error { color: var(--color-status-bad); }
+.manual-routine select { flex: 1 1 8rem; }
+.manual-routine .row > p, .routine-item .row > p { flex-basis: 100%; }
+.manual-routine .tool-link { justify-self: start; }
+@container page (min-width: 48rem) {
+  .routine-work { grid-template-columns: minmax(0, 1fr) minmax(18rem, 36%); }
+}
+@container routine (max-width: 21rem) {
+  .routine-operation { grid-template-columns: 1.3rem 1fr repeat(3, var(--control-height)); }
+  .routine-operation select { grid-column: 2 / -1; }
+  .routine-operation button:first-of-type { grid-column: 3; }
+}

@@ -5003,3 +5003,73 @@ async fn routine_safety_snapshot_waits_for_the_park_and_recovery_never_resumes()
     b.safety.close();
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn routine_cools_then_dithers_without_unbudgeted_frames() {
+    use RoutineHook::*;
+    let b = bench(true, 0, &SOON).await;
+    b.runs
+        .save_routines(book(vec![
+            routine(
+                "Chill",
+                vec![SessionStart],
+                vec![RoutineStep::Cool {
+                    policy: cooled(15).cooling.unwrap(),
+                }],
+            ),
+            routine(
+                "Shift",
+                vec![AfterEachExposure],
+                vec![RoutineStep::Dither { pixels: 2. }],
+            ),
+        ]))
+        .unwrap();
+    refused(b.runs.start(guided(2, Some(1))), "dither");
+    let mut twice = guided(2, None);
+    twice.cooling = cooled(10).cooling;
+    refused(b.runs.start(twice), "cool");
+    b.runs.start(guided(2, None)).unwrap();
+    b.complete_lights(2).await;
+    let state = b.runs.routines().unwrap();
+    assert_eq!(state.recent.len(), 3, "{state:?}");
+    assert!(
+        state
+            .recent
+            .iter()
+            .all(|r| matches!(r.stage, RoutineStage::Complete {}))
+    );
+    assert_eq!(
+        b.rig
+            .get("camera")
+            .unwrap()
+            .frame()
+            .unwrap()
+            .sensor
+            .target_c,
+        Some(0.)
+    );
+    assert_eq!(b.story().iter().filter(|&&s| s == "dithered").count(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn routine_focus_uses_the_session_camera_before_the_first_light() {
+    let b = bench(false, 0, &SOON).await;
+    b.runs
+        .save_routines(book(vec![routine(
+            "Focus",
+            vec![RoutineHook::SessionStart],
+            vec![RoutineStep::Autofocus { request: sweep() }],
+        )]))
+        .unwrap();
+    b.runs.start(request(vec![step(None, 0.2, 2)], 1)).unwrap();
+    b.complete_lights(2).await;
+    let state = b.runs.routines().unwrap();
+    assert_eq!(state.recent.len(), 1);
+    assert_eq!(state.recent[0].results[0].result, "Focused");
+    assert!(matches!(
+        b.focus.latest().unwrap().stage,
+        AutofocusStage::Focused { .. }
+    ));
+    b.rig.shutdown(Duration::from_secs(5));
+}

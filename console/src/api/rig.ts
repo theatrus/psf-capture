@@ -1,5 +1,5 @@
 import { ApiError, EVENTS_URL, getJournal, getSession, liveRig, signIn, signOut } from './client';
-import type { AutomationHold, CameraLoop, GuideDarks, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
+import type { RoutineRun, RoutineState, AutomationHold, CameraLoop, GuideDarks, AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, PolarAlignment, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -25,6 +25,7 @@ export interface RigState {
   polar: PolarAlignment | null;
   /** Each camera's exposure run: the one under way, or the last one. */
   automationHold: AutomationHold | null;
+  routines?: RoutineState;
   cameraLoops: readonly CameraLoop[];
   guideDarks: GuideDarks;
   exposureRuns: readonly ExposureRun[];
@@ -41,6 +42,26 @@ export interface RigState {
 }
 
 export const JOURNAL_KEPT = 300;
+
+// The daemon sends a full snapshot on reconnect. Fold subsequent journal
+// updates by invocation ID so a past run can never cancel a newer one.
+export function withProgress(state: RoutineState, run: RoutineRun): RoutineState {
+  const other = (r: RoutineRun) => r.id !== run.id;
+  const next = {
+    ...state,
+    active: state.active.filter(other),
+    interrupted: state.interrupted.filter(other),
+    recent: state.recent.filter(other),
+  };
+  if (run.stage.stage === 'running' || run.stage.stage === 'cancelling') {
+    next.active.unshift(run);
+  } else if (run.stage.stage === 'interrupted' && !run.acknowledged_by) {
+    next.interrupted.unshift(run);
+  } else {
+    next.recent = [run, ...next.recent].slice(0, 16);
+  }
+  return next;
+}
 /** As many as the daemon keeps. */
 const STEPS_KEPT = 120;
 const RETRY_MS = 3000;
@@ -229,11 +250,20 @@ export class RigStore {
       if (event.version > this.version && event.entry.record.kind === 'filter_offsets_set') {
         this.set({ offsets: event.entry.record.profiles });
       }
+      const { routines } = this.state;
+      const { record } = event.entry;
+      if (event.version > this.version && routines) {
+        if (record.kind === 'routines_changed') {
+          this.set({ routines: { ...routines, book: record.book, duties: [] } });
+        } else if (record.kind === 'routine_progress') {
+          this.set({ routines: withProgress(routines, record.run) });
+        }
+      }
       this.addEntries([event.entry]);
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, exposureRuns, automationHold: event.automation_hold ?? null, cameraLoops: event.camera_loops ?? [], guideDarks: event.guide_darks ?? { items: [], job: null, problem: null }, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, polar: event.polar ?? null, exposureRuns, automationHold: event.automation_hold ?? null, routines: event.routines, cameraLoops: event.camera_loops ?? [], guideDarks: event.guide_darks ?? { items: [], job: null, problem: null }, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {

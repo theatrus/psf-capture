@@ -27,6 +27,35 @@ describe('RigStore', () => {
 
   const guide = () => store.getState().devices.find((d) => d.id === 'guide');
 
+  it('keeps routine results separate across cancel, reconnect and review', () => {
+    const stream = FakeEventSource.last;
+    const steps = [{ op: 'snapshot' }];
+    const named = { camera: 'main', name: 'Inspect', hooks: [], steps };
+    const running = { ...named, id: 'old', stage: { stage: 'running' }, results: [], acknowledged_by: null };
+    const state = { book: { revision: 1, routines: [named] }, duties: [], active: [running], recent: [], interrupted: [] };
+    const emit = (version: number, run: object) => stream.send({ version, type: 'journal',
+      entry: { ...entry(version), record: { kind: 'routine_progress', run } },
+    });
+    stream.send({ version: 6, type: 'snapshot', routines: state, devices: [camera(null)] });
+    emit(7, { ...running, stage: { stage: 'cancelling' } });
+    emit(8, { ...running, stage: { stage: 'cancelled' } });
+    expect(store.getState().routines).toMatchObject({ active: [], recent: [{ id: 'old', stage: { stage: 'cancelled' } }] });
+    const again = { ...running, id: 'new' };
+    emit(9, again);
+    const interrupted = { ...again, stage: { stage: 'interrupted', reason: 'Verify' } };
+    stream.send({ version: 14, type: 'snapshot', devices: [], routines: {
+      ...state, active: [], interrupted: [interrupted],
+    } });
+    emit(11, again);
+    expect(store.getState().routines).toMatchObject({ active: [], interrupted: [{ id: 'new' }] });
+    emit(15, { ...interrupted, acknowledged_by: { source: 'console' } });
+    expect(store.getState().routines).toMatchObject({ active: [], interrupted: [], recent: [{ id: 'new' }] });
+    stream.send({ version: 16, type: 'journal', entry: { ...entry(16),
+      record: { kind: 'routines_changed', book: { revision: 2, routines: [] } },
+    } });
+    expect(store.getState().routines?.book).toEqual({ revision: 2, routines: [] });
+  });
+
   it('starts from the snapshot, applies changes and names the run', () => {
     expect(store.getState().loaded).toBe(false);
     FakeEventSource.last.send({ version: 5, type: 'snapshot', devices: [camera(null)] }, 'beef');
