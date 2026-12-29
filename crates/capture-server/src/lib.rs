@@ -52,6 +52,7 @@
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
 //! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
+//! | `POST /api/v1/setup/discover` | Find available drivers for Setup. Configure role only |
 //! | `GET /api/v1/director` | Whether the rig is paired with PSF Guard, and what that plans |
 //! | `POST /api/v1/director/pair` | Pair it, with a code from PSF Guard; needs the configure role |
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
@@ -167,6 +168,11 @@ pub trait Equipment: Send + Sync {
     /// Looks for equipment, for as long as that takes. The rig's cameras,
     /// focuser and wheel are let go meanwhile.
     fn search(&self) -> Result<FoundEquipment, String>;
+    /// Discover device drivers without connecting to any device.
+    fn discover(
+        &self,
+        request: capture_types::Discovery,
+    ) -> Result<Vec<capture_types::FoundDriver>, String>;
 }
 
 #[derive(Clone)]
@@ -417,6 +423,7 @@ pub fn router(state: AppState) -> Router {
         .route("/safety/test", post(test_source))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
+        .route("/setup/discover", post(discover_equipment))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
         .route("/log", get(log_lines))
@@ -629,6 +636,21 @@ async fn change_setup(
     let changed = changed.map_err(|e| ApiError::Internal(e.to_string()))?;
     let rejected = |why| ApiError::Device(DeviceError::Rejected(why));
     Ok(ok(changed.map_err(rejected)?))
+}
+
+async fn discover_equipment(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::Discovery>, JsonRejection>,
+) -> ApiResult<Vec<capture_types::FoundDriver>> {
+    let equipment = equipment(&s, &headers)?;
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    at_rest(&s, true)?;
+    let found = tokio::task::spawn_blocking(move || equipment.discover(request)).await;
+    let found = found.map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(
+        found.map_err(|e| ApiError::Device(DeviceError::Failed(e)))?
+    ))
 }
 
 async fn search_equipment(
@@ -2257,6 +2279,12 @@ mod tests {
             Ok(self.state())
         }
 
+        fn discover(
+            &self,
+            _: capture_types::Discovery,
+        ) -> Result<Vec<capture_types::FoundDriver>, String> {
+            Ok(vec![])
+        }
         fn search(&self) -> Result<FoundEquipment, String> {
             Err("No workers".into())
         }
@@ -2310,6 +2338,11 @@ mod tests {
         for (method, path, body) in [
             ("PUT", "/setup", wheel(json!([]))),
             ("POST", "/setup/search", None),
+            (
+                "POST",
+                "/setup/discover",
+                Some(json!({"via":"alpaca","address":null})),
+            ),
         ] {
             let (status, v) = call(&app, method, &format!("/api/v1{path}"), body).await;
             assert_eq!(status, StatusCode::CONFLICT, "{v}");

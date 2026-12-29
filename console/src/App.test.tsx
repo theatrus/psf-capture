@@ -1528,6 +1528,10 @@ describe('the console', () => {
       'api/v1/session': { accounts: false, name: null, role },
       'api/v1/setup': { setup: NO_SETUP, fixed: null, problem: null, ...state },
       'api/v1/setup/search': found,
+      'api/v1/setup/discover': [
+        { class: 'camera', name: 'Scope camera', driver: { via: 'alpaca', device: { address: 'scope:11111', number: 2 } } },
+        { class: 'focuser', name: 'Other device', driver: { via: 'alpaca', device: { address: 'scope:11111', number: 3 } } },
+      ],
     };
     const fetch = vi.fn((url: string, init?: RequestInit) => {
       void init;
@@ -1537,12 +1541,38 @@ describe('the console', () => {
     return fetch;
   }
 
+  it('uses discovered or manual Alpaca devices without mixing in native selectors', async () => {
+    const user = userEvent.setup();
+    const fetch = stubSetup({ setup: { ...NO_SETUP, main_camera: { model: 'ASI', serial: '123', direct_usb: true } } });
+    open('/setup', []);
+    await user.selectOptions(await screen.findByLabelText('Main camera driver'), 'alpaca');
+    expect(screen.queryByLabelText('Main camera serial')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Scan LAN' }));
+    const scan = fetch.mock.calls.find(([url]) => url.endsWith('setup/discover'))!;
+    expect(JSON.parse(scan[1]!.body as string)).toEqual({ via: 'alpaca', address: null });
+    expect(screen.queryByText('Other device')).toBeNull();
+    await user.click(await screen.findByRole('button', { name: /Scope camera/ }));
+    expect(screen.getByLabelText('Main camera address')).toHaveValue('scope:11111');
+    expect(screen.getByLabelText('Main camera number')).toHaveValue(2);
+    await user.click(screen.getByLabelText('Filter wheel'));
+    await user.selectOptions(screen.getByLabelText('Wheel driver'), 'alpaca');
+    await user.type(screen.getByLabelText('Wheel address'), 'wheel:9999');
+    await user.click(screen.getByRole('button', { name: 'Save & connect' }));
+    const sent = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(JSON.parse(sent[1]!.body as string)).toEqual({
+      ...NO_SETUP,
+      main_camera: { driver: { via: 'alpaca', device: { address: 'scope:11111', number: 2 } },
+        model: 'Scope camera', serial: null, direct_usb: false },
+      filter_wheel: { driver: { via: 'alpaca', device: { address: 'wheel:9999', number: 0 } }, serial: null, filters: [] },
+    });
+  });
+
   it('sets up a rig from what the search finds', async () => {
     const user = userEvent.setup();
     const fetch = stubSetup();
     open('/devices', []);
     await user.click(await screen.findByRole('link', { name: 'Set up' }));
-    await user.click(await screen.findByRole('button', { name: 'Scan devices' }));
+    await user.click(await screen.findByRole('button', { name: 'Scan USB' }));
     expect(await screen.findByText('Serial ports: COM4 (iOptron)')).toBeInTheDocument();
     expect(screen.getByText(/The ZWO SDK is not at/)).toBeInTheDocument();
 

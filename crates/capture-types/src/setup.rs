@@ -4,6 +4,47 @@
 use crate::FocusDirection;
 use serde::{Deserialize, Serialize};
 
+/// None on a part selects its native regain driver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DriverChoice {
+    Alpaca { device: crate::AlpacaAddress },
+}
+
+impl DriverChoice {
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Alpaca { device } => device.check(),
+        }
+    }
+    fn same_device(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Alpaca { device: a }, Self::Alpaca { device: b }) => {
+                a.number == b.number && a.address.eq_ignore_ascii_case(&b.address)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Discovery {
+    /// No address means an explicit local subnet discovery request.
+    Alpaca { address: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FoundDriver {
+    pub class: crate::DeviceClass,
+    pub name: String,
+    pub driver: DriverChoice,
+}
+
 /// The rig's equipment. A part that is not given is not in the rig.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -26,9 +67,9 @@ pub struct Setup {
     pub mount: Option<MountSetup>,
     pub main_camera: Option<CameraSetup>,
     pub guide_camera: Option<CameraSetup>,
-    /// A ZWO EAF.
+    /// An absolute focuser.
     pub focuser: Option<FocuserSetup>,
-    /// A ZWO EFW.
+    /// A filter wheel.
     pub filter_wheel: Option<FilterWheelSetup>,
 }
 
@@ -131,6 +172,9 @@ fn five() -> u32 {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CameraSetup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub driver: Option<DriverChoice>,
     /// Its name as the search lists it, such as "ZWO ASI2600MM Pro".
     pub model: String,
     /// Needed only to tell two cameras of one model apart.
@@ -146,6 +190,9 @@ pub struct CameraSetup {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct FocuserSetup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub driver: Option<DriverChoice>,
     /// Needed only when more than one is connected.
     #[serde(default)]
     pub serial: Option<String>,
@@ -162,6 +209,9 @@ pub struct FocuserSetup {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct FilterWheelSetup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub driver: Option<DriverChoice>,
     /// Needed only when more than one is connected.
     #[serde(default)]
     pub serial: Option<String>,
@@ -243,11 +293,25 @@ impl Setup {
         ] {
             let Some(camera) = camera else { continue };
             text(&format!("{what} model"), &camera.model)?;
+            if let Some(driver) = &camera.driver {
+                driver.check()?;
+                if camera.serial.is_some() || camera.direct_usb {
+                    return Err("Serial and USB settings require a native camera".into());
+                }
+            }
             if let Some(serial) = &camera.serial {
                 text(&format!("{what} serial"), serial)?;
             }
         }
         if let (Some(main), Some(guide)) = (&self.main_camera, &self.guide_camera)
+            && let (Some(a), Some(b)) = (&main.driver, &guide.driver)
+            && a.same_device(b)
+        {
+            return Err("Use different main and guide cameras".into());
+        }
+        if let (Some(main), Some(guide)) = (&self.main_camera, &self.guide_camera)
+            && main.driver.is_none()
+            && guide.driver.is_none()
             && main.model == guide.model
         {
             if main.serial.is_none() || guide.serial.is_none() {
@@ -257,10 +321,24 @@ impl Setup {
                 return Err("The main camera and the guide camera have the same serial".into());
             }
         }
+        if let Some(f) = &self.focuser
+            && let Some(driver) = &f.driver
+        {
+            driver.check()?;
+            if f.serial.is_some() {
+                return Err("Serial requires a native focuser".into());
+            }
+        }
         if let Some(serial) = self.focuser.as_ref().and_then(|f| f.serial.as_ref()) {
             text("the focuser's serial", serial)?;
         }
         if let Some(wheel) = &self.filter_wheel {
+            if let Some(driver) = &wheel.driver {
+                driver.check()?;
+                if wheel.serial.is_some() {
+                    return Err("Serial requires a native wheel".into());
+                }
+            }
             if let Some(serial) = &wheel.serial {
                 text("the filter wheel's serial", serial)?;
             }
@@ -364,6 +442,18 @@ mod tests {
     fn mount(connection: Value) -> Value {
         json!({"mount": {"make": "ioptron", "connection": connection,
                          "latitude": 40.0, "longitude": -75.0}})
+    }
+
+    #[test]
+    fn network_cameras_are_identified_by_endpoint_and_device_number() {
+        let camera = |address: &str, number: u32| json!({"model":"Same","driver":{"via":"alpaca","device":{"address":address,"number":number}}});
+        let pair = |host: &str, number: u32| json!({"main_camera":camera("Scope:11111",1),"guide_camera":camera(host,number)});
+        assert!(check(pair("scope:11111", 1)).is_err());
+        assert!(check(pair("scope:11111", 2)).is_ok());
+        assert!(check(pair("user@host:1234", 0)).is_err());
+        let mut both = camera("scope:11111", 0);
+        both["direct_usb"] = json!(true);
+        assert!(check(json!({"main_camera":both})).is_err());
     }
 
     #[test]

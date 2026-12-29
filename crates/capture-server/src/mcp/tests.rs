@@ -152,6 +152,7 @@ fn tool_for(route: &str) -> &'static str {
         "GET /setup" => "get_setup",
         "PUT /setup" => "change_setup",
         "POST /setup/search" => "find_equipment",
+        "POST /setup/discover" => "discover_drivers",
         "POST /stop" => "stop_all",
         "GET /journal" => "get_journal",
         "GET /log" => "get_log",

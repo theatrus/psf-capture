@@ -1,3 +1,4 @@
+import DriverFields from '../components/DriverFields';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -179,29 +180,33 @@ function CameraPart(props: {
   const { name, camera, found, onChange } = props;
   return (
     <Part name={name} on={camera.on} onSwitch={(on) => onChange({ ...camera, on })}>
-      <div className="row">
-        <Text
-          label={`${name} model`}
-          placeholder="ZWO ASI2600MM Pro"
-          value={camera.model}
-          choices={[...new Set(found.cameras.map((c) => c.model))]}
-          onChange={(model) => onChange(withModel(camera, model, found.cameras))}
-        />
-        <Text
-          label={`${name} serial`}
-          placeholder="For identical models"
-          value={camera.serial}
-          onChange={(serial) => onChange({ ...camera, serial })}
-        />
-      </div>
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={camera.direct}
-          onChange={(e) => onChange({ ...camera, direct: e.target.checked })}
-        />
-        Direct USB
-      </label>
+      <DriverFields kind="camera" name={name} native="regain" driver={camera.driver}
+        onChange={(driver) => onChange({ ...camera, driver })} />
+      {camera.driver.via === 'native' && <>
+        <div className="row">
+          <Text
+            label={`${name} model`}
+            placeholder="ZWO ASI2600MM Pro"
+            value={camera.model}
+            choices={[...new Set(found.cameras.map((c) => c.model))]}
+            onChange={(model) => onChange(withModel(camera, model, found.cameras))}
+          />
+          <Text
+            label={`${name} serial`}
+            placeholder="For identical models"
+            value={camera.serial}
+            onChange={(serial) => onChange({ ...camera, serial })}
+          />
+        </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={camera.direct}
+            onChange={(e) => onChange({ ...camera, direct: e.target.checked })}
+          />
+          Direct USB
+        </label>
+      </>}
     </Part>
   );
 }
@@ -248,7 +253,7 @@ function Form({ state }: { state: SetupState }) {
           />
           {!draft.simulate && (
             <button type="button" onClick={() => void search.send(async () => setFound(await findEquipment()))}>
-              {search.sending ? 'Scanning…' : 'Scan devices'}
+              {search.sending ? 'Scanning…' : 'Scan USB'}
             </button>
           )}
         </div>
@@ -259,7 +264,7 @@ function Form({ state }: { state: SetupState }) {
         )}
         {!draft.simulate && (
           <>
-            <p className="muted">Scanning briefly disconnects devices and turns off cooling.</p>
+            <p className="muted">USB scan disconnects devices and stops cooling.</p>
             {found && (
               <div role="status" className="setup-found">
                 {foundLines(found).map((line) => (
@@ -322,21 +327,22 @@ function Form({ state }: { state: SetupState }) {
                 />
               </div>
               <p className="muted">
-                Use negative values for south and west. If the daemon fails, slewing stops immediately.
-                After timeout, tracking stops. With roof control enabled, the mount parks and the roof closes.
+                South and west use negative values. The watchdog stops slews on disconnect and tracking after timeout.
               </p>
             </Part>
             <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />
             <CameraPart name="Guide camera" camera={guide} found={known} onChange={(to) => change({ guide: to })} />
-            <Part name="ZWO focuser (EAF)" on={focuser.on} onSwitch={(on) => setFocuser({ on })}>
+            <Part name="Focuser" on={focuser.on} onSwitch={(on) => setFocuser({ on })}>
+              <DriverFields kind="focuser" name="Focuser" native="ZWO EAF" driver={focuser.driver}
+                onChange={(driver) => setFocuser({ driver })} />
               <div className="row">
-                <Text
+                {focuser.driver.via === 'native' && <Text
                   label="Focuser serial"
                   placeholder="Optional"
                   value={focuser.serial}
                   choices={known.focusers}
                   onChange={(serial) => setFocuser({ serial })}
-                />
+                />}
                 <Select
                   label="Final approach"
                   value={focuser.approach}
@@ -356,15 +362,17 @@ function Form({ state }: { state: SetupState }) {
                 Set overshoot above measured backlash.
               </p>
             </Part>
-            <Part name="ZWO filter wheel (EFW)" on={wheel.on} onSwitch={(on) => setWheel({ on })}>
+            <Part name="Filter wheel" on={wheel.on} onSwitch={(on) => setWheel({ on })}>
+              <DriverFields kind="filter_wheel" name="Wheel" native="ZWO EFW" driver={wheel.driver}
+                onChange={(driver) => setWheel({ driver })} />
               <div className="row">
-                <Text
+                {wheel.driver.via === 'native' && <Text
                   label="Wheel serial"
                   placeholder="Optional"
                   value={wheel.serial}
                   choices={known.filter_wheels}
                   onChange={(serial) => setWheel({ serial })}
-                />
+                />}
                 <Text
                   label="Filter order"
                   placeholder="L, R, G, B"
@@ -380,12 +388,8 @@ function Form({ state }: { state: SetupState }) {
         )}
         {(draft.simulate || main.on) && (
           <Part name={draft.simulate ? 'Rotator' : 'Alpaca rotator'} on={rotator.on} onSwitch={(on) => setRotator({ on })}>
-            {!draft.simulate && (
-              <div className="row">
-                <Text label="Host and port" placeholder="192.168.1.10:11111" value={rotator.address} onChange={(address) => setRotator({ address })} />
-                <Text label="Device number" value={rotator.number} onChange={(number) => setRotator({ number })} />
-              </div>
-            )}
+            {!draft.simulate && <DriverFields name="Rotator" kind="rotator" driver={{ via: 'alpaca', address: rotator.address, number: rotator.number, name: '' }}
+              onChange={({ address, number }) => setRotator({ address, number })} />}
             <div className="row">
               <Text label="Min angle (°)" value={rotator.min} onChange={(min) => setRotator({ min })} />
               <Text label="Max angle (°)" value={rotator.max} onChange={(max) => setRotator({ max })} />

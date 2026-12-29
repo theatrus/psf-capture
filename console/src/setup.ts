@@ -1,5 +1,6 @@
 import type {
   CameraSetup,
+  DriverChoice,
   FocusDirection,
   FoundCamera,
   FoundEquipment,
@@ -48,11 +49,26 @@ export interface SetupDraft {
   };
   main: CameraDraft;
   guide: CameraDraft;
-  focuser: { on: boolean; serial: string; approach: FocusDirection; overshoot: string };
-  wheel: { on: boolean; serial: string; filters: string };
+  focuser: { on: boolean; driver: DriverDraft; serial: string; approach: FocusDirection; overshoot: string };
+  wheel: { on: boolean; driver: DriverDraft; serial: string; filters: string };
 }
 
+export interface DriverDraft {
+  via: DriverChoice['via'] | 'native';
+  address: string;
+  number: string;
+  name: string;
+}
+
+export const driverDraft = (driver?: DriverChoice, name = ''): DriverDraft => ({
+  via: driver?.via ?? 'native',
+  address: driver?.device.address ?? '',
+  number: String(driver?.device.number ?? 0),
+  name: driver ? name : '',
+});
+
 export interface CameraDraft {
+  driver: DriverDraft;
   on: boolean;
   model: string;
   serial: string;
@@ -61,7 +77,8 @@ export interface CameraDraft {
 
 const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   on: camera !== null,
-  model: camera?.model ?? '',
+  driver: driverDraft(camera?.driver, camera?.model),
+  model: camera?.driver ? '' : camera?.model ?? '',
   serial: camera?.serial ?? '',
   direct: camera?.direct_usb ?? false,
 });
@@ -115,12 +132,14 @@ export function draftOf({ simulate, rotator, clearance, optics, mount, main_came
     guide: cameraDraft(guide_camera),
     focuser: {
       on: focuser !== null,
+      driver: driverDraft(focuser?.driver),
       serial: focuser?.serial ?? '',
       approach: focuser?.approach ?? 'outward',
       overshoot: String(focuser?.overshoot ?? 100),
     },
     wheel: {
       on: filter_wheel !== null,
+      driver: driverDraft(filter_wheel?.driver),
       serial: filter_wheel?.serial ?? '',
       filters: filter_wheel?.filters.join(', ') ?? '',
     },
@@ -141,8 +160,23 @@ function whole(text: string, what: string): number {
   return Number(text);
 }
 
-const cameraOf = ({ on, model, serial, direct }: CameraDraft): CameraSetup | null =>
-  on ? { model: model.trim(), serial: serial.trim() || null, direct_usb: direct } : null;
+export function driverOf(d: DriverDraft): DriverChoice | undefined {
+  if (d.via === 'native') return undefined;
+  if (!d.address.trim()) throw new Error('Enter host and port');
+  return { via: d.via, device: { address: d.address.trim(), number: whole(d.number, 'Device number') } };
+}
+
+function cameraOf({ on, model, serial, direct, driver }: CameraDraft): CameraSetup | null {
+  if (!on) return null;
+  const selected = driverOf(driver);
+  if (selected) return { model: driver.name.trim() || `Alpaca camera #${driver.number}`, driver: selected, serial: null, direct_usb: false };
+  return { model: model.trim(), serial: serial.trim() || null, direct_usb: direct };
+}
+
+function accessory(driver: DriverDraft, serial: string) {
+  const selected = driverOf(driver);
+  return selected ? { driver: selected, serial: null } : { serial: serial.trim() || null };
+}
 
 function connectionOf({ by, port, baud, address }: SetupDraft['mount']): MountConnection {
   switch (by) {
@@ -236,14 +270,14 @@ export function setupOf({ simulate, rotator, clearance, optics, mount, main, gui
     guide_camera: cameraOf(guide),
     focuser: focuser.on
       ? {
-          serial: focuser.serial.trim() || null,
+          ...accessory(focuser.driver, focuser.serial),
           approach: focuser.approach,
           overshoot: whole(focuser.overshoot, 'The overshoot'),
         }
       : null,
     filter_wheel: wheel.on
       ? {
-          serial: wheel.serial.trim() || null,
+          ...accessory(wheel.driver, wheel.serial),
           filters: wheel.filters.trim() ? wheel.filters.split(',').map((name) => name.trim()) : [],
         }
       : null,

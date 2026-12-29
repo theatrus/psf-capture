@@ -1,5 +1,7 @@
 //! ASCOM Alpaca devices. The device owner runs the blocking client.
 //! Only connected hardware receives motion commands.
+mod discovery;
+pub use discovery::discover;
 mod imagebytes;
 mod rotator;
 mod wire;
@@ -8,7 +10,20 @@ pub use rotator::Rotator;
 use capture_device::{DeviceError, Driver};
 use capture_types::AlpacaAddress;
 
-pub fn camera(name: String, address: &AlpacaAddress) -> Result<impl Driver, DeviceError> {
+pub fn camera(name: String, address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
     let api = wire::Api::new(address, "camera", 4)?;
     Ok(capture_driver_ascom::Camera::new(name, api))
+}
+
+pub fn focuser(address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
+    let api = wire::Api::new(address, "focuser", 4)?;
+    Ok(capture_driver_ascom::Focuser::new(api))
+}
+
+pub fn wheel(
+    address: &AlpacaAddress,
+    names: Vec<String>,
+) -> Result<impl Driver + use<>, DeviceError> {
+    let api = wire::Api::new(address, "filterwheel", 3)?;
+    Ok(capture_driver_ascom::FilterWheel::new(api, names))
 }

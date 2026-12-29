@@ -5,7 +5,9 @@ use capture_types::Backend;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
+mod accessories;
 mod camera;
+pub use accessories::{FilterWheel, Focuser};
 pub use camera::Camera;
 
 pub type Result<T> = std::result::Result<T, DeviceError>;

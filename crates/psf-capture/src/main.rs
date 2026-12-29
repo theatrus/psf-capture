@@ -518,6 +518,7 @@ impl RunArgs {
         let (mount, regain) = (&self.mount, &self.regain);
         let camera = |model: &Option<String>, serial: &Option<String>, direct_usb| {
             model.clone().map(|model| CameraSetup {
+                driver: None,
                 model,
                 serial: serial.clone(),
                 direct_usb,
@@ -543,6 +544,7 @@ impl RunArgs {
                 regain.regain_guide_direct,
             ),
             focuser: simulated(&regain.regain_focuser, "").map(|flag| FocuserSetup {
+                driver: None,
                 serial: serial(&flag),
                 approach: match regain.focus_approach {
                     Approach::Outward => FocusDirection::Outward,
@@ -551,6 +553,7 @@ impl RunArgs {
                 overshoot: regain.focus_overshoot,
             }),
             filter_wheel: simulated(&regain.regain_wheel, "").map(|flag| FilterWheelSetup {
+                driver: None,
                 serial: serial(&flag),
                 filters: regain.filters.clone(),
             }),

@@ -16,14 +16,18 @@ fn main() {
         list(&dist, &mut files);
     }
     files.sort();
+    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).to_path_buf();
     let mut text = String::from("&[\n");
-    for file in files {
+    for (index, file) in files.into_iter().enumerate() {
         let name = file.strip_prefix(&dist).unwrap();
         let name = name.to_str().unwrap().replace('\\', "/");
         let Some(content_type) = content_type(&name) else {
             continue;
         };
-        let path = file.canonicalize().unwrap();
+        // Vite removes old hashed files during a rebuild. Keep the exact
+        // assets we listed until rustc and rustdoc have both embedded them.
+        let path = out.join(format!("console-{index}.bin"));
+        std::fs::copy(file, &path).unwrap();
         writeln!(
             text,
             "({name:?}, {content_type:?}, include_bytes!({path:?}) as &[u8]),"
@@ -31,8 +35,7 @@ fn main() {
         .unwrap();
     }
     text.push(']');
-    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("console.rs");
-    std::fs::write(out, text).unwrap();
+    std::fs::write(out.join("console.rs"), text).unwrap();
 }
 
 fn list(folder: &Path, files: &mut Vec<PathBuf>) {

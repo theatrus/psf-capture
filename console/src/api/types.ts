@@ -1217,11 +1217,11 @@ simulate: boolean,
  */
 optics?: Optics, mount: MountSetup | null, main_camera: CameraSetup | null, guide_camera: CameraSetup | null,
 /**
- * A ZWO EAF.
+ * An absolute focuser.
  */
 focuser: FocuserSetup | null,
 /**
- * A ZWO EFW.
+ * A filter wheel.
  */
 filter_wheel: FilterWheelSetup | null, };
 
@@ -1332,7 +1332,16 @@ baud: number | null, } | { "by": "network",
  */
 address: string, } | { "by": "simulated", };
 
-export type CameraSetup = {
+/**
+ * None on a part selects its native regain driver.
+ */
+export type DriverChoice = { "via": "alpaca", device: AlpacaAddress, };
+
+export type Discovery = { "via": "alpaca", address: string | null, };
+
+export type FoundDriver = { class: DeviceClass, name: string, driver: DriverChoice, };
+
+export type CameraSetup = { driver?: DriverChoice,
 /**
  * Its name as the search lists it, such as "ZWO ASI2600MM Pro".
  */
@@ -1351,7 +1360,7 @@ direct_usb: boolean, };
  */
 export type Optics = { telescope: string | null, focal_length_mm: number | null, aperture_mm: number | null, bandpass_nm: { [key in string]: number }, };
 
-export type FocuserSetup = {
+export type FocuserSetup = { driver?: DriverChoice,
 /**
  * Needed only when more than one is connected.
  */
@@ -1366,7 +1375,7 @@ approach: FocusDirection,
  */
 overshoot: number, };
 
-export type FilterWheelSetup = {
+export type FilterWheelSetup = { driver?: DriverChoice,
 /**
  * Needed only when more than one is connected.
  */

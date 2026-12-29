@@ -2,7 +2,7 @@
 //! transmitted column becomes part of many rows. Read a strip at a time
 //! straight into the frame's shared allocation. Never materialize an
 //! Int32 image, a full HTTP buffer, or a JSON array.
-//! https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html
+//! [Alpaca API](https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html)
 use capture_device::{DeviceError, Interrupt};
 use std::io::Read;
 use std::sync::Arc;

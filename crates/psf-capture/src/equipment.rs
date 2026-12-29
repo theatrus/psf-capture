@@ -16,8 +16,8 @@ use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocus
 use capture_imaging::sky::Sky;
 use capture_store::Journal;
 use capture_types::{
-    DeviceId, DeviceState, FocusDirection, FoundEquipment, MountConnection, MountSetup, Setup,
-    SetupState,
+    DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver, FoundEquipment,
+    MountConnection, MountSetup, Setup, SetupState,
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -38,9 +38,9 @@ const SIM_BEST_FOCUS: i32 = 25_300;
 
 /// How long a regain device's commands may take, beyond an exposure's own
 /// length: a download with regain's retries, or an EAF's longest move.
-const REGAIN_CAMERA_DEADLINE: Duration = Duration::from_secs(120);
-const REGAIN_FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
-const REGAIN_WHEEL_DEADLINE: Duration = Duration::from_secs(90);
+const CAMERA_DEADLINE: Duration = Duration::from_secs(120);
+const FOCUSER_DEADLINE: Duration = Duration::from_secs(1300);
+const WHEEL_DEADLINE: Duration = Duration::from_secs(90);
 /// A command may wait for an attempt to connect the mount.
 const REGAIN_MOUNT_DEADLINE: Duration = Duration::from_secs(40);
 
@@ -215,14 +215,17 @@ impl Parts {
         if let Some(optics) = &setup.optics {
             rig.set_optics(DeviceId::new("main-camera"), optics.clone());
         }
-        let real = Setup {
-            simulate: false,
-            clearance: None,
-            rotator: None,
-            optics: None,
-            ..setup.clone()
-        };
-        let workers = (!real.is_empty()).then(|| self.workers()).transpose()?;
+        let native = setup.mount.is_some()
+            || [&setup.main_camera, &setup.guide_camera]
+                .into_iter()
+                .flatten()
+                .any(|c| c.driver.is_none())
+            || setup.focuser.as_ref().is_some_and(|f| f.driver.is_none())
+            || setup
+                .filter_wheel
+                .as_ref()
+                .is_some_and(|w| w.driver.is_none());
+        let workers = native.then(|| self.workers()).transpose()?;
         // the mount first: the simulated cameras look where it points
         if let (Some(mount), Some(workers)) = (&setup.mount, &workers) {
             rig.add(
@@ -254,9 +257,7 @@ impl Parts {
         if setup.simulate {
             self.add_simulated(&mut rig)?;
         }
-        if let Some(workers) = &workers {
-            self.add_regain(&mut rig, setup, workers)?;
-        }
+        self.add_devices(&mut rig, setup, workers.as_ref())?;
         if setup.rotator.is_some() {
             let id = DeviceId::new("main-camera");
             let mut train: Vec<_> = rig.light_path(&id).iter().map(|d| d.id().clone()).collect();
@@ -276,7 +277,8 @@ impl Parts {
         Some(folder.join(format!("{id}.json")))
     }
 
-    fn add_regain(&self, rig: &mut Rig, setup: &Setup, workers: &Workers) -> Result<()> {
+    fn add_devices(&self, rig: &mut Rig, setup: &Setup, workers: Option<&Workers>) -> Result<()> {
+        let native = || workers.context("Missing native worker");
         // the focuser and wheel take these ids below
         let behind = [
             "mount".into(),
@@ -293,22 +295,30 @@ impl Parts {
         ] {
             let Some(camera) = camera else { continue };
             let id = regain_id(rig, id);
-            let selection = CameraSelection {
-                name: camera.model.clone(),
-                serial: camera.serial.clone(),
-                direct: camera.direct_usb,
-                settings: self.settings(&id),
+            let driver: Box<dyn Driver> = match &camera.driver {
+                Some(DriverChoice::Alpaca { device }) => {
+                    Box::new(capture_driver_alpaca::camera(camera.model.clone(), device)?)
+                }
+                None => Box::new(RegainCamera::new(
+                    native()?,
+                    CameraSelection {
+                        name: camera.model.clone(),
+                        serial: camera.serial.clone(),
+                        direct: camera.direct_usb,
+                        settings: self.settings(&id),
+                    },
+                )),
             };
             rig.set_light_path(id.clone(), path);
-            rig.add(
-                id,
-                Box::new(RegainCamera::new(workers, selection)),
-                config(REGAIN_CAMERA_DEADLINE),
-            )?;
+            rig.add(id, driver, config(CAMERA_DEADLINE))?;
         }
         if let Some(focuser) = &setup.focuser {
-            let driver: Box<dyn Driver> =
-                Box::new(RegainFocuser::new(workers, focuser.serial.clone()));
+            let driver: Box<dyn Driver> = match &focuser.driver {
+                Some(DriverChoice::Alpaca { device }) => {
+                    Box::new(capture_driver_alpaca::focuser(device)?)
+                }
+                None => Box::new(RegainFocuser::new(native()?, focuser.serial.clone())),
+            };
             let backlash = BacklashConfig {
                 approach: focuser.approach,
                 overshoot: focuser.overshoot,
@@ -316,16 +326,24 @@ impl Parts {
             rig.add(
                 regain_id(rig, "focuser"),
                 Box::new(Compensated::new(driver, backlash)),
-                config(REGAIN_FOCUSER_DEADLINE),
+                config(FOCUSER_DEADLINE),
             )?;
         }
         if let Some(wheel) = &setup.filter_wheel {
-            let driver =
-                RegainFilterWheel::new(workers, wheel.serial.clone(), wheel.filters.clone());
+            let driver: Box<dyn Driver> = match &wheel.driver {
+                Some(DriverChoice::Alpaca { device }) => {
+                    Box::new(capture_driver_alpaca::wheel(device, wheel.filters.clone())?)
+                }
+                None => Box::new(RegainFilterWheel::new(
+                    native()?,
+                    wheel.serial.clone(),
+                    wheel.filters.clone(),
+                )),
+            };
             rig.add(
                 regain_id(rig, "filter-wheel"),
-                Box::new(driver),
-                config(REGAIN_WHEEL_DEADLINE),
+                driver,
+                config(WHEEL_DEADLINE),
             )?;
         }
         Ok(())
@@ -527,7 +545,7 @@ fn staying(before: &Setup, now: &Setup) -> Vec<&'static str> {
         (&before.guide_camera, &now.guide_camera, "guide-camera"),
     ]
     .into_iter()
-    .filter(|(before, now, _)| before.is_some() && before == now)
+    .filter(|(before, now, _)| before.as_ref().is_some_and(|c| c.driver.is_none()) && before == now)
     .map(|(_, _, id)| id)
     .collect()
 }
@@ -564,6 +582,14 @@ impl capture_server::Equipment for RigSetup {
         match &state.fixed {
             Some(why) => Err(why.clone()),
             None => Ok(state),
+        }
+    }
+
+    fn discover(&self, request: Discovery) -> Result<Vec<FoundDriver>, String> {
+        match request {
+            Discovery::Alpaca { address } => {
+                capture_driver_alpaca::discover(address.as_deref()).map_err(|e| e.to_string())
+            }
         }
     }
 
@@ -607,6 +633,7 @@ mod tests {
     fn focuser() -> Setup {
         Setup {
             focuser: Some(FocuserSetup {
+                driver: None,
                 serial: None,
                 approach: FocusDirection::Outward,
                 overshoot: 0,
@@ -715,6 +742,7 @@ mod tests {
     fn only_the_cameras_that_stay_are_kept_cold() {
         let camera = |model: &str| {
             Some(CameraSetup {
+                driver: None,
                 model: model.into(),
                 serial: None,
                 direct_usb: false,

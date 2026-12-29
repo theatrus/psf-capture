@@ -258,6 +258,12 @@ struct OffsetArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct DiscoveryArgs {
+    request: capture_types::Discovery,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PolarArgs {
     command: capture_types::PolarCommand,
 }
@@ -1322,6 +1328,18 @@ impl Mcp {
             self.call(&context, Method::PUT, "/setup".into(), body)
                 .await,
         )
+    }
+
+    /// Lists configured drivers for Setup. For Alpaca, supply host:port
+    /// to query one server or null to broadcast on the local subnet.
+    #[tool(annotations(destructive_hint = false))]
+    async fn discover_drivers(
+        &self,
+        Parameters(args): Parameters<DiscoveryArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/setup/discover", Some(json_of(&args.request)))
+            .await
     }
 
     /// Looks for cameras, focusers, filter wheels and serial ports on the

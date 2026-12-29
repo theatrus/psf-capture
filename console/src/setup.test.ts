@@ -36,6 +36,20 @@ describe('the setup’s form', () => {
     expect(setupOf({ ...draftOf(RIG), simulate: true })).toEqual({ ...NOTHING, simulate: true });
   });
 
+  it('preserves each selected driver across edits', () => {
+    const driver = { via: 'alpaca' as const, device: { address: 'scope:11111', number: 0 } };
+    const rig = {
+      ...RIG,
+      main_camera: { model: 'Main camera', serial: null, direct_usb: false, driver },
+      focuser: { ...RIG.focuser!, driver, serial: null },
+      filter_wheel: { ...RIG.filter_wheel!, driver, serial: null },
+    };
+    expect(setupOf(draftOf(rig))).toEqual(rig);
+    const draft = draftOf(rig);
+    draft.main.driver.address = '';
+    expect(() => setupOf(draft)).toThrow('host and port');
+  });
+
   it('keeps measured optics and unique filter names with the main camera', () => {
     const optics = { telescope: 'ED', focal_length_mm: 600, aperture_mm: 100, bandpass_nm: { R: 90, Ha: 3 } };
     for (const setup of [{ ...RIG, optics }, { ...NOTHING, simulate: true, optics }]) {

@@ -22,6 +22,8 @@ import type {
   PolarAlignment,
   FlipReport,
   FoundEquipment,
+  FoundDriver,
+  Discovery,
   GuideRequest,
   Guiding,
   Health,
@@ -277,6 +279,11 @@ export const changeSetup = (wanted: Setup) =>
   });
 
 /** Looks for equipment that is connected to the daemon's computer. */
+export const discoverDrivers = (wanted: Discovery) =>
+  request<FoundDriver[]>('/setup/discover', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(wanted),
+  });
+
 export const findEquipment = () => request<FoundEquipment>('/setup/search', { method: 'POST' });
 
 /** Pairs the rig with a PSF Guard, with a code from there. */

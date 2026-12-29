@@ -21,6 +21,28 @@ The camera test opens both the cropped and full saved frames with
 `seiza-image-io`, checks the headers and compares every ADU. The UI's
 in-memory JPEG and PNG encoders operate on the display pixels only.
 
+## Simulator checks
+
+The Windows daemon connected to the official [ASCOM Alpaca Simulators
+v0.4.0](https://github.com/ASCOMInitiative/ASCOM.Alpaca.Simulators/releases/tag/v0.4.0)
+running on Linux x64 under WSL. A directed search found camera, wheel,
+focuser and rotator. The test saved an 800 × 600 light, aborted a 30 s
+light, changed the filter, moved the focuser 20 steps, then saved a
+320 × 240 region at 2× binning. Both FITS files reopened through History
+with the expected filter. There was no file for the aborted light.
+The rotator has separate loopback tests.
+
+The [60 MP benchmark jobs](https://github.com/theatrus/psf-capture/actions/runs/52459310781)
+reported these single runs at `8469892`. All four platform jobs passed.
+The separate documentation job flagged a bare link, corrected afterward.
+
+| Client | Elapsed | Peak MiB |
+|---|---:|---:|
+| Windows x64 | 568 ms | 122.25 |
+| macOS arm64 | 317 ms | 123.78 |
+| Linux x64 | 1,213 ms | 121.41 |
+| Linux arm64 | 1,099 ms | 120.06 |
+
 ## Measure a transfer
 
 Run at the repository root with Python 3.9 or later.

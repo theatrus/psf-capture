@@ -61,19 +61,32 @@ daemon without naming any, and choose **Set up** on Devices:
 psf-capture run
 ```
 
-- **Scan devices** lists the cameras, focusers, wheels and serial
+- **Scan USB** lists the native cameras, focusers, wheels and serial
   ports of the daemon's computer. Close other camera programs first.
 - **Save & connect** connects the new rig at once, without a restart. It
   is refused while a run, guiding or anything else uses a device.
 - The daemon keeps the setup in `setup.json` in its data folder and connects
   the same equipment the next time.
-- A camera that stays in the rig is cooled again as it was. Its cooler goes
-  off for some seconds, here and during a search.
+- A native camera that stays in the rig is cooled again as it was. Its
+  cooler goes off for some seconds during a change or USB search.
 - With accounts, this takes one with the **configure** role.
 
-What follows about each kind of equipment is true for that page too. The
-same can be given on the command line, and then only the command line
-changes it.
+To **connect through Alpaca**, choose **Hardware**, enable the device
+and set **Driver** to **Alpaca**. You can mix native and network devices.
+
+1. Use **Scan LAN** to find servers, or enter `host:port` and use
+   **Find**. Select a device from the results. To skip discovery,
+   enter its address and device number directly.
+2. Choose different devices for the main and guide cameras. Use a
+   raw mode with ImageBytes support. Focusers must report absolute
+   positions. Leave **Filter order** blank to use the wheel's names.
+3. **Save & connect**, check **Devices**, then use **Test frame** on
+   **Run**. Check a saved exposure in **History**. After a lost reply,
+   check the reported position before requesting another move.
+
+Discovery only runs when requested. Use a trusted rig network for
+Alpaca HTTP. See [tested devices and measurements](docs/imagebytes.md).
+The command-line options below select native devices and lock Setup.
 
 To **connect real cameras, a focuser and a filter wheel** from the command
 line, see what there is, then name it:
