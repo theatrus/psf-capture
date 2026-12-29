@@ -980,12 +980,12 @@ data and the sky show that:
    logs, so this needs no new hardware either. The log lacks the
    backlash limits and some predictive PEC settings, and it cannot test
    star finding.
-6. **Star replay from frames.** A small recorder reads PHD2's event
-   server on rigs that run N.I.N.A. and PHD2 today. It saves guide
-   frames with `save_image` and keeps each `GuideStep` event, which
-   carries the star's offset, mass, SNR and HFD. The recorder moves
-   nothing. The port must find the same star at the same place in the
-   same frames.
+6. **Star replay from frames.** [Record guide stars](../guide-replay.md#record-guide-stars)
+   from a local PHD2 event server. Match each `GuideStep` to the numbered
+   crop returned by `get_star_image`. For full fields, verify that the
+   crop occurs once in the FITS from `save_image`. Seiza handles FITS.
+   Tomoshibi measures the same star offline and reports centroid, mass,
+   SNR and HFD differences. The recorder moves nothing.
 7. **On the sky.** The same rig and target, with PHD2 and the port in
    alternating blocks. The comparison is RMS in arcseconds from each
    log and star shape in the science frames, which PSF Guard measures.

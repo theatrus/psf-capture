@@ -53,3 +53,58 @@ With the default tolerance, `performance_dataset07.txt` matches all
 359 and 360 and Dec frame 58. Rounded inputs near the minimum move
 explain these three differences. Run `cargo test -p capture-guide` for
 simulated calibration, saved logs, correction errors and missing data.
+
+## Record guide stars
+
+Use the recorder on the same computer as PHD2. Start guiding in PHD2
+and enable its event server. Choose a new folder for each recording.
+
+```sh
+psf-capture record-guide stars --frames 30 --timeout 300 --port 4400
+psf-capture replay-stars stars --tolerance 0.25 --strict
+```
+
+The recorder listens on a client connection to the local
+[PHD2 event server](https://github.com/OpenPHDGuiding/phd2/wiki/EventMonitoring).
+It issues no equipment commands. A guide step triggers `get_star_image`.
+The reply must have the same frame number. The default is a crop of
+up to 63 × 63 pixels, including the primary star. Capture writes each
+verified frame with Seiza as unsigned 16-bit FITS.
+
+- **Limits** are 1 to 1,000 guide steps and 1 to 3,600 seconds. Timeout
+  covers the connection and event stream. Allow time for disk writes.
+- **Missed** steps retain the event and the reason. A partial run exits
+  unsuccessfully. Replay reads every committed pair, even after a stop.
+- **Privacy**. The original event in each `step-NNNN.json` can include
+  host, mount and time. Review it before sharing.
+- **Results** compare Tomoshibi's measured centroid with PHD2's position.
+  Strict mode requires a match for every requested step. Each record
+  includes mass, SNR and HFD differences when those measurements exist.
+  They do not change the position tolerance.
+
+### Full frames
+
+For lock-relative displacement, pass `--full-dir` with the absolute
+path to the folder PHD2 uses for `save_image`. This is optional.
+Use a local disk with room for two copies. Start with a short test.
+
+```sh
+psf-capture record-guide fields --frames 3 --full-dir "/path/to/phd-images"
+psf-capture replay-stars fields
+```
+
+PHD2 creates a temporary file for each save. Capture reads only new
+images in the selected directory. It leaves PHD2's files there and
+writes its own verified copy in the new recording folder. Review disk
+use after recording. Full-frame requests stop if the space check cannot
+reserve 2 GB plus room for the incoming images.
+
+The complete crop must occur exactly once in the saved pixels. A mismatch
+means the recording cannot pair the event and image. Capture preserves
+the lock coordinates when PHD2 supplies them. A multi-star guide offset
+can differ from the primary star's displacement. Inspect both values.
+
+`cargo test -p capture-guide --test recording` uses a local protocol
+fixture with generated stars. It covers interleaved events, changed
+images, bad paths, partial replies and interrupted runs. It does not
+establish accuracy on real guide-camera frames.

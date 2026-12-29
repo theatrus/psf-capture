@@ -93,6 +93,33 @@ enum Command {
     },
     /// Fetch site-specific positions from NASA/JPL Horizons.
     Ephemeris(ephemeris::Args),
+    /// Record an active local PHD2 session without issuing guide commands.
+    RecordGuide {
+        /// A new output folder. The parent must exist.
+        folder: PathBuf,
+        /// Local PHD2 event server port.
+        #[arg(long, default_value_t = 4400)]
+        port: u16,
+        /// Number of guide steps to request, up to 1000.
+        #[arg(long, default_value_t = 30)]
+        frames: usize,
+        /// Total recording deadline in seconds.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Request full FITS frames. Supply PHD2's own local image directory.
+        #[arg(long)]
+        full_dir: Option<PathBuf>,
+    },
+    /// Measure recorded PHD2 guide stars offline. Prints JSON.
+    ReplayStars {
+        folder: PathBuf,
+        /// Maximum distance between recorded and measured centroids in pixels.
+        #[arg(long, default_value_t = 0.25)]
+        tolerance: f64,
+        /// Exit unsuccessfully for missed frames or different positions.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Compare PHD2 or Capture guide logs offline. Prints JSON.
     ReplayGuide {
         /// Guide logs, one or more, in the order to compare.
@@ -936,6 +963,8 @@ fn main() -> Result<()> {
         Command::Worker { .. }
         | Command::Mcp(_)
         | Command::Ephemeris(_)
+        | Command::RecordGuide { .. }
+        | Command::ReplayStars { .. }
         | Command::ReplayGuide { .. }
         | Command::ReplayFocus { .. }
         | Command::Op(_)
@@ -963,6 +992,37 @@ fn main() -> Result<()> {
     match command {
         Command::Ephemeris(args) => {
             tokio::runtime::Runtime::new()?.block_on(ephemeris::fetch(args))
+        }
+        Command::RecordGuide {
+            folder,
+            port,
+            frames,
+            timeout,
+            full_dir,
+        } => {
+            let report = capture_guide::recording::record(
+                &folder,
+                port,
+                frames,
+                timeout,
+                full_dir.as_deref(),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            anyhow::ensure!(report.complete(), "Some guide frames were missed");
+            Ok(())
+        }
+        Command::ReplayStars {
+            folder,
+            tolerance,
+            strict,
+        } => {
+            let report = capture_guide::recording::replay(&folder, tolerance)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            anyhow::ensure!(
+                !strict || report.matches(),
+                "Guide stars differ or could not be verified"
+            );
+            Ok(())
         }
         Command::ReplayGuide {
             logs,
