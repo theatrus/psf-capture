@@ -49,6 +49,14 @@ mod work;
 
 use calibration::Calibrations;
 
+fn digest(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// What holds the devices, as others are told.
 pub const NAME: &str = "Guiding";
 

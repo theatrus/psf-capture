@@ -44,6 +44,60 @@ rig's own PHD2 history before observing. Compare star shapes in Guard
 and report exclusions, exposure, calibration changes and weather with
 each block.
 
+## Compare blocks
+
+Choose a margin from the rig’s earlier PHD2 results and a minimum steady
+sample count per block before observing. Keep the same clock, rig, guide
+scope, target, filter and cadence throughout. Stop one guider and release
+its equipment before starting the other. Record at least two pairs.
+Either guider can go first.
+
+Save the full logs beside a schedule such as `trial.json`. Each session
+number counts **Guiding Begins** sections from 1 within that file. This
+example uses two PHD2 sessions and two separate Capture logs. The numbers
+are examples only.
+
+```json
+{
+  "rig": "East",
+  "target": "M 42",
+  "margin_arcsec": 0.15,
+  "min_samples": 120,
+  "blocks": [
+    { "log": "phd2.txt", "session": 1 },
+    { "log": "capture-a.txt", "session": 1 },
+    { "log": "phd2.txt", "session": 2 },
+    { "log": "capture-b.txt", "session": 1 }
+  ]
+}
+```
+
+```sh
+psf-capture compare-guide trial.json --strict
+```
+
+- **Inputs** must alternate in local time with no overlap. Use 2 to 64
+  pairs, full logs with the writer’s version line, the same recorded
+  image scale and a fixed exposure in milliseconds. Avoid clock changes.
+  Rig and target come from the schedule. Confirm both in the observing
+  notes. Logs alone cannot verify them.
+- **Blocks** show the original file’s SHA-256, session times, steady
+  sample count, exclusions and both axes of RMS. Inspect lost stars and
+  gaps even when a block reaches the minimum.
+- **Difference** is Capture total RMS minus PHD2 total RMS in arcseconds
+  for each adjacent pair. Negative means lower RMS in Capture. The mean
+  gives each pair equal weight. `within_margin` is true when that mean is
+  at or below the selected margin.
+- **Incomplete** blocks have a missing end, too few steady samples,
+  unreadable rows or adaptive optics steps. Affected differences, the
+  overall mean and the margin result stay null. `--strict` exits
+  unsuccessfully for incomplete data or an exceeded margin. Invalid
+  schedules always fail.
+
+This is a comparison of the selected sessions. Inspect individual
+differences, weather and the corresponding science-frame shapes in PSF
+Guard before drawing conclusions about a rig.
+
 ## Reference checks
 
 The [pinned Tomoshibi tests](https://github.com/theatrus/tomoshibi/blob/0c361f0cf285d3939f00d429ce4ad242ffc57b46/crates/tomoshibi/tests/replay_phd2_logs.rs)

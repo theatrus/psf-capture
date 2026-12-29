@@ -993,8 +993,10 @@ data and the sky show that:
 **Order of work.** The guider is a track of its own beside the phases.
 Tomoshibi provides the star measurements, algorithms, log reader and
 control replay. [Guide replay](../guide-replay.md) checks recorded PHD2
-and Capture sessions. On-sky comparison still needs alternating blocks
-on the same rig and target.
+and Capture sessions. [Compare blocks](../guide-replay.md#compare-blocks)
+pairs alternating sessions, checks times, scale and exposure, and tests
+the measured difference against the rig's preselected RMS margin.
+An on-sky comparison and science-frame inspection are still needed.
 
 - With Phase 0: the crate, the synthetic frames and mount, star finding
   and star choice, the six plain algorithms, and the guide-log reader.

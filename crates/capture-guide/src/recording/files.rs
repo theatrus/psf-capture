@@ -2,12 +2,12 @@
 //! the operator-selected PHD2 directory can qualify as a full frame.
 
 use super::{Image, Pixels, Record, Recording};
+use crate::digest;
 use anyhow::{Context, Result, bail, ensure};
 use seiza_fits::{
     FitsImage, HeaderValue, ImagePart, ImageSamples, Pixels as Samples, WriteHeaderCard, sync_file,
     write_images_to,
 };
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -79,13 +79,6 @@ pub(super) fn load(dir: &Path, index: usize) -> Result<Record> {
         "Invalid recording step {index}"
     );
     Ok(record)
-}
-
-fn digest(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 pub(super) fn save(dir: &Path, index: usize, frame: u32, pixels: Pixels) -> Result<Image> {

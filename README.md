@@ -969,6 +969,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 - [Compare logs](docs/guide-replay.md) offline with
   `psf-capture replay-guide capture.txt phd2.txt`. Add `--strict` to
   require both controllers to match the recorded corrections.
+- [Compare guide blocks](docs/guide-replay.md#compare-blocks) from
+  one rig and field with `psf-capture compare-guide trial.json`. Set the
+  RMS margin and minimum sample count before the trial.
 - [Check star positions](docs/guide-replay.md#record-guide-stars) with
   `psf-capture record-guide stars` while PHD2 is guiding locally.
   Run `psf-capture replay-stars stars` offline.

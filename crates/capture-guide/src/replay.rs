@@ -1,6 +1,8 @@
 //! Offline PHD2 guide logs. Keep measurement quality distinct from the
 //! question of whether the controller reproduced a recorded correction.
 
+mod trial;
+
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
@@ -8,6 +10,7 @@ use tomoshibi::guide_log::{
     self, AlgorithmSettings, Axis, Entry, GuideLog, GuideSession, MountKind, ReplayError,
     ReplayPoint, StepKind,
 };
+pub use trial::{Comparison, compare};
 
 /// The precision used in Tomoshibi's own recorded-log checks.
 pub const TOLERANCE: f64 = 0.0015;
@@ -104,8 +107,7 @@ impl Report {
     }
 }
 
-/// Read a log as written by PHD2 or by Capture. Never open a device.
-pub fn replay(path: &Path, tolerance: f64) -> Result<Report, String> {
+fn read_log(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
@@ -113,6 +115,12 @@ pub fn replay(path: &Path, tolerance: f64) -> Result<Report, String> {
     if text.len() as u64 > MAX_BYTES {
         return Err("Choose a guide log up to 64 MiB".into());
     }
+    Ok(text)
+}
+
+/// Read a log as written by PHD2 or by Capture. Never open a device.
+pub fn replay(path: &Path, tolerance: f64) -> Result<Report, String> {
+    let text = read_log(path)?;
     let file = path
         .file_name()
         .unwrap_or_default()

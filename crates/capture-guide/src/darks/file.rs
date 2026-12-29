@@ -1,12 +1,12 @@
 //! A small, replaceable catalogue and immutable 16-bit Seiza FITS masters.
 //! No paths from the index are used to open or remove files.
 use super::Entry;
+use crate::digest;
 use capture_types::GuideDark;
 use seiza_fits::{
     FitsImage, HeaderValue, ImagePart, ImageSamples, Pixels, WriteHeaderCard, sync_file,
     write_images_to,
 };
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
@@ -16,12 +16,6 @@ const INDEX: &str = "library.json";
 const INDEX_LIMIT: u64 = 1024 * 1024;
 pub(crate) const MAX_PIXELS: usize = 32 * 1024 * 1024;
 
-pub fn digest(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 fn file(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("dark-{id}.fits"))
 }

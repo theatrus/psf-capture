@@ -46,7 +46,7 @@ fn key(rig: &Rig, camera: &DeviceId, frame: &Frame) -> Result<String, String> {
         frame.summary.settings,
     ))
     .map_err(|e| e.to_string())?;
-    Ok(file::digest(&description))
+    Ok(crate::digest(&description))
 }
 
 fn exposure(frame: &Frame) -> u32 {

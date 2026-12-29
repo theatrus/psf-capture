@@ -120,6 +120,13 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Compare alternating Capture and PHD2 blocks from a JSON schedule.
+    CompareGuide {
+        schedule: PathBuf,
+        /// Fail if the mean RMS difference exceeds the margin or data is incomplete.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Compare PHD2 or Capture guide logs offline. Prints JSON.
     ReplayGuide {
         /// Guide logs, one or more, in the order to compare.
@@ -971,6 +978,7 @@ fn main() -> Result<()> {
         | Command::RecordGuide { .. }
         | Command::ReplayStars { .. }
         | Command::ReplayGuide { .. }
+        | Command::CompareGuide { .. }
         | Command::ReplayFocus { .. }
         | Command::Op(_)
         | Command::Bench(_)
@@ -1027,6 +1035,15 @@ fn main() -> Result<()> {
             anyhow::ensure!(
                 !strict || report.matches(),
                 "Guide stars differ or could not be verified"
+            );
+            Ok(())
+        }
+        Command::CompareGuide { schedule, strict } => {
+            let report = capture_guide::replay::compare(&schedule).map_err(anyhow::Error::msg)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            anyhow::ensure!(
+                !strict || report.within_margin(),
+                "Guide blocks are incomplete or exceed the RMS margin"
             );
             Ok(())
         }
