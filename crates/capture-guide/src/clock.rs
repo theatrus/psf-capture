@@ -2,8 +2,8 @@
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
-use tomoshibi_runtime::clock::{Clock, SystemClock};
-use tomoshibi_runtime::command::Request;
+use capture_tomoshibi::clock::{Clock, SystemClock};
+use capture_tomoshibi::command::Request;
 
 /// The computer's clocks, with local time in the guide log. PHD2 writes that,
 /// and the programs that show its logs expect it.

@@ -1463,12 +1463,28 @@ pub enum CalibrationPolicy {
     Hold,
 }
 
+/// Predictive periodic error correction for right ascension.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PecSettings {
+    /// Leave blank to learn the worm period from guide measurements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub worm_seconds: Option<f64>,
+}
+
 /// How a camera guides its mount. What is not here is as PHD2 has it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct GuideSettings {
+    /// Use the usual hysteresis algorithm unless Predictive PEC was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub predictive_pec: Option<PecSettings>,
     /// Defaults to Warn for old runs and clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1516,6 +1532,7 @@ impl GuideSettings {
             camera,
             seconds,
             poor_calibration: None,
+            predictive_pec: None,
             off_axis: false,
             scale_arcsec: None,
             settle_pixels: settle_pixels(),
@@ -1706,6 +1723,10 @@ pub struct GuideCalibration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GuideStep {
+    /// The effective worm period, once supplied or estimated. Never the auto seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pec_period_seconds: Option<f64>,
     /// Counts the guide frames.
     pub frame: u32,
     pub at_ms: u64,
@@ -2504,6 +2525,7 @@ mod tests {
     #[test]
     fn the_rms_leaves_out_what_had_not_settled() {
         let step = |ra, dec, settling| GuideStep {
+            pec_period_seconds: None,
             frame: 1,
             at_ms: 0,
             ra,

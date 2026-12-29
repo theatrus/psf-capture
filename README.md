@@ -665,6 +665,10 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   the mount can move safely and is tracking. Pause the run and stop
   guiding first. A preview loop can stay on. Check **Journal** for the
   result and check the mount before repeating any uncertain move.
+- Set **RA guide** to **Predictive PEC** in Guide or a run. Enter
+  **Worm (s)** for a known period or leave it blank to learn from guide
+  frames. The live report shows the estimate once it changes from
+  Tomoshibi's starting value. Hysteresis stays the default.
 - Use [Guiding Assistant](docs/guide-assistant.md) from pause to
   measure drift, fast motion and optional Dec backlash. A two-minute
   sample adds suggested settings. Review them before making changes.
@@ -977,7 +981,8 @@ what it missed.
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
 | `capture-pointing` | Centering, rotation and three-point polar alignment. |
-| `capture-guide` | Guiding: runs tomoshibi on the rig's guide camera and mount, keeps its calibrations and logs. |
+| `capture-guide` | Runs Tomoshibi on the guide camera and mount. Saves calibrations and logs. |
+| [`capture-tomoshibi`](integrations/tomoshibi-runtime/) | Supplies the RA algorithm to Tomoshibi before guiding starts. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, its plan, and carrying that out. |
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |

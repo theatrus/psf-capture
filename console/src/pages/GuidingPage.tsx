@@ -149,7 +149,7 @@ function Controls({ guiding }: { guiding: Guiding }) {
 
 function Report({ guiding, devices }: { guiding: Guiding; devices: readonly DeviceSummary[] }) {
   const { stage, rms, steps, calibration, warning, request, started_at_ms } = guiding;
-  const { camera, scale_arcsec: scale } = request.settings;
+  const { camera, scale_arcsec: scale, predictive_pec: pec } = request.settings;
   const { text, tone } = guideStage(stage);
   const loss = useGuideLoss(guiding);
   const last = steps[steps.length - 1];
@@ -205,6 +205,15 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
             </dd>
           </div>
         )}
+        {!guiding.assistant && <div>
+          <dt>RA guide</dt>
+          <dd>{pec ? 'Predictive PEC' : 'Hysteresis'}</dd>
+        </div>}
+        {!guiding.assistant && pec && <div>
+          <dt>Worm</dt>
+          <dd>{pec.worm_seconds ? `${pec.worm_seconds} s`
+            : last?.pec_period_seconds ? `Auto · ${last.pec_period_seconds.toFixed(1)} s` : 'Auto'}</dd>
+        </div>}
         {!guiding.assistant && <div>
           <dt>Poor calibration</dt>
           <dd>{policyLabel(request.settings.poor_calibration)}</dd>

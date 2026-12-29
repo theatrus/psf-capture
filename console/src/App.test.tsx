@@ -1025,6 +1025,13 @@ describe('the console', () => {
     const form = within(screen.getByRole('form', { name: 'New run' }));
     await userEvent.click(form.getByLabelText('Guide lights'));
     expect(form.getByLabelText('Guide camera')).toHaveValue('guide');
+    await userEvent.selectOptions(form.getByLabelText('RA guide'), 'predictive');
+    const cycle = form.getByLabelText('Worm (s)');
+    await userEvent.type(cycle, '3');
+    expect(form.getByRole('button', { name: 'Start run' })).toBeDisabled();
+    expect(form.getByText(/half a worm cycle/)).toBeInTheDocument();
+    await userEvent.clear(cycle);
+    await userEvent.type(cycle, '479.4');
     await userEvent.click(form.getByText('Star loss · Finish light'));
     await userEvent.selectOptions(form.getByLabelText('On loss'), 'retry');
     const grace = form.getByLabelText('Grace (s)');
@@ -1040,7 +1047,7 @@ describe('the console', () => {
       steps: [{ filter: null, seconds: 60, image_type: 'light', count: 10 }],
       rounds: 1,
       center_on: null,
-      guide: { settings, loss: { after_seconds: 8, interrupt: true, retries: 2 }, dither: { every: 3, pixels: 5 } },
+      guide: { settings: { ...settings, predictive_pec: { worm_seconds: 479.4 } }, loss: { after_seconds: 8, interrupt: true, retries: 2 }, dither: { every: 3, pixels: 5 } },
       flip: null,
     } satisfies ExposureRun['request'];
     expect(fetch).toHaveBeenLastCalledWith(

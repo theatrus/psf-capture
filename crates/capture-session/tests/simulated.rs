@@ -3828,3 +3828,46 @@ async fn assistant_waits_for_pause_reserves_the_mount_and_never_counts_as_a_ligh
     assert_eq!(end.taken, [10]);
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_holds_for_different_ra_settings_then_starts_its_own_guide_model() {
+    let bench = bench(true, 0, &SOON).await;
+    bench
+        .guider
+        .start(GuideRequest {
+            settings: guiding(),
+            recalibrate: false,
+        })
+        .unwrap();
+    let mut request = ExposureRequest {
+        center_on: None,
+        ..guided(1, None)
+    };
+    let pec = Some(PecSettings {
+        worm_seconds: Some(480.),
+    });
+    request.guide.as_mut().unwrap().settings.predictive_pec = pec;
+    bench.runs.start(request).unwrap();
+    let (held, why) = bench.paused().await;
+    assert_eq!(held.taken, vec![0]);
+    assert_eq!(why.as_deref(), Some("Stop guiding to change RA settings"));
+    assert!(bench.guider.stop());
+    bench.no_guiding().await;
+    bench.runs.resume(&id("camera")).unwrap();
+    assert_eq!(
+        bench.until(|r| r.stage.ended()).await.stage,
+        ExposureStage::Done {}
+    );
+    assert_eq!(
+        bench
+            .guider
+            .latest()
+            .unwrap()
+            .request
+            .settings
+            .predictive_pec,
+        pec
+    );
+    bench.no_guiding().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}

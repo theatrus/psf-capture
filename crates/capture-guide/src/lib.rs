@@ -21,6 +21,7 @@
 
 use capture_device::{Claim, DeviceError, DeviceHandle, EndClaim, Rig, frame::now_ms};
 use capture_store::StoreError;
+use capture_tomoshibi::{Command, CommandError, Handle};
 use capture_types::{
     AssistantRequest, Connection, DeviceClass, DeviceId, DeviceState, EventKind, GuideAssistant,
     GuideRequest, GuideSettings, GuideStage, Guiding, JournalRecord, MountState, PositionState,
@@ -30,7 +31,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 use tomoshibi::control::SettleParams;
-use tomoshibi_runtime::{Command, CommandError, Handle};
 
 mod calibration;
 mod focus;
@@ -154,6 +154,14 @@ impl Guider {
         };
         if !(settings.seconds >= 0.01 && settings.seconds <= LONGEST) {
             return rejected(format!("A guide exposure takes 0.01 to {LONGEST} s"));
+        }
+        if let Some(period) = settings.predictive_pec.and_then(|pec| pec.worm_seconds) {
+            if !(1.0..=86400.0).contains(&period) {
+                return rejected("Set a worm period from 1 to 86400 s, or leave it blank");
+            }
+            if period <= 2.0 * settings.seconds {
+                return rejected("Keep exposures shorter than half a worm cycle");
+            }
         }
         if settings
             .scale_arcsec

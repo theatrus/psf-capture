@@ -6,6 +6,9 @@
 use crate::calibration::guider_side;
 use crate::mount_state;
 use capture_device::{Claim, DeviceError, Frame, Rig};
+use capture_tomoshibi::device::{
+    CameraProperties, DeviceError as Fault, GuideCamera, GuideOutput, MountReport,
+};
 use capture_types::{DeviceCommand, DeviceId, GuideDirection, ImageType, LONGEST_PULSE_MS};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,9 +16,6 @@ use tokio::runtime::Handle;
 use tomoshibi::calibration::Coordinates;
 use tomoshibi::transform::{GuidePulse, Pointing};
 use tomoshibi::{Direction, GuideFrame};
-use tomoshibi_runtime::device::{
-    CameraProperties, DeviceError as Fault, GuideCamera, GuideOutput, MountReport,
-};
 
 /// What both of them hold.
 #[derive(Clone)]

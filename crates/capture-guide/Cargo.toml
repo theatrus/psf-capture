@@ -20,7 +20,7 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tomoshibi.workspace = true
-tomoshibi-runtime.workspace = true
+capture-tomoshibi.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

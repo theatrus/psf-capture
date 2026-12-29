@@ -141,6 +141,7 @@ function RunGuide({ camera, expected }: { camera: DeviceSummary; expected?: stri
   return (
     <Link className="run-guide" to="/guiding" aria-label="Inspect guiding">
       <span><Target size={16} aria-hidden="true" />{held ? 'Guide hold' : guideStage(stage).text}
+        {request.settings.predictive_pec && !held && !guiding.assistant && ' · PEC'}
         {rms && !held && <strong>{guideDistance(rms.total, request.settings.scale_arcsec)} RMS</strong>}
         <ArrowRight size={16} aria-hidden="true" />
       </span>

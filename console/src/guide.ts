@@ -14,6 +14,8 @@ export interface GuideDraft {
   settleSeconds: string;
   settleWithin: string;
   policy?: CalibrationPolicy;
+  ra?: 'hysteresis' | 'predictive';
+  worm?: string;
 }
 
 /** The cameras that look through a mount, and so could guide it. The
@@ -46,6 +48,8 @@ export function guideDraft(cameras: readonly DeviceSummary[], last?: GuideSettin
     settleSeconds: String(last?.settle_seconds ?? 10),
     settleWithin: String(last?.settle_within_seconds ?? 60),
     policy: last?.poor_calibration ?? 'warn',
+    ra: last?.predictive_pec ? 'predictive' : 'hysteresis',
+    worm: String(last?.predictive_pec?.worm_seconds ?? ''),
   };
 }
 
@@ -55,9 +59,18 @@ export const guidedBy = (draft: GuideDraft, camera: DeviceSummary): GuideDraft =
   camera: camera.id,
   path: 'scope',
   scale: scaleOf(camera),
+  worm: '',
 });
 
 const whole = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : null);
+
+export function wormError(draft: GuideDraft): string | null {
+  if (draft.ra !== 'predictive' || !draft.worm?.trim()) return null;
+  const period = Number(draft.worm);
+  if (!(period >= 1 && period <= 86400)) return 'Use 1–86400 s or leave blank.';
+  if (period <= Number(draft.seconds) * 2) return 'Keep exposures shorter than half a worm cycle.';
+  return null;
+}
 
 /** The settings a draft means, or null until it is complete. */
 export function settingsOf(draft: GuideDraft): GuideSettings | null {
@@ -65,7 +78,7 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
   const scale = draft.scale.trim() ? Number(draft.scale) : null;
   const [settle, within] = [whole(draft.settleSeconds), whole(draft.settleWithin)];
   if (!draft.camera || !(seconds > 0) || !(pixels > 0) || (scale !== null && !(scale > 0))) return null;
-  if (settle === null || within === null || settle > within) return null;
+  if (settle === null || within === null || settle > within || wormError(draft)) return null;
   return {
     camera: draft.camera,
     off_axis: draft.path === 'off_axis',
@@ -75,6 +88,9 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
     settle_seconds: settle,
     settle_within_seconds: within,
     ...(draft.policy && draft.policy !== 'warn' ? { poor_calibration: draft.policy } : {}),
+    ...(draft.ra === 'predictive' ? {
+      predictive_pec: draft.worm?.trim() ? { worm_seconds: Number(draft.worm) } : {},
+    } : {}),
   };
 }
 

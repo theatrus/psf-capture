@@ -103,6 +103,7 @@ fn the_consoles_declarations_match_the_types() {
             DecBacklash,
             GuideAdvice,
             CalibrationPolicy,
+            PecSettings,
             GuideSettings,
             GuideRequest,
             GuideDarkMode,

@@ -783,7 +783,11 @@ impl Operations {
             Some(now) if now.assistant.is_some() => {
                 return Err(Miss::Pause("Finish the guide test".into()));
             }
-            Some(now) if now.request.settings.camera == settings.camera => {}
+            Some(now) if now.request.settings.camera == settings.camera => {
+                if now.request.settings.predictive_pec != settings.predictive_pec {
+                    return Err(Miss::Pause("Stop guiding to change RA settings".into()));
+                }
+            }
             Some(now) => {
                 let other = now.request.settings.camera;
                 return Err(Miss::Failed(rejected(format!("{other} is guiding"))));

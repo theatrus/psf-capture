@@ -827,9 +827,22 @@ export type GuideAdvice = { min_seconds: number, max_seconds: number, ra_min_mov
 export type CalibrationPolicy = "warn" | "recalibrate" | "hold";
 
 /**
+ * Predictive periodic error correction for right ascension.
+ */
+export type PecSettings = {
+/**
+ * Leave blank to learn the worm period from guide measurements.
+ */
+worm_seconds?: number, };
+
+/**
  * How a camera guides its mount. What is not here is as PHD2 has it.
  */
 export type GuideSettings = {
+/**
+ * Use the usual hysteresis algorithm unless Predictive PEC was requested.
+ */
+predictive_pec?: PecSettings,
 /**
  * Defaults to Warn for old runs and clients.
  */
@@ -1005,6 +1018,10 @@ image: string, source: StarSource, star: GuideStar | null, };
  * One guide frame, and what was done about it.
  */
 export type GuideStep = {
+/**
+ * The effective worm period, once supplied or estimated. Never the auto seed.
+ */
+pec_period_seconds?: number,
 /**
  * Counts the guide frames.
  */

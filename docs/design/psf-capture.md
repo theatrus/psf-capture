@@ -1094,8 +1094,18 @@ frame, looks at it and sends the pulses, all through the devices' owners.
   measures one star without corrections and can test Dec travel after
   sampling. Tomoshibi recommends settings after at least two minutes.
   The report stays in the journal. Applying settings is manual.
-- **Open work.** [Predictive PEC](https://github.com/theatrus/psf-capture/issues/48)
-  and [dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50).
+- **[Predictive PEC](https://github.com/theatrus/psf-capture/issues/48).**
+  Omit `predictive_pec` for Hysteresis. An empty object selects automatic
+  learning. Supply `worm_seconds` for a fixed period. The [local runtime
+  adapter](../../integrations/tomoshibi-runtime/) passes this to Tomoshibi
+  before starting the runner. Every new session and calibration retry
+  builds a fresh model. The guide steps report `pec_period_seconds` once
+  known. No learned model is saved with the calibration. Manual guiding
+  with a different RA strategy holds the next light for operator review.
+  The synthetic six-cycle check in `capture-guide` learned 240.11 s for
+  a 240 s period, with 0.079 px RA RMS over its last two cycles compared
+  with 0.223 px for Hysteresis. Field results remain open.
+- **Open work.** [Dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50).
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.

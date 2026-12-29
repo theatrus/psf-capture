@@ -504,6 +504,12 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   const policy = page.getByRole('combobox', { name: 'Poor calibration' });
   await expect(policy).toHaveValue('warn');
   await policy.selectOption('hold');
+  const ra = page.getByRole('combobox', { name: 'RA guide' });
+  const worm = page.getByLabel('Worm (s)');
+  await expect(ra).toHaveValue('hysteresis');
+  await ra.selectOption('predictive');
+  await expect(worm).toHaveAttribute('placeholder', 'Auto');
+  await worm.fill('448.5');
   await page.getByLabel('Guide exposure (s)').fill('0.25');
   await page.getByLabel('Scale (″/px)').fill('4');
   await page.locator('.guide-settling summary').click();
@@ -517,6 +523,10 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   await report.scrollIntoViewIfNeeded();
   const rms = page.getByRole('region', { name: 'Active guiding' }).getByText('RMS error', { exact: true });
   await expect(rms).toBeVisible({ timeout: 15_000 });
+  const active = page.getByRole('region', { name: 'Active guiding' });
+  await expect(active).toContainText('Predictive PEC');
+  await expect(active).toContainText('448.5 s');
+  expect((await guide()).steps.at(-1).pec_period_seconds).toBe(448.5);
   const measured = (await guide()).calibration;
   expect(measured.ra_steps).toBeGreaterThan(3);
   expect(measured.dec_steps).toBeGreaterThan(3);
@@ -524,6 +534,7 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   await page.getByRole('link', { name: 'Run', exact: true }).click();
   const status = page.getByRole('link', { name: 'Inspect guiding' });
   await expect(status).toContainText('RMS');
+  await expect(status).toContainText('PEC');
   await status.scrollIntoViewIfNeeded();
   await status.click();
   await button('Stop guiding').click();
@@ -533,9 +544,15 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   await simulator.start();
   await prepare();
   await expect(policy).toHaveValue('hold');
+  await expect(ra).toHaveValue('predictive');
+  await expect(worm).toHaveValue('448.5');
+  await worm.fill('');
   await expect(report).toContainText('Axis error');
   await button('Start guiding').click();
   await expect(rms).toBeVisible();
+  await expect(active).toContainText('Predictive PEC');
+  await expect(active).toContainText('Auto');
+  expect((await guide()).steps.at(-1).pec_period_seconds).toBeUndefined();
   expect((await guide()).calibration.made_at_ms).toEqual(measured.made_at_ms);
   await button('Stop guiding').click();
   await expect(button('Start guiding')).toBeEnabled();

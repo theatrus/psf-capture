@@ -492,6 +492,7 @@ dependencies = [
  "capture-device",
  "capture-driver-sim",
  "capture-store",
+ "capture-tomoshibi",
  "capture-types",
  "chrono",
  "seiza-fits",
@@ -501,7 +502,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tomoshibi",
- "tomoshibi-runtime",
  "tracing",
 ]
 
@@ -627,6 +627,14 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "capture-tomoshibi"
+version = "0.1.0"
+dependencies = [
+ "tomoshibi",
+ "tomoshibi-runtime",
 ]
 
 [[package]]

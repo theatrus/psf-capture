@@ -2,12 +2,17 @@
 //! is over.
 
 mod assistant;
+mod pec;
 
 use crate::calibration::{Calibrations, Fits, Stored};
 use crate::clock::LocalClock;
 use crate::devices::{Camera, Devices, Mount};
 use crate::{Now, Shared, mount_state, plain, publish, settle};
 use capture_device::{Claim, DeviceError, Ending, Frame, Rig, frame::now_ms};
+use capture_tomoshibi::clock::Clock;
+use capture_tomoshibi::device::CameraProperties;
+use capture_tomoshibi::event::{AlertKind, GuideStepEvent};
+use capture_tomoshibi::{Command, Event, EventRecord, Runner, Session, SessionConfig};
 use capture_types::{
     CalibrationPolicy, EventKind, GUIDE_STEPS, GuideDirection, GuideRms, GuideStage, GuideStep,
     Guiding, JournalRecord,
@@ -25,10 +30,6 @@ use tomoshibi::mount::AxisMove;
 use tomoshibi::profile::RigProfile;
 use tomoshibi::saved_calibration::SavedCalibration;
 use tomoshibi::setup;
-use tomoshibi_runtime::clock::Clock;
-use tomoshibi_runtime::device::CameraProperties;
-use tomoshibi_runtime::event::{AlertKind, GuideStepEvent};
-use tomoshibi_runtime::{Command, Event, EventRecord, Runner, Session, SessionConfig};
 
 /// How often it looks whether it is to end, while the guider says nothing.
 const LOOK: Duration = Duration::from_millis(50);
@@ -52,6 +53,7 @@ pub(crate) struct Work {
     focusing: bool,
     settled: bool,
     lost: bool,
+    period: pec::Period,
     /// The size of the guide frames.
     frame: (usize, usize),
     /// The calibration in use, as it is kept.
@@ -99,6 +101,7 @@ impl Work {
             focusing: false,
             settled: false,
             lost: false,
+            period: pec::Period::default(),
             frame: (0, 0),
             stored: None,
             rotation: None,
@@ -279,6 +282,13 @@ impl Work {
         let mut profile = self.profile(&frame, mount.guide_rate, mount.dec_degrees);
         profile.calibration = self.stored.as_ref().map(|s| s.saved.clone());
         profile.auto_restore_calibration = Some(self.stored.is_some());
+        let ra = self
+            .guiding
+            .request
+            .settings
+            .predictive_pec
+            .map(|settings| self.period.configure(&mut profile, settings))
+            .transpose()?;
         let log = self.log(clock, &profile, mount.guide_rate);
         let properties = CameraProperties {
             name: frame.sensor.model.clone(),
@@ -309,6 +319,9 @@ impl Work {
         let output = Mount(self.devices.clone());
         let mut session =
             Session::new(config, Box::new(camera), Box::new(output), Arc::new(*clock));
+        if let Some(ra) = ra {
+            session = session.with_ra_algorithm(ra);
+        }
         session.set_log(log);
         Ok(session)
     }
@@ -613,6 +626,7 @@ impl Work {
             Direction::West | Direction::South => -axis.duration_ms,
         };
         let step = GuideStep {
+            pec_period_seconds: self.period.get(),
             frame: event.frame,
             at_ms: (unix_time * 1000.0) as u64,
             ra: step.mount_offset.x,

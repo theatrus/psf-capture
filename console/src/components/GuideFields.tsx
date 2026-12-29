@@ -1,5 +1,5 @@
 import type { DeviceSummary } from '../api/types';
-import { guidedBy, type GuideDraft } from '../guide';
+import { guidedBy, wormError, type GuideDraft } from '../guide';
 
 /** What guiding needs to know, for a guiding or a run's form. */
 export default function GuideFields({
@@ -11,6 +11,7 @@ export default function GuideFields({
   cameras: DeviceSummary[];
   onChange: (draft: GuideDraft) => void;
 }) {
+  const error = wormError(draft);
   const number = (label: string, field: keyof GuideDraft, title?: string) => (
     <label title={title}>
       {field === 'seconds' ? 'Seconds' : label}
@@ -56,6 +57,24 @@ export default function GuideFields({
         {number('Scale (″/px)', 'scale', 'Solve a guide frame to measure scale.')}
       </div>
       {draft.path === 'off_axis' && <p className="muted">Guiding pauses during autofocus.</p>}
+      <label className="guide-choice">
+        RA guide
+        <select value={draft.ra ?? 'hysteresis'} onChange={e => onChange({
+          ...draft, ra: e.target.value === 'predictive' ? 'predictive' : 'hysteresis',
+        })}>
+          <option value="hysteresis">Hysteresis</option>
+          <option value="predictive">Predictive PEC</option>
+        </select>
+      </label>
+      {draft.ra === 'predictive' && <label className="guide-choice">
+        Worm (s)
+        <input
+          type="number" inputMode="decimal" min={1} max={86400} step="any" placeholder="Auto"
+          title="Leave blank to learn the worm period." aria-invalid={!!error}
+          value={draft.worm ?? ''} onChange={e => onChange({ ...draft, worm: e.target.value })}
+        />
+      </label>}
+      {error && <p role="alert" className="attention">{error}</p>}
       <label className="guide-choice">
         Poor calibration
         <select value={draft.policy ?? 'warn'} onChange={e => onChange({

@@ -811,3 +811,60 @@ async fn assistant_requires_calibration_and_releases_the_camera_on_cancel_or_los
     b.over().await;
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn predictive_pec_guides_dithers_and_starts_clean_after_recalibration() {
+    let bench = bench().await;
+    let mut fixed = request();
+    for invalid in [0.0, f64::NAN, f64::INFINITY, 86401.0] {
+        fixed.settings.predictive_pec = Some(PecSettings {
+            worm_seconds: Some(invalid),
+        });
+        refused(bench.guider.start(fixed.clone()), "worm period");
+    }
+    fixed.settings.predictive_pec = Some(PecSettings {
+        worm_seconds: Some(2.),
+    });
+    fixed.settings.seconds = 1.;
+    refused(bench.guider.start(fixed.clone()), "half a worm");
+    fixed.settings.seconds = SECONDS;
+    fixed.settings.predictive_pec = Some(PecSettings {
+        worm_seconds: Some(468.75),
+    });
+    bench.guider.start(fixed.clone()).unwrap();
+    assert_eq!(bench.settled(0).await.stage, GuideStage::Guiding {});
+    let underway = bench.until(|g| g.steps.len() >= 25).await;
+    assert!(
+        underway
+            .steps
+            .iter()
+            .all(|s| s.pec_period_seconds == Some(468.75))
+    );
+    assert!(underway.steps.iter().any(|s| s.ra_pulse_ms != 0));
+    let before = bench.guider.dither(3.).await.unwrap();
+    assert_eq!(bench.settled(before).await.stage, GuideStage::Guiding {});
+    assert!(bench.guider.stop());
+    assert_eq!(bench.over().await, GuideStage::Ended {});
+
+    let mut auto = fixed;
+    auto.settings.predictive_pec = Some(PecSettings::default());
+    auto.recalibrate = true;
+    bench.guider.start(auto.clone()).unwrap();
+    assert_eq!(bench.settled(0).await.stage, GuideStage::Guiding {});
+    let fresh = bench.until(|g| g.steps.len() >= 15).await;
+    assert_eq!(fresh.request, auto);
+    assert!(fresh.steps.iter().all(|s| s.pec_period_seconds.is_none()));
+    assert!(bench.guider.stop());
+    assert_eq!(bench.over().await, GuideStage::Ended {});
+    assert!(
+        bench
+            .guiding()
+            .await
+            .request
+            .settings
+            .predictive_pec
+            .is_none()
+    );
+    assert!(bench.guider.stop());
+    assert_eq!(bench.over().await, GuideStage::Ended {});
+}

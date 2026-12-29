@@ -76,6 +76,7 @@ mod tests {
         let mount = DeviceId::new("mount");
         let window = windows.open(mount.clone());
         let mut step = GuideStep {
+            pec_period_seconds: None,
             frame: 1,
             at_ms: 100,
             ra: 3.,
