@@ -15,6 +15,7 @@ capture-guide.workspace = true
 capture-store.workspace = true
 capture-types.workspace = true
 focus-curve.workspace = true
+nalgebra.workspace = true
 seiza-fits.workspace = true
 serde.workspace = true
 serde_json.workspace = true

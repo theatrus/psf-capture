@@ -138,3 +138,65 @@ fn bad_inputs_never_count_as_rejected_curves() {
     assert!(!change(&manifest).unwrap().matches());
     assert!(replay(&input, f64::INFINITY, 0.05).is_err());
 }
+
+#[test]
+fn per_star_surface_from_nine_seiza_fits_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("surface");
+    corpus::record(&folder, "surface");
+    let result =
+        capture_focus::replay::replay_with_field(&folder.join("reference.json"), 2., 0.05).unwrap();
+    assert!(result.matches(), "{:?}", result.sweeps[0].differences);
+    let sweep = &result.sweeps[0];
+    assert_eq!(sweep.receipts_verified, 9);
+    let surface = sweep.surface.as_ref().unwrap();
+    assert_eq!(surface.problem, None);
+    assert_eq!(surface.registered_frames, 9);
+    let plane = surface.plane.as_ref().unwrap();
+    assert_eq!(plane.stars, 20);
+    assert!((plane.centre_position - 5000.).abs() < 2.);
+    assert!((plane.right_minus_left_steps - 96.).abs() < 2.);
+    assert!((plane.bottom_minus_top_steps + 75.).abs() < 2.);
+    assert!(plane.rms_steps < 1.);
+}
+
+#[test]
+fn field_replay_requires_consistent_point_frames() {
+    use seiza_fits::{HeaderValue, ImagePart, ImageSamples, WriteHeaderCard, write_images};
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("sweep");
+    corpus::record(&folder, "sweep");
+    let input = folder.join("reference.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    for (key, value) in [
+        ("FILTER", HeaderValue::String("Red".into())),
+        ("XORGSUBF", HeaderValue::Integer(12)),
+        ("YBINNING", HeaderValue::Integer(2)),
+        ("CAMERAID", HeaderValue::String("alternate".into())),
+        ("BAYERPAT", HeaderValue::String("RGGB".into())),
+    ] {
+        let other = format!("changed-{key}.fits");
+        write_images(
+            folder.join(&other),
+            &[ImagePart {
+                name: None,
+                width: 160,
+                height: 128,
+                samples: ImageSamples::U16 {
+                    samples: &[100; 160 * 128],
+                    planes: 1,
+                },
+                headers: &[
+                    WriteHeaderCard::new("EXPTIME", HeaderValue::Float(3.0)),
+                    WriteHeaderCard::new(key, value),
+                ],
+            }],
+        )
+        .unwrap();
+        manifest["frames"][1]["file"] = other.into();
+        std::fs::write(&input, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let error = capture_focus::replay::replay_with_field(&input, 2., 0.05).unwrap_err();
+        assert!(error.contains("changed in one sweep"), "{key}: {error}");
+    }
+}

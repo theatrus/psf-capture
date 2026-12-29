@@ -29,6 +29,7 @@ mod offsets;
 mod quality;
 pub mod replay;
 mod report;
+pub mod surface;
 mod thermal;
 mod triggers;
 

@@ -2,7 +2,7 @@
 //! a Rig or a device handle. Compare the pixels, not the saved detections.
 use super::{
     AutofocusStage, FocusPoint, LEAST_R_SQUARED, LeftOut, MOST_POINTS, Purpose, Report, WORSE,
-    fit_points, report, usable,
+    fit_points, report, surface, usable,
 };
 use capture_types::{FrameHfr, OffsetWork};
 use seiza_fits::Pixels;
@@ -84,6 +84,8 @@ pub struct SweepResult {
     pub measured: Outcome,
     pub differences: Vec<String>,
     pub receipts_verified: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<surface::Surface>,
     pub frames: Vec<Measurement>,
 }
 
@@ -342,13 +344,27 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+#[derive(Default)]
+struct SweepImages {
+    size: Option<(usize, usize)>,
+    point_setup: Option<Setup>,
+}
+
+#[derive(PartialEq)]
+struct Setup {
+    camera: Option<String>,
+    filter: Option<String>,
+    bayer: Option<String>,
+    readout: [Option<f64>; 4],
+}
+
 fn measure(
     folder: &Path,
     frame: &Sample,
     seconds: f64,
     star_profile: capture_types::StarProfile,
-    size: &mut Option<(usize, usize)>,
-) -> Result<Option<FrameHfr>, String> {
+    images: &mut SweepImages,
+) -> Result<capture_types::FrameStats, String> {
     let mut parts = Path::new(&frame.file).components();
     if !matches!(parts.next(), Some(Component::Normal(_)))
         || parts.next().is_some()
@@ -392,9 +408,27 @@ fn measure(
     drop(bytes);
     let dimensions = (image.width, image.height);
     if frame.size.is_some_and(|expected| expected != dimensions)
-        || *size.get_or_insert(dimensions) != dimensions
+        || *images.size.get_or_insert(dimensions) != dimensions
     {
         return Err("Frame dimensions differ".into());
+    }
+    if frame.purpose == Purpose::Point {
+        let text = |key| image.header_str(key).map(|s| s.trim_end().to_owned());
+        let setup = Setup {
+            camera: text("CAMERAID"),
+            filter: text("FILTER"),
+            bayer: text("BAYERPAT"),
+            readout: ["XBINNING", "YBINNING", "XORGSUBF", "YORGSUBF"]
+                .map(|key| image.header_f64(key)),
+        };
+        if images
+            .point_setup
+            .as_ref()
+            .is_some_and(|previous| previous != &setup)
+        {
+            return Err("Camera, filter or readout changed in one sweep".into());
+        }
+        images.point_setup = Some(setup);
     }
     if let Some(profile) = image.header_str("PSFSTAR")
         && profile.trim() != star_profile.as_str()
@@ -420,15 +454,14 @@ fn measure(
     let Pixels::U16(ref pixels) = image.pixels else {
         return Err("Expected 16-bit FITS or XISF".into());
     };
-    let stats = capture_device::frame::measure_with_profile(
+    capture_device::frame::measure_with_profile(
         image.width,
         image.height,
         pixels,
         bayer,
         true,
         star_profile,
-    )?;
-    Ok(usable(stats.hfr).ok())
+    )
 }
 
 fn outcome(
@@ -474,6 +507,7 @@ fn compare(
     folder: &Path,
     steps: f64,
     tolerance: f64,
+    field: bool,
 ) -> Result<SweepResult, String> {
     sweep.check()?;
     let mut differences = Vec::new();
@@ -482,10 +516,24 @@ fn compare(
     let mut start = None;
     let mut check = None;
     let mut curve = None;
-    let mut size = None;
+    let mut images = SweepImages::default();
+    let mut exposures = Vec::new();
     for frame in &sweep.frames {
-        let measured = measure(folder, frame, sweep.seconds, sweep.star_profile, &mut size)
-            .map_err(|e| format!("{}: {e}", frame.file))?;
+        let stats = measure(
+            folder,
+            frame,
+            sweep.seconds,
+            sweep.star_profile,
+            &mut images,
+        )
+        .map_err(|e| format!("{}: {e}", frame.file))?;
+        if field && frame.purpose == Purpose::Point {
+            exposures.push(surface::Exposure {
+                position: frame.position,
+                stars: stats.stars,
+            });
+        }
+        let measured = usable(stats.hfr).ok();
         let value = measured.map(|h| h.median);
         let same = match (frame.hfr, value) {
             (Some(a), Some(b)) => (a - b).abs() <= tolerance,
@@ -557,7 +605,19 @@ fn compare(
             if a.is_none() || a == b => {}
         _ => differences.push("Focus outcome differs".into()),
     }
+    let surface = if field {
+        Some(surface::Surface::inspect(
+            exposures,
+            images.size.ok_or("No frame size")?,
+            sweep.side,
+            sweep.step,
+            matches!(measured, Outcome::Focused { .. }),
+        ))
+    } else {
+        None
+    };
     Ok(SweepResult {
+        surface,
         source: sweep.source,
         star_profile: sweep.star_profile,
         seconds: sweep.seconds,
@@ -572,6 +632,15 @@ fn compare(
 /// Accept a run folder, run.json or an external reference manifest. Files
 /// are decoded one at a time. Missing inputs are errors, never rejections.
 pub fn replay(path: &Path, steps: f64, hfr: f64) -> Result<Comparison, String> {
+    run(path, steps, hfr, false)
+}
+
+/// Remeasure the same sweep and report independently fitted star minima.
+pub fn replay_with_field(path: &Path, steps: f64, hfr: f64) -> Result<Comparison, String> {
+    run(path, steps, hfr, true)
+}
+
+fn run(path: &Path, steps: f64, hfr: f64, field: bool) -> Result<Comparison, String> {
     if !steps.is_finite() || !hfr.is_finite() || steps < 0.0 || hfr < 0.0 {
         return Err("Use finite, non-negative tolerances".into());
     }
@@ -590,7 +659,7 @@ pub fn replay(path: &Path, steps: f64, hfr: f64) -> Result<Comparison, String> {
     };
     let sweeps = references
         .into_iter()
-        .map(|r| compare(r, folder, steps, hfr))
+        .map(|r| compare(r, folder, steps, hfr, field))
         .collect::<Result<_, _>>()?;
     Ok(Comparison { sweeps })
 }

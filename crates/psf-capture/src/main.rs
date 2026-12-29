@@ -136,6 +136,9 @@ enum Command {
     ReplayFocus {
         /// Folder with run.json, or the path to a JSON report.
         report: PathBuf,
+        /// Fit individual stars and report the focus gradient in steps.
+        #[arg(long)]
+        field: bool,
         /// Maximum difference in best position (steps).
         #[arg(long, default_value_t = 2.0)]
         steps: f64,
@@ -1045,9 +1048,18 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::ReplayFocus { report, steps, hfr } => {
-            let result =
-                capture_focus::replay::replay(&report, steps, hfr).map_err(anyhow::Error::msg)?;
+        Command::ReplayFocus {
+            report,
+            steps,
+            hfr,
+            field,
+        } => {
+            let compare = if field {
+                capture_focus::replay::replay_with_field
+            } else {
+                capture_focus::replay::replay
+            };
+            let result = compare(&report, steps, hfr).map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
             anyhow::ensure!(
                 result.matches(),

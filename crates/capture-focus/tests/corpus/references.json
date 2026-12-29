@@ -3,6 +3,10 @@
     "expected": { "result": "focused", "position": 5000, "hfr": 2.09 },
     "hfr": [4.327, 3.537, 2.831, 2.298, 2.090, 2.298, 2.831, 3.537, 4.327]
   },
+  "surface": {
+    "expected": { "result": "focused", "position": 5000, "hfr": 2.017 },
+    "hfr": [4.306, 3.494, 2.802, 2.290, 2.013, 2.289, 2.802, 3.494, 4.304]
+  },
   "sparse": {
     "expected": { "result": "rejected", "reason": "too_few_points" },
     "hfr": [null,null,null,null,null,null,null,null,null]

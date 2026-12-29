@@ -891,8 +891,11 @@ images/2026-12-21/FOCUS/2026-12-21_23-14-55_main-camera/
   so.
 
 To check a saved sweep offline, run
-`psf-capture replay-focus <folder>`. It reads the FITS or XISF frames beside
-`run.json`, prints a JSON comparison and exits with an error on mismatch.
+`psf-capture replay-focus <folder>`. Add `--field` to [compare individual
+stars](docs/focus-replay.md#inspect-focus-across-the-sensor) and measure
+focus differences across the sensor. Replay reads FITS or XISF frames
+beside `run.json` and verifies available receipts. It prints a JSON
+comparison and exits with an error on mismatch.
 See [Focus replay](docs/focus-replay.md) for external references and tolerances.
 
 **Guiding** keeps a star in its place with small moves of the mount, from

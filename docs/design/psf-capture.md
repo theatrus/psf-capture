@@ -2318,6 +2318,10 @@ Focus page or the API.
   sweeps. A one-use confirmation covers only the verified files and
   expires after five minutes. Keep the journal and reports. See
   [retention checks](../focus-replay.md#manage-focus-files).
+- **[Focus surface](../focus-replay.md#inspect-focus-across-the-sensor).**
+  Replay with `--field` measures individual stars across each saved sweep.
+  The fitted plane reports gradients in focuser steps. Reject ambiguous
+  matches, weak coverage and unstable fits. This issues no device commands.
 - **Still to do** are approved real-frame replays against Hocus Focus.
 
 ## The console

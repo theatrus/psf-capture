@@ -1497,7 +1497,8 @@ async fn replay_xisf(profile: capture_types::StarProfile) {
             .iter()
             .all(|f| f.stats.as_ref().unwrap().star_profile == profile)
     );
-    let replay = capture_focus::replay::replay(&folder, 2., 0.05).unwrap();
+    let replay = capture_focus::replay::replay_with_field(&folder, 2., 0.05).unwrap();
+    assert!(replay.sweeps.iter().all(|s| s.surface.is_some()));
     assert!(replay.matches(), "{replay:?}");
     assert!(replay.sweeps.iter().all(|s| s.star_profile == profile));
     assert!(

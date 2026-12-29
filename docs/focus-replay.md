@@ -40,6 +40,38 @@ present. A fit without a check frame uses its predicted minimum.
 The comparison replays measurements and fits from the recorded positions.
 It cannot diagnose a motor, cancellation, power or USB failure.
 
+## Inspect focus across the sensor
+
+```sh
+psf-capture replay-focus sweep --field > focus.json
+```
+
+Each sweep gets its own `surface`. Inspect `problem` first. The CLI exit
+code still describes the reference comparison. A matching curve can
+have too few stars for a plane.
+
+- **Minima** list each fitted star in original image coordinates, with
+  the number of samples, best position, HFR, fit quality and whether
+  the plane used it. `counts` divides the image into nine regions,
+  starting at top left.
+- **Gradients** are differences in focuser steps across the fitted plane.
+  A positive `right_minus_left_steps` means a higher best position on
+  the right. Positive `bottom_minus_top_steps` means higher at the bottom.
+  The origin is the top left of the file. Check `rms_steps` and the
+  star distribution before interpreting a difference.
+- **Coverage** needs nine usable minima and stars in all four corners.
+  Missing coverage, large residuals or a rejected sweep leaves `plane`
+  empty. Check the next sweep before drawing conclusions about the rig.
+
+The fit uses up to 100 bright stars per point frame from Seiza. It omits
+clipped stars and ambiguous matches, follows translations up to 12 px
+and requires at least seven distinct retained positions per star. The
+fitter requires two measurements on each side and R² of at least 0.9.
+The image size, camera, filter, binning, Bayer pattern and readout
+origin must agree within a set of points. The estimator assumes a
+fixed camera orientation. It cannot separate optical effects from
+mechanical tilt and gives no screw or motor directions.
+
 ## External references
 
 For another program, pass the path to a JSON file with these fields.
@@ -83,10 +115,12 @@ cargo run --locked -p psf-capture -- replay-focus focus-fixtures/sweep/reference
 cargo test --locked -p capture-focus
 ```
 
-CI regenerates the same 27 exposures from a fixed star field and noise
-seed. The best position is set by construction. Reference HFRs are
+CI regenerates 36 exposures using fixed fields and noise seeds. The best position is set by construction. Reference HFRs are
 frozen detector measurements, rounded to 0.001 px. The `sparse` field
 contains one star. The `uneven` sweep lacks a consistent minimum.
+Run `replay-focus focus-fixtures/surface/reference.json --field` to check
+20 drifting stars. Their true edge differences are +96 steps across
+and −75 steps down. The regression tolerance is two steps per axis.
 [Reference values](../crates/capture-focus/tests/corpus/references.json)
 are independent of the test run.
 
