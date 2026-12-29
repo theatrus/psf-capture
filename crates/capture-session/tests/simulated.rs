@@ -5186,3 +5186,48 @@ async fn absolute_hfr_holds_a_run_without_saving_or_repeating_the_sweep() {
     assert_eq!(first, b.focus.latest().unwrap().started_at_ms);
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test]
+async fn a_restart_preserves_tracking_required_by_the_run() {
+    let mut b = bench(true, 0, &SOON).await;
+    b.start_paused(request(vec![step(None, 0.1, 2)], 1)).await;
+    b.command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    b.restart_runs();
+    b.runs.resume(&id("camera")).unwrap();
+    let stopped = b
+        .until(|r| !matches!(r.stage, ExposureStage::Running { .. }) || r.taken[0] > 0)
+        .await;
+    assert_eq!(stopped.taken, [0]);
+    let (_, reason) = b.paused().await;
+    assert_eq!(reason.as_deref(), Some("The mount no longer tracks"));
+    assert!(b.files().is_empty());
+    b.command("mount", DeviceCommand::Tracking { enabled: true })
+        .await;
+    b.runs.resume(&id("camera")).unwrap();
+    b.until(|r| r.stage.ended()).await;
+    assert_eq!(b.files().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_restart_keeps_a_quiet_camera_after_a_busy_cameras_long_night() {
+    let mut b = bench(false, 0, &SOON).await;
+    b.start_paused(request(vec![step(None, 0.01, 4)], 1)).await;
+    let quiet = b.run("camera").unwrap();
+    let mut busy = quiet.clone();
+    busy.request.camera = id("second");
+    for i in 0..2050 {
+        busy.started_at_ms += 1;
+        busy.taken[0] = i % 3;
+        b.rig
+            .record(JournalRecord::ExposureRun {
+                run: Box::new(busy.clone()),
+            })
+            .unwrap();
+    }
+    b.restart_runs();
+    assert_eq!(b.run("camera").as_ref(), Some(&quiet));
+    assert_eq!(b.run("second").as_ref(), Some(&busy));
+    b.rig.shutdown(Duration::from_secs(5));
+}

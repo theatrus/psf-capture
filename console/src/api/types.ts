@@ -1686,6 +1686,10 @@ export type RunAction = "recenter" | "dither" | "flip";
  */
 export type ExposureRun = {
 /**
+ * Once tracking was required, losing the daemon cannot relax it.
+ */
+requires_tracking?: boolean,
+/**
  * Temporary limits on supporting work. Never restored after a restart.
  */
 policy_holds?: Array<PolicyHold>,

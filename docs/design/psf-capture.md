@@ -1374,9 +1374,10 @@ operations.
   before the next eligible light. Solutions from before a correction,
   another run or a moving mount cannot trigger a correction. The console,
   journal and FITS header flag frames taken during mount motion.
-- **A frame counts once it is on the disk.** The journal has the whole run
-  after each one, which is how a restart knows where it was. If the daemon
-  dies between the two, that frame is taken once more; none is missing.
+- **A frame counts after a verified save.** A restart reads the latest
+  run per camera, even if another camera filled the recent history. It
+  advances over contiguous saved receipts for the same run. An interrupted
+  write without a complete receipt leaves that frame next.
 - **Failures.** A frame that fails is tried again after 10 s, 30 s, 1, 2
   and 5 minutes. That is long enough for a device to reconnect. After the
   sixth failure in a row the run pauses and says why. Any frame that works
@@ -1432,9 +1433,9 @@ operations.
   A centring that fails is tried again like a frame. One that someone
   cancels pauses the run. Autofocus comes after it, on the target's own
   stars, so a rig far out of focus has to be focused by hand first.
-- **A restart leaves it paused.** Nothing exposes because a computer
-  started. The rig's start-up routine may decide otherwise, once there is
-  one.
+- **A restart leaves a local run paused.** The run keeps its tracking
+  requirement. A stopped mount cannot silently turn a tracked sequence
+  into untracked lights. Plans have a separate restart policy.
 - **Tried on the simulated rig only.** A run of 12 frames was interrupted
   by a killed daemon and by Stop, resumed after each, and left 12 files.
 - **Run controls.** Named sequences support time, altitude and dawn limits.

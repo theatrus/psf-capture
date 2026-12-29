@@ -88,8 +88,6 @@ const WAITS: [Duration; 5] = [
 const LOST: Duration = Duration::from_secs(60);
 /// How far from the meridian a flip may be, in minutes.
 const FURTHEST_FLIP: f64 = 120.0;
-/// How many entries are read back, to find each camera's last run.
-const PAST: usize = 2_000;
 
 struct Kept {
     run: ExposureRun,
@@ -98,9 +96,6 @@ struct Kept {
     light_started: bool,
     /// Sent anew also when it does not change, which ends a wait.
     wanted: watch::Sender<Wanted>,
-    /// Whether the mount tracked as the run was started or resumed. It
-    /// stays so: a run is not resumed onto a mount that stands still.
-    tracked: bool,
 }
 
 impl Kept {
@@ -332,6 +327,10 @@ impl ExposureRuns {
             started_at_ms.max(previous.run.started_at_ms.saturating_add(1))
         });
         let run = ExposureRun {
+            requires_tracking: self
+                .rig
+                .behind(&camera, DeviceClass::Mount)
+                .is_some_and(|mount| tracks(mount) == Some(true)),
             policy_holds: vec![],
             single: false,
             lights_since_dither: has_dither(&request).then_some(0),
@@ -356,7 +355,6 @@ impl ExposureRuns {
         let mut kept = Kept {
             run: run.clone(),
             wanted: watch::Sender::new(Wanted::Frames),
-            tracked: false,
             light_started: false,
         };
         self.go_on(&mut kept);
@@ -655,14 +653,14 @@ impl ExposureRuns {
     fn go_on(&self, kept: &mut Kept) {
         let camera = kept.run.request.camera.clone();
         let mount = self.rig.behind(&camera, DeviceClass::Mount);
-        kept.tracked |= mount.is_some_and(|m| tracks(m) == Some(true));
+        kept.run.requires_tracking |= mount.is_some_and(|m| tracks(m) == Some(true));
         let mut ops = Operations::new(
             self.tools(),
             camera.clone(),
             self.turns.next(&camera),
             None,
             kept.wanted.subscribe(),
-            kept.tracked,
+            kept.run.requires_tracking,
         );
         ops.enlisted = needs_the_sky(&kept.run.request).then(|| self.safety.enlist());
         let clock = self.clock.clone();
@@ -925,13 +923,10 @@ fn reconcile(rig: &Rig, run: &mut ExposureRun) -> Result<(), StoreError> {
 /// Each camera's last run in the journal.
 fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
     let mut runs = Runs::new();
-    for entry in rig.journal().recent_of("exposure_run", PAST)? {
+    for entry in rig.journal().latest_exposure_runs()? {
         let JournalRecord::ExposureRun { run } = entry.record else {
             continue;
         };
-        if runs.contains_key(&run.request.camera) {
-            continue;
-        }
         let mut run = *run;
         run.policy_holds.clear();
         run.single = false;
@@ -942,11 +937,9 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
         if !run.stage.ended() && !matches!(run.stage, ExposureStage::Paused { .. }) {
             run.stage = paused("The daemon stopped during the run");
         }
-        // the newest comes first
         runs.entry(run.request.camera.clone()).or_insert(Kept {
             run,
             wanted: watch::Sender::new(Wanted::Pause),
-            tracked: false,
             light_started: false,
         });
     }
@@ -1198,6 +1191,7 @@ impl Worker {
         let mut runs = lock(&self.runs);
         let kept = runs.get_mut(&self.camera).expect("a run is never removed");
         if change(kept) {
+            kept.run.requires_tracking |= self.ops.tracked;
             record(&self.rig, &kept.run);
         }
         publish(&self.rig, &kept.run);

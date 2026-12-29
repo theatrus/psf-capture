@@ -73,6 +73,9 @@ impl Journal {
                  kind TEXT NOT NULL,
                  record TEXT NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS latest_run_camera ON journal(
+                 json_extract(record, '$.run.request.camera'), seq)
+                 WHERE kind = 'exposure_run';
              CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
              CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
              CREATE INDEX IF NOT EXISTS focus_files ON journal (json_extract(record,'$.change.run'),seq)
@@ -505,6 +508,17 @@ impl Journal {
             |r| r.get::<_, Option<i64>>(0),
         )?;
         Ok((entries, earlier.map(|seq| seq as u64)))
+    }
+
+    /// One durable run cursor per camera, independent of activity on
+    /// other cameras. Run entries use the embedded request's ID.
+    pub fn latest_exposure_runs(&self) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq, at_ms, device, record FROM journal
+             WHERE seq IN (SELECT MAX(seq) FROM journal WHERE kind = 'exposure_run'
+                GROUP BY json_extract(record, '$.run.request.camera')) ORDER BY seq DESC",
+            [],
+        )
     }
 
     /// The newest entry of one kind, by the record's tag, such as

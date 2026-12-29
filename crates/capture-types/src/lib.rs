@@ -2422,6 +2422,10 @@ pub struct AutomationHold {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExposureRun {
+    /// Once tracking was required, losing the daemon cannot relax it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub requires_tracking: bool,
     /// Temporary limits on supporting work. Never restored after a restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<crate::PolicyHold>>", optional))]
@@ -2831,6 +2835,7 @@ mod tests {
             count,
         };
         let mut run = ExposureRun {
+            requires_tracking: false,
             policy_holds: vec![],
             single: false,
             lights_since_dither: None,
