@@ -184,15 +184,30 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
     let soon = Duration::from_secs(20);
     wait("the slew goes on", soon, || !fake.mount(|m| m.slewing()));
     assert!(fake.mount(|m| m.tracking), "it has 5 minutes");
+    // A worker can stop its slew as its input closes, even on Windows.
+    // Wait until the watchdog has assessed the mount and committed any stop.
+    wait_for_log(data.path(), soon, |log| log.contains("may track for"));
+    let log = std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
+    let report = log
+        .lines()
+        .find(|line| line.contains("the mount answered"))
+        .expect("watchdog readback");
 
     let daemon = Daemon::start(data.path(), &["--simulate"]);
     let records = watchdog_records(&daemon);
     // with a problem, if the mount's answer to the stop came late
     let of_slew = |r: &Value| r["motion"] == "slew";
     assert!(records.iter().all(of_slew), "{records:?}");
-    // elsewhere regain's worker outlives the daemon for a moment, and may
-    // stop the slew before the watchdog has to
-    assert!(!cfg!(windows) || records.len() == 1, "{records:?}");
+    assert!(
+        report.contains("stopped=true") || report.contains("stopped=false"),
+        "{report}"
+    );
+    let stops = records.iter().filter(|r| r["problem"].is_null()).count();
+    assert_eq!(
+        stops,
+        usize::from(report.contains("stopped=true")),
+        "{records:?} / {report}"
+    );
     // which ends the watch
     wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(fake.mount(|m| m.tracking));
