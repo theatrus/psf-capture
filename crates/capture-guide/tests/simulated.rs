@@ -345,6 +345,20 @@ async fn it_calibrates_once_and_holds_the_star() {
     assert_eq!(bench.over().await, GuideStage::Ended {});
     assert!(!bench.guider.stop());
     assert_eq!((bench.calibrations(), logs(folder.path())), (1, 1));
+    let path = std::fs::read_dir(folder.path().join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let recorded = std::fs::read_to_string(&path).unwrap();
+    let parsed = tomoshibi::guide_log::GuideLog::parse(&recorded);
+    let block = &parsed.sessions[0];
+    assert_eq!(block.settings.exposure_ms, Some(SECONDS * 1000.));
+    assert_eq!(block.settings.pixel_scale, request().settings.scale_arcsec);
+    let report = capture_guide::replay::replay(&path, capture_guide::replay::TOLERANCE).unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert!(report["sessions"][0]["samples"].as_u64().unwrap() > 0);
 
     // another night, by another process
     let other = Guider::new(bench.rig.clone());

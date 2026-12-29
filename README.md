@@ -936,6 +936,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
   and two after. Capture limits these snapshots to one group per 30 seconds.
   The journal records losses, starts, calibration, dithers and stops.
   Find the full PHD2 log in `guiding/logs` in the data folder.
+- [Compare logs](docs/guide-replay.md) offline with
+  `psf-capture replay-guide capture.txt phd2.txt`. Add `--strict` to
+  require both controllers to match the recorded corrections.
 - It has only been tried on the simulated rig so far.
 
 Start an **exposure run** from **Run** or with the API. This example repeats

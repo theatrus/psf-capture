@@ -991,9 +991,10 @@ data and the sky show that:
    log and star shape in the science frames, which PSF Guard measures.
 
 **Order of work.** The guider is a track of its own beside the phases.
-It has begun: tomoshibi holds the star measurement, five of the six
-plain algorithms and synthetic frames, with tests. None of it has been
-compared with PHD2's own output yet.
+Tomoshibi provides the star measurements, algorithms, log reader and
+control replay. [Guide replay](../guide-replay.md) checks recorded PHD2
+and Capture sessions. On-sky comparison still needs alternating blocks
+on the same rig and target.
 
 - With Phase 0: the crate, the synthetic frames and mount, star finding
   and star choice, the six plain algorithms, and the guide-log reader.

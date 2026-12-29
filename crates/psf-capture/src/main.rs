@@ -93,6 +93,18 @@ enum Command {
     },
     /// Fetch site-specific positions from NASA/JPL Horizons.
     Ephemeris(ephemeris::Args),
+    /// Compare PHD2 or Capture guide logs offline. Prints JSON.
+    ReplayGuide {
+        /// Guide logs, one or more, in the order to compare.
+        #[arg(required = true)]
+        logs: Vec<PathBuf>,
+        /// Maximum correction difference per step, in pixels.
+        #[arg(long, default_value_t = capture_guide::replay::TOLERANCE)]
+        tolerance: f64,
+        /// Exit unsuccessfully for incomplete or mismatched replays.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Remeasure a saved autofocus folder or reference manifest offline.
     ReplayFocus {
         /// Folder with run.json, or the path to a JSON report.
@@ -924,6 +936,7 @@ fn main() -> Result<()> {
         Command::Worker { .. }
         | Command::Mcp(_)
         | Command::Ephemeris(_)
+        | Command::ReplayGuide { .. }
         | Command::ReplayFocus { .. }
         | Command::Op(_)
         | Command::Doctor(_)
@@ -950,6 +963,24 @@ fn main() -> Result<()> {
     match command {
         Command::Ephemeris(args) => {
             tokio::runtime::Runtime::new()?.block_on(ephemeris::fetch(args))
+        }
+        Command::ReplayGuide {
+            logs,
+            tolerance,
+            strict,
+        } => {
+            let reports = logs
+                .iter()
+                .map(|path| {
+                    capture_guide::replay::replay(path, tolerance).map_err(anyhow::Error::msg)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            println!("{}", serde_json::to_string_pretty(&reports)?);
+            anyhow::ensure!(
+                !strict || reports.iter().all(|r| r.matches()),
+                "Guide replay differed or could not verify every session"
+            );
+            Ok(())
         }
         Command::ReplayFocus { report, steps, hfr } => {
             let result =

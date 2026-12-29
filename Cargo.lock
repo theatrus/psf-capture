@@ -2325,6 +2325,7 @@ dependencies = [
  "capture-driver-regain",
  "capture-driver-sim",
  "capture-focus",
+ "capture-guide",
  "capture-imaging",
  "capture-safety",
  "capture-server",

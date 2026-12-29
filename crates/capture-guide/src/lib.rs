@@ -43,6 +43,7 @@ mod inspection;
 pub use inspection::Inspection;
 mod loss;
 pub use loss::Loss;
+pub mod replay;
 mod work;
 
 use calibration::Calibrations;

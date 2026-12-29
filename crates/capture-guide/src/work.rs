@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tomoshibi::Direction;
 use tomoshibi::control::{ControlFailure, SettleDone};
-use tomoshibi::log_writer::{GuideLogWriter, LogSetup};
+use tomoshibi::log_writer::{CameraInfo, ExposureInfo, GuideLogWriter, LogSetup};
 use tomoshibi::mount::AxisMove;
 use tomoshibi::profile::RigProfile;
 use tomoshibi::saved_calibration::SavedCalibration;
@@ -289,7 +289,6 @@ impl Work {
             .predictive_pec
             .map(|settings| self.period.configure(&mut profile, settings))
             .transpose()?;
-        let log = self.log(clock, &profile, mount.guide_rate);
         let properties = CameraProperties {
             name: frame.sensor.model.clone(),
             width: frame.width,
@@ -298,12 +297,6 @@ impl Work {
             gain: frame.sensor.gain.and_then(|gain| i32::try_from(gain).ok()),
             has_shutter: false,
         };
-        let config = SessionConfig {
-            stop_after_pulse_failures: Some(PULSE_FAILURES),
-            // so that no two nights dither along the same path
-            dither_seed: self.guiding.started_at_ms,
-            ..SessionConfig::new(profile)
-        };
         let correction = self.shared.darks.prepare(
             &self.rig,
             &self.devices.camera,
@@ -311,6 +304,13 @@ impl Work {
             self.correction.clone(),
         );
         self.show_correction();
+        let log = self.log(clock, &profile, mount.guide_rate, &frame);
+        let config = SessionConfig {
+            stop_after_pulse_failures: Some(PULSE_FAILURES),
+            // so that no two nights dither along the same path
+            dither_seed: self.guiding.started_at_ms,
+            ..SessionConfig::new(profile)
+        };
         let camera = Camera {
             correction,
             devices: self.devices.clone(),
@@ -370,6 +370,7 @@ impl Work {
         clock: &LocalClock,
         profile: &RigProfile,
         guide_rate: Option<f64>,
+        frame: &Frame,
     ) -> Option<GuideLogWriter<Box<dyn Write + Send>>> {
         let folder = self.calibrations.folder()?.join("logs");
         let now = clock.timestamp();
@@ -380,12 +381,37 @@ impl Work {
         let camera = plain(&self.guiding.request.settings.camera);
         let open = || {
             fs::create_dir_all(&folder)?;
-            let file = File::create(folder.join(format!("GuideLog_{stamp}_{camera}.txt")))?;
+            let file = create_log(&folder, &format!("GuideLog_{stamp}_{camera}"))?;
             let mount = self.rig.get(&self.guiding.mount.0);
             let setup = LogSetup {
                 profile: profile.name.clone(),
-                pixel_scale: profile.pixel_scale().unwrap_or(1.0),
-                focal_length_mm: profile.focal_length_mm,
+                // The rounded focal length used to plan calibration is
+                // inferred, not a measured property of the guide scope.
+                pixel_scale: self.guiding.request.settings.scale_arcsec.unwrap_or(1.0),
+                binning: frame.sensor.readout.map_or(1, |r| r.bin),
+                exposure: ExposureInfo {
+                    duration_ms: profile.exposure_ms,
+                    auto: None,
+                    variable_delay: None,
+                },
+                camera: Some(CameraInfo {
+                    name: frame.sensor.model.replace(['\r', '\n'], " "),
+                    gain: frame.sensor.gain.and_then(|n| i32::try_from(n).ok()),
+                    width: frame.width,
+                    height: frame.height,
+                    pixel_size_um: frame.sensor.pixel_um,
+                    dark_exposure_ms: self
+                        .guiding
+                        .correction
+                        .as_ref()
+                        .filter(|c| {
+                            c.mode == capture_types::GuideDarkMode::Dark && c.problem.is_none()
+                        })
+                        .map(|_| profile.exposure_ms),
+                    defect_map: self.guiding.correction.as_ref().is_some_and(|c| {
+                        c.mode == capture_types::GuideDarkMode::Defects && c.problem.is_none()
+                    }),
+                }),
                 mount_name: mount.map(|m| m.info().name.clone()).unwrap_or_default(),
                 guide_speeds: guide_rate.map(|rate| (rate * SIDEREAL, rate * SIDEREAL)),
                 ..LogSetup::default()
@@ -703,4 +729,32 @@ impl Work {
             tracing::error!(error = %e, "journal");
         }
     }
+}
+
+/// Logs have whole-second local timestamps. A fast retry or a clock
+/// change must never truncate the previous session.
+fn create_log(folder: &std::path::Path, stem: &str) -> std::io::Result<File> {
+    let mut path = folder.join(format!("{stem}.txt"));
+    for i in 1..=1000 {
+        match File::create_new(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = folder.join(format!("{stem}_{i}.txt"));
+            }
+            other => return other,
+        }
+    }
+    File::create_new(path)
+}
+
+#[test]
+fn a_retry_in_the_same_second_keeps_both_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    for bytes in [b"first".as_slice(), b"retry"] {
+        create_log(dir.path(), "same")
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    assert_eq!(fs::read(dir.path().join("same.txt")).unwrap(), b"first");
+    assert_eq!(fs::read(dir.path().join("same_1.txt")).unwrap(), b"retry");
 }
