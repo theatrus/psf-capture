@@ -1020,3 +1020,21 @@ async fn cloud_hold_at_dawn_returns_the_plan_and_never_unparks() {
     }
     assert!(parked);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_checks_the_original_limits_before_resuming() {
+    let mut b = Bench::new(all_night(), goals()).await;
+    b.director.start(ATTENDED).unwrap();
+    b.until(waits_for_judgement).await;
+    b.restart_with(all_night(), |kept| {
+        kept["settings"]["flip"] = json!({"at_minutes":6});
+    })
+    .await;
+    let run = b.until(|r| r.stage.ended()).await;
+    assert!(matches!(run.stage, PlanStage::Stopped {reason} if reason.contains("limits changed")));
+    assert_eq!(run.taken, 3);
+    assert!(b.mount().parked);
+    assert_eq!(frames(&b.story()), ["first", "first", "second"]);
+    b.director.close();
+    b.rig.shutdown(Duration::from_secs(5));
+}

@@ -38,6 +38,7 @@ use work::{Recovered, Work};
 
 mod changed;
 mod client;
+mod guard;
 mod intervention;
 mod kept;
 use capture_astro::night;
@@ -110,6 +111,7 @@ struct Shared {
     /// Tells this run of the daemon from others.
     session: Uuid,
     now: Mutex<Now>,
+    setup: std::sync::OnceLock<(Option<PathBuf>, guard::Bounds)>,
     /// Held while PSF Guard is spoken to, so that two answers cannot
     /// overtake each other.
     speaking: tokio::sync::Mutex<()>,
@@ -311,7 +313,35 @@ impl Shared {
             }
         }
         self.publish();
+        if away.is_ok() {
+            self.finish_offline().await?;
+        }
         away
+    }
+
+    /// Called with the coordinator lock held. Replay the original ledger,
+    /// then retire that allocation exactly once. A moved telescope no
+    /// longer qualifies for a parked release, so reconcile it instead.
+    async fn finish_offline(&self) -> Result<(), NoWork> {
+        let (work, camera) = {
+            let now = self.lock();
+            if now.runs() || !now.kept.work.as_ref().is_some_and(|w| w.finishing) {
+                return Ok(());
+            }
+            let work = now
+                .work
+                .clone()
+                .ok_or_else(|| NoWork::Not("Check the pending ledger".into()))?;
+            (work, report::camera(&self.rig, &now.kept.settings))
+        };
+        let parked = camera
+            .and_then(|id| self.rig.behind(&id, DeviceClass::Mount))
+            .is_some_and(|m| {
+                matches!(m.snapshot().state,
+                Some(DeviceState::Mount(mount)) if mount.parked && !mount.slewing)
+            });
+        let whole = parked && work.clean().unwrap_or(false);
+        self.return_work(whole.then_some(&work)).await
     }
 
     async fn exchange(
@@ -496,8 +526,21 @@ impl Shared {
     /// first. Only once nothing moves or exposes. `whole` is the work, if it
     /// ended in good order with the mount parked.
     async fn give_back(&self, whole: Option<&Work>) -> Result<(), NoWork> {
-        let (client, pairing, profile) = self.paired()?;
         let _alone = self.speaking.lock().await;
+        if let Some(work) = whole {
+            self.lock()
+                .keep(|kept| {
+                    if let Some(held) = kept.work.as_mut().filter(|h| h.id == work.id) {
+                        held.finishing = true;
+                    }
+                })
+                .map_err(|e| NoWork::Not(format!("Could not keep the terminal receipt. {e}")))?;
+        }
+        self.return_work(whole).await
+    }
+
+    async fn return_work(&self, whole: Option<&Work>) -> Result<(), NoWork> {
+        let (client, pairing, profile) = self.paired()?;
         let Some(held) = self.lock().kept.work.clone() else {
             return Ok(());
         };
@@ -720,6 +763,15 @@ impl Shared {
 
     /// Why the run cannot go on, if not.
     fn come_back(self: &Arc<Self>, mut running: Running) -> Result<(), String> {
+        if self
+            .lock()
+            .kept
+            .work
+            .as_ref()
+            .is_some_and(|held| held.finishing)
+        {
+            return Err("Night ended. Waiting for PSF Guard".into());
+        }
         let settings = self.settings();
         let Some((night, site)) = running.tonight.filter(|_| settings.resume) else {
             return Err("The daemon stopped during the plan".into());
@@ -735,6 +787,7 @@ impl Shared {
                 "The daemon came back {RESTARTS} times without a frame in between"
             ));
         }
+        running.bounds.get_or_insert_with(|| self.bounds());
         running.restarts += 1;
         let (since_ms, attended, paused) = (running.since_ms, running.attended, running.paused);
         if paused {
@@ -862,6 +915,7 @@ impl Director {
                 client: Client::new(),
                 session: Uuid::new_v4(),
                 now: Mutex::new(Now::new(None, Kept::default())),
+                setup: std::sync::OnceLock::new(),
                 speaking: tokio::sync::Mutex::default(),
                 wake: Notify::new(),
                 changed: Notify::new(),
@@ -928,6 +982,16 @@ impl Director {
         shared.paired().map_err(|e| rejected(e.to_string()))?;
         shared.folder().map_err(rejected)?;
         let settings = shared.settings();
+        if shared
+            .lock()
+            .kept
+            .work
+            .as_ref()
+            .is_some_and(|held| held.finishing)
+        {
+            shared.wake.notify_one();
+            return Err(rejected("Waiting for PSF Guard to release the last plan"));
+        }
         if shared.lock().runs() {
             return Err(rejected("The plan is being carried out already"));
         }
@@ -954,11 +1018,16 @@ impl Director {
             Some((dusk_ms, dawn_ms)) => Night { dusk_ms, dawn_ms },
             None => night::night(site, now_ms(), settings.sun_below_degrees).map_err(rejected)?,
         };
+        let bounds = shared.bounds();
+        if shared.local_changed(&bounds) {
+            return Err(rejected("Check site and limits. Restart the daemon"));
+        }
         let ops = shared.runs.lend(&camera, shared.wanted.subscribe())?;
         let started_at_ms = now_ms();
         {
             let mut now = shared.lock();
             let running = Running {
+                bounds: Some(bounds),
                 since_ms: started_at_ms,
                 taken: 0,
                 tonight: Some((night, site)),

@@ -304,6 +304,9 @@ the console's types after changing `capture-types` with the following command.
 UPDATE_TYPES=1 cargo test -p capture-types --features ts
 ```
 
+Run `python tools/check_director.py` for the [13 Director cases](docs/director-matrix.md).
+It checks simulated FITS uploads against the journal and coordinator receipts.
+
 Run the browser checks from a checkout with the console built. Each test
 starts its own simulated daemon on loopback and uses a temporary data
 folder. CI keeps a screenshot, trace and daemon log on failure.
@@ -644,8 +647,10 @@ rig with it on the Plan page:
   Stop the plan before servicing the rig. If the mount lost its position meanwhile, it does not move until it is
   found again. **Resume after restart**, under **Settings**, turns this off.
   See [starting with the computer](#start-with-the-computer).
-- While it runs, its camera takes no other runs, and the settings stay as
-  they are.
+- While a plan runs, it owns the camera. A change to the site, horizon or
+  meridian limits stops the plan, even offline. Check the rig and restart
+  the daemon before using an edited setup. At dawn, an offline rig defers
+  the final handoff until PSF Guard reconnects.
 - A plan may leave the gain and the offset to the camera. Set those under
   **Settings** on the Plan page. They begin as what the camera is set to.
 - The rig keeps its key to PSF Guard in `director.json` in the data folder,

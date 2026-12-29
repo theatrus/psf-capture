@@ -466,6 +466,10 @@ impl RigSetup {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub fn source(&self) -> Option<PathBuf> {
+        self.file.clone()
+    }
+
     /// The mount, if it is one that can really move.
     pub fn real_mount(&self) -> Option<MountSetup> {
         let mount = self.lock().setup.mount.clone();

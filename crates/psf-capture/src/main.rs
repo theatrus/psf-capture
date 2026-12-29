@@ -803,7 +803,8 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_guiding_in(folder.join("guiding"))
             .with_safety_in(folder.clone())
             .with_director_in(folder.clone())
-            .with_equipment(equipment.clone());
+            .with_equipment(equipment.clone())
+            .with_setup_watch(equipment.source(), &setup);
         let real = equipment.real_mount().is_some();
         state.safety().set_real_mount(real);
         if let Some(limits) = &setup.clearance {

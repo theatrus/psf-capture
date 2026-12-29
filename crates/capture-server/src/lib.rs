@@ -234,6 +234,12 @@ impl AppState {
         self
     }
 
+    /// Stop a managed run if its observing limits change outside the console.
+    pub fn with_setup_watch(self, file: Option<PathBuf>, setup: &capture_types::Setup) -> Self {
+        self.director.watch_setup(file, setup);
+        self
+    }
+
     /// Serves the lines that the daemon's subscriber writes to `log`.
     pub fn with_log(mut self, log: Log) -> Self {
         self.log = log;

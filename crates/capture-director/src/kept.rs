@@ -64,6 +64,8 @@ pub(crate) struct Kept {
 /// A run of the plan: when it was started, and the frames it took.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Running {
+    #[serde(default)]
+    pub(crate) bounds: Option<crate::guard::Bounds>,
     pub(crate) since_ms: u64,
     pub(crate) taken: u32,
     /// The night it is for, and where. None if an older version began it.
@@ -92,6 +94,10 @@ fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Held {
     pub(crate) id: Uuid,
+    /// A parked, terminal workload awaits its final check-in. Never
+    /// start an exposure from it, including after a daemon restart.
+    #[serde(default)]
+    pub(crate) finishing: bool,
     pub(crate) standing: Standing,
     /// The last event and the last operation that PSF Guard has.
     pub(crate) events: u64,

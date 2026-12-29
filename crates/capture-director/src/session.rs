@@ -95,6 +95,7 @@ pub(crate) struct Session {
     held: bool,
     /// The ledger failed, so this work cannot go on.
     broken: bool,
+    limits_changed: bool,
     pending_save: Option<Arc<Work>>,
     /// The target the mount was centred on, and where that was.
     on: Option<(String, CenterOn)>,
@@ -172,6 +173,7 @@ impl Session {
             attended,
             held: false,
             broken: false,
+            limits_changed: false,
             pending_save: None,
             on: None,
             undithered: BTreeMap::new(),
@@ -190,7 +192,7 @@ impl Session {
             // the ledger says how far it was, and a restart that it ended
             _ = closing.wait_for(|closing| *closing) => {}
             () = async {
-                let ended = match self.carry_out().await {
+                let ended = match self.run_checked().await {
                     End::Done(reason) => {
                         self.stage(PlanStage::Finishing {});
                         self.finish().await;
@@ -268,6 +270,57 @@ impl Session {
         }
         let camera = self.ops.camera().id();
         Ok(self.shared.ready(camera, &self.settings)?)
+    }
+
+    async fn run_checked(&mut self) -> End {
+        let shared = self.shared.clone();
+        let camera = self.ops.camera().id().clone();
+        let owned = if shared.invalid().await {
+            self.ops.wanted() == Wanted::Frames
+        } else {
+            let result = {
+                let work = self.carry_out();
+                tokio::pin!(work);
+                tokio::select! {
+                    biased;
+                    () = shared.changed_limits() => {
+                        // Do not drop an open preparation or the receipt for
+                        // a light already on disk. Wake the loop and drain it.
+                        let owned = shared.wanted.send_replace(Wanted::End) == Wanted::Frames;
+                        if owned && let Some(handle) = shared.rig.get(&camera.0) {
+                            let _ = handle.halt().await;
+                        }
+                        work.await;
+                        Err(owned)
+                    }
+                    end = &mut work => Ok(end),
+                }
+            };
+            match result {
+                Ok(end) if !self.limits_changed => return end,
+                Ok(_) => self.ops.wanted() == Wanted::Frames,
+                Err(owned) => owned,
+            }
+        };
+        self.on = None;
+        self.stage(PlanStage::Stopping {});
+        // A daemon restart must never resume work after a constraint trip.
+        if let Err(e) = shared.lock().keep(|kept| {
+            kept.running = None;
+            if let Some(held) = &mut kept.work {
+                held.finishing = true;
+            }
+        }) {
+            tracing::error!(error = %e, "could not persist the stop for changed limits");
+        }
+        let mut reason = String::from("Site or limits changed. Check setup");
+        if owned && self.ops.recover().await.is_ok() && !self.ops.safety().state().acting {
+            self.finish().await;
+            if self.settings.park && !self.ops.mount_state().is_some_and(|m| m.parked) {
+                reason.push_str(". Check park");
+            }
+        }
+        End::Stopped(reason)
     }
 
     async fn carry_out(&mut self) -> End {
@@ -500,6 +553,11 @@ impl Session {
             | Decision::Continue { reason }
             | Decision::Stop { reason } => reason,
         };
+        if reason == "moon_avoidance" && self.settings.park && !self.resting {
+            self.rest().await?;
+            self.ops.park(true).await?;
+            self.resting = true;
+        }
         self.idle(why(&reason), None).await?;
         Ok(None)
     }
@@ -609,6 +667,7 @@ impl Session {
                 let id = Uuid::new_v4();
                 shared.hold(Some(Held {
                     id,
+                    finishing: false,
                     standing: Standing::Asked,
                     events: 0,
                     operations: 0,
@@ -765,7 +824,12 @@ impl Session {
             Ok(true) => Ok(false),
             other => other,
         };
-        let ready = ready.map(|ready| ready && self.ops.wanted() == Wanted::Frames);
+        let ready = if matches!(ready, Ok(true)) && self.shared.invalid().await {
+            self.limits_changed = true;
+            Err(Miss::Pause("Site or limits changed".into()))
+        } else {
+            ready.map(|ready| ready && self.ops.wanted() == Wanted::Frames)
+        };
         if !matches!(ready, Ok(true)) {
             // one whose end nobody knows stays open, and ends this work
             if let Err(e) = work.close(&id) {

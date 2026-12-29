@@ -41,6 +41,8 @@ pub struct Said {
     pub nothing: Option<String>,
     /// Answers nothing sensible.
     pub down: bool,
+    pub defer: bool,
+    pub moon: Option<&'static str>,
     pub goals: Vec<Goal>,
     /// Where the rig is, in degrees.
     pub latitude: f64,
@@ -143,6 +145,8 @@ impl Guard {
             readout: (1, 0),
             nothing: None,
             down: false,
+            defer: false,
+            moon: None,
             goals: goals(),
             latitude: 40.0,
             longitude: -3.0,
@@ -367,6 +371,11 @@ impl Said {
                 "id": format!("recipe-{}", g.id), "exposure_ms": (g.seconds * 1000.0) as u64,
                 "filter_id": filter(g.filter), "binning": { "x": self.readout.0, "y": self.readout.0 }, "gain": null,
                 "offset": null, "readout_mode": self.readout.1, "dither_override": null,
+                "moon": (self.moon == Some(g.id)).then(||json!({
+                    "enabled":true, "separation_degrees":180.0, "width_days":14.0,
+                    "relax_degrees_per_degree":0.0, "relax_min_altitude_degrees":-90.0,
+                    "relax_max_altitude_degrees":-89.0,"moon_down":true
+                })),
             })),
             "bindings": each(&|g| json!({
                 "goal_id": g.id, "target_id": format!("target-{}", g.id),
@@ -536,6 +545,9 @@ async fn checkin(
     let mut said = lock(&said);
     if let Err(refused) = said.check(&headers, &rig, &body) {
         return refused;
+    }
+    if said.defer {
+        return no(StatusCode::SERVICE_UNAVAILABLE, "Check-in deferred");
     }
     let before: Vec<_> = said.goals.iter().map(|g| said.saved(g.id)).collect();
     let answer = said.take(&body, 256, false);

@@ -35,7 +35,13 @@ type Shift = Arc<Mutex<(f64, f64)>>;
 
 /// A mount that says it is where it was sent, at once. It takes the side of
 /// the pier the meridian asks for, if it has a sidereal time.
-struct Mount(MountState, Shift, Option<(Instant, bool)>, Arc<AtomicBool>);
+struct Mount(
+    MountState,
+    Shift,
+    Option<(Instant, bool)>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+);
 
 /// How long it takes to park, or to unpark. It takes the command at once.
 const PARKS: Duration = Duration::from_millis(400);
@@ -85,6 +91,9 @@ impl Driver for Mount {
                 dec_degrees,
             } => {
                 (self.0.ra_hours, self.0.dec_degrees) = (ra_hours, dec_degrees);
+                if self.4.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
                 self.0.pier_side = self.0.sidereal_zero_ms.map(|zero| {
                     match capture_astro::hour_angle(ra_hours, zero, now_ms()) >= 0.0 {
                         true => PierSide::East,
@@ -124,7 +133,10 @@ struct Solves(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Analyst for Solves {
     fn analyse(&mut self, frame: &Frame) -> Result<FrameStats, String> {
-        if self.1.load(Ordering::SeqCst) && frame.metadata.plan_capture_id.is_some() {
+        if self.1.load(Ordering::SeqCst)
+            && (frame.metadata.plan_capture_id.is_some()
+                || frame.summary.image_type == ImageType::Focus)
+        {
             return Ok(FrameStats::default());
         }
         InProcess.analyse(frame)
@@ -180,6 +192,8 @@ pub struct Bench {
     pub clouds: Arc<AtomicBool>,
     pub guide_clouds: Arc<AtomicBool>,
     pub no_stars: Arc<AtomicBool>,
+    #[allow(dead_code)] // stuck pier is injected by the host matrix
+    pub stuck: Arc<AtomicBool>,
     pub unplugged: Arc<AtomicBool>,
     /// Where the director keeps things.
     pub data: tempfile::TempDir,
@@ -286,6 +300,7 @@ impl Bench {
             }));
         let wheel = SimFilterWheel::new(["L", "R", "Ha"]).with_slot_time(Duration::from_millis(1));
         let unplugged = Arc::new(AtomicBool::new(false));
+        let stuck = Arc::new(AtomicBool::new(false));
         let link = FocusLink::default();
         let camera = if focus {
             SimCamera::new(800, 600).with_focus_field().with_defocus(
@@ -304,7 +319,7 @@ impl Bench {
             ("wheel", Box::new(wheel)),
             (
                 "mount",
-                Box::new(Mount(mount, shift, None, unplugged.clone())),
+                Box::new(Mount(mount, shift, None, unplugged.clone(), stuck.clone())),
             ),
             ("guide", Box::new(guide)),
         ];
@@ -375,6 +390,7 @@ impl Bench {
             clouds,
             guide_clouds,
             no_stars,
+            stuck,
             unplugged,
             data,
             _images: images,
