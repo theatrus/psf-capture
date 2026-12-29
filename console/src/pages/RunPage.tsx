@@ -7,6 +7,7 @@ import CameraPicker from '../components/CameraPicker';
 import CaptureSettings from '../components/CaptureSettings';
 import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
+import FrameReview from '../components/FrameReview';
 import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
 import RunActions from '../components/RunActions';
@@ -168,11 +169,13 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const camera = cameraFor(cameras, exposureRuns, chosen ?? planned ?? undefined);
   if (!cameras.length) {
     return (
-      <div className="empty empty-frame">
-        <Aperture size={30} aria-hidden="true" />
-        {loaded ? 'No camera' : 'Connecting…'}
-        {loaded && <Link className="tool-link" to={mayConfigure ? '/setup' : '/devices'}>Set up</Link>}
-      </div>
+      <FrameReview showStars={showStars} onShowStars={setShowStars}>
+        <div className="empty empty-frame">
+          <Aperture size={30} aria-hidden="true" />
+          {loaded ? 'No camera' : 'Connecting…'}
+          {loaded && <Link className="tool-link" to={mayConfigure ? '/setup' : '/devices'}>Set up</Link>}
+        </div>
+      </FrameReview>
     );
   }
   const picker = <CameraPicker cameras={cameras} selected={camera} />;
@@ -202,7 +205,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         mode={mode}
         busy={busy}
       />
-      <div className="run-preview">
+      <FrameReview camera={camera.id} showStars={showStars} onShowStars={setShowStars}>
         {frame && state ? (
           <>
             <FrameViewer
@@ -223,7 +226,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
             {camera.running?.command === 'expose' ? 'Exposing…' : 'No frame'}
           </div>
         )}
-      </div>
+      </FrameReview>
       <RunPanel
         key={`${camera.id} ${mode}`}
         camera={camera}

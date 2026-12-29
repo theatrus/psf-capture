@@ -187,6 +187,24 @@ struct FrameArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct CaptureArgs {
+    /// The saved exposure command ID from list_captures.
+    id: u64,
+    crop: Option<Crop>,
+    max_size: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CaptureList {
+    camera: Option<DeviceId>,
+    /// Journal sequence number of the oldest save on the preceding page.
+    before: Option<u64>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct TargetArgs {
     /// Such as `M 42`, `NGC 7000` or `Horsehead`.
     name: String,
@@ -437,6 +455,45 @@ impl Mcp {
         self.get(&context, path).await
     }
 
+    /// List saved captures. Use record.issued as the ID for get_capture.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_captures(
+        &self,
+        Parameters(args): Parameters<CaptureList>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let mut path = format!("/captures?limit={}", args.limit.unwrap_or(30));
+        if let Some(camera) = args.camera {
+            path.push_str(&format!("&camera={}", api::encode(&camera.0)));
+        }
+        if let Some(before) = args.before {
+            path.push_str(&format!("&before={before}"));
+        }
+        self.get(&context, &path).await
+    }
+
+    /// Show a stored capture, with its metadata and available measurements.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_capture(
+        &self,
+        Parameters(args): Parameters<CaptureArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/captures/{}", args.id);
+        let frame = match self.call(&context, Method::GET, path.clone(), None).await {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        self.show_frame(
+            &context,
+            &format!("{path}/preview"),
+            &frame,
+            args.crop,
+            args.max_size,
+        )
+        .await
+    }
+
     /// Looks at a camera's newest frame, stretched as N.I.N.A. does. Crop
     /// it to see the stars' shapes: `max_size` then goes to the part. It
     /// comes from a preview of up to 2048 pixels a side, so a larger
@@ -461,12 +518,24 @@ impl Mcp {
         };
         let name = self.state.rig.bus().event_id(sequence);
         let path = format!("/devices/{camera}/frames/{name}");
-        let jpeg = match api::bytes(self.api.clone(), Caller::of(&context), &path).await {
+        self.show_frame(&context, &path, frame, args.crop, args.max_size)
+            .await
+    }
+
+    async fn show_frame(
+        &self,
+        context: &RequestContext<RoleServer>,
+        path: &str,
+        frame: &Value,
+        crop: Option<Crop>,
+        max_size: Option<u32>,
+    ) -> Answer {
+        let jpeg = match api::bytes(self.api.clone(), Caller::of(context), path).await {
             Ok(jpeg) => jpeg,
             Err(e) => return Ok(failure(e)),
         };
-        let size = args.max_size.unwrap_or(PICTURE).clamp(64, 2048);
-        let picture = tokio::task::spawn_blocking(move || picture(&jpeg, args.crop, size)).await;
+        let size = max_size.unwrap_or(PICTURE).clamp(64, 2048);
+        let picture = tokio::task::spawn_blocking(move || picture(&jpeg, crop, size)).await;
         Ok(match picture {
             Ok(Ok(jpeg)) => {
                 let data = base64::engine::general_purpose::STANDARD.encode(jpeg);

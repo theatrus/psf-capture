@@ -13,6 +13,7 @@ import type {
   ExposureRequest,
   RunAction,
   SavedSequence,
+  SavedCapture,
   ExposureRun,
   FoundEquipment,
   GuideRequest,
@@ -79,6 +80,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const device = (id: DeviceId) => `/devices/${encodeURIComponent(id)}`;
+
+export const getCapture = (id: number) => request<SavedCapture>(`/captures/${id}`);
+export const captureUrl = (id: number) => `${API}/captures/${id}/preview`;
+
+export function listCaptures(camera?: DeviceId, before?: number) {
+  const query = new URLSearchParams({ limit: '30' });
+  if (camera) query.set('camera', camera);
+  if (before) query.set('before', String(before));
+  return request<JournalEntry[]>(`/captures?${query}`);
+}
 
 export const EVENTS_URL = `${API}/events`;
 

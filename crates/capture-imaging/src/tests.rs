@@ -135,6 +135,41 @@ impl Folder {
 }
 
 #[test]
+fn a_review_verifies_the_recorded_file_and_restores_its_metadata() {
+    let folder = folder();
+    let frame = frame(ImageType::Light);
+    let saved = folder.save(&frame, &rig(), &rig());
+    let loaded = folder.images.load(&saved, 42).unwrap();
+    assert_eq!(loaded.pixels, frame.pixels);
+    assert_eq!(loaded.summary.started_at_ms, STARTED);
+    assert_eq!(loaded.summary.capture_id, Some(42));
+    assert_eq!(loaded.summary.filter.as_deref(), Some("Ha/OIII"));
+    assert_eq!(loaded.sensor.bayer, Some("RGGB"));
+    let mut bad = saved.clone();
+    bad.file = "../outside.fits".into();
+    assert!(folder.images.load(&bad, 42).is_err());
+    let path = folder.path(&saved);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[500] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    assert!(
+        folder
+            .images
+            .load(&saved, 42)
+            .unwrap_err()
+            .contains("changed")
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        folder
+            .images
+            .load(&saved, 42)
+            .unwrap_err()
+            .contains("missing")
+    );
+}
+
+#[test]
 fn a_saved_frame_reads_back_the_same() {
     let folder = folder();
     let frame = frame(ImageType::Light);

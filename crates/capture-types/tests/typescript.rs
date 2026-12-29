@@ -48,6 +48,7 @@ fn the_consoles_declarations_match_the_types() {
             CameraSetting,
             Cooler,
             FrameSummary,
+            SavedCapture,
             FrameAnalysis,
             FrameStats,
             FrameHfr,

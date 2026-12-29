@@ -60,6 +60,9 @@
 //! | `PUT /api/v1/safety/settings` | Change them; needs the configure role |
 //! | `POST /api/v1/safety/test` | Ask a source once, which counts for nothing; needs the configure role |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing, and stop a roof that is being closed |
+//! | `GET /api/v1/captures?camera=&before=&limit=` | Saved frames, newest first |
+//! | `GET /api/v1/captures/{id}` | A saved frame and its measurements by exposure command ID |
+//! | `GET /api/v1/captures/{id}/preview` | Verified preview of that file |
 //! | `GET /api/v1/journal?before=&limit=` | Journal entries, newest first |
 //! | `GET /api/v1/log?after=&level=&limit=` | The daemon's newest log lines, oldest first; needs the operate role |
 //! | `GET /api/v1/events` | The event stream (Server-Sent Events) |
@@ -122,6 +125,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 pub mod access;
 pub mod accounts;
+mod captures;
 mod console;
 pub mod log;
 mod mcp;
@@ -328,6 +332,9 @@ type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/captures", get(captures::list))
+        .route("/captures/{id}", get(captures::details))
+        .route("/captures/{id}/preview", get(captures::image))
         .route("/devices", get(devices))
         .route("/devices/{id}", get(device))
         .route("/devices/{id}/commands", post(command))
@@ -1041,6 +1048,10 @@ async fn frame(
         .ok_or_else(|| {
             ApiError::NotFound(format!("{id} no longer has frame {name}, or never did"))
         })?;
+    preview_response(frame).await
+}
+
+async fn preview_response(frame: capture_device::Frame) -> Result<Response, ApiError> {
     let jpeg = tokio::task::spawn_blocking(move || preview::jpeg(&frame))
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?

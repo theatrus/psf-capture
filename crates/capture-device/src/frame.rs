@@ -79,8 +79,10 @@ impl Frame {
             width,
             height,
             pixels: pixels.into(),
-            sensor: shot.sensor,
             summary: FrameSummary {
+                bayer: shot.sensor.bayer.map(str::to_owned),
+                object: None,
+                filter: None,
                 capture_id: None,
                 mount_moved: false,
                 sequence: shot.sequence,
@@ -91,6 +93,7 @@ impl Frame {
                 image_type: shot.image_type,
                 file: None,
             },
+            sensor: shot.sensor,
         })
     }
 }

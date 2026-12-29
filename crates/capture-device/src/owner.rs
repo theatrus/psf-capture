@@ -622,6 +622,15 @@ impl Board {
 
     /// Publishes what the desk found, whatever the owner is doing.
     fn found(&self, issued: Option<u64>, finding: Finding) {
+        if let Some(issued) = issued {
+            let result = match &finding {
+                Finding::Analysis(a) => self.shared.journal.save_findings(issued, Some(a), None),
+                Finding::Solve(s) => self.shared.journal.save_findings(issued, None, Some(s)),
+            };
+            if let Err(error) = result {
+                tracing::error!(%error, issued, "saving frame measurements");
+            }
+        }
         let mut findings = self.lock();
         match finding {
             Finding::Analysis(analysis) => {
@@ -940,6 +949,23 @@ impl Owner {
             folder,
             object,
         };
+        job.frame.summary.object.clone_from(&job.object);
+        let filter = |path: &[DeviceSummary]| {
+            path.iter().find_map(|device| {
+                if device.connection == Connection::Connected
+                    && device.running.is_none()
+                    && let Some(DeviceState::FilterWheel(wheel)) = &device.state
+                    && !wheel.moving
+                {
+                    return wheel.slots.get(wheel.current? as usize).cloned();
+                }
+                None
+            })
+        };
+        let before = filter(&job.before);
+        if before == filter(&job.after) {
+            job.frame.summary.filter = before;
+        }
         let moving = |d: &DeviceSummary| {
             d.class == DeviceClass::Mount
                 && (d.running.as_ref().is_some_and(DeviceCommand::moves)
@@ -955,7 +981,7 @@ impl Owner {
         saved.map(drop)
     }
 
-    /// Saves a frame, journals its file, and returns the file's name.
+    /// Save a frame and journal its identity before publishing it.
     fn save(&self, images: &dyn Images, job: &mut Job, issued: u64) -> Result<(), DeviceError> {
         let saved = images
             .save(&Exposure {

@@ -40,7 +40,8 @@ function Pointing({ frame, solve }: { frame: FrameSummary; solve: FrameSolve | n
   );
 }
 
-export default function FrameDetails({ frame, analysis, solve }: {
+export default function FrameDetails({ frame, analysis, solve, review = false }: {
+  review?: boolean;
   frame: FrameSummary;
   analysis: FrameAnalysis | null;
   solve: FrameSolve | null;
@@ -56,7 +57,7 @@ export default function FrameDetails({ frame, analysis, solve }: {
         {!frame.file && frame.image_type !== 'focus' && <span>Unsaved</span>}
         {fresh && stats && <span>{stats.star_count} stars</span>}
         {fresh && stats?.hfr && <span>HFR {stats.hfr.median.toFixed(2)} px</span>}
-        {!fresh && <span>Measuring</span>}
+        {!fresh && <span>{review ? 'No measurements' : 'Measuring'}</span>}
         {fresh && !stats && <span className="attention">Analysis failed</span>}
       </summary>
       {/* Older stats remain available while the new frame is measured. */}
@@ -65,8 +66,10 @@ export default function FrameDetails({ frame, analysis, solve }: {
           #{frame.sequence}, {frame.exposure_seconds} s
         </Fact>
         <Fact name="Frame type">{words(frame.image_type)}</Fact>
+        {frame.object && <Fact name="Target">{frame.object}</Fact>}
+        {frame.filter && <Fact name="Filter">{frame.filter}</Fact>}
         {analysis?.sequence !== frame.sequence ? (
-          <Fact name="Measured">{stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</Fact>
+          <Fact name="Measured">{review ? 'Unavailable' : stats ? `Measuring, showing #${analysis?.sequence}` : 'Measuring'}</Fact>
         ) : (
           analysis.result === 'failed' && (
             <Fact name="Measured" attention>
@@ -97,7 +100,7 @@ export default function FrameDetails({ frame, analysis, solve }: {
         )}
         <Fact name="Started">{new Date(frame.started_at_ms).toLocaleTimeString()}</Fact>
         <Fact name="File">{frame.file ? frame.file.split('/').pop() : 'Not saved'}</Fact>
-        <Pointing frame={frame} solve={solve} />
+        {(!review || solve) && <Pointing frame={frame} solve={solve} />}
       </dl>
     </details>
   );

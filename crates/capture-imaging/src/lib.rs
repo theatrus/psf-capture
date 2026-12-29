@@ -9,6 +9,7 @@
 //! and the upload queue will join them here.
 
 mod header;
+mod review;
 pub mod sky;
 pub mod solver;
 pub mod worker;
@@ -191,6 +192,10 @@ impl Images for ImageFolder {
 
     fn save(&self, exposure: &Exposure) -> Result<Saved, String> {
         self.write(exposure).map_err(|e| e.to_string())
+    }
+
+    fn load(&self, saved: &Saved, issued: u64) -> Result<capture_device::Frame, String> {
+        review::load(&self.folder, saved, issued)
     }
 
     fn path(&self, file: &str) -> Option<PathBuf> {

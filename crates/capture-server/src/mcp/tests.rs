@@ -96,6 +96,8 @@ fn tool_for(route: &str) -> &'static str {
     match route {
         "GET /session" | "GET /health" | "GET /devices" => "get_rig",
         "GET /devices/{id}" => "get_device",
+        "GET /captures" => "list_captures",
+        "GET /captures/{id}" | "GET /captures/{id}/preview" => "get_capture",
         "POST /devices/{id}/commands" => "command_device",
         "GET /devices/{id}/frames/{run}-{sequence}" => "get_frame",
         "GET /autofocus"
@@ -196,6 +198,81 @@ async fn every_route_has_a_tool_and_every_tool_a_route() {
     ] {
         assert!(schema.contains(part), "{part}: {schema}");
     }
+    agent.rig.shutdown(Duration::from_secs(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn captured_lights_and_their_measurements_survive_a_restart() {
+    use capture_types::{DeviceCommand, ImageType};
+    let temp = tempfile::tempdir().unwrap();
+    let open = || {
+        let journal = capture_store::Journal::open(&temp.path().join("journal.sqlite")).unwrap();
+        let images = capture_imaging::ImageFolder::open(temp.path().join("images"), 0).unwrap();
+        Rig::saving(Arc::new(journal), Arc::new(images))
+    };
+    let (issued, file) = {
+        let mut rig = open();
+        rig.add(
+            DeviceId::new("main"),
+            Box::new(capture_driver_sim::SimCamera::new(320, 240)),
+            OwnerConfig::default(),
+        )
+        .unwrap();
+        let camera = rig.get("main").unwrap();
+        let frame = camera
+            .command_with_frame(
+                DeviceCommand::Expose {
+                    seconds: 1.0,
+                    image_type: ImageType::Light,
+                    save: true,
+                    object: Some("M 42".into()),
+                },
+                camera.stops(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(10), camera.solved(frame.sequence))
+            .await
+            .unwrap();
+        rig.shutdown(Duration::from_secs(5));
+        (frame.capture_id.unwrap(), frame.file.unwrap())
+    };
+    // Even removing the camera from the rig leaves its frames readable.
+    let rig = Arc::new(open());
+    let state = AppState::new(rig.clone(), "test", Access::loopback());
+    let agent = Agent {
+        app: router(state),
+        rig,
+        token: None,
+    };
+    let list = agent
+        .call("list_captures", json!({"camera":"main"}))
+        .await
+        .unwrap();
+    assert_eq!(list[0]["record"]["issued"], issued);
+    let empty = agent
+        .call("list_captures", json!({"camera":"other"}))
+        .await
+        .unwrap();
+    assert_eq!(empty, json!([]));
+    let picture = agent
+        .content("get_capture", json!({"id":issued}))
+        .await
+        .unwrap();
+    let detail: Value = serde_json::from_str(picture[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(detail["frame"]["object"], "M 42");
+    assert_eq!(detail["analysis"]["result"], "done");
+    assert_eq!(picture[1]["type"], "image");
+    assert!(agent.content("get_capture", json!({"id":0})).await.is_err());
+    std::fs::remove_file(temp.path().join("images").join(file)).unwrap();
+    assert!(
+        agent
+            .content("get_capture", json!({"id":issued}))
+            .await
+            .unwrap_err()
+            .contains("missing")
+    );
     agent.rig.shutdown(Duration::from_secs(1));
 }
 

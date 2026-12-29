@@ -1258,6 +1258,11 @@ operations.
 - **It claims no device.** Between two frames anyone may use the
   equipment, and the run waits until they are done. It then selects its
   filter again, and centres its target again if the mount was moved.
+- **History** opens a saved capture without stopping the run. Journal
+  file links open the same view. **Live** returns to the latest frame.
+  Each capture uses the journal ID of its exposure command. The image
+  folder checks the file and its digest before decoding. Measurements
+  and solutions are stored by that ID when available.
 - **Pointing drift** compares the solved centre of each available saved
   light with the run target. Outside the target tolerance, it centres again
   before the next eligible light. Solutions from before a correction,
@@ -2416,6 +2421,9 @@ on a rig that is somewhere else.
 - **Commands** wait as long, and then go on by themselves.
 - **Short answers.** Lists of stars and guide steps are cut to 20, with their
   number. The whole rig is about 2 kB when idle.
+- **Saved files** are listed by `list_captures`. Use `record.issued`
+  in `get_capture` to see a file, its header data and available results.
+  The same view role applies to both live and saved frames.
 - **Pictures** are cropped and scaled from the console's preview, so an agent
   can look at the stars' shapes. A sensor beyond 2048 pixels is binned.
 - **The log.** The daemon keeps its last 5,000 lines in memory, and serves
@@ -2432,8 +2440,7 @@ on a rig that is somewhere else.
   computer: centring, autofocus, a run, looking at a frame, Stop while
   another call waited, and a daemon that restarted.
 - **Still to do:** a rig that really is elsewhere; an agent for a whole
-  night; the account or token behind each command in the journal; saved files,
-  to look at an older frame.
+  night and the account or token behind each command in the journal.
 - **Still to do:** a real phone; Playwright tests in Chromium and WebKit;
   detail beyond the 2048-pixel preview, from tiles or raw regions;
   debayering, since a colour frame now shows grey; and the automation hold,

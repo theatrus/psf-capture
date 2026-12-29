@@ -1,11 +1,12 @@
 import { Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { frameUrl } from '../api/client';
+import { captureUrl, frameUrl } from '../api/client';
 import type { DeviceId, FrameAnalysis, FrameSummary } from '../api/types';
 import { useImageZoom } from '../hooks/useImageZoom';
 
 interface FrameViewerProps {
   camera: DeviceId;
+  capture?: number;
   name: string;
   /** The daemon's run, which with the sequence names the frame. */
   run: string;
@@ -31,8 +32,8 @@ const MIN_RADIUS = 9;
  * has arrived, and the zoom stays where the person left it, so a run of
  * exposures can be watched at one star.
  */
-export default function FrameViewer({ camera, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
-  const src = frameUrl(camera, run, frame.sequence);
+export default function FrameViewer({ camera, capture, name, run, frame, analysis, showStars, onShowStars }: FrameViewerProps) {
+  const src = capture ? captureUrl(capture) : frameUrl(camera, run, frame.sequence);
   const [shown, setShown] = useState<Picture | null>(null);
   // The analysis of the frame on screen, kept while a newer frame's
   // analysis comes before its picture.
@@ -144,7 +145,7 @@ export default function FrameViewer({ camera, name, run, frame, analysis, showSt
         )}
         {src !== shown?.src && (
           <p className="frame-note" role="status">
-            {failed === src ? 'Frame unavailable' : 'Loading'}
+            {failed === src ? (capture ? 'File unavailable' : 'Frame unavailable') : 'Loading'}
           </p>
         )}
       </div>

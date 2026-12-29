@@ -29,6 +29,11 @@ pub trait Images: Send + Sync {
     /// Writes a file that goes with the frames in `folder`, as whole as
     /// they are.
     fn save_beside(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<Saved, String>;
+    /// Read a journaled capture, verifying the original file identity.
+    fn load(&self, _saved: &Saved, _issued: u64) -> Result<Frame, String> {
+        Err("The image folder cannot read saved captures".into())
+    }
+
     /// Where a saved file is. None if it is not in a folder of this
     /// computer.
     fn path(&self, file: &str) -> Option<PathBuf> {

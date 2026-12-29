@@ -191,7 +191,7 @@ export type FrameSummary = {
 /**
  * The saved exposure's journal command ID, unique across restarts.
  */
-capture_id?: number,
+capture_id?: number, bayer?: string, object?: string, filter?: string,
 /**
  * The mount moved during this exposure. Guide pulses are excluded.
  */
@@ -214,6 +214,12 @@ started_at_ms: number, image_type: ImageType,
  * not to be saved, or could not be.
  */
 file: string | null, };
+
+/**
+ * One saved frame and its own measurements, keyed by the exposure's
+ * journal ID across daemon restarts.
+ */
+export type SavedCapture = { camera: DeviceId, frame: FrameSummary, analysis: FrameAnalysis | null, solve: FrameSolve | null, };
 
 /**
  * How measuring a frame ended.

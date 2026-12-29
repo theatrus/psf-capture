@@ -9,7 +9,7 @@
 //! for operations, captures and autofocus runs, come with the features
 //! that write them.
 
-use capture_types::{DeviceId, JournalEntry, JournalRecord};
+use capture_types::{DeviceId, FrameAnalysis, FrameSolve, JournalEntry, JournalRecord};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use std::path::Path;
 use std::sync::Mutex;
@@ -63,7 +63,14 @@ impl Journal {
                  record TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS journal_device ON journal (device, seq);
-             CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);",
+             CREATE INDEX IF NOT EXISTS journal_kind ON journal (kind, seq);
+             CREATE INDEX IF NOT EXISTS saved_id ON journal (json_extract(record,'$.issued'))
+                 WHERE kind = 'frame_saved';
+             CREATE TABLE IF NOT EXISTS frame_findings (
+                 issued INTEGER PRIMARY KEY,
+                 analysis TEXT,
+                 solve TEXT
+             );",
         )?;
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { db: Mutex::new(db) })
@@ -104,6 +111,94 @@ impl Journal {
             "SELECT seq, at_ms, device, record FROM journal WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
             params![before, limit as i64],
         )
+    }
+
+    /// Saved frames for one camera or the whole rig. The page cursor
+    /// is the journal sequence of the save, as for the journal itself.
+    pub fn captures(
+        &self,
+        camera: Option<&DeviceId>,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
+        self.read(
+            "SELECT seq, at_ms, device, record FROM journal WHERE kind = 'frame_saved'
+             AND (?1 IS NULL OR device = ?1) AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+            params![
+                camera.map(|c| &c.0),
+                before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64,
+                limit as i64
+            ],
+        )
+    }
+
+    pub fn capture(&self, issued: u64) -> Result<Option<JournalEntry>, StoreError> {
+        if issued > i64::MAX as u64 {
+            return Ok(None);
+        }
+        Ok(self
+            .read(
+                "SELECT seq, at_ms, device, record FROM journal WHERE kind = 'frame_saved'
+             AND json_extract(record,'$.issued') = ?1 LIMIT 1",
+                [issued as i64],
+            )?
+            .pop())
+    }
+
+    /// A solver can finish well after another exposure. Keep both results
+    /// by command ID without sending star lists through the journal stream.
+    pub fn save_findings(
+        &self,
+        issued: u64,
+        analysis: Option<&FrameAnalysis>,
+        solve: Option<&FrameSolve>,
+    ) -> Result<(), StoreError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.execute(
+            "INSERT INTO frame_findings (issued, analysis, solve) VALUES (?1, ?2, ?3)
+             ON CONFLICT(issued) DO UPDATE SET
+             analysis = COALESCE(excluded.analysis, analysis), solve = COALESCE(excluded.solve, solve)",
+            params![issued as i64, analysis.map(|a| serde_json::to_string(a).expect("analysis serializes")), solve.map(|s| serde_json::to_string(s).expect("solve serializes"))],
+        )?;
+        Ok(())
+    }
+
+    pub fn findings(
+        &self,
+        issued: u64,
+    ) -> Result<(Option<FrameAnalysis>, Option<FrameSolve>), StoreError> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let row = db
+            .query_row(
+                "SELECT analysis, solve FROM frame_findings WHERE issued = ?1",
+                [issued as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((analysis, solve)) = row else {
+            return Ok((None, None));
+        };
+        let decode = |source| StoreError::Decode {
+            seq: issued,
+            source,
+        };
+        Ok((
+            analysis
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(decode)?,
+            solve
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(decode)?,
+        ))
     }
 
     /// The last change to each named sequence, including deletions.

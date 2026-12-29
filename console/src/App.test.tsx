@@ -849,6 +849,32 @@ describe('the console', () => {
     stage,
   });
 
+  it('keeps a saved frame selected while the run takes a new light and returns to Live', async () => {
+    const old = frame(2, { capture_id: 82, file: 'old.fits', object: 'M 42', filter: 'Ha' });
+    const fetch = stubFetch([]);
+    fetch.mockImplementation((url: string) => {
+      const data = url === 'api/v1/captures/82'
+        ? { camera: 'guide', frame: old, analysis: analysis(2), solve: solve(2) }
+        : url.startsWith('api/v1/captures?')
+          ? [{ seq: 91, device: 'guide', at_ms: old.started_at_ms, record: { kind: 'frame_saved', issued: 82, file: 'old.fits', frame: old } }]
+          : [];
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
+    });
+    open('/run', [camera(frame(5))], null, [], [captureRun({ stage: 'running' })]);
+    await userEvent.click(screen.getByRole('button', { name: 'Frame history' }));
+    await userEvent.click(await screen.findByText(/^#82 · M 42/));
+    await waitFor(() => expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview'));
+    load(probe(), 640, 480);
+    send({ type: 'device', device: camera(frame(6)) });
+    expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview');
+    expect(screen.getByText('Saved #82')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeVisible();
+    expect(screen.getByText('Next')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Live' }));
+    expect(probe().getAttribute('src')).toMatch(/\/frames\/.*-6$/);
+    expect(screen.queryByText('Saved #82')).toBeNull();
+  });
+
   it('sends a local stop time as an absolute cutoff and shows why the run ended', async () => {
     const fetch = stubFetch([]);
     open('/runs', [camera(null)]);

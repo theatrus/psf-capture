@@ -384,6 +384,17 @@ pub struct FrameHfr {
     pub stars: u32,
 }
 
+/// One saved frame and its own measurements, keyed by the exposure's
+/// journal ID across daemon restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SavedCapture {
+    pub camera: DeviceId,
+    pub frame: FrameSummary,
+    pub analysis: Option<FrameAnalysis>,
+    pub solve: Option<FrameSolve>,
+}
+
 /// A frame a camera took.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -392,6 +403,15 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub capture_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bayer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub filter: Option<String>,
     /// The mount moved during this exposure. Guide pulses are excluded.
     #[serde(default)]
     pub mount_moved: bool,
