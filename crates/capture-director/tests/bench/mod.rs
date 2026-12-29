@@ -535,6 +535,28 @@ impl Bench {
         self.director.state().run
     }
 
+    /// Exposing announces a plan decision. Pause or a reservation before
+    /// camera admission can still prevent that light from starting.
+    pub async fn light_in_progress(&self, taken: u32) -> PlanRun {
+        let camera = self.rig.get("camera").unwrap();
+        self.until(|r| {
+            r.taken == taken
+                && r.stage
+                    == PlanStage::Working {
+                        step: PlanStep::Exposing,
+                    }
+                && matches!(
+                    camera.snapshot().running,
+                    Some(DeviceCommand::Expose {
+                        save: true,
+                        image_type: ImageType::Light,
+                        ..
+                    })
+                )
+        })
+        .await
+    }
+
     /// Waits for the plan's run to be as `is` says.
     pub async fn until(&self, is: impl Fn(&PlanRun) -> bool) -> PlanRun {
         let begun = Instant::now();

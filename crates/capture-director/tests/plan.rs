@@ -768,11 +768,7 @@ async fn under_way(timing: Timing) -> Bench {
     (wanted[0].requested, wanted[0].seconds) = (4, 0.4);
     let bench = Bench::new(timing, wanted).await;
     bench.director.start(ATTENDED).unwrap();
-    let exposing = |run: &PlanRun| {
-        let step = PlanStep::Exposing;
-        run.taken == 1 && run.stage == PlanStage::Working { step }
-    };
-    bench.until(exposing).await;
+    bench.light_in_progress(1).await;
     bench
 }
 
@@ -794,14 +790,7 @@ async fn paused_plan_retains_focus_and_ignores_manual_frames_across_restart() {
         save: false,
     };
     bench.director.start(ATTENDED).unwrap();
-    bench
-        .until(|r| {
-            r.stage
-                == PlanStage::Working {
-                    step: PlanStep::Exposing,
-                }
-        })
-        .await;
+    bench.light_in_progress(0).await;
     bench.director.queue_focus(focus.clone()).unwrap();
     refused(bench.director.queue_focus(focus.clone()), "already");
     refused(
@@ -1363,13 +1352,7 @@ async fn equipment_hold_interrupts_a_managed_light_and_restores_before_any_decis
     refused(b.director.start(ATTENDED), "equipment hold");
     b.director.release_automation(idle.since_ms).unwrap();
     b.director.start(ATTENDED).unwrap();
-    b.until(|r| {
-        r.stage
-            == PlanStage::Working {
-                step: PlanStep::Exposing,
-            }
-    })
-    .await;
+    b.light_in_progress(0).await;
     let held = b.director.hold_automation(true).unwrap();
     assert_eq!(b.until(paused).await.taken, 0);
     refused(b.director.resume(), "equipment hold");
@@ -1432,28 +1415,6 @@ async fn guard_can_dither_without_opening_the_guide_camera() {
     b.rig.shutdown(Duration::from_secs(5));
 }
 
-/// The plan announces Exposing before admission. A reservation at that
-/// point can still (correctly) prevent the first frame from starting.
-async fn first_light_in_progress(b: &Bench) -> PlanRun {
-    let camera = b.rig.get("camera").unwrap();
-    b.until(|r| {
-        r.taken == 0
-            && r.stage
-                == PlanStage::Working {
-                    step: PlanStep::Exposing,
-                }
-            && matches!(
-                camera.snapshot().running,
-                Some(DeviceCommand::Expose {
-                    save: true,
-                    image_type: ImageType::Light,
-                    ..
-                })
-            )
-    })
-    .await
-}
-
 fn change(action: PlanAction) -> PlanChange {
     PlanChange {
         action,
@@ -1472,7 +1433,7 @@ async fn skip_target_defers_one_decision_and_preserves_the_exact_plan_after_rest
         "No active plan",
     );
     b.director.start(ATTENDED).unwrap();
-    let run = first_light_in_progress(&b).await;
+    let run = b.light_in_progress(0).await;
     assert_eq!(run.target.as_ref().unwrap().id, "target-first");
     let skip = change(PlanAction::SkipTarget);
     refused(
@@ -1524,7 +1485,7 @@ async fn skip_target_with_no_other_work_is_one_wait_without_losing_a_light() {
     wanted[0].seconds = 0.5;
     let b = Bench::new(all_night(), wanted).await;
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     b.director
         .queue_action(change(PlanAction::SkipTarget))
         .unwrap();
@@ -1556,7 +1517,7 @@ async fn guard_action_shares_scheduled_dither_and_recenters_once() {
     b.director.set(settings).unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     b.director.queue_action(change(PlanAction::Dither)).unwrap();
     let moving = b
         .until(|r| {
@@ -1571,14 +1532,7 @@ async fn guard_action_shares_scheduled_dither_and_recenters_once() {
         b.director.queue_action(change(PlanAction::Dither)),
         "Already dithering",
     );
-    b.until(|r| {
-        r.taken == 1
-            && r.stage
-                == PlanStage::Working {
-                    step: PlanStep::Exposing,
-                }
-    })
-    .await;
+    b.light_in_progress(1).await;
     b.director
         .queue_action(change(PlanAction::Recenter))
         .unwrap();
@@ -1636,21 +1590,14 @@ async fn guard_action_can_withdraw_a_flip_and_wait_for_the_configured_crossing()
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     let flip = change(PlanAction::Flip);
     b.director.queue_action(flip.clone()).unwrap();
     let waits = |r: &PlanRun| matches!(r.stage, PlanStage::AwaitingFlip { .. });
     let waiting = b.until(waits).await;
     assert_eq!(waiting.action_next, Some(flip.clone()));
     b.director.remove_action().unwrap();
-    b.until(|r| {
-        r.taken == 1
-            && r.stage
-                == PlanStage::Working {
-                    step: PlanStep::Exposing,
-                }
-    })
-    .await;
+    b.light_in_progress(1).await;
     assert_eq!(b.mount().pier_side, Some(PierSide::West));
     b.director.queue_action(flip).unwrap();
     b.until(waits).await;
@@ -1682,7 +1629,7 @@ async fn guard_action_dither_can_precede_the_cadence_and_pause_on_lost_tracking(
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     b.director.queue_action(change(PlanAction::Dither)).unwrap();
     b.until(|r| {
         r.stage
@@ -1743,7 +1690,7 @@ async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
         .unwrap();
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     b.director.pause().unwrap();
     let paused = b.until(paused).await;
     let q = PausePolicy {
@@ -1782,14 +1729,7 @@ async fn policy_pause_on_a_plan_expires_and_keeps_manual_dithers() {
         .unwrap();
     refused(b.director.release_policy(expires), "ended");
     b.director.resume().unwrap();
-    b.until(|r| {
-        r.taken == 2
-            && r.stage
-                == PlanStage::Working {
-                    step: PlanStep::Exposing,
-                }
-    })
-    .await;
+    b.light_in_progress(2).await;
     assert_eq!(b.director.state().run.unwrap().policy_holds, held);
     b.director.queue_action(change(PlanAction::Dither)).unwrap();
     let waiting = b.until(waits_for_judgement).await;
@@ -1816,7 +1756,7 @@ async fn reservation_pauses_a_guard_plan_at_a_light_boundary_and_needs_resume() 
     let b = Bench::new(all_night(), wanted).await;
     b.director.refresh().await.unwrap();
     b.director.start(ATTENDED).unwrap();
-    first_light_in_progress(&b).await;
+    b.light_in_progress(0).await;
     let operator = CommandActor {
         source: CommandSource::Console,
         account: Some("Observer".into()),

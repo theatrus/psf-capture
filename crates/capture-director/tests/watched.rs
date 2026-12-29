@@ -78,7 +78,7 @@ async fn a_manual_pause_does_not_suspend_weather_protection() {
     let bench = Bench::new(all_night(), long()).await;
     let server = weather(&bench, SafetyResponse::Park).await;
     bench.director.start(ALONE).unwrap();
-    bench.until(exposes).await;
+    bench.light_in_progress(0).await;
     bench.director.pause().unwrap();
     let run = bench
         .until(|r| matches!(r.stage, PlanStage::Paused { .. }))
@@ -109,8 +109,7 @@ async fn it_waits_for_the_weather_and_goes_on() {
     let bench = Bench::new(all_night(), long()).await;
     let server = weather(&bench, SafetyResponse::Park).await;
     bench.director.start(ALONE).unwrap();
-    bench.until(exposes).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    bench.light_in_progress(0).await;
     server.sky().safe = false;
     bench
         .until(|run| waits_for(run, "It says it is not safe"))
@@ -138,8 +137,7 @@ async fn a_frame_under_way_may_end() {
     let bench = Bench::new(all_night(), long()).await;
     let server = weather(&bench, SafetyResponse::Hold).await;
     bench.director.start(ALONE).unwrap();
-    bench.until(exposes).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    bench.light_in_progress(0).await;
     server.sky().safe = false;
     let run = bench.until(|run| waits_for(run, "not safe")).await;
     assert_eq!(run.taken, 1);
@@ -155,7 +153,7 @@ async fn a_person_can_still_stop_it() {
     let bench = Bench::new(all_night(), long()).await;
     let server = weather(&bench, SafetyResponse::Stop).await;
     bench.director.start(ALONE).unwrap();
-    bench.until(exposes).await;
+    bench.light_in_progress(0).await;
     server.sky().safe = false;
     bench.until(|run| waits_for(run, "not safe")).await;
     let camera = bench.rig.get("camera").unwrap();

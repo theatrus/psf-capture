@@ -169,7 +169,7 @@ async fn interrupt(case: &'static str, source: SafetyKind, response: SafetyRespo
         .set(alpaca::settings([server.source(source, response)]))
         .unwrap();
     b.director.start(PlanStart { attended: false }).unwrap();
-    b.until(exposing).await;
+    b.light_in_progress(0).await;
     if source == SafetyKind::Roof {
         server.sky().shutter = 1;
     } else {
