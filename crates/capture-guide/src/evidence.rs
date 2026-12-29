@@ -14,6 +14,7 @@ const AFTER: usize = 2;
 #[derive(Default)]
 struct Ring {
     recent: VecDeque<Frame>,
+    received: u64,
     pending: Option<Bundle>,
     last: Option<Instant>,
 }
@@ -64,6 +65,7 @@ impl History {
 
     pub fn push(&self, frame: &Frame) {
         let mut ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
+        ring.received += 1;
         ring.recent.push_back(frame.clone());
         while ring.recent.len() > BEFORE
             || bytes(ring.recent.iter().map(|f| f.pixels.len())) > MAX_BYTES
@@ -95,6 +97,19 @@ impl History {
             }
         }
         self.flush(&mut ring);
+    }
+
+    /// Setup takes frame zero. Each successful camera capture after
+    /// that is numbered from one by Tomoshibi for the entire session.
+    /// A late event must never label a newer frame with the old star.
+    pub fn frame(&self, number: u32) -> Option<Frame> {
+        let ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
+        let back = ring.received.checked_sub(1 + u64::from(number))?;
+        ring.recent
+            .iter()
+            .rev()
+            .nth(usize::try_from(back).ok()?)
+            .cloned()
     }
 
     pub fn loss(&self, reason: &str) {

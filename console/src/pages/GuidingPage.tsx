@@ -1,46 +1,86 @@
 import { useState } from 'react';
-import { dither, startGuiding, stopGuiding } from '../api/client';
+import { Repeat2 } from 'lucide-react';
+import { dither, startGuiding, startLoop, stopGuiding } from '../api/client';
 import type { DeviceSummary, Guiding } from '../api/types';
 import GuideChart, { GuideTable } from '../components/GuideChart';
 import GuideFields from '../components/GuideFields';
+import GuideFrame from '../components/GuideFrame';
+import PulseTest from '../components/PulseTest';
+import LoopControls from '../components/LoopControls';
+import { activeLoop } from '../rig';
 import { guideDistance, guideEnded, guideStage } from '../format';
-import { guideCameras, guideDraft, settingsOf } from '../guide';
+import { guideCameras, guideDraft, guidedBy, settingsOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useGuideLoss } from '../hooks/useGuideLoss';
 import { useSend } from '../hooks/useSend';
 
-function StartForm({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | null }) {
-  const [draft, setDraft] = useState(() => guideDraft(cameras, last?.request.settings));
+function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | null }) {
+  const { cameraLoops, devices, link } = useRig();
+  const mayOperate = useMayOperate();
+  const [draft, setDraft] = useState(() => {
+    const initial = guideDraft(cameras, last?.request.settings);
+    const looping = cameras.find(c => activeLoop(cameraLoops, c.id));
+    return looping && looping.id !== initial.camera ? guidedBy(initial, looping) : initial;
+  });
   const [recalibrate, setRecalibrate] = useState(false);
   const { sending, error, send } = useSend();
   const settings = settingsOf(draft);
+  const camera = cameras.find(c => c.id === draft.camera);
+  const preview = activeLoop(cameraLoops, draft.camera);
+  const failure = cameraLoops.find(p => p.request.camera === draft.camera)?.stage;
+  const mount = devices.find(d => d.class === 'mount' && camera?.looks_through.includes(d.id));
+  const seconds = Number(draft.seconds);
+  const busy = sending || link !== 'live' || !camera || camera.connection.state !== 'connected' ||
+    !!camera.running || !!camera.held_by || !!preview;
   return (
-    <form
-      className="panel controls guide-form"
-      aria-label="Guide"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (settings && !sending) void send(() => startGuiding({ settings, recalibrate }));
-      }}
-    >
-      <h3>Guide settings</h3>
-      <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
-      <label className="check">
-        <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
-        Recalibrate
-      </label>
-      <div className="row">
-        <button type="submit" className="primary" disabled={sending || !settings}>
-          Start guiding
-        </button>
-      </div>
-      <p className="muted">Calibration moves the mount.</p>
-      {error && (
-        <p className="command-error" role="alert">
-          {error}
-        </p>
+    <>
+      {camera && <GuideFrame camera={camera} />}
+      {mayOperate && (
+        <div className="guide-tools">
+          {camera && preview ? (
+            <section className="panel controls guide-form guide-loop">
+              <div className="star-title"><h3>Loop · {preview.request.seconds} s</h3><span>Unsaved</span></div>
+              <p>{camera.name} · {preview.frames} {preview.frames === 1 ? 'preview' : 'previews'}</p>
+              <LoopControls camera={camera} preview={preview} />
+            </section>
+          ) : (
+            <form
+              className="panel controls guide-form"
+              aria-label="Guide"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (settings && !busy && seconds <= 60) void send(() => startGuiding({ settings, recalibrate }));
+              }}
+            >
+              <h3>Guide settings</h3>
+              <GuideFields draft={draft} cameras={cameras} onChange={setDraft} />
+              <label className="check">
+                <input type="checkbox" checked={recalibrate} onChange={(e) => setRecalibrate(e.target.checked)} />
+                Recalibrate
+              </label>
+              <div className="row">
+                <button type="button" disabled={busy || !(seconds > 0 && seconds <= 60)}
+                  title="Repeat unsaved guide previews" onClick={() => void send(() =>
+                    startLoop({ camera: draft.camera, seconds, image_type: 'light' }))}>
+                  <Repeat2 size={16} aria-hidden="true" /> Loop
+                </button>
+                <button type="submit" className="primary" disabled={busy || !settings || seconds > 60}>
+                  Start guiding
+                </button>
+              </div>
+              {seconds > 60 ? <p className="attention">Use up to 60 s</p> : <p className="muted">Calibration moves the mount.</p>}
+              {failure?.stage === 'failed' && <p className="attention">Loop stopped · {failure.reason}</p>}
+              {error && (
+                <p className="command-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </form>
+          )}
+          {mount && <PulseTest key={mount.id} mount={mount} />}
+        </div>
       )}
-    </form>
+    </>
   );
 }
 
@@ -49,7 +89,7 @@ function Controls({ guiding }: { guiding: Guiding }) {
   const { sending, error, send } = useSend();
   const steady = guiding.stage.stage === 'guiding';
   return (
-    <div className="controls">
+    <div className="panel controls guide-actions">
       <div className="row">
         <button type="button" disabled={sending} onClick={() => void send(stopGuiding)}>
           Stop guiding
@@ -155,15 +195,19 @@ export default function GuidingPage() {
     return <p className="empty">{!loaded ? 'Connecting…' : unsupported ? 'No pulse guiding' : 'No mounted camera'}</p>;
   }
   const running = guiding && !guideEnded(guiding.stage);
+  const camera = cameras.find(c => c.id === guiding?.request.settings.camera);
   return (
     <div className="workspace guiding">
-      {mayOperate &&
-        (running ? (
-          <Controls guiding={guiding} />
-        ) : (
-          cameras.length > 0 && <StartForm key={guiding?.started_at_ms} cameras={cameras} last={guiding} />
-        ))}
-      {guiding ? <Report guiding={guiding} devices={devices} /> : !mayOperate && <p className="empty">No guide data</p>}
+      {running ? (
+        <>
+          {camera && <GuideFrame camera={camera} guiding={guiding} />}
+          <div className="guide-tools">
+            {mayOperate && <Controls guiding={guiding} />}
+            <Report guiding={guiding} devices={devices} />
+          </div>
+        </>
+      ) : cameras.length > 0 && <Bench key={guiding?.started_at_ms} cameras={cameras} last={guiding} />}
+      {guiding && !running && <Report guiding={guiding} devices={devices} />}
     </div>
   );
 }

@@ -343,6 +343,7 @@ impl Work {
                 });
             }
             Event::Calibrating(step) => {
+                self.shared.calibration_star(step.x, step.y);
                 let direction = match step.direction.as_str() {
                     "West" => GuideDirection::West,
                     "East" => GuideDirection::East,
@@ -378,7 +379,9 @@ impl Work {
             }
             Event::SettleDone(done) => return self.settle_done(done),
             Event::GuideStep(step) => self.step(&step, record.unix_time),
-            Event::StarLost { .. } if !self.lost => {
+            Event::StarLost { .. } if self.lost => self.shared.lock_star(None),
+            Event::StarLost { .. } => {
+                self.shared.lock_star(None);
                 self.lost = true;
                 let at = capture_device::frame::now_ms();
                 self.guiding.lost_since_ms = Some(at);
@@ -479,6 +482,12 @@ impl Work {
         let (Some(step), Some(star)) = (&report.step, &report.star) else {
             return;
         };
+        self.shared.lock_star(
+            self.devices
+                .history
+                .frame(event.frame)
+                .map(|frame| (frame, *star)),
+        );
         // east and north are positive
         let signed = |axis: &AxisMove| match axis.direction {
             Direction::East | Direction::North => axis.duration_ms,

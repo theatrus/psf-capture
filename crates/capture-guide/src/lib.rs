@@ -38,6 +38,8 @@ pub use focus::FocusHold;
 mod clock;
 mod devices;
 mod evidence;
+mod inspection;
+pub use inspection::Inspection;
 mod loss;
 pub use loss::Loss;
 mod work;
@@ -76,6 +78,7 @@ pub(crate) struct Now {
 
 /// The guiding under way.
 pub(crate) struct Live {
+    pub(crate) inspection: Option<inspection::Selection>,
     end: EndClaim,
     /// Someone asked for its end, so it did not fail.
     asked: bool,
@@ -221,6 +224,7 @@ impl Guider {
                 ))
             })?;
         *live = Some(Live {
+            inspection: None,
             end: claim.end(),
             asked: false,
             guider: None,

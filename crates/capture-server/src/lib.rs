@@ -34,6 +34,7 @@
 //! | `POST /api/v1/flip` | Preview, start, stop or acknowledge an attended flip. Safety carries progress. |
 //! | `POST /api/v1/centering/verify` | Verify a hand rotation with another plate solve |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
+//! | `GET /api/v1/guiding/star/{camera}` | One guide frame with its star and pixel profile |
 //! | `GET /api/v1/guiding` | The guiding under way, or the last one, with its newest steps |
 //! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
 //! | `POST /api/v1/guiding/dither` | Move the star's place at random, by up to so many `pixels` |
@@ -400,6 +401,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/centering/verify", post(verify_angle))
         .route("/flip", post(rehearse_flip))
         .route("/guiding", get(guiding).post(start_guiding))
+        .route("/guiding/star/{camera}", get(guide_star))
         .route("/guiding/dither", post(dither))
         .route("/guiding/stop", post(stop_guiding))
         .route("/sequences", get(sequences).put(save_sequence))
@@ -835,10 +837,30 @@ async fn command(
     tracing::info!(device = %id, ?command, "command");
     // in a task of its own: a client that goes away does not take back a
     // command that is running, so it does not take back one that waits
+    let pulse = match &command {
+        DeviceCommand::PulseGuide {
+            direction,
+            milliseconds,
+        } => Some(
+            s.director
+                .pulse_test(device.id(), *direction, *milliseconds)
+                .map_err(ApiError::Device)?,
+        ),
+        DeviceCommand::Expose { .. } => {
+            s.exposures.check_pulse().map_err(ApiError::Device)?;
+            None
+        }
+        _ => None,
+    };
     let (focus, id) = (s.focus.clone(), device.id().clone());
     tokio::spawn(capture_device::operator::run(
         capture_device::operator::current(),
-        async move { focus.command(&id, command).await },
+        async move {
+            match pulse {
+                Some(pulse) => pulse.send().await,
+                None => focus.command(&id, command).await,
+            }
+        },
     ))
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -1022,6 +1044,26 @@ async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {
         )));
     }
     Ok(ok(()))
+}
+
+async fn guide_star(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<capture_types::GuideView> {
+    find(&s, &camera.0)?;
+    let permit = preview_permit(&s).await?;
+    let inspection = s
+        .guider
+        .inspect(&camera)
+        .ok_or_else(|| ApiError::NotFound("Take a light or start Loop".into()))?;
+    let view = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        preview::guide_view(camera, inspection)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| ApiError::Internal(format!("Cannot render guide star: {e}")))?;
+    Ok(ok(view))
 }
 
 async fn guiding(State(s): State<AppState>) -> ApiResponse<Option<Guiding>> {
@@ -1943,6 +1985,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guide_profile_is_a_row_of_the_same_frame_as_the_cutout() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let (app, rig) = app();
+        let url = "/api/v1/guiding/star/guide";
+        assert_eq!(get(&app, url).await.status(), StatusCode::NOT_FOUND);
+        let commands = "/api/v1/devices/guide/commands";
+        let expose = json!({"command":"expose","seconds":1.0,"save":false});
+        assert_eq!(
+            call(&app, "POST", commands, Some(expose)).await.0,
+            StatusCode::OK
+        );
+        let (status, reply) = call(&app, "GET", url, None).await;
+        assert_eq!(status, StatusCode::OK);
+        let view: capture_types::GuideView = serde_json::from_value(reply["data"].clone()).unwrap();
+        assert_eq!(view.source, capture_types::StarSource::Candidate);
+        let frame = rig.get("guide").unwrap().frame().unwrap();
+        assert_eq!(view.frame.sequence, frame.summary.sequence);
+        let star = view.star.unwrap();
+        assert!(star.snr > 0. && star.hfd > 0. && star.mass > 0.);
+        assert_eq!(star.profile.len(), 31);
+        let i = (star.y.round() as usize) * frame.width + star.left as usize;
+        assert_eq!(&star.profile[..], &frame.pixels[i..i + 31]);
+        let crop = image::load_from_memory(&STANDARD.decode(&star.crop).unwrap()).unwrap();
+        let field = image::load_from_memory(&STANDARD.decode(&view.image).unwrap()).unwrap();
+        assert_eq!((crop.width(), crop.height()), (31, 31));
+        assert_eq!((field.width(), field.height()), (320, 240));
+        let dark = json!({"command":"expose","seconds":1.0,"image_type":"dark","save":false});
+        assert_eq!(
+            call(&app, "POST", commands, Some(dark)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(get(&app, url).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn a_camera_serves_its_newest_frame_only() {
         let (app, rig) = app();
         let uri = |name: String| format!("/api/v1/devices/guide/frames/{name}");
@@ -2592,6 +2669,7 @@ mod tests {
             ("POST", "/centering"),
             ("POST", "/centering/cancel"),
             ("GET", "/guiding"),
+            ("GET", "/guiding/star/guide"),
             ("POST", "/guiding"),
             ("POST", "/guiding/dither"),
             ("POST", "/guiding/stop"),

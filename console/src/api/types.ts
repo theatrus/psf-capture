@@ -887,6 +887,35 @@ declination: number | null,
 problem: string | null, };
 
 /**
+ * The star chosen while looping is provisional. Only a guiding step
+ * provides the guider's actual lock on that frame.
+ */
+export type StarSource = "candidate" | "calibrating" | "locked" | "lost" | "waiting" | "paused" | "last";
+
+/**
+ * Centroid coordinates and HFD refer to delivered frame pixels. The
+ * brightness profile crosses the centroid along the nearest sensor row.
+ */
+export type GuideStar = { x: number, y: number, snr: number, hfd: number, mass: number, peak: number, saturated: boolean,
+/**
+ * A stretched PNG cutout in base64.
+ */
+crop: string,
+/**
+ * Origin of the crop and profile in raw pixels.
+ */
+left: number, top: number, profile: Array<number>, };
+
+/**
+ * A coherent view even when the next exposure completes during delivery.
+ */
+export type GuideView = { camera: DeviceId, frame: FrameSummary,
+/**
+ * A stretched JPEG overview in base64.
+ */
+image: string, source: StarSource, star: GuideStar | null, };
+
+/**
  * One guide frame, and what was done about it.
  */
 export type GuideStep = {

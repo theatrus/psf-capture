@@ -70,6 +70,7 @@ impl ExposureRuns {
     }
 
     fn no_loop(&self, uses: impl Fn(&DeviceId) -> bool) -> Result<(), DeviceError> {
+        self.check_pulse()?;
         if let Some((id, _)) = self
             .loops
             .lock()
@@ -96,6 +97,7 @@ impl ExposureRuns {
         }
         let camera = &request.camera;
         let runs = lock(&self.runs);
+        self.check_pulse()?;
         if *self.closing.borrow() {
             return Err(rejected("Capture is stopping"));
         }

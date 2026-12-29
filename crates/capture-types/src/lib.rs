@@ -1576,6 +1576,53 @@ impl GuideStage {
     }
 }
 
+/// The star chosen while looping is provisional. Only a guiding step
+/// provides the guider's actual lock on that frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StarSource {
+    Candidate,
+    Calibrating,
+    Locked,
+    Lost,
+    Waiting,
+    Paused,
+    Last,
+}
+
+/// Centroid coordinates and HFD refer to delivered frame pixels. The
+/// brightness profile crosses the centroid along the nearest sensor row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideStar {
+    pub x: f64,
+    pub y: f64,
+    pub snr: f64,
+    pub hfd: f64,
+    pub mass: f64,
+    pub peak: u16,
+    pub saturated: bool,
+    /// A stretched PNG cutout in base64.
+    pub crop: String,
+    /// Origin of the crop and profile in raw pixels.
+    pub left: u32,
+    pub top: u32,
+    pub profile: Vec<u16>,
+}
+
+/// A coherent view even when the next exposure completes during delivery.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideView {
+    pub camera: DeviceId,
+    pub frame: FrameSummary,
+    /// A stretched JPEG overview in base64.
+    pub image: String,
+    pub source: StarSource,
+    pub star: Option<GuideStar>,
+}
+
 /// How a mount's guide pulses move the star on the guide camera.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

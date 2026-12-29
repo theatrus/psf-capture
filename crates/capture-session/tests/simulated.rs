@@ -3619,9 +3619,74 @@ async fn camera_loop_cannot_start_or_continue_sky_frames_when_unsafe() {
     b.loop_until("camera", |p| !p.stage.active()).await;
     fake::at_rest(&b.safety).await;
     refused(
+        b.runs
+            .pulse_test(&id("mount"), GuideDirection::East, 100)
+            .map(drop),
+        "not safe",
+    );
+    refused(
         b.runs.start_loop(previews("camera", 0.1), false),
         "not safe",
     );
     assert!(b.rig.get("camera").unwrap().summary().held_by.is_none());
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn test_pulses_do_not_steal_guiding_or_move_a_light() {
+    let b = bench(true, 0, &SOON).await;
+    let pulse = |ms| b.runs.pulse_test(&id("mount"), GuideDirection::West, ms);
+    refused(pulse(0).map(drop), "3000");
+    refused(pulse(3001).map(drop), "3000");
+    b.command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    refused(pulse(100).map(drop), "tracking");
+    b.command("mount", DeviceCommand::Tracking { enabled: true })
+        .await;
+    b.runs.start_loop(previews("guide", 0.1), false).unwrap();
+    b.loop_until("guide", |p| p.frames >= 1).await;
+    let test = pulse(200).unwrap();
+    refused(pulse(200).map(drop), "Wait");
+    let lights = request(vec![step(None, 0.2, 2)], 1);
+    refused(b.runs.start(lights.clone()), "pulse");
+    test.send().await.unwrap();
+    b.loop_until("guide", |p| p.frames >= 2).await;
+    assert_eq!(
+        b.rig
+            .journal()
+            .recent(None, 100)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(
+                &e.record,
+                JournalRecord::CommandIssued {
+                    command: DeviceCommand::PulseGuide {
+                        direction: GuideDirection::West,
+                        milliseconds: 200
+                    },
+                    actor: Some(_)
+                }
+            ))
+            .count(),
+        1
+    );
+    b.runs.end_loop(&id("guide")).unwrap();
+    b.loop_until("guide", |p| !p.stage.active()).await;
+    b.runs.start(lights).unwrap();
+    refused(pulse(150).map(drop), "Pause the run");
+    b.runs.pause(&id("camera")).unwrap();
+    b.paused().await;
+    let test = pulse(100).unwrap();
+    refused(b.runs.resume(&id("camera")), "pulse");
+    test.send().await.unwrap();
+    b.guider
+        .start(GuideRequest {
+            settings: guiding(),
+            recalibrate: false,
+        })
+        .unwrap();
+    refused(pulse(150).map(drop), "Guiding");
+    assert!(!b.guider.latest().unwrap().stage.ended());
+    assert!(b.guider.stop());
     b.rig.shutdown(Duration::from_secs(5));
 }

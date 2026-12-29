@@ -117,6 +117,7 @@ fn tool_for(route: &str) -> &'static str {
         "POST /centering/verify" => "verify_angle",
         "POST /centering" => "start_centering",
         "POST /centering/cancel" => "cancel_centering",
+        "GET /guiding/star/{camera}" => "inspect_guide_star",
         "POST /guiding" => "start_guiding",
         "POST /guiding/dither" => "dither_guiding",
         "POST /guiding/stop" => "stop_guiding",
@@ -331,6 +332,18 @@ async fn an_agent_takes_a_frame_and_looks_at_it() {
         .unwrap();
     let picture = image::load_from_memory(&jpeg).unwrap();
     assert_eq!((picture.width(), picture.height()), (80, 60));
+    let guided = agent
+        .content("inspect_guide_star", json!({"camera":"guide"}))
+        .await
+        .unwrap();
+    let details: Value = serde_json::from_str(guided[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(details["frame"]["sequence"], 1);
+    assert_eq!(details["source"], "candidate");
+    assert_eq!(guided[1]["mimeType"], "image/jpeg");
+    if !details["star"].is_null() {
+        assert_eq!(guided[2]["mimeType"], "image/png");
+        assert!(details["star"].get("crop").is_none());
+    }
     let outside = json!({"x": 0.9, "y": 0.0, "width": 0.5, "height": 0.5});
     let look = json!({"camera": "guide", "crop": outside});
     assert!(agent.content("get_frame", look).await.is_err());

@@ -13,8 +13,9 @@ export default function GuideFields({
 }) {
   const number = (label: string, field: keyof GuideDraft, title?: string) => (
     <label title={title}>
-      {label}
+      {field === 'seconds' ? 'Seconds' : label}
       <input
+        aria-label={label}
         type="number"
         inputMode="decimal"
         step="any"
@@ -43,8 +44,8 @@ export default function GuideFields({
           </select>
         </label>
         <label>
-          Guide path
-          <select value={draft.path ?? 'scope'} onChange={(e) => onChange({
+          Path
+          <select aria-label="Guide path" value={draft.path ?? 'scope'} onChange={(e) => onChange({
             ...draft, path: e.target.value === 'off_axis' ? 'off_axis' : 'scope',
           })}>
             <option value="scope">Guide scope</option>
@@ -67,7 +68,7 @@ export default function GuideFields({
       </details>
       {!draft.scale && (
         <p className="muted">
-          Solve a guide frame for scale. Leave blank for pixels.
+          Blank scale uses pixels.
         </p>
       )}
     </>

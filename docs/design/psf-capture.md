@@ -1039,7 +1039,8 @@ frame, looks at it and sends the pulses, all through the devices' owners.
   dither with the time it took to settle, and how it ended, with its RMS.
   Pulses and guide frames are left out. They are the only commands that
   are: at one or two a second they would bury the rest. The guide log in
-  PHD2's format has them.
+  PHD2's format has them. A manual pulse has a journal entry with the
+  operator, direction, duration and result.
 - **Settings** are PHD2's for a new rig, from the image scale and the
   mount's guide rate, as its wizard makes them. The console asks for the
   camera, the exposure, the scale and how to settle, and nothing else yet.
@@ -1060,11 +1061,25 @@ frame, looks at it and sends the pulses, all through the devices' owners.
 - **The simulated mount wanders** in both axes, for both cameras. Without
   that a guider that does nothing would look perfect.
 - **Tried on the simulated rig only.**
-- **Still to do:** the RMS during a light in its header (`PGGRMS`), darks
-  for the guide camera, keeping the frames in which a star was lost, a
-  policy for a poor calibration, more of the settings, the star's image and
-  profile in the console, pausing for autofocus on a rig with an off-axis
-  guider, dithering without a guide camera, and the Guiding Assistant.
+- **[Inspect the star](https://github.com/theatrus/psf-capture/issues/44).**
+  Loop shows an automatic candidate without guide corrections. The
+  calibration view measures near the moving star. Each guide step names
+  its exposure in a short ring of frames. The overview, marker, cutout
+  and raw cross-section come from that frame. A lost lock clears the
+  measurement. `GET /api/v1/guiding/star/{camera}` and the read-only tool
+  `inspect_guide_star` return the same view. Rendering uses Seiza stretch
+  on the preview workers. The guide thread never waits for the browser.
+- **Pulse test.** A manual pulse reserves the guide output across the
+  command. A running plan, active run, guide claim or busy science
+  camera blocks it. A paused run can resume once the pulse and any
+  borrowed preview have ended.
+- **During a light.** The header records `PGGRMS` when the scale and
+  settled samples are available. Loss evidence includes frames from
+  before and after the event. Off-axis guiding holds through an autofocus
+  sweep and settles again before the next light.
+- **Open work.** Guide darks and defects, poor calibration policy,
+  guiding settings, dithering without a guide camera and the Guiding
+  Assistant.
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.
@@ -2258,7 +2273,7 @@ The issues below link back to the design. Proposals still need a decision.
 | [Cameras](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [INDI](https://github.com/theatrus/psf-capture/issues/1) · [Alpaca](https://github.com/theatrus/psf-capture/issues/12) · [ASCOM COM](https://github.com/theatrus/psf-capture/issues/13) · [Step settings](https://github.com/theatrus/psf-capture/issues/14) · [Cooling](https://github.com/theatrus/psf-capture/issues/15) |
 | [Mount](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [Polar alignment](https://github.com/theatrus/psf-capture/issues/16) · [Motion limits](https://github.com/theatrus/psf-capture/issues/17) · [Flip rehearsal](https://github.com/theatrus/psf-capture/issues/18) · [Rotation](https://github.com/theatrus/psf-capture/issues/19) |
 | [Focus](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Afocus) | [Off-axis guiding](https://github.com/theatrus/psf-capture/issues/20) · [Filter offsets](https://github.com/theatrus/psf-capture/issues/21) · [Sweep replay](https://github.com/theatrus/psf-capture/issues/22) |
-| [Guiding](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aguiding) | [Star loss](https://github.com/theatrus/psf-capture/issues/23) |
+| [Guiding](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aguiding) | [Star loss](https://github.com/theatrus/psf-capture/issues/23) · [Star profile and pulses](https://github.com/theatrus/psf-capture/issues/44) · [Darks and defects](https://github.com/theatrus/psf-capture/issues/45) |
 | [Imaging](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aimaging) | [Full resolution](https://github.com/theatrus/psf-capture/issues/10) · [Frame history](https://github.com/theatrus/psf-capture/issues/11) · [Flats](https://github.com/theatrus/psf-capture/issues/24) · [Write recovery](https://github.com/theatrus/psf-capture/issues/25) · [FITS headers](https://github.com/theatrus/psf-capture/issues/26) |
 | [Safety](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Asafety) | [Source limits](https://github.com/theatrus/psf-capture/issues/27) · [Cloud hold](https://github.com/theatrus/psf-capture/issues/28) |
 | [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Rig check](https://github.com/theatrus/psf-capture/issues/39) · [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |

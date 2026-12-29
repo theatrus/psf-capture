@@ -655,6 +655,15 @@ curl -X POST -H 'content-type: application/json' -d '{"pixels":5}' \
 curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 ```
 
+- To check a star, open **Guiding**, choose the camera and use **Loop**.
+  The ring marks a candidate. Check **Profile**, SNR and HFD while
+  adjusting focus. **Saturated** means you should shorten the exposure.
+  Use **End loop** before **Start guiding**. **Locked** shows the actual
+  guide measurement and its frame. **Star lost** clears the marker.
+- **Pulse test** sends one pulse per tap, from 1 to 3,000 ms. Check that
+  the mount can move safely and is tracking. Pause the run and stop
+  guiding first. A preview loop can stay on. Check **Journal** for the
+  result and check the mount before repeating any uncertain move.
 - The guider is [tomoshibi](https://github.com/theatrus/tomoshibi), a Rust
   port of PHD2's guiding core. PHD2 itself is not needed.
 - `scale_arcsec` is the guide camera's scale, in arcseconds for each pixel.

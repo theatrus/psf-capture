@@ -992,6 +992,34 @@ impl Mcp {
         self.post(&context, "/guiding/stop", None).await
     }
 
+    /// See the guide frame, the measurement and a native-pixel star crop.
+    /// Only "locked" is a guiding measurement. Loop previews offer a candidate.
+    #[tool(annotations(read_only_hint = true))]
+    async fn inspect_guide_star(
+        &self,
+        Parameters(args): Parameters<CameraArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/guiding/star/{}", api::encode(&args.camera.0));
+        let mut view = match self.call(&context, Method::GET, path, None).await {
+            Ok(data) => data,
+            Err(e) => return Ok(failure(e)),
+        };
+        let Some(Value::String(image)) = view.as_object_mut().and_then(|v| v.remove("image"))
+        else {
+            return Ok(failure("Guide image unavailable"));
+        };
+        let crop = view["star"].as_object_mut().and_then(|s| s.remove("crop"));
+        let mut parts = vec![
+            ContentBlock::text(view.to_string()),
+            ContentBlock::image(image, "image/jpeg"),
+        ];
+        if let Some(Value::String(data)) = crop {
+            parts.push(ContentBlock::image(data, "image/png"));
+        }
+        Ok(CallToolResult::success(parts))
+    }
+
     /// Read current and last camera preview loops.
     #[tool(annotations(read_only_hint = true))]
     async fn camera_loops(&self, context: RequestContext<RoleServer>) -> Answer {

@@ -58,6 +58,8 @@ mod limits;
 mod looping;
 mod meridian;
 mod ops;
+mod pulse;
+pub use pulse::PulseTest;
 mod rehearsal;
 mod turns;
 
@@ -123,6 +125,7 @@ pub struct ExposureRuns {
     safety: Safety,
     runs: Arc<Mutex<Runs>>,
     loops: looping::Loops,
+    pulse: Arc<tokio::sync::Semaphore>,
     library: Mutex<BTreeMap<String, ExposureRequest>>,
     rehearsal: Mutex<Option<watch::Sender<Wanted>>>,
     clock: limits::Clock,
@@ -186,6 +189,7 @@ impl ExposureRuns {
         }
         Self {
             loops: Default::default(),
+            pulse: Arc::new(tokio::sync::Semaphore::new(1)),
             library: Mutex::new(library),
             rehearsal: Mutex::new(None),
             clock: Arc::new(now_ms),

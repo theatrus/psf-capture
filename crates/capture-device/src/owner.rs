@@ -149,6 +149,8 @@ struct Output {
     /// The caller deadline and the portion available to the camera itself.
     exposure: Option<(Instant, Duration)>,
     actor: Option<Box<capture_types::CommandActor>>,
+    /// Manual tests go in the journal. The many guider corrections do not.
+    test_pulse: bool,
     folder: Option<String>,
     metadata: Option<Box<Metadata>>,
     guiding: Option<Arc<Window>>,
@@ -547,6 +549,17 @@ impl DeviceHandle {
         self.answer(sent).await.map(drop)
     }
 
+    pub(crate) async fn test_pulse(&self, command: DeviceCommand) -> Result<(), DeviceError> {
+        let sent = self.send(
+            command,
+            Output {
+                test_pulse: true,
+                ..Default::default()
+            },
+        )?;
+        self.answer(sent).await.map(drop)
+    }
+
     fn deadline(&self, command: &DeviceCommand) -> Duration {
         let mut deadline = self.config.command_deadline + command.duration();
         if matches!(command, DeviceCommand::Expose { save: true, .. })
@@ -558,11 +571,11 @@ impl DeviceHandle {
     }
 
     fn send(&self, command: DeviceCommand, mut output: Output) -> Result<Sent, DeviceError> {
-        if !command.routine() {
+        if !command.routine() || output.test_pulse {
             output.actor = Some(Box::new(crate::operator::current()));
         }
         self.may(&command)?;
-        let moves = command.moves();
+        let moves = command.moves() || output.test_pulse;
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.deadline(&command);
         if matches!(command, DeviceCommand::Expose { .. }) {
@@ -575,7 +588,7 @@ impl DeviceHandle {
         if matches!(command, DeviceCommand::Abort {}) {
             self.interrupt.raise();
         }
-        let pending = (!command.routine()).then(|| {
+        let pending = (!command.routine() || output.test_pulse).then(|| {
             self.pending.send_modify(|n| *n += 1);
             Pending(self.pending.clone())
         });
@@ -942,7 +955,7 @@ impl Owner {
                 .map_err(DeviceError::Rejected),
             None => Ok(()),
         };
-        if command.routine() {
+        if command.routine() && !output.test_pulse {
             let result = self.interrupt.check().and_then(|()| allowed());
             let result = result.and_then(|()| self.guide(&command));
             // An abort is how guiding ends.
@@ -981,6 +994,9 @@ impl Owner {
                 _ => self.interrupt.check(),
             };
             go.and_then(|()| allowed()).and_then(|()| {
+                if output.test_pulse {
+                    return self.guide(&command);
+                }
                 if matches!(command, DeviceCommand::Rotate { .. })
                     && self.info.class == DeviceClass::Rotator
                 {
@@ -1053,7 +1069,9 @@ impl Owner {
                 self.keep(images, issued, before, output, object, motion)
             })
         };
-        if command.moves() && matches!(result, Err(DeviceError::Uncertain(_))) {
+        if (command.moves() || matches!(command, DeviceCommand::PulseGuide { .. }))
+            && matches!(result, Err(DeviceError::Uncertain(_)))
+        {
             self.blocked = true;
         }
         if let Err(e) = &result {

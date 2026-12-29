@@ -30,6 +30,7 @@ import type {
   Discovery,
   DriverDialog,
   GuideRequest,
+  GuideView,
   Guiding,
   Health,
   JournalEntry,
@@ -212,6 +213,9 @@ export const startGuiding = (wanted: GuideRequest) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+export const guideView = (camera: DeviceId, signal: AbortSignal) =>
+  request<GuideView>(`/guiding/star/${encodeURIComponent(camera)}`, { signal, cache: 'no-store' });
 
 export const stopGuiding = () => request<null>('/guiding/stop', { method: 'POST' });
 

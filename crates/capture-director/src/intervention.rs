@@ -121,6 +121,23 @@ impl Shared {
 }
 
 impl Director {
+    /// Do not give manual guide pulses a chance to move a planned light.
+    pub fn pulse_test(
+        &self,
+        mount: &DeviceId,
+        direction: capture_types::GuideDirection,
+        milliseconds: u32,
+    ) -> Result<capture_session::PulseTest, DeviceError> {
+        let now = self.shared.lock();
+        if now.runs()
+            && (!matches!(now.active_plan()?.stage, PlanStage::Paused { .. })
+                || *self.shared.wanted.borrow() != Wanted::Pause)
+        {
+            return Err(rejected("Pause the plan first"));
+        }
+        self.shared.runs.pulse_test(mount, direction, milliseconds)
+    }
+
     /// Permit unsaved previews while a plan has released its devices.
     /// Keep the pause check and camera reservation atomic with Resume.
     pub fn start_loop(

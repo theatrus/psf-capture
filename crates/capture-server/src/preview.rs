@@ -2,7 +2,7 @@
 //! same stretch, sensor origin and Bayer phase.
 
 use super::ApiError;
-use capture_device::Frame;
+use capture_device::{Frame, frame::bin};
 use image::codecs::{jpeg::JpegEncoder, png::PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, ImageError};
 use seiza_fits::{BayerPattern, debayer_rgb16};
@@ -62,12 +62,21 @@ impl View {
     }
 
     pub fn render(self, frame: &Frame, region: Option<Region>) -> Result<Vec<u8>, ImageError> {
+        self.render_at(frame, region, MAX_SIDE)
+    }
+
+    fn render_at(
+        self,
+        frame: &Frame,
+        region: Option<Region>,
+        max_side: usize,
+    ) -> Result<Vec<u8>, ImageError> {
         let bayer = frame.sensor.bayer.and_then(BayerPattern::parse);
         let rgb = self.color && bayer.is_some();
         let factor = if region.is_some() {
             1
         } else {
-            frame.width.max(frame.height).div_ceil(MAX_SIDE)
+            frame.width.max(frame.height).div_ceil(max_side)
         };
         let rect = region.unwrap_or(Region {
             x: 0,
@@ -201,30 +210,58 @@ fn bin_color(frame: &Frame, factor: usize, pattern: BayerPattern) -> Vec<u16> {
     out
 }
 
-/// The mean of each `factor` × `factor` block. Blocks at the right and
-/// bottom edges may be cut short, so no pixel is left out.
-fn bin(frame: &Frame, factor: usize) -> (usize, usize, Cow<'_, [u16]>) {
-    if factor == 1 {
-        return (frame.width, frame.height, Cow::Borrowed(&frame.pixels));
-    }
-    let width = frame.width.div_ceil(factor);
-    let height = frame.height.div_ceil(factor);
-    let mut out = Vec::with_capacity(width * height);
-    let mut sums = vec![0u64; width];
-    for rows in frame.pixels.chunks(frame.width * factor) {
-        sums.fill(0);
-        for row in rows.chunks(frame.width) {
-            for (sum, block) in sums.iter_mut().zip(row.chunks(factor)) {
-                *sum += block.iter().map(|&p| u64::from(p)).sum::<u64>();
-            }
-        }
-        let tall = rows.len() / frame.width;
-        out.extend(sums.iter().enumerate().map(|(x, &sum)| {
-            let wide = factor.min(frame.width - x * factor);
-            (sum / (wide * tall) as u64) as u16
-        }));
-    }
-    (width, height, Cow::Owned(out))
+/// One request pins one frame. The browser cannot race two exposures
+/// or have to ask for a tile after its source has gone away.
+pub fn guide_view(
+    camera: capture_types::DeviceId,
+    inspection: capture_guide::Inspection,
+) -> Result<capture_types::GuideView, ImageError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use capture_types::{GuideStar, GuideView};
+    let frame = &inspection.frame;
+    let image = STANDARD.encode(View::default().render_at(frame, None, 896)?);
+    let star = if let Some(s) = inspection.star() {
+        let center_x = (s.x.round() as usize).min(frame.width - 1);
+        let center_y = (s.y.round() as usize).min(frame.height - 1);
+        let x = center_x
+            .saturating_sub(15)
+            .min(frame.width.saturating_sub(31));
+        let y = center_y
+            .saturating_sub(15)
+            .min(frame.height.saturating_sub(31));
+        let width = 31.min(frame.width);
+        let height = 31.min(frame.height);
+        let rect = Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        let crop = STANDARD.encode(View::default().render(frame, Some(rect))?);
+        let i = center_y * frame.width + x;
+        Some(GuideStar {
+            x: s.x,
+            y: s.y,
+            snr: s.snr,
+            hfd: s.hfd,
+            mass: s.mass,
+            peak: s.peak,
+            saturated: capture_guide::Inspection::saturated(&s),
+            crop,
+            left: x as u32,
+            top: y as u32,
+            profile: frame.pixels[i..i + width].to_vec(),
+        })
+    } else {
+        None
+    };
+    Ok(GuideView {
+        camera,
+        frame: frame.summary.clone(),
+        source: inspection.source,
+        image,
+        star,
+    })
 }
 
 #[cfg(test)]

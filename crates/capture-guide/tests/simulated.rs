@@ -314,6 +314,21 @@ async fn it_calibrates_once_and_holds_the_star() {
     let guiding = bench
         .until(|g| g.rms.is_some_and(|rms| rms.steps >= 100))
         .await;
+    let inspection = bench.guider.inspect(&id("camera")).unwrap();
+    assert_eq!(inspection.source, StarSource::Locked);
+    let star = inspection.star().unwrap();
+    // The setup exposure came first. A newer exposure may already have
+    // arrived by the time the browser asks for the step.
+    let session_frame = inspection.frame.summary.sequence - 1;
+    let published = bench
+        .until(|g| g.steps.iter().any(|s| u64::from(s.frame) == session_frame))
+        .await;
+    let matched = published
+        .steps
+        .iter()
+        .find(|s| u64::from(s.frame) == session_frame)
+        .unwrap();
+    assert_eq!((star.snr, star.hfd), (matched.snr, matched.hfd));
     let rms = guiding.rms.unwrap();
     assert!(rms.total < 0.5, "{rms:?}");
     assert!(guiding.steps.len() <= GUIDE_STEPS);
@@ -432,8 +447,15 @@ async fn a_lost_star_is_waited_for_and_none_at_all_ends_it() {
     bench.guiding().await;
     bench.sky.lock().unwrap().clouds = true;
     bench.until(|g| g.stage == GuideStage::StarLost {}).await;
+    let view = bench.guider.inspect(&id("camera")).unwrap();
+    assert_eq!(view.source, StarSource::Lost);
+    assert!(view.star().is_none());
     bench.sky.lock().unwrap().clouds = false;
     bench.until(|g| g.stage == GuideStage::Guiding {}).await;
+    assert_eq!(
+        bench.guider.inspect(&id("camera")).unwrap().source,
+        StarSource::Locked
+    );
     bench.guider.stop();
     bench.over().await;
 

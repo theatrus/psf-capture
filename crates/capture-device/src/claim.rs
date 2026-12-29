@@ -165,6 +165,27 @@ impl Claim {
         self.device(id)?.run(pulse, None).await
     }
 
+    /// A single operator pulse. It obeys the same mount checks as the
+    /// guider. The journal records both the operator and the result.
+    pub async fn test_pulse(
+        &self,
+        direction: capture_types::GuideDirection,
+        milliseconds: u32,
+    ) -> Result<(), DeviceError> {
+        let Some(mount) = self.guided.as_ref() else {
+            return Err(DeviceError::Rejected("Claim the guide output first".into()));
+        };
+        if self.ending() > Ending::None {
+            return Err(ended());
+        }
+        self.device(mount)?
+            .test_pulse(DeviceCommand::PulseGuide {
+                direction,
+                milliseconds,
+            })
+            .await
+    }
+
     /// Aborts what a held device is doing, however the operation is to end.
     /// For motion that outlasts its command, such as a slew: whoever ends
     /// the operation may have aborted another device of it.
