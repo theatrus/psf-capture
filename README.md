@@ -411,9 +411,36 @@ curl -X POST -H 'content-type: application/json' \
   invalidates the previous guide calibration.
 - A mount that has lost its position is refused until it is found again,
   as below.
-- Nothing here knows about your horizon, or about cables and piers. Only
-  the mount's own limits stop a slew. It has only been tried on the
-  simulated rig so far.
+- Check the path for cables and obstructions. Set the mount's own
+  limits and configure **Mount limits** before testing a slew.
+
+**Polar alignment** works from three solved fields. Stay with the rig.
+Tested in simulation. See [the equipment checklist](https://github.com/theatrus/psf-capture/issues/32)
+for field checks.
+
+1. Set the site and check the clock, camera scale and star catalog.
+   Pause capture and stop guiding. Track a field away from the pole
+   with room for two moves on the same side of the meridian.
+2. In **Mount → Polar alignment**, choose the camera, exposure, RA step
+   and direction. **Start alignment** takes an unsaved frame, then slews
+   and solves twice at the same declination. It checks the path against
+   10° altitude, the meridian and configured limits. No automatic unpark,
+   sync or return slew.
+3. Wait for **Adjust mount**. Move the mount base in small steps.
+   **Raise** and **Lower** change the pole's elevation. **East** and
+   **West** indicate where to move the axis. Knob direction depends on
+   the mount. Leave the camera rotation and clutches fixed. Check the
+   next reading after each adjustment.
+4. **Finish** saves the starting and final errors. **Stop alignment**
+   interrupts the routine. It also ends on a failed solve, unexpected
+   motion or after 30 minutes. Check tracking and recenter before
+   resuming a run.
+
+The solver uses each exposure midpoint to project the field into local
+horizon coordinates. The plane through the three directions gives the
+rotation axis. Each new solve at the last position updates the axis using
+the camera orientation. A stiff optical path and reliable tracking
+matter. Review the latest result on **Mount** or `GET /api/v1/polar`.
 
 Most mounts count their steps from where they stood when they were switched
 on. After a power cut away from home that count is wrong, and a slew could
@@ -804,7 +831,7 @@ what it missed.
 | `capture-imaging` | The image folder: FITS files with their headers; and the worker process that measures and solves frames while the camera takes the next. |
 | `capture-focus` | The autofocus run: what it moves, exposes and reports; and when one starts by itself. |
 | `capture-astro` | Coordinates: J2000 to those a mount uses and back, distances, and where to aim to correct an error. Also targets by name. |
-| `capture-pointing` | Centring: slew, look, correct, until the target is in the middle. |
+| `capture-pointing` | Centering, rotation and three-point polar alignment. |
 | `capture-guide` | Guiding: runs tomoshibi on the rig's guide camera and mount, keeps its calibrations and logs. |
 | `capture-session` | Exposure runs: a list of frames that the daemon takes by itself. |
 | `capture-director` | The tie to PSF Guard: pairing, the report of what the rig has, its plan, and carrying that out. |

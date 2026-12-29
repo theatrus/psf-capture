@@ -26,6 +26,8 @@
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
 //! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
+//! | `GET /api/v1/polar` | Current or last polar alignment |
+//! | `POST /api/v1/polar` | Start, finish or stop an attended alignment |
 //! | `GET /api/v1/centering` | The centring under way, or the last one |
 //! | `POST /api/v1/centering` | Centre a target; the event stream carries its progress |
 //! | `POST /api/v1/flip` | Preview, start, stop or acknowledge an attended flip. Safety carries progress. |
@@ -368,6 +370,7 @@ pub fn router(state: AppState) -> Router {
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
         .route("/targets", get(targets))
+        .route("/polar", get(polar).post(change_polar))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
         .route("/centering/verify", post(verify_angle))
@@ -665,6 +668,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             triggers: s.focus.triggers(),
             offsets: s.focus.offsets(),
             centering: s.pointing.latest().map(Box::new),
+            polar: s.pointing.polar().map(Box::new),
             exposure_runs: s.exposures.latest(),
             sequences: s.exposures.sequences(),
             site_configured: s.rig.site().is_some(),
@@ -863,6 +867,42 @@ async fn targets(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     // most often there is no catalog, which its owner can change
     Ok(ok(found.map_err(ApiError::NotFound)?))
+}
+
+async fn polar(State(s): State<AppState>) -> ApiResponse<Option<capture_types::PolarAlignment>> {
+    ok(s.pointing.polar())
+}
+
+async fn change_polar(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::PolarCommand>, JsonRejection>,
+) -> ApiResult<capture_types::PolarAlignment> {
+    use capture_types::{PlanStage, PolarCommand};
+    let Json(command) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    if matches!(command, PolarCommand::Start { .. }) {
+        if s.exposures
+            .latest()
+            .iter()
+            .any(|r| !r.stage.ended() && !matches!(r.stage, ExposureStage::Paused { .. }))
+            || s.director
+                .state()
+                .run
+                .is_some_and(|r| !r.stage.ended() && !matches!(r.stage, PlanStage::Paused { .. }))
+        {
+            return Err(ApiError::Device(DeviceError::Rejected(
+                "Pause the run first".into(),
+            )));
+        }
+        if s.guider.latest().is_some_and(|g| !g.stage.ended()) {
+            return Err(ApiError::Device(DeviceError::Rejected(
+                "Stop guiding first".into(),
+            )));
+        }
+    }
+    Ok(ok(s
+        .pointing
+        .polar_command(command)
+        .map_err(ApiError::Device)?))
 }
 
 async fn centering(State(s): State<AppState>) -> ApiResponse<Option<Centering>> {

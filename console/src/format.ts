@@ -3,6 +3,7 @@ import type {
   AutofocusStage,
   AutofocusTriggers,
   CenteringStage,
+  PolarAlignment,
   DeviceCommand,
   ExposureRun,
   ExposureStage,
@@ -158,6 +159,9 @@ export function triggerList({ filter, degrees, minutes, hfr_percent }: Autofocus
     .filter(Boolean)
     .join(', ');
 }
+
+export const polarActive = (p: PolarAlignment | null) =>
+  !!p && !['done', 'stopped', 'failed'].includes(p.stage.stage);
 
 export const centeringEnded = ({ stage }: CenteringStage) => stage !== 'slewing' && stage !== 'looking' && stage !== 'rotating';
 
@@ -443,6 +447,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const { stage, points } = record.run;
       const { text, tone } = focusStage(stage);
       return line(`Autofocus: ${text} (${points.length} points)`, tone === 'error');
+    }
+    case 'polar_alignment': {
+      const { stage, before, current } = record.polar;
+      const result = stage.stage === 'failed' ? stage.reason : words(stage.stage);
+      const change = before && current ? ` · ${angle(before.error_arcmin * 60)} → ${angle(current.error_arcmin * 60)}` : '';
+      return line(`Polar align · ${result}${change}`, stage.stage === 'failed');
     }
     case 'centering_started': {
       const { name, ra_hours, dec_degrees } = record.request.on;

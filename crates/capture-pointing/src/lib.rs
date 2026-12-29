@@ -27,6 +27,8 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+mod polar;
+
 /// What holds the devices, as others are told.
 pub const NAME: &str = "Centring";
 
@@ -74,6 +76,7 @@ impl Default for Patience {
 /// The rig's centring. One goes at a time.
 pub struct Pointing {
     rig: Arc<Rig>,
+    alignment: Arc<Mutex<polar::State>>,
     latest: Arc<Mutex<Latest>>,
     patience: Patience,
 }
@@ -107,6 +110,7 @@ impl Pointing {
             None
         });
         Self {
+            alignment: Arc::new(Mutex::new(polar::State::restore(&rig))),
             rig,
             latest: Arc::new(Mutex::new(Latest {
                 centering,
@@ -325,6 +329,49 @@ fn rotation_state(device: &DeviceHandle) -> Result<capture_types::RotatorState, 
             Ok(r)
         }
         _ => rejected("Check rotator connection and position"),
+    }
+}
+
+/// Waits until the mount stands still. Fails if that is not near `at`,
+/// by its own account.
+async fn arrived(
+    mount: &DeviceHandle,
+    patience: Patience,
+    at: (f64, f64),
+) -> Result<(), DeviceError> {
+    let Patience {
+        settle,
+        start,
+        slew,
+    } = patience;
+    let sent = Instant::now();
+    let mut still: Option<Instant> = None;
+    loop {
+        // as often as its owner may have news
+        tokio::time::sleep(settle.min(Duration::from_millis(100))).await;
+        let now = mount_state(mount)?;
+        if now.slewing {
+            still = None;
+            if sent.elapsed() > slew {
+                return Err(DeviceError::Failed(format!(
+                    "The mount was still slewing after {:.0} minutes",
+                    slew.as_secs_f64() / 60.0
+                )));
+            }
+            continue;
+        }
+        let still = still.get_or_insert_with(Instant::now).elapsed();
+        let place = |(ra, dec): (f64, f64)| (ra * 15.0, dec);
+        let off = separation_arcsec(place((now.ra_hours, now.dec_degrees)), place(at));
+        if off <= SHORT && still >= settle {
+            return Ok(());
+        }
+        if off > SHORT && still >= start.max(settle) {
+            return Err(DeviceError::Failed(format!(
+                "The mount stopped {} short of the target. It may have reached a limit",
+                angle(off)
+            )));
+        }
     }
 }
 
@@ -586,7 +633,7 @@ impl Work {
             dec_degrees,
         };
         self.claim.command(&id, slew).await?;
-        let there = self.arrived((ra_hours, dec_degrees));
+        let there = arrived(self.mount(), self.patience, (ra_hours, dec_degrees));
         self.claim.wait(there).await??;
         self.moving = false;
         if !mount_state(self.mount())?.tracking {
@@ -594,45 +641,6 @@ impl Work {
             self.claim.command(&id, track).await?;
         }
         Ok(())
-    }
-
-    /// Waits until the mount stands still. Fails if that is not near `at`,
-    /// by its own account.
-    async fn arrived(&self, at: (f64, f64)) -> Result<(), DeviceError> {
-        let Patience {
-            settle,
-            start,
-            slew,
-        } = self.patience;
-        let sent = Instant::now();
-        let mut still: Option<Instant> = None;
-        loop {
-            // as often as its owner may have news
-            tokio::time::sleep(settle.min(Duration::from_millis(100))).await;
-            let now = mount_state(self.mount())?;
-            if now.slewing {
-                still = None;
-                if sent.elapsed() > slew {
-                    return Err(DeviceError::Failed(format!(
-                        "The mount was still slewing after {:.0} minutes",
-                        slew.as_secs_f64() / 60.0
-                    )));
-                }
-                continue;
-            }
-            let still = still.get_or_insert_with(Instant::now).elapsed();
-            let place = |(ra, dec): (f64, f64)| (ra * 15.0, dec);
-            let off = separation_arcsec(place((now.ra_hours, now.dec_degrees)), place(at));
-            if off <= SHORT && still >= settle {
-                return Ok(());
-            }
-            if off > SHORT && still >= start.max(settle) {
-                return Err(DeviceError::Failed(format!(
-                    "The mount stopped {} short of the target. It may have reached a limit",
-                    angle(off)
-                )));
-            }
-        }
     }
 
     /// Finds where the camera points. A frame that cannot be solved is

@@ -153,6 +153,7 @@ enum Activity {
     FilterOffsets,
     /// The centring under way, or the last one, with each frame it took.
     Centering,
+    Polar,
     /// The guiding under way, or the last one, with its newest steps.
     Guiding,
     /// Each camera's exposure run: the one under way, or the last one.
@@ -253,6 +254,12 @@ struct LogArgs {
 #[serde(deny_unknown_fields)]
 struct OffsetArgs {
     command: capture_types::OffsetCommand,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PolarArgs {
+    command: capture_types::PolarCommand,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -427,6 +434,7 @@ impl Mcp {
             ("exposure_runs", "/exposures"),
             ("guiding", "/guiding"),
             ("centering", "/centering"),
+            ("polar", "/polar"),
             ("autofocus", "/autofocus"),
             ("autofocus_triggers", "/autofocus/triggers"),
             ("filter_offsets", "/autofocus/offsets"),
@@ -469,6 +477,7 @@ impl Mcp {
             Activity::AutofocusTriggers => "/autofocus/triggers",
             Activity::FilterOffsets => "/autofocus/offsets",
             Activity::Centering => "/centering",
+            Activity::Polar => "/polar",
             Activity::Guiding => "/guiding",
             Activity::ExposureRuns => "/exposures",
         };
@@ -901,6 +910,18 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/centering", body).await
+    }
+
+    /// Start an attended alignment with two right ascension slews.
+    /// Finish saves the last correction. Stop interrupts an active move.
+    #[tool(annotations(destructive_hint = true))]
+    async fn polar_alignment(
+        &self,
+        Parameters(args): Parameters<PolarArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/polar", Some(json_of(&args.command)))
+            .await
     }
 
     /// Rehearse a flip under supervision. Preview first. Start moves the

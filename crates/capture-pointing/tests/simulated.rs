@@ -554,3 +554,155 @@ async fn a_mount_that_does_not_do_as_told_is_given_up_on() {
     assert_eq!((short.slews(), ended.looks.len()), (1, 0));
     short.rig.shutdown(Duration::from_secs(5));
 }
+
+async fn ready_for_alignment(b: &Bench) {
+    let now = capture_device::frame::now_ms();
+    let longitude = (180. - capture_astro::local_sidereal(0., now)).rem_euclid(360.) - 180.;
+    b.rig.set_site(45., longitude);
+    b.rig
+        .get("mount")
+        .unwrap()
+        .command(DeviceCommand::Tracking { enabled: true })
+        .await
+        .unwrap();
+}
+
+fn alignment(step: f64) -> PolarCommand {
+    PolarCommand::Start {
+        request: PolarRequest {
+            camera: id("camera"),
+            seconds: 0.1,
+            step_degrees: step,
+        },
+    }
+}
+
+async fn polar_until(b: &Bench, check: impl Fn(&PolarAlignment) -> bool) -> PolarAlignment {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = b.pointing.polar().unwrap();
+            if check(&state) {
+                return state;
+            }
+            assert!(!state.stage.ended(), "{state:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn polar_fit_and_live_solve_keep_the_two_ra_moves_and_journal_the_correction() {
+    let b = bench(|says, sequence| {
+        if sequence > 3 {
+            return Ok(says);
+        }
+        // The simulated pole leans 0.5 degrees towards the third field.
+        // Apply that same rigid rotation to all three apparent rays.
+        let now = capture_device::frame::now_ms();
+        let (ra, dec) = capture_astro::apparent(says, now);
+        let (s, c) = (ra * 15. - 55.).to_radians().sin_cos();
+        let (z, r) = dec.to_radians().sin_cos();
+        let (x, y) = (r * c, r * s);
+        let (sn, cs) = 0.5_f64.to_radians().sin_cos();
+        let (tilted, height) = (cs * x + sn * z, cs * z - sn * x);
+        Ok(j2000(
+            (55. + y.atan2(tilted).to_degrees()).rem_euclid(360.) / 15.,
+            height.atan2(tilted.hypot(y)).to_degrees(),
+            now,
+        ))
+    })
+    .await;
+    ready_for_alignment(&b).await;
+    let start = b.pointing.polar_command(alignment(20.)).unwrap();
+    let stamp = start.started_at_ms;
+    assert!(
+        b.pointing
+            .polar_command(PolarCommand::Finish {
+                started_at_ms: stamp
+            })
+            .is_err()
+    );
+    assert!(
+        b.pointing
+            .polar_command(PolarCommand::Stop {
+                started_at_ms: stamp + 1
+            })
+            .is_err()
+    );
+    let live = polar_until(&b, |r| r.solves >= 4).await;
+    assert!(matches!(live.stage, PolarStage::Adjusting {}));
+    let before = live.before.unwrap();
+    assert!((before.error_arcmin - 30.).abs() < 0.25, "{before:?}");
+    assert!(before.east_arcmin < 0. && before.raise_arcmin < 0.);
+    assert!(
+        live.current.as_ref().unwrap().error_arcmin < 0.2,
+        "{:?}",
+        live.current
+    );
+    assert_eq!(b.slews(), 2);
+    assert!(b.rig.get("camera").unwrap().summary().held_by.is_some());
+    b.pointing
+        .polar_command(PolarCommand::Finish {
+            started_at_ms: stamp,
+        })
+        .unwrap();
+    let done = polar_until(&b, |r| r.stage.ended()).await;
+    assert_eq!(done.stage, PolarStage::Done {});
+    assert!(
+        b.rig
+            .devices()
+            .iter()
+            .all(|d| d.summary().held_by.is_none())
+    );
+    assert!(b.rig.journal().captures(None, None, 5).unwrap().is_empty());
+    let restored = Pointing::new(b.rig.clone()).polar().unwrap();
+    assert_eq!(restored.stage, PolarStage::Done {});
+    assert_eq!(restored.solves, done.solves);
+    assert!(restored.before.unwrap().error_arcmin > 29.);
+    assert!(restored.current.unwrap().error_arcmin < 0.2);
+    b.rig.shutdown(Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn polar_alignment_refuses_crossings_and_failed_solves_before_moving() {
+    let b = bench(|_, _| Err("No stars".into())).await;
+    assert!(b.pointing.polar_command(alignment(20.)).is_err());
+    ready_for_alignment(&b).await;
+    let refused = b.pointing.polar_command(alignment(-20.)).unwrap_err();
+    assert!(refused.to_string().contains("meridian"));
+    b.pointing.polar_command(alignment(20.)).unwrap();
+    let end = polar_until(&b, |r| r.stage.ended()).await;
+    assert!(
+        matches!(&end.stage,PolarStage::Failed{reason} if reason.contains("No stars")),
+        "{end:?}"
+    );
+    assert_eq!(b.slews(), 0);
+    b.rig.shutdown(Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn stopping_polar_alignment_aborts_an_incomplete_slew() {
+    let b = bench(|says, _| Ok(says)).await;
+    ready_for_alignment(&b).await;
+    b.told.lock().unwrap().slew_time = Duration::from_secs(60);
+    let start = b.pointing.polar_command(alignment(20.)).unwrap();
+    polar_until(&b, |_| b.mount().slewing).await;
+    b.pointing
+        .polar_command(PolarCommand::Stop {
+            started_at_ms: start.started_at_ms,
+        })
+        .unwrap();
+    let end = polar_until(&b, |r| r.stage.ended()).await;
+    assert_eq!(end.stage, PolarStage::Stopped {});
+    assert_eq!(b.slews(), 1);
+    assert!(!b.mount().slewing && b.told.lock().unwrap().aborts >= 1);
+    assert!(
+        b.rig
+            .devices()
+            .iter()
+            .all(|d| d.summary().held_by.is_none())
+    );
+    b.rig.shutdown(Duration::from_secs(2));
+}

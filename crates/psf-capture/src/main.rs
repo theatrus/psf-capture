@@ -824,6 +824,9 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         *safety.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.safety().clone());
         if let Some(mount) = &setup.mount {
             state = state.with_site(mount.latitude, mount.longitude);
+        } else if setup.simulate {
+            // Match the built-in iOptron sky and its horizon checks.
+            state = state.with_site(40., -75.);
         }
         let (changed, stop) = (equipment.changed(), stop.clone());
         let (why, end) = tokio::sync::oneshot::channel();

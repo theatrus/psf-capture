@@ -528,6 +528,42 @@ describe('the console', () => {
     looks,
   });
 
+  it('follows the live polar correction and targets only the displayed alignment', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const tracking = { ...mount, state: { ...mount.state, parked: false, tracking: true } } as DeviceSummary;
+    open('/mount', [main, tracking]);
+    send({ type: 'snapshot', site_configured: true, devices: [main, tracking], autofocus: null, guiding: null,
+      exposure_runs: [], centering: null, triggers: [] });
+    await userEvent.click(screen.getByText('Polar alignment'));
+    await userEvent.selectOptions(screen.getByLabelText('Direction'), 'west');
+    await userEvent.click(screen.getByRole('button', { name: 'Start alignment' }));
+    const last = () => JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body));
+    const request = { camera: 'main', seconds: 2, step_degrees: -20 };
+    expect(last()).toEqual({ action: 'start', request });
+    const polar = { request, started_at_ms: 123, solves: 1, stage: { stage: 'slewing', point: 2 } };
+    send({ type: 'polar_alignment', polar });
+    expect(screen.getByText('Slew 2/3')).toBeInTheDocument();
+    expect(screen.queryByText('Finish')).toBeNull();
+    expect(screen.queryByText('Slew & centre')).toBeNull();
+    await userEvent.click(screen.getByText('Stop alignment'));
+    expect(last()).toEqual({ action: 'stop', started_at_ms: 123 });
+    const corrected = { ...polar, started_at_ms: 321, solves: 4, stage: { stage: 'adjusting' },
+      before: { raise_arcmin: 6, east_arcmin: 4, error_arcmin: 7 },
+      current: { raise_arcmin: -1.5, east_arcmin: 0.5, error_arcmin: 1.55 } };
+    send({ type: 'polar_alignment', polar: corrected });
+    expect(screen.getByText('↓ Lower')).toBeInTheDocument();
+    expect(screen.getByText('−1.5′')).toBeInTheDocument();
+    expect(screen.getByText('+30″')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Finish'));
+    expect(last()).toEqual({ action: 'finish', started_at_ms: 321 });
+    send({ type: 'polar_alignment', polar: { ...corrected, stage: { stage: 'done' } } });
+    expect(screen.getByText('Finished')).toBeInTheDocument();
+    expect(screen.queryByText('↓ Lower')).toBeNull();
+    expect(screen.getByText(/^Final /)).toBeInTheDocument();
+    expect(screen.queryByText('Stop alignment')).toBeNull();
+  });
+
   it('checks a flip before any slew and holds new lights after a stop', async () => {
     const request = { camera: 'main', on: m42, guide: null, flip: { at_minutes: 0, track_until_minutes: null } };
     const preview = {

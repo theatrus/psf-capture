@@ -6,8 +6,9 @@ import DeviceCard from '../components/DeviceCard';
 import { FlipCheck, FlipResult } from '../components/FlipCheck';
 import HomeControls from '../components/HomeControls';
 import TargetFields from '../components/TargetFields';
+import { PolarAlign } from '../components/PolarAlign';
 import { flipBusy, flipHeld, isTimed } from '../flip';
-import { angle, centeringEnded, centeringStage, dms, hms } from '../format';
+import { angle, centeringEnded, centeringStage, dms, hms, polarActive } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { filtersOf, mostEquipped } from '../rig';
@@ -155,13 +156,14 @@ function Report({ centering }: { centering: Centering }) {
 }
 
 export default function MountPage() {
-  const { devices, centering, loaded, safety } = useRig();
+  const { devices, centering, loaded, safety, polar } = useRig();
+  const aligning = polarActive(polar);
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
   const mounts = devices.filter((d) => d.class === 'mount');
   const available = [...mounts.filter((d) => !lost.includes(d)), ...devices.filter((d) => d.class === 'rotator')];
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
-  if (!mounts.length && !centering) {
+  if (!mounts.length && !centering && !polar) {
     return <p className="empty">{loaded ? 'No mount' : 'Connecting…'}</p>;
   }
   const running = centering && !centeringEnded(centering.stage);
@@ -169,7 +171,8 @@ export default function MountPage() {
     <div className="workspace mount">
       <div className="mount-target">
         {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
-        {safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
+        {(!running || aligning) && <PolarAlign cameras={cameras} />}
+        {!aligning && safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
             {mount.state?.class === 'mount' && mount.state.slewing ? (
@@ -186,13 +189,13 @@ export default function MountPage() {
             {mayOperate && <AbortControl device={mount} />}
           </section>
         ))}
-        {mayOperate && !flipBusy(safety?.rehearsal) && !flipHeld(safety?.rehearsal) &&
+        {!aligning && mayOperate && !flipBusy(safety?.rehearsal) && !flipHeld(safety?.rehearsal) &&
           (running ? (
             <Cancel />
           ) : (
             cameras.length > 0 && <StartForm cameras={cameras} devices={devices} last={centering} />
           ))}
-        {centering ? <Report centering={centering} /> : !mayOperate && cameras.length > 0 && <p className="empty">No target</p>}
+        {!aligning && (centering ? <Report centering={centering} /> : !mayOperate && cameras.length > 0 && <p className="empty">No target</p>)}
         {!cameras.length && !centering && <p className="empty">No mounted camera</p>}
       </div>
       {available.length > 0 && (

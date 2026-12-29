@@ -1,12 +1,13 @@
 import { expect, test as base } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; start(mode?: 'editable'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; start(mode?: 'editable' | 'polar'): Promise<void>; stop(): Promise<void> };
 
 async function port() {
   const server = createServer();
@@ -31,12 +32,18 @@ export const test = base.extend<{ simulator: Simulator }>({
     const alive = () => child && child.exitCode === null && child.signalCode === null;
     const simulator = {
       url,
-      async start(mode?: 'editable') {
+      async start(mode?: 'editable' | 'polar') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
+        const catalogs = mode === 'polar' ? resolve(data, 'sky') : data;
+        if (mode === 'polar') {
+          // Three synthetic star fields. No installed catalog or real equipment.
+          await promisify(execFile)('cargo', ['run', '--locked', '-p', 'psf-capture', '--example', 'polar_sky', '--', catalogs],
+            { cwd: resolve('..'), windowsHide: true });
+        }
         child = spawn(resolve(target, 'debug', exe), [
           // Keep this independent of any installed star catalogue.
-          'run', ...(mode === 'editable' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', data,
+          'run', ...(mode === 'editable' ? [] : ['--simulate']), '--listen', address, '--data-dir', data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));

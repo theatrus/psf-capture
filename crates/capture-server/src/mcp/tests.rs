@@ -104,6 +104,7 @@ fn tool_for(route: &str) -> &'static str {
         | "GET /autofocus/offsets"
         | "GET /autofocus/triggers"
         | "GET /centering"
+        | "GET /polar"
         | "GET /guiding"
         | "GET /exposures" => "get_activity",
         "POST /autofocus" => "start_autofocus",
@@ -111,6 +112,7 @@ fn tool_for(route: &str) -> &'static str {
         "POST /autofocus/cancel" => "cancel_autofocus",
         "PUT /autofocus/triggers" => "set_autofocus_triggers",
         "GET /targets" => "search_targets",
+        "POST /polar" => "polar_alignment",
         "POST /flip" => "rehearse_flip",
         "POST /centering/verify" => "verify_angle",
         "POST /centering" => "start_centering",

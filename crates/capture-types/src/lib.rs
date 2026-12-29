@@ -15,6 +15,7 @@ mod flip;
 mod metrics;
 mod mount_limits;
 mod offsets;
+mod polar;
 mod rotation;
 mod safety;
 mod setup;
@@ -27,6 +28,7 @@ pub use flip::*;
 pub use metrics::*;
 pub use mount_limits::*;
 pub use offsets::*;
+pub use polar::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
@@ -937,6 +939,10 @@ pub enum JournalRecord {
         camera: DeviceId,
         reason: AutofocusReason,
         problem: String,
+    },
+    /// First, fitted and terminal states of a polar alignment.
+    PolarAlignment {
+        polar: Box<PolarAlignment>,
     },
     /// A centring is about to start.
     CenteringStarted {
@@ -1902,6 +1908,8 @@ pub enum EventKind {
         offsets: Vec<FilterOffsets>,
         /// The centring under way, or the last one.
         centering: Option<Box<Centering>>,
+        #[serde(default)]
+        polar: Option<Box<PolarAlignment>>,
         /// Each camera's exposure run: the one under way, or the last one.
         exposure_runs: Vec<ExposureRun>,
         /// The guiding under way, or the last one.
@@ -1914,25 +1922,48 @@ pub enum EventKind {
         site_configured: bool,
     },
     /// One device changed: its connection, its state, or its motion block.
-    Device { device: Box<DeviceSummary> },
+    Device {
+        device: Box<DeviceSummary>,
+    },
     /// An entry was added to the journal.
-    Journal { entry: JournalEntry },
+    Journal {
+        entry: JournalEntry,
+    },
     /// An autofocus run came further, or ended.
-    Autofocus { run: Box<AutofocusRun> },
+    Autofocus {
+        run: Box<AutofocusRun>,
+    },
     /// Someone changed when autofocus starts by itself.
-    AutofocusTriggers { triggers: Vec<AutofocusTriggers> },
+    AutofocusTriggers {
+        triggers: Vec<AutofocusTriggers>,
+    },
     /// A centring came further, or ended.
-    Centering { centering: Box<Centering> },
+    Centering {
+        centering: Box<Centering>,
+    },
+    PolarAlignment {
+        polar: Box<PolarAlignment>,
+    },
     /// An exposure run came further, paused, went on or ended.
-    ExposureRun { run: Box<ExposureRun> },
+    ExposureRun {
+        run: Box<ExposureRun>,
+    },
     /// The current library after saving or deleting a sequence.
-    Sequences { sequences: Vec<SavedSequence> },
+    Sequences {
+        sequences: Vec<SavedSequence>,
+    },
     /// Guiding came to another stage, or ended.
-    Guiding { guiding: Box<Guiding> },
+    Guiding {
+        guiding: Box<Guiding>,
+    },
     /// The tie to PSF Guard or its plan changed.
-    Director { director: Box<DirectorState> },
+    Director {
+        director: Box<DirectorState>,
+    },
     /// What watches the weather or the roof said something.
-    Safety { safety: Box<SafetyState> },
+    Safety {
+        safety: Box<SafetyState>,
+    },
     /// Guiding took another step, to go after the ones it has.
     GuideStep {
         step: GuideStep,

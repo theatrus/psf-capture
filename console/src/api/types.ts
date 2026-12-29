@@ -463,7 +463,7 @@ sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: stri
 /**
  * Why it starts by itself. None if someone asked for it.
  */
-reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
+reason: AutofocusReason | null, } | { "kind": "autofocus_finished", run: AutofocusRun, } | { "kind": "autofocus_triggers_set", triggers: Array<AutofocusTriggers>, } | { "kind": "autofocus_skipped", camera: DeviceId, reason: AutofocusReason, problem: string, } | { "kind": "polar_alignment", polar: PolarAlignment, } | { "kind": "centering_started", request: CenteringRequest, mount: DeviceId, } | { "kind": "centering_finished", centering: Centering, } | { "kind": "guiding_started", request: GuideRequest, mount: DeviceId, } | { "kind": "guiding_calibrated", camera: DeviceId, calibration: GuideCalibration, } | { "kind": "guiding_dithered", camera: DeviceId,
 /**
  * How far, in the guide camera's pixels.
  */
@@ -691,6 +691,36 @@ filter: string | null,
  * given.
  */
 tolerance_arcsec: number, };
+
+export type PolarRequest = { camera: DeviceId,
+/**
+ * Seconds per unsaved solve frame.
+ */
+seconds: number,
+/**
+ * Right ascension in degrees per step, positive east, negative west.
+ */
+step_degrees: number, };
+
+export type PolarCommand = { "action": "start", request: PolarRequest, } | { "action": "finish", started_at_ms: number, } | { "action": "stop", started_at_ms: number, };
+
+export type PolarStage = { "stage": "solving", point: number, } | { "stage": "slewing", point: number, } | { "stage": "adjusting", } | { "stage": "done", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
+
+export type PolarAdjustment = {
+/**
+ * Positive raises the pole. Negative lowers it.
+ */
+raise_arcmin: number,
+/**
+ * Direction to move the visible end of the axis, positive east.
+ */
+east_arcmin: number,
+/**
+ * Great circle distance to the true pole.
+ */
+error_arcmin: number, };
+
+export type PolarAlignment = { request: PolarRequest, mount: DeviceId, started_at_ms: number, measured_at_ms: number | null, stage: PolarStage, solves: number, before: PolarAdjustment | null, current: PolarAdjustment | null, };
 
 /**
  * A request to have a camera's mount centre a target in its frames.
@@ -1069,7 +1099,7 @@ triggers: Array<AutofocusTriggers>, offsets: Array<FilterOffsets>,
 /**
  * The centring under way, or the last one.
  */
-centering: Centering | null,
+centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
@@ -1085,7 +1115,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>,
 /**
@@ -1099,7 +1129,7 @@ triggers: Array<AutofocusTriggers>, offsets: Array<FilterOffsets>,
 /**
  * The centring under way, or the last one.
  */
-centering: Centering | null,
+centering: Centering | null, polar: PolarAlignment | null,
 /**
  * Each camera's exposure run: the one under way, or the last one.
  */
@@ -1115,7 +1145,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.

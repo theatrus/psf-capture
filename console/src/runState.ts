@@ -2,7 +2,7 @@ import type { RigState } from './api/rig';
 import type { DeviceSummary, ExposureRun, ExposureStep, PlanRun } from './api/types';
 import {
   centeringEnded, centeringStage, commandText, focusEnded, focusStage, guideEnded, guideStage,
-  nextStep, runEnded, runStage, runTaken, stepName, words,
+  nextStep, polarActive, runEnded, runStage, runTaken, stepName, words,
 } from './format';
 import { planEnded, planStage } from './plan';
 
@@ -51,7 +51,13 @@ function planState(run: PlanRun): RunState {
 }
 
 export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun): RunState {
-  const { director, centering, autofocus, guiding } = rig;
+  const { director, centering, autofocus, guiding, polar } = rig;
+  if (polar?.request.camera === camera.id && polarActive(polar)) {
+    const s = polar.stage;
+    if (s.stage === 'slewing') return { now: 'Polar alignment', next: `Solve ${s.point}/3` };
+    if (s.stage === 'solving') return { now: `Solve ${s.point}/3`, next: s.point < 3 ? 'Slew' : 'Adjust mount' };
+    return { now: 'Adjust mount', next: 'Check error' };
+  }
   const { running, held_by } = camera;
   const plan = director?.camera === camera.id && director.run;
   if (plan && !planEnded(plan.stage)) {

@@ -15,7 +15,7 @@ import RunActions from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
-import { focusEnded, runEnded, stepName } from '../format';
+import { focusEnded, polarActive, runEnded, stepName } from '../format';
 import { useCloudHold } from '../hooks/useCloudHold';
 import { useCooling } from '../hooks/useCooling';
 import { useGuideLoss } from '../hooks/useGuideLoss';
@@ -52,6 +52,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
   const paused = mode === 'paused';
   const plan = rig.director?.camera === camera.id ? rig.director.run : null;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
+  const aligning = rig.polar?.request.camera === camera.id && polarActive(rig.polar);
   const clock = useExposureClock(camera, rig.link === 'live');
   // Keep a completed run's result until the operator starts setting up the next one.
   const showRun = active || (selected === 'sequence' && !draft);
@@ -83,7 +84,8 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
         <span>Next</span>
         <strong>{next ?? ready}</strong>
       </div>
-      {mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
+      {aligning && <Link className="tool-link" to="/mount"><Crosshair size={16} />Alignment</Link>}
+      {!aligning && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
         <TestFrame key={camera.id} camera={camera} blocked={busy} />
       )}
       {plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy} />}
@@ -184,7 +186,8 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const [panel, setPanel] = useState<Panel>(initial);
   const cameras = devices.filter((d) => d.class === 'camera');
   const planned = director?.run && !planEnded(director.run.stage) ? director.camera : null;
-  const camera = cameraFor(cameras, exposureRuns, chosen ?? planned ?? undefined);
+  const aligning = rig.polar && polarActive(rig.polar) ? rig.polar.request.camera : null;
+  const camera = cameraFor(cameras, exposureRuns, chosen ?? aligning ?? planned ?? undefined);
   if (!cameras.length) {
     return (
       <FrameReview showStars={showStars} onShowStars={setShowStars}>
@@ -204,7 +207,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const state = camera.state?.class === 'camera' ? camera.state : null;
   const frame = state?.last_frame;
   const focusing = rig.autofocus?.request.camera === camera.id && !focusEnded(rig.autofocus.stage);
-  const busy = rig.link !== 'live' || focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
+  const busy = rig.link !== 'live' || aligning === camera.id || focusing || !state || !!camera.running || !!camera.held_by || camera.connection.state !== 'connected' ||
     devices.some((d) => camera.looks_through.includes(d.id) && (
       (d.class !== 'mount' && (!!d.running || !!d.held_by)) ||
       (d.state?.class === 'focuser' && d.state.moving) ||

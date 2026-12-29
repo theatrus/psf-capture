@@ -18,6 +18,8 @@ import type {
   ExposureRun,
   VerifyAngle,
   FlipCommand,
+  PolarCommand,
+  PolarAlignment,
   FlipReport,
   FoundEquipment,
   GuideRequest,
@@ -169,6 +171,13 @@ export const verifyAngle = (measurement: VerifyAngle) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(measurement),
+  });
+
+export const alignPolar = (command: PolarCommand) =>
+  request<PolarAlignment>('/polar', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(command),
   });
 
 export const rehearseFlip = (command: FlipCommand) =>

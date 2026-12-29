@@ -190,3 +190,54 @@ test('set mount limits and verify rotator travel', async ({ page, simulator }) =
   await expect(field('Azimuth (°)')).toHaveValue('20');
   await expect(field('Max angle (°)')).toHaveValue('160');
 });
+
+test('solve three polar fields and finish from the phone', async ({ page, request, simulator }) => {
+  test.setTimeout(180_000);
+  await simulator.stop();
+  await simulator.start('polar');
+  const api = simulator.url + '/api/v1';
+  const command = async (device: string, data: object) => {
+    const response = await request.post(api + '/devices/' + device + '/commands', { data });
+    expect((await response.json()).success).toBe(true);
+  };
+  const mount = async () => {
+    const response = await request.get(api + '/devices');
+    const state = (await response.json()).data.find((d: { id: string }) => d.id === 'mount')?.state;
+    return state;
+  };
+  await expect.poll(async () => !!(await mount())).toBe(true);
+  if ((await mount()).parked) await command('mount', { command: 'unpark' });
+  await command('mount', { command: 'tracking', enabled: true });
+  await command('mount', { command: 'slew', ra_hours: 8, dec_degrees: 40 });
+  await expect.poll(async () => {
+    const m = await mount();
+    return !m.slewing && m.tracking && Math.abs(m.ra_hours - 8) < 0.01;
+  }).toBeTruthy();
+  await page.goto(simulator.url + '/#/mount');
+  await page.getByText('Polar alignment', { exact: true }).click();
+  const setup = page.getByRole('form', { name: 'Polar settings' });
+  await setup.getByLabel('Exposure (s)').fill('0.5');
+  await expect(setup.getByText('2 × 20° east')).toBeVisible();
+  await setup.getByRole('button', { name: 'Start alignment' }).click();
+  const active = page.getByRole('region', { name: 'Polar alignment' });
+  await expect(active.getByRole('button', { name: 'Stop alignment' })).toBeInViewport();
+  await expect(active.getByText('Adjust mount')).toBeVisible({ timeout: 60_000 });
+  await page.reload();
+  await expect(active.getByText('Adjust mount')).toBeVisible();
+  await expect(active.getByText('Altitude', { exact: true })).toBeVisible();
+  await expect(active.getByText('Azimuth', { exact: true })).toBeVisible();
+  await expect(active.getByRole('button', { name: 'Stop alignment' })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('link', { name: 'Run', exact: true }).click();
+  await expect(page.getByText('Check error')).toBeVisible();
+  await page.getByRole('link', { name: 'Alignment', exact: true }).click();
+  await active.getByRole('button', { name: 'Finish' }).click();
+  await expect(page.getByText('Finished', { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Final /)).toBeVisible();
+  await expect(page.getByText('Altitude', { exact: true })).toHaveCount(0);
+  const result = (await (await request.get(api + '/polar')).json()).data;
+  expect(result.solves).toBeGreaterThanOrEqual(3);
+  expect(result.before.error_arcmin).toBeLessThan(10);
+  expect(result.stage.stage).toBe('done');
+  expect((await (await request.get(api + '/captures')).json()).data).toHaveLength(0);
+});
