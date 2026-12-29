@@ -11,6 +11,7 @@ import type {
   DirectorSettings,
   DirectorState,
   ExposureRequest,
+  RunAction,
   SavedSequence,
   ExposureRun,
   FoundEquipment,
@@ -177,6 +178,18 @@ export const saveSequence = (sequence: SavedSequence) =>
 
 export const deleteSequence = (name: string) =>
   request<SavedSequence[]>(`/sequences/${encodeURIComponent(name)}`, { method: 'DELETE' });
+
+const actionQueue = (camera: DeviceId) => `/exposures/${encodeURIComponent(camera)}/action`;
+
+export const queueRunAction = (camera: DeviceId, action: RunAction) =>
+  request<ExposureRun>(actionQueue(camera), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(action),
+  });
+
+export const removeRunAction = (camera: DeviceId) =>
+  request<ExposureRun>(actionQueue(camera), { method: 'DELETE' });
 
 const focusQueue = (camera: DeviceId) => `/exposures/${encodeURIComponent(camera)}/focus`;
 

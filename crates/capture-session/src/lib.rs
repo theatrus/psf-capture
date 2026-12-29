@@ -38,7 +38,8 @@ use capture_safety::Safety;
 use capture_store::StoreError;
 use capture_types::{
     AutofocusRequest, CenterOn, DeviceClass, DeviceId, EventKind, ExposureRequest, ExposureRun,
-    ExposureStage, ExposureStep, ImageType, JournalRecord, MeridianFlip, RunGuiding, SavedSequence,
+    ExposureStage, ExposureStep, ImageType, JournalRecord, MeridianFlip, RunAction, RunGuiding,
+    SavedSequence,
 };
 use ops::{Tools, centering, mount_state, tracks};
 use std::collections::BTreeMap;
@@ -83,6 +84,23 @@ struct Kept {
     /// Whether the mount tracked as the run was started or resumed. It
     /// stays so: a run is not resumed onto a mount that stands still.
     tracked: bool,
+}
+
+impl Kept {
+    fn has_light(&self) -> bool {
+        let run = &self.run;
+        let left: u64 = run
+            .request
+            .steps
+            .iter()
+            .zip(&run.taken)
+            .filter(|(step, _)| step.image_type == ImageType::Light)
+            .map(|(step, &taken)| {
+                u64::from(step.count) * u64::from(run.request.rounds) - u64::from(taken)
+            })
+            .sum();
+        left > u64::from(self.light_started)
+    }
 }
 
 type Runs = BTreeMap<DeviceId, Kept>;
@@ -256,6 +274,7 @@ impl ExposureRuns {
             started_at_ms: now_ms(),
             taken: vec![0; request.steps.len()],
             focus_next: None,
+            action_next: None,
             stage: ExposureStage::Running {},
             request,
         };
@@ -343,20 +362,10 @@ impl ExposureRuns {
             if run.focus_next.is_some() {
                 return Err(rejected("Autofocus is already queued"));
             }
-            let left: u64 = run
-                .request
-                .steps
-                .iter()
-                .zip(&run.taken)
-                .filter(|(step, _)| step.image_type == ImageType::Light)
-                .map(|(step, &taken)| {
-                    u64::from(step.count) * u64::from(run.request.rounds) - u64::from(taken)
-                })
-                .sum();
-            if left <= u64::from(kept.light_started) {
+            if !kept.has_light() {
                 return Err(rejected("No lights left to focus for"));
             }
-            run.focus_next = Some(request);
+            kept.run.focus_next = Some(request);
             Ok(true)
         })
     }
@@ -368,6 +377,71 @@ impl ExposureRuns {
                 .focus_next
                 .take()
                 .ok_or_else(|| rejected("No autofocus queued"))?;
+            Ok(true)
+        })
+    }
+
+    /// Insert one mount or guide operation before the next light.
+    /// Autofocus can still be queued independently after this operation.
+    pub fn queue_action(
+        &self,
+        camera: &DeviceId,
+        action: RunAction,
+    ) -> Result<ExposureRun, DeviceError> {
+        self.change(camera, |kept| {
+            let run = &kept.run;
+            if matches!(run.stage, ExposureStage::Ending {}) || !kept.has_light() {
+                return Err(rejected("No lights left"));
+            }
+            if run.action_next.is_some() {
+                return Err(rejected("Remove the queued action first"));
+            }
+            let request = &run.request;
+            match action {
+                RunAction::Dither => {
+                    let guide = request
+                        .guide
+                        .as_ref()
+                        .ok_or_else(|| rejected("Enable guiding first"))?;
+                    self.check_guiding(camera, guide)?;
+                }
+                RunAction::Recenter | RunAction::Flip => {
+                    let on = request
+                        .center_on
+                        .as_ref()
+                        .ok_or_else(|| rejected("Choose a target first"))?;
+                    self.pointing.check(&centering(camera, on))?;
+                    if action == RunAction::Flip {
+                        let flip = request
+                            .flip
+                            .as_ref()
+                            .ok_or_else(|| rejected("Set a flip time first"))?;
+                        self.check_flip(camera, flip)?;
+                        let mount = self
+                            .rig
+                            .behind(camera, DeviceClass::Mount)
+                            .and_then(mount_state);
+                        ops::requested_flip(mount.as_ref(), on, flip)?;
+                    }
+                }
+            }
+            kept.run.action_next = Some(action);
+            Ok(true)
+        })
+    }
+
+    /// Cancel an action up to the moment the operation begins.
+    pub fn remove_action(&self, camera: &DeviceId) -> Result<ExposureRun, DeviceError> {
+        self.change(camera, |kept| {
+            let action = kept
+                .run
+                .action_next
+                .take()
+                .ok_or_else(|| rejected("No action queued"))?;
+            if action == RunAction::Flip {
+                // Recheck whether a regular exposure still fits before the limit.
+                kept.wanted.send_modify(|_| {});
+            }
             Ok(true)
         })
     }
@@ -410,6 +484,7 @@ impl ExposureRuns {
             let paused = matches!(kept.run.stage, ExposureStage::Paused { .. });
             if paused {
                 kept.run.focus_next = None;
+                kept.run.action_next = None;
             }
             kept.run.stage = match paused {
                 true => ExposureStage::Ended {},
@@ -733,6 +808,7 @@ impl Worker {
             };
             if kept.run.stage.ended() {
                 kept.run.focus_next = None;
+                kept.run.action_next = None;
             }
             true
         });
@@ -770,6 +846,7 @@ impl Worker {
         tracing::info!(camera = %self.camera, ?stage, "exposure run");
         if stage.ended() {
             kept.run.focus_next = None;
+            kept.run.action_next = None;
         }
         kept.run.stage = stage;
         record(&self.rig, &kept.run);
@@ -791,18 +868,50 @@ impl Worker {
         self.ops.wait(wait).await
     }
 
+    fn action(&self) -> Option<RunAction> {
+        let runs = lock(&self.runs);
+        let kept = runs.get(&self.camera)?;
+        (!kept.light_started)
+            .then_some(kept.run.action_next)
+            .flatten()
+    }
+
+    /// Take the action under the same lock as Pause and Remove. If an
+    /// operator queued a different one, it still gets its turn.
+    fn consume(&self, action: RunAction) -> bool {
+        let mut runs = lock(&self.runs);
+        let kept = runs.get_mut(&self.camera).expect("a run is never removed");
+        if kept.light_started
+            || *kept.wanted.borrow() != Wanted::Frames
+            || kept.run.action_next != Some(action)
+        {
+            return false;
+        }
+        kept.run.action_next = None;
+        record(&self.rig, &kept.run);
+        publish(&self.rig, &kept.run);
+        true
+    }
+
     /// Pick up a request once, after the filter is in place. Further
     /// requests belong to the following light, even if a flip takes time.
-    fn begin_light(&self) -> Option<AutofocusRequest> {
+    fn begin_light(&self) -> Option<Option<AutofocusRequest>> {
         let mut runs = lock(&self.runs);
         let kept = runs.get_mut(&self.camera)?;
-        if kept.light_started || *kept.wanted.borrow() != Wanted::Frames {
+        if kept.light_started {
+            return Some(None);
+        }
+        // A late queue request during guiding or filter selection gets
+        // another pass through preparation before the shutter opens.
+        if *kept.wanted.borrow() != Wanted::Frames || kept.run.action_next.is_some() {
             return None;
         }
         kept.light_started = true;
-        let request = kept.run.focus_next.take()?;
-        record(&self.rig, &kept.run);
-        publish(&self.rig, &kept.run);
+        let request = kept.run.focus_next.take();
+        if request.is_some() {
+            record(&self.rig, &kept.run);
+            publish(&self.rig, &kept.run);
+        }
         Some(request)
     }
 
@@ -827,7 +936,10 @@ impl Worker {
             if let Some((on, flip)) = flip {
                 let (rig, runs, camera) = (&self.rig, &self.runs, &self.camera);
                 let tell = |at_ms: Option<u64>| awaits_flip(rig, runs, camera, at_ms);
-                let ready = self.ops.await_flip(on, flip, step.seconds, &tell);
+                let requested = self.action() == Some(RunAction::Flip);
+                let ready = self
+                    .ops
+                    .wait_for_flip(on, flip, step.seconds, requested, &tell);
                 match ready.await? {
                     Some(flips) => due = flips,
                     None => return Ok(false),
@@ -837,10 +949,20 @@ impl Worker {
             if there && !due && self.ops.stalled() {
                 return Err(Miss::Pause("The mount no longer tracks".into()));
             }
+            if self.ops.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
+            self.safe()?;
+            let manual =
+                self.consume(RunAction::Recenter) || (due && self.consume(RunAction::Flip));
             if let Some(on) = &on
-                && (due || !centred && self.ops.astray())
+                && (manual || due || !centred && self.ops.astray())
             {
-                self.ops.center(on, flip.map(|(_, flip)| flip)).await?;
+                let result = self.ops.center(on, flip.map(|(_, flip)| flip)).await;
+                if manual && let Err(Miss::Failed(e)) = &result {
+                    return Err(Miss::Pause(e.to_string()));
+                }
+                result?;
                 centred = true;
                 // a person may have paused it meanwhile
                 if self.ops.wanted() != Wanted::Frames {
@@ -851,9 +973,23 @@ impl Worker {
                 if !self.ops.guide(&guide.settings).await? {
                     return Ok(false);
                 }
-                let due = |every: u32| self.undithered >= every;
-                if let Some(dither) = guide.dither.as_ref().filter(|d| due(d.every)) {
-                    let settled = self.ops.dither(dither.pixels).await?;
+                if self.ops.wanted() != Wanted::Frames {
+                    return Ok(false);
+                }
+                self.safe()?;
+                let manual = self.consume(RunAction::Dither);
+                if manual
+                    || guide
+                        .dither
+                        .as_ref()
+                        .is_some_and(|d| self.undithered >= d.every)
+                {
+                    let pixels = guide.dither.as_ref().map_or(5.0, |d| d.pixels);
+                    let result = self.ops.dither(pixels).await;
+                    if manual && let Err(Miss::Failed(e)) = &result {
+                        return Err(Miss::Pause(e.to_string()));
+                    }
+                    let settled = result?;
                     self.undithered = 0;
                     if !settled {
                         return Ok(false);
@@ -864,7 +1000,10 @@ impl Worker {
                 self.ops.select_filter(filter).await?;
             }
             self.safe()?;
-            if let Some(request) = self.begin_light() {
+            let Some(focus) = self.begin_light() else {
+                return Ok(false);
+            };
+            if let Some(request) = focus {
                 self.ops.focus_once(request).await?;
             } else if self.ops.wanted() == Wanted::Frames {
                 self.ops.focus().await?;

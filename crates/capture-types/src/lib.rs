@@ -1430,6 +1430,18 @@ impl ExposureRequest {
     }
 }
 
+/// One operation to insert before a light. A flip waits for its
+/// configured time and a dither uses the run's guide scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunAction {
+    Recenter,
+    Dither,
+    Flip,
+}
+
 /// An exposure run, as far as it has come. A queued `focus_next` runs
 /// once before the next light, after selecting its filter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1444,6 +1456,9 @@ pub struct ExposureRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub focus_next: Option<AutofocusRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub action_next: Option<RunAction>,
 }
 
 impl ExposureRun {
@@ -1736,6 +1751,7 @@ mod tests {
             started_at_ms: 0,
             taken: vec![0; 3],
             focus_next: None,
+            action_next: None,
             stage: ExposureStage::Running {},
         };
         let mut order = Vec::new();

@@ -422,7 +422,7 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const left = runLeft(run).frames;
       const { text, tone } = runStage(run.stage);
       const count = `${runTaken(run)} of ${runTaken(run) + left} frames`;
-      const queued = run.focus_next ? ' · AF queued' : '';
+      const queued = (run.action_next ? ` · ${words(run.action_next)} queued` : '') + (run.focus_next ? ' · AF queued' : '');
       return line(`${run.request.camera} · ${count} · ${text}${queued}`, tone === 'warning');
     }
   }

@@ -109,6 +109,32 @@ fn minutes(minutes: f64) -> Duration {
     Duration::from_secs_f64((minutes * 60.0).max(0.001))
 }
 
+/// A manual flip may wait for the configured crossing. Require a known
+/// side and a mount already near this target, including after a pause.
+pub(crate) fn requested_flip(
+    mount: Option<&MountState>,
+    on: &CenterOn,
+    flip: &MeridianFlip,
+) -> Result<f64, DeviceError> {
+    let mount = mount.ok_or_else(|| rejected("Connect the mount"))?;
+    let side = mount
+        .pier_side
+        .ok_or_else(|| rejected("Unknown pier side"))?;
+    let now = now_ms();
+    if mount.slewing
+        || separation_arcsec(j2000(mount.ra_hours, mount.dec_degrees, now), target(on)) > NEAR
+    {
+        return Err(rejected("Centre the target first"));
+    }
+    let angle = angle_from(mount, apparent(target(on), now).0, now)
+        .ok_or_else(|| rejected("Set the mount site"))?;
+    let past = meridian::past(angle, side);
+    if flip.at_minutes - past > crate::FURTHEST_FLIP {
+        return Err(rejected("The next flip is over two hours away"));
+    }
+    Ok(past)
+}
+
 /// How a target stands to the meridian.
 struct Standing {
     /// By how many minutes the mount is late to change sides.
@@ -447,12 +473,34 @@ impl Operations {
         seconds: f64,
         tell: &(dyn Fn(Option<u64>) + Send + Sync),
     ) -> Result<Option<bool>, Miss> {
+        self.wait_for_flip(on, flip, seconds, false, tell).await
+    }
+
+    pub(crate) async fn wait_for_flip(
+        &mut self,
+        on: &CenterOn,
+        flip: &MeridianFlip,
+        seconds: f64,
+        requested: bool,
+        tell: &(dyn Fn(Option<u64>) + Send + Sync),
+    ) -> Result<Option<bool>, Miss> {
         let mut waited = false;
         loop {
-            let at = self.standing(on, flip)?;
+            let at = if requested {
+                let mount = self.mount_state();
+                let past = requested_flip(mount.as_ref(), on, flip)
+                    .map_err(|e| Miss::Pause(e.to_string()))?;
+                Standing {
+                    past,
+                    tracks: mount.is_some_and(|m| m.tracking),
+                    astray: false,
+                }
+            } else {
+                self.standing(on, flip)?
+            };
             let left = flip.at_minutes - at.past;
             let due = left <= 0.0;
-            if due || self.fits_at(&at, flip, seconds) {
+            if due || (!requested && self.fits_at(&at, flip, seconds)) {
                 if waited {
                     tell(None);
                 }
@@ -464,7 +512,7 @@ impl Operations {
             waited = true;
             self.stop_guiding().await;
             let mut next = left;
-            if at.tracks && !at.astray && self.centered_at.is_some() {
+            if at.tracks && !at.astray && (requested || self.centered_at.is_some()) {
                 next = flip.track_until() - at.past;
                 if next <= 0.0 {
                     self.stop_tracking().await?;

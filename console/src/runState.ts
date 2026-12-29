@@ -2,7 +2,7 @@ import type { RigState } from './api/rig';
 import type { DeviceSummary, ExposureRun, ExposureStep, PlanRun } from './api/types';
 import {
   centeringEnded, centeringStage, commandText, focusEnded, focusStage, guideEnded, guideStage,
-  nextStep, runEnded, runStage, runTaken, stepName,
+  nextStep, runEnded, runStage, runTaken, stepName, words,
 } from './format';
 import { planEnded, planStage } from './plan';
 
@@ -24,7 +24,8 @@ export function hasNextLight(run: ExposureRun, camera: DeviceSummary) {
 
 function describe(run: ExposureRun, step: ExposureStep, number: number) {
   const label = `#${number} · ${stepName(step)}`;
-  return run.focus_next && step.image_type === 'light' ? `Autofocus → ${label}` : label;
+  if (step.image_type !== 'light') return label;
+  return [run.action_next && words(run.action_next), run.focus_next && 'Autofocus', label].filter(Boolean).join(' → ');
 }
 
 /** The step after the current exposure, including across a round boundary. */

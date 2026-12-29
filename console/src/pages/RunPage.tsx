@@ -9,6 +9,7 @@ import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameViewer from '../components/FrameViewer';
 import RunFocus from '../components/RunFocus';
+import RunActions from '../components/RunActions';
 import { RunControls, RunProgress } from '../components/RunProgress';
 import Sequence from '../components/Sequence';
 import TestFrame from '../components/TestFrame';
@@ -139,6 +140,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {tab !== 'plan' && (active || tab === 'manual' || focusing) && (
         <RunFocus camera={camera} run={active ? run : undefined} busy={busy} />
       )}
+      {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}
       {tab === 'plan' && plan && (

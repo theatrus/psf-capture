@@ -88,6 +88,7 @@ fn the_consoles_declarations_match_the_types() {
             ExposureRequest,
             SavedSequence,
             ExposureStep,
+            RunAction,
             ExposureRun,
             ExposureStage,
             RigEvent,

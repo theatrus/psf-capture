@@ -21,8 +21,8 @@ use base64::Engine;
 use capture_types::{
     AutofocusRequest, AutofocusTriggers, CenteringRequest, DeviceCommand, DeviceId,
     DirectorPairing, DirectorSettings, EventKind, ExposureRequest, ExposureStage, GuideRequest,
-    GuideStage, PlanStart, RigEvent, SafetyDrill, SafetySettings, SafetySource, SavedSequence,
-    Setup,
+    GuideStage, PlanStart, RigEvent, RunAction, SafetyDrill, SafetySettings, SafetySource,
+    SavedSequence, Setup,
 };
 use image::imageops::FilterType;
 use rmcp::handler::server::wrapper::Parameters;
@@ -130,6 +130,13 @@ struct CameraArgs {
 #[serde(deny_unknown_fields)]
 struct SequenceName {
     name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ActionArgs {
+    camera: DeviceId,
+    action: RunAction,
 }
 
 /// What the rig does, and what it was last told.
@@ -853,6 +860,30 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/exposures", body).await
+    }
+
+    /// Queue one recenter, dither or flip before the next light. A queued
+    /// flip waits for the configured time even if a light would still fit.
+    #[tool(annotations(destructive_hint = true))]
+    async fn queue_run_action(
+        &self,
+        Parameters(args): Parameters<ActionArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/exposures/{}/action", api::encode(&args.camera.0));
+        self.post(&context, &path, Some(json_of(&args.action)))
+            .await
+    }
+
+    /// Withdraw a queued operation before it starts.
+    #[tool(annotations(destructive_hint = false))]
+    async fn remove_run_action(
+        &self,
+        Parameters(args): Parameters<CameraArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let path = format!("/exposures/{}/action", api::encode(&args.camera.0));
+        either(self.call(&context, Method::DELETE, path, None).await)
     }
 
     /// Focus once before the next light of an exposure run, after selecting

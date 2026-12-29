@@ -849,6 +849,25 @@ describe('the console', () => {
     stage,
   });
 
+  it('offers only supported actions and shows the pending operation in Next', async () => {
+    const fetch = stubFetch([]);
+    const run = captureRun({ stage: 'running' });
+    run.request.center_on = m42;
+    const cameraOnMount = { ...camera(null), looks_through: ['mount'] };
+    open('/runs', [cameraOnMount, mount], null, [], [run]);
+    const queue = within(screen.getByRole('region', { name: 'Next light' }));
+    expect(queue.queryByText('Dither')).toBeNull();
+    expect(queue.queryByText('Flip')).toBeNull();
+    await userEvent.click(queue.getByRole('button', { name: 'Recenter' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/action', expect.objectContaining({
+      method: 'POST', body: JSON.stringify('recenter'),
+    }));
+    send({ type: 'exposure_run', run: { ...run, action_next: 'recenter' } });
+    expect(screen.getByText(/^Recenter → #4/)).toBeVisible();
+    await userEvent.click(queue.getByRole('button', { name: 'Remove recenter' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/exposures/guide/action', { method: 'DELETE' });
+  });
+
   it('loads a saved sequence as a draft, flags a missing filter and updates without starting', async () => {
     const fetch = stubFetch([]);
     open('/runs', [camera(null)]);

@@ -34,6 +34,8 @@
 //! | `DELETE /api/v1/sequences/{name}` | Delete a saved sequence |
 //! | `GET /api/v1/exposures` | Each camera's exposure run: the one under way, or the last one |
 //! | `POST /api/v1/exposures` | Start a run; the event stream carries its progress |
+//! | `POST /api/v1/exposures/{camera}/action` | Queue a recenter, dither or flip before the next light |
+//! | `DELETE /api/v1/exposures/{camera}/action` | Remove the queued action |
 //! | `POST /api/v1/exposures/{camera}/focus` | Queue one autofocus sweep before the next light |
 //! | `DELETE /api/v1/exposures/{camera}/focus` | Remove a queued sweep |
 //! | `POST /api/v1/exposures/{camera}/pause` | Pause it after the frame under way |
@@ -103,8 +105,9 @@ use capture_types::{
     AutofocusRequest, AutofocusRun, AutofocusTriggers, Centering, CenteringRequest, DeviceClass,
     DeviceCommand, DeviceId, DeviceSummary, DirectorPairing, DirectorSettings, DirectorState,
     EventKind, ExposureRequest, ExposureRun, ExposureStage, FoundEquipment, GuideRequest, Guiding,
-    Health, JournalEntry, PlanStart, RigEvent, Role, SafetyDrill, SafetyOverride, SafetySettings,
-    SafetySource, SafetyState, SafetyTest, SavedSequence, Setup, SetupState, SignIn, Target,
+    Health, JournalEntry, PlanStart, RigEvent, Role, RunAction, SafetyDrill, SafetyOverride,
+    SafetySettings, SafetySource, SafetyState, SafetyTest, SavedSequence, Setup, SetupState,
+    SignIn, Target,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use log::{Log, LogLine};
@@ -340,6 +343,10 @@ pub fn router(state: AppState) -> Router {
         .route("/sequences", get(sequences).put(save_sequence))
         .route("/sequences/{name}", axum::routing::delete(delete_sequence))
         .route("/exposures", get(exposures).post(start_exposures))
+        .route(
+            "/exposures/{camera}/action",
+            post(queue_action).delete(remove_action),
+        )
         .route(
             "/exposures/{camera}/focus",
             post(queue_focus).delete(remove_focus),
@@ -949,6 +956,28 @@ async fn start_exposures(
     let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(?request, "exposure run");
     Ok(ok(s.exposures.start(request).map_err(ApiError::Device)?))
+}
+
+async fn queue_action(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+    body: Result<Json<RunAction>, JsonRejection>,
+) -> ApiResult<ExposureRun> {
+    let Json(action) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .exposures
+        .queue_action(&camera, action)
+        .map_err(ApiError::Device)?))
+}
+
+async fn remove_action(
+    State(s): State<AppState>,
+    Path(camera): Path<DeviceId>,
+) -> ApiResult<ExposureRun> {
+    Ok(ok(s
+        .exposures
+        .remove_action(&camera)
+        .map_err(ApiError::Device)?))
 }
 
 async fn queue_focus(

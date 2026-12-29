@@ -842,6 +842,12 @@ image_type: ImageType,
 count: number, };
 
 /**
+ * One operation to insert before a light. A flip waits for its
+ * configured time and a dither uses the run's guide scale.
+ */
+export type RunAction = "recenter" | "dither" | "flip";
+
+/**
  * An exposure run, as far as it has come. A queued `focus_next` runs
  * once before the next light, after selecting its filter.
  */
@@ -853,7 +859,7 @@ started_at_ms: number,
 /**
  * How many frames of each step are on the disk, over all rounds.
  */
-taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, };
+taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, };
 
 export type ExposureStage = { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "done", } | { "stage": "ended", };
 

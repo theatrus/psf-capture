@@ -1297,6 +1297,109 @@ impl Bench {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn queued_operations_use_the_next_light_and_share_automatic_work() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let handle = bench.rig.get("camera").unwrap();
+    let mut request = guided(3, Some(1));
+    request.steps[0].seconds = 0.5;
+    bench.runs.start(request).unwrap();
+    bench
+        .until(|_| {
+            matches!(
+                handle.snapshot().running,
+                Some(DeviceCommand::Expose { save: true, .. })
+            )
+        })
+        .await;
+    bench.runs.queue_action(&camera, RunAction::Dither).unwrap();
+    refused(
+        bench.runs.queue_action(&camera, RunAction::Recenter),
+        "Remove",
+    );
+    bench
+        .until(|r| {
+            r.taken == [1]
+                && matches!(
+                    handle.snapshot().running,
+                    Some(DeviceCommand::Expose { save: true, .. })
+                )
+        })
+        .await;
+    bench
+        .runs
+        .queue_action(&camera, RunAction::Recenter)
+        .unwrap();
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.taken, [3]);
+    assert_eq!(run.action_next, None);
+    assert_eq!(bench.centerings().len(), 2);
+    assert_eq!(
+        bench.story().iter().filter(|s| **s == "dithered").count(),
+        2
+    );
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_manual_recenter_holds_the_light_and_waits_for_the_operator() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    let handle = bench.rig.get("camera").unwrap();
+    bench.runs.start(target(vec![step(None, 0.5, 2)])).unwrap();
+    bench
+        .until(|_| {
+            matches!(
+                handle.snapshot().running,
+                Some(DeviceCommand::Expose { save: true, .. })
+            )
+        })
+        .await;
+    bench.clouds.store(true, Ordering::SeqCst);
+    bench
+        .runs
+        .queue_action(&camera, RunAction::Recenter)
+        .unwrap();
+    let (paused, why) = bench.paused().await;
+    assert!(why.unwrap().contains("centred"));
+    assert_eq!(paused.taken, [1]);
+    assert_eq!(paused.action_next, None);
+    assert_eq!(bench.centerings().len(), 2);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_run_can_add_remove_or_end_with_an_action() {
+    let bench = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    bench.runs.start(target(vec![step(None, 0.2, 3)])).unwrap();
+    bench.runs.pause(&camera).unwrap();
+    bench.paused().await;
+    refused(
+        bench.runs.queue_action(&camera, RunAction::Dither),
+        "guiding",
+    );
+    refused(
+        bench.runs.queue_action(&camera, RunAction::Flip),
+        "flip time",
+    );
+    bench
+        .runs
+        .queue_action(&camera, RunAction::Recenter)
+        .unwrap();
+    assert_eq!(bench.runs.remove_action(&camera).unwrap().action_next, None);
+    bench
+        .runs
+        .queue_action(&camera, RunAction::Recenter)
+        .unwrap();
+    let ended = bench.runs.end(&camera).unwrap();
+    assert!(ended.stage.ended());
+    assert_eq!(ended.action_next, None);
+    assert!(bench.files().is_empty());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn it_guides_its_lights_and_dithers_between_them() {
     let bench = bench(true, 0, &SOON).await;
     bench.runs.start(guided(5, Some(2))).unwrap();
@@ -1459,6 +1562,34 @@ impl Bench {
 
 const AWAITS: fn(&ExposureRun) -> bool =
     |run| matches!(run.stage, ExposureStage::AwaitingFlip { .. });
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_flip_waits_for_the_mount_limit_and_can_be_cancelled() {
+    let bench = crossing_in(6.0).await;
+    let camera = id("camera");
+    let request = ExposureRequest {
+        flip: flips(1., Some(-1.)),
+        ..target(vec![step(None, 0.4, 5)])
+    };
+    bench.runs.start(request).unwrap();
+    bench.until(|r| r.taken[0] == 1).await;
+    bench.runs.queue_action(&camera, RunAction::Flip).unwrap();
+    let waiting = bench.until(AWAITS).await;
+    assert!(waiting.taken[0] <= 2 && bench.flipped().is_empty());
+    bench.runs.remove_action(&camera).unwrap();
+    bench.until(|r| r.taken[0] > waiting.taken[0]).await;
+    bench.runs.queue_action(&camera, RunAction::Flip).unwrap();
+    let waiting = bench.until(AWAITS).await;
+    assert!(waiting.action_next.is_some());
+    bench.until_mount(|m| !m.tracking).await;
+    assert!(bench.flipped().is_empty());
+    let run = bench.until(|run| run.stage.ended()).await;
+    assert_eq!(run.stage, ExposureStage::Done {});
+    assert_eq!(run.action_next, None);
+    assert_eq!(run.taken, [5]);
+    assert_eq!(bench.flipped(), [PierSide::East]);
+    bench.rig.shutdown(Duration::from_secs(5));
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn it_flips_once_the_target_has_crossed_the_meridian() {

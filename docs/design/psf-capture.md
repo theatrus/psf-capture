@@ -1270,6 +1270,12 @@ operations.
   Darks, flats and manual frames skip the queue. A pending request survives
   a restart. Removing it leaves the run alone. Cancelling a sweep in
   progress or failing to focus pauses the run before the light.
+- **Next light** accepts one **Recenter**, **Dither** or **Flip** alongside
+  autofocus. Remove the request before it starts to cancel. A requested
+  dither shares a scheduled dither, using the configured radius or five
+  guide pixels. A requested flip waits for the configured crossing and
+  stops tracking at the same limit as an automatic flip. The mount must
+  report its pier side near the target, within two hours of the flip.
 - **Guiding.** A run may guide, from before its first light until it pauses
   or ends, and dither after every so many lights. It stops the guiding to
   centre and starts it again afterwards. Each light waits until the guiding
