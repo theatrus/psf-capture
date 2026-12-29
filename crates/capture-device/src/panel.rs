@@ -183,15 +183,7 @@ impl<T: Control> Driver for Panel<T> {
                     return Err(DeviceError::Rejected("No lamp".into()));
                 }
                 if n > 0 {
-                    if !matches!(state.cover, CoverPosition::Closed | CoverPosition::Absent) {
-                        return Err(DeviceError::Rejected("Close the cover".into()));
-                    }
-                    if !matches!(state.lamp, LampState::Off | LampState::Ready) {
-                        return Err(DeviceError::Rejected("Check the lamp".into()));
-                    }
-                    if n > state.max_brightness.unwrap_or(0) {
-                        return Err(DeviceError::Rejected("Check brightness".into()));
-                    }
+                    state.can_light(n).map_err(DeviceError::Rejected)?;
                 }
             }
             Action::Halt => unreachable!(),

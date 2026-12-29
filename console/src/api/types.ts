@@ -338,6 +338,10 @@ export type FrameSummary = {
  */
 backend?: Backend, flat?: FlatReading,
 /**
+ * Lamp readback during this flat, in device units. None for an external source.
+ */
+panel_brightness?: number,
+/**
  * What the driver actually delivered, including gain and offset where known.
  */
 settings?: ExposureSettings,
@@ -1618,7 +1622,11 @@ image_type: ImageType,
  */
 count: number, };
 
-export type AutoFlat = { source: FlatSource, target_adu: number, tolerance_percent: number, min_seconds: number, max_seconds: number,
+export type AutoFlat = { source: FlatSource,
+/**
+ * Request a verified device level for this step. Omit for manual illumination.
+ */
+brightness?: number, target_adu: number, tolerance_percent: number, min_seconds: number, max_seconds: number,
 /**
  * Optional absolute mechanical angle, in degrees.
  */

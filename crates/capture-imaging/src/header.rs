@@ -192,6 +192,11 @@ pub fn cards(exposure: &Exposure) -> Vec<WriteHeaderCard> {
         cards.text("FILTER", filter);
     }
     focuser(exposure, &mut cards);
+    cards.integer(
+        "FLATLVL",
+        summary.panel_brightness.map(i64::from),
+        "Panel brightness, driver units",
+    );
     if let Some(flat) = summary.flat {
         cards.text(
             "FLATSRC",

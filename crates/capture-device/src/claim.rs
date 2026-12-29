@@ -168,6 +168,20 @@ impl Claim {
         .await
     }
 
+    /// End a lamp step without simulating an operator Stop. Darkness is
+    /// required even if another device ended the claim during the exposure.
+    pub async fn extinguish(&self, id: &DeviceId) -> Result<(), DeviceError> {
+        let device = self.device(id)?;
+        if !self.devices.contains(id)
+            || device.info().class != capture_types::DeviceClass::CoverCalibrator
+        {
+            return Err(DeviceError::Rejected("Claim the panel first".into()));
+        }
+        device
+            .run(DeviceCommand::Lamp { brightness: 0 }, None)
+            .await
+    }
+
     /// Move along a backlash sweep, omitting only the software overshoot.
     /// There is no corresponding manual device command.
     pub async fn survey_move(&self, id: &DeviceId, position: i32) -> Result<(), DeviceError> {

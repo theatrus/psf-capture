@@ -17,6 +17,10 @@ pub enum FlatSource {
 #[serde(deny_unknown_fields)]
 pub struct AutoFlat {
     pub source: FlatSource,
+    /// Request a verified device level for this step. Omit for manual illumination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub brightness: Option<u32>,
     pub target_adu: u16,
     pub tolerance_percent: f64,
     pub min_seconds: f64,
@@ -29,6 +33,14 @@ pub struct AutoFlat {
 
 impl AutoFlat {
     pub fn check(self, seconds: f64) -> Result<(), String> {
+        if let Some(level) = self.brightness {
+            if self.source != FlatSource::Panel {
+                return Err("Use brightness with panel flats".into());
+            }
+            if level == 0 {
+                return Err("Choose a positive panel level".into());
+            }
+        }
         if !(1_000..=60_000).contains(&self.target_adu) {
             return Err("Flat target must be 1000–60000 ADU".into());
         }

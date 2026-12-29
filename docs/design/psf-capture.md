@@ -1440,7 +1440,9 @@ operations.
 - **Automatic flats.** Each panel or twilight step probes its own filter
   and optional mechanical rotation. Raw signal and clipping decide whether
   a frame is saved. Trials are journaled separately. The operator positions
-  the telescope or panel. Matched dark settings are in History.
+  the telescope or cover. Each panel step can set and verify a lamp level,
+  then turn it off on exit. History retains the readback, signal and matched
+  dark settings. Seiza writes the level as `FLATLVL` in FITS and XISF.
 - **[Cover and lamp](../flat-panel.md).** The main camera can use a
   Regain OFP2, an ASCOM or Alpaca CoverCalibrator or a simulated panel.
   Pause to move the cover or set brightness. Park before cover motion.

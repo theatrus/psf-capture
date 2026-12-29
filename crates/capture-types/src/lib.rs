@@ -582,6 +582,10 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub flat: Option<FlatReading>,
+    /// Lamp readback during this flat, in device units. None for an external source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub panel_brightness: Option<u32>,
     /// What the driver actually delivered, including gain and offset where known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

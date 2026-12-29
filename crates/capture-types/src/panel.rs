@@ -82,6 +82,30 @@ impl PanelState {
                 .is_some_and(|(n, max)| (1..=max).contains(&n))
     }
 
+    pub fn check_brightness(&self, level: u32) -> Result<(), String> {
+        let Some(max) = self
+            .max_brightness
+            .filter(|max| *max > 0 && self.lamp != LampState::Absent)
+        else {
+            return Err("Connect a lamp".into());
+        };
+        if !(1..=max).contains(&level) {
+            return Err(format!("Use lamp level 1–{max}"));
+        }
+        Ok(())
+    }
+
+    pub fn can_light(&self, level: u32) -> Result<(), String> {
+        self.check_brightness(level)?;
+        if !matches!(self.cover, CoverPosition::Closed | CoverPosition::Absent) {
+            return Err("Close the cover".into());
+        }
+        if !self.dark() && !self.lit() {
+            return Err("Check the lamp".into());
+        }
+        Ok(())
+    }
+
     /// An actual readback is required. A successful command alone cannot
     /// establish which light reached the sensor.
     pub fn permits(&self, image: ImageType, source: Option<FlatSource>) -> Result<(), String> {

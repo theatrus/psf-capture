@@ -143,6 +143,7 @@ pub(super) fn verify(
             || (want.exposure_seconds - actual.exposure_seconds).abs() > 1e-6
             || want.started_at_ms != actual.started_at_ms
             || want.plan_capture_id != actual.plan_capture_id
+            || want.panel_brightness.is_some() && want.panel_brightness != actual.panel_brightness
             || want.capture_id.is_some_and(|id| id != issued)
             || want.file.as_ref().is_some_and(|file| file != &saved.file))
     {
@@ -208,6 +209,47 @@ fn frame(fits: FitsImage, saved: &Saved, issued: u64) -> Result<Frame, String> {
         .map(|name| capture_types::StarProfile::from_name(name).ok_or("Unknown star profile"))
         .transpose()?;
     let guide_lost = text("GUIDELOS").is_some();
+    let panel_brightness = fits
+        .header_f64("FLATLVL")
+        .map(|level| {
+            if image_type == ImageType::Flat
+                && (0.0..=f64::from(u32::MAX)).contains(&level)
+                && level.fract() == 0.
+            {
+                Ok(level as u32)
+            } else {
+                Err("Invalid panel brightness")
+            }
+        })
+        .transpose()?;
+    let flat = if image_type == ImageType::Flat
+        && let Some(source) = text("FLATSRC")
+    {
+        let adu = |key| {
+            fits.header_f64(key)
+                .filter(|v| (0.0..=65535.).contains(v) && v.fract() == 0.)
+                .map(|v| v as u16)
+                .ok_or("Invalid flat signal")
+        };
+        Some(capture_types::FlatReading {
+            source: match source {
+                "Panel" => capture_types::FlatSource::Panel,
+                "Twilight" => capture_types::FlatSource::Twilight,
+                _ => return Err("Unknown flat source".into()),
+            },
+            target_adu: adu("FLATTGT")?,
+            median_adu: adu("FLATMED")?,
+            clipped_percent: fits
+                .header_f64("FLATCLIP")
+                .filter(|v| (0.0..=100.).contains(v))
+                .ok_or("Invalid flat clipping")?,
+            // Only accepted automatic flats reach the image folder.
+            accepted: true,
+            rotation: fits.header_f64("ROTMECH"),
+        })
+    } else {
+        None
+    };
     let Pixels::U16(pixels) = fits.pixels else {
         return Err("Expected a 16-bit capture".into());
     };
@@ -219,6 +261,8 @@ fn frame(fits: FitsImage, saved: &Saved, issued: u64) -> Result<Frame, String> {
     frame.summary.guide_rms_arcsec = rms;
     frame.summary.mount_moved = moved;
     frame.summary.guide_lost = guide_lost;
+    frame.summary.panel_brightness = panel_brightness;
+    frame.summary.flat = flat;
     frame.summary.object = object;
     frame.summary.filter = filter;
     Ok(frame)

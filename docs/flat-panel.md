@@ -34,6 +34,27 @@ For a sequence, prepare the panel first and select **Flat → Panel** to
 adjust exposure toward a target ADU. Use **Twilight** with the cover open
 and lamp off. Without a configured panel, prepare the light source by hand.
 
+## Set a level per filter
+
+Choose **Flat → Panel**. Fill **Lamp** with a value in the displayed
+range. **Add step** copies it for the next filter. Change the level,
+filter and angle as needed. Leave **Lamp** blank to control it yourself.
+Old sequences retain manual illumination.
+
+Close the cover by hand or via the attended controls before starting.
+Capture checks the level and reads it back before probing. The lamp
+stays at that level through the step. Capture switches it off when the
+step ends, on pause, on failure and during shutdown. A manual **Lamp off**
+or an interrupted panel change requires a fresh **Resume**. If cleanup
+fails, check the lamp locally. Capture never opens or closes a cover
+automatically. No software cleanup can run after loss of host power.
+
+**History → Lamp** and the `FLATLVL` keyword in FITS and XISF show the
+level reported at the exposure, in driver units. The camera rejects a
+frame if the panel reading changes or disagrees with the request.
+Unconnected sources have no level. **Signal** and **Clipped** show
+the measured flat result.
+
 ## Check the path
 
 | Next exposure | Cover when present | Lamp when present |

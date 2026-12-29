@@ -680,6 +680,10 @@ impl ExposureRuns {
             alarm: kept.wanted.clone(),
             ops,
             tuning: None,
+            panel_stops: self
+                .rig
+                .behind(&camera, DeviceClass::CoverCalibrator)
+                .map(|d| d.stops()),
             rig: self.rig.clone(),
             runs: self.runs.clone(),
             waits: self.waits.clone(),
@@ -1029,6 +1033,7 @@ struct Worker {
     closing: watch::Receiver<bool>,
     camera: DeviceId,
     tuning: Option<flats::Tuning>,
+    panel_stops: Option<u64>,
 }
 
 impl Worker {

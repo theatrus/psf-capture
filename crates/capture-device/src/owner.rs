@@ -187,6 +187,7 @@ struct Output {
     exposure: Option<(Instant, Duration)>,
     home_by: Option<Instant>,
     panel: Option<panel_gate::Access>,
+    panel_brightness: Option<u32>,
     actor: Option<Box<capture_types::CommandActor>>,
     /// Record manual pulses and mount dithers, skipping routine guide corrections.
     recorded_pulse: bool,
@@ -1255,6 +1256,24 @@ impl Owner {
                 let panel = self
                     .shared
                     .panel_check(&self.id, self.info.class, &command, source)?;
+                if matches!(
+                    command,
+                    DeviceCommand::Expose {
+                        image_type: capture_types::ImageType::Flat,
+                        ..
+                    }
+                ) {
+                    output.panel_brightness = panel.and_then(|(_, state)| state.brightness);
+                    if let Some(level) = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| m.flat.as_ref())
+                        .and_then(|g| g.config.brightness)
+                        && output.panel_brightness != Some(level)
+                    {
+                        return Err(DeviceError::Rejected("Check panel brightness".into()));
+                    }
+                }
                 self.announce(&command);
                 began = Instant::now();
                 let outcome = self.driver.command(&command, &interrupt);
@@ -1366,6 +1385,7 @@ impl Owner {
             object,
         };
         self.retry = None;
+        job.frame.summary.panel_brightness = output.panel_brightness;
         let gate = output.metadata.as_ref().and_then(|m| m.flat.clone());
         if let Some(metadata) = output.metadata {
             job.frame.summary.run_frame = metadata.run_frame;

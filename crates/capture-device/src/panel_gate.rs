@@ -43,8 +43,25 @@ impl DeviceHandle {
             .map(drop)
     }
 
+    /// Most recent verified panel reading on this camera's optical path.
+    pub fn panel_state(&self) -> Result<PanelState, DeviceError> {
+        let shared = &self.board.shared;
+        let gate = shared
+            .panel
+            .get()
+            .filter(|gate| shared.looks_through(&self.id).contains(&gate.id))
+            .ok_or_else(|| reject("Connect a flat panel"))?;
+        shared.panel_readback(gate)
+    }
+
     /// Check a planned exposure independently of a later target slew.
     pub fn panel_ready(&self, step: &capture_types::ExposureStep) -> Result<(), DeviceError> {
+        if let Some(level) = step.auto_flat.and_then(|f| f.brightness) {
+            return self
+                .panel_state()?
+                .can_light(level)
+                .map_err(DeviceError::Rejected);
+        }
         let cmd = DeviceCommand::Expose {
             seconds: step.seconds,
             settings: step.settings,
@@ -136,6 +153,23 @@ impl Shared {
         Ok(None)
     }
 
+    fn panel_readback(&self, gate: &Gate) -> Result<PanelState, DeviceError> {
+        self.views()
+            .devices
+            .get(&gate.id)
+            .and_then(|(_, snapshot)| {
+                let s = snapshot.borrow();
+                if fresh(&s)
+                    && let Some(DeviceState::CoverCalibrator(at)) = &s.state
+                {
+                    Some(*at)
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| reject("Check the panel connection"))
+    }
+
     pub(super) fn panel_check(
         &self,
         id: &DeviceId,
@@ -174,21 +208,7 @@ impl Shared {
         if !expose && !mount {
             return Ok(None);
         }
-        let views = self.views();
-        let state = views
-            .devices
-            .get(&gate.id)
-            .and_then(|(_, snapshot)| {
-                let s = snapshot.borrow();
-                if fresh(&s)
-                    && let Some(DeviceState::CoverCalibrator(at)) = &s.state
-                {
-                    Some(*at)
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| reject("Check the panel connection"))?;
+        let state = self.panel_readback(gate)?;
         if mount
             && (!state.dark()
                 || !matches!(

@@ -503,6 +503,29 @@ fn file_check_compares_receipts_and_journal_identifiers() {
 }
 
 #[test]
+fn saved_panel_flat_reads_back_from_fits_and_xisf() {
+    let mut folder = folder();
+    let mut flat = frame(ImageType::Flat);
+    flat.summary.panel_brightness = Some(1357);
+    flat.summary.flat = Some(capture_types::FlatReading {
+        source: capture_types::FlatSource::Panel,
+        target_adu: 30000,
+        median_adu: 29870,
+        clipped_percent: 0.025,
+        accepted: true,
+        rotation: Some(165.5),
+    });
+    for format in [ImageFormat::Fits, ImageFormat::Xisf] {
+        folder.images = folder.images.clone().with_format(format);
+        let saved = folder.save(&flat, &rig(), &rig());
+        let loaded = folder.images.load(&saved, 37).unwrap();
+        assert_eq!(loaded.summary.panel_brightness, Some(1357));
+        assert_eq!(loaded.summary.flat, flat.summary.flat);
+        assert_eq!(loaded.pixels, flat.pixels);
+    }
+}
+
+#[test]
 fn xisf_preserves_integer_pixels_headers_and_mixed_history() {
     let mut folder = folder();
     let mut light = frame(ImageType::Light);

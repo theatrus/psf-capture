@@ -24,7 +24,7 @@ import { reserved } from '../reservations';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { stepDraft, stepOf, type StepDraft, useRunDraft } from '../hooks/useRunDraft';
-import { filtersOf } from '../rig';
+import { filtersOf, panelBlock } from '../rig';
 import { coverage, positionTime, targetDraft, targetOf } from '../target';
 
 const TYPES: ImageType[] = ['light', 'dark', 'flat', 'bias'];
@@ -101,6 +101,9 @@ function StartForm({
   if (draftGuide.mount && !pulse) missing.add('Pulse guiding');
   if (center && target === undefined) missing.add('Mount');
   const train = devices.find(d => d.id === camera)?.looks_through;
+  const panel = devices.find(d => d.class === 'cover_calibrator' && train?.includes(d.id));
+  const maxLevel = panel?.state?.class === 'cover_calibrator' ? panel.state.max_brightness : null;
+  const pathHint = panelBlock(devices, camera, request.steps[0]);
   const rotator = devices.some(d => d.class === 'rotator' && train?.includes(d.id));
   if (!rotator && (request.center_on?.angle || request.steps.some(s => s.auto_flat?.rotation != null))) missing.add('Rotator');
   if (center && flip && !timed) missing.add('Meridian time');
@@ -108,7 +111,7 @@ function StartForm({
     missing.add(draftGuide.guide.camera || 'Guide camera');
   }
   const left = runLeft({ request, taken: request.steps.map(() => 0) });
-  const problems = request.steps.map(s => cameraProblem(sensor, s.settings) ?? flatProblem(s));
+  const problems = request.steps.map(s => cameraProblem(sensor, s.settings) ?? flatProblem(s, maxLevel));
   const badStep = problems.findIndex(Boolean);
   const automatic = request.steps.some(s => s.auto_flat);
   const complete =
@@ -142,7 +145,7 @@ function StartForm({
         aria-label={active ? "Edit draft" : "New run"}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!active && complete && !sending && !busy && !taken && !automationHold) void send(() => startExposures(request));
+          if (!active && complete && !pathHint && !sending && !busy && !taken && !automationHold) void send(() => startExposures(request));
         }}
       >
         <ol className="run-steps">
@@ -203,7 +206,7 @@ function StartForm({
                   ))}
                 </select>
               </label>
-              {step.type === 'flat' && <StepFlat step={step} change={edit => change(step.key, edit)} rotator={rotator} />}
+              {step.type === 'flat' && <StepFlat step={step} change={edit => change(step.key, edit)} rotator={rotator} maxLevel={maxLevel} />}
               <StepCamera camera={sensor} settings={step.settings} change={settings => change(step.key, { settings })} />
             </li>
           ))}
@@ -256,11 +259,11 @@ function StartForm({
               <p className="command-error">10,000 frames max</p>
             ) : request.steps.some((s) => s.seconds > 3600) ? (
               <p className="command-error">3,600 s max</p>
-            ) : <p className="muted">Auto-save on</p>}
+            ) : pathHint ? <p className="attention">Manual · {pathHint}</p> : <p className="muted">Auto-save on</p>}
           </div>
           {!active && <div className="row run-start">
             <CheckRun request={request} disabled={sending || !complete} />
-            <button type="submit" className="primary" disabled={sending || !complete || busy || taken || !!automationHold}>Start run</button>
+            <button type="submit" className="primary" disabled={sending || !complete || !!pathHint || busy || taken || !!automationHold}>Start run</button>
           </div>}
         </div>
         {error && (

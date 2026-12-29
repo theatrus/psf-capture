@@ -10,7 +10,7 @@ import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { hasFailedSave } from '../runState';
 
-export function RunControls({ run, busy, children }: { run: ExposureRun; busy: boolean; children?: ReactNode }) {
+export function RunControls({ run, busy, children, onPanel }: { run: ExposureRun; busy: boolean; onPanel: () => void; children?: ReactNode }) {
   const { sending, error, send } = useSend();
   const { devices, automationHold } = useRig();
   const held = !!automationHold;
@@ -64,7 +64,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
         )}
         {children}
       </div>
-      {panel && <p className="attention" role="status">{panel}</p>}
+      {panel && <div className="panel-hint"><span className="attention" role="status">{panel}</span><button type="button" onClick={onPanel}>Panel controls</button></div>}
       {error && (
         <p className="command-error" role="alert">
           {error}

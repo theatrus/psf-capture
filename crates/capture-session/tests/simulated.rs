@@ -18,6 +18,8 @@ use capture_safety::Safety;
 use capture_session::ExposureRuns;
 #[path = "simulated/horizon.rs"]
 mod horizon;
+#[path = "simulated/lamp.rs"]
+mod lamp;
 #[path = "simulated/moving.rs"]
 mod moving;
 #[path = "simulated/retry_save.rs"]
@@ -302,6 +304,16 @@ async fn bench_with(
     failures: usize,
     waits: &[Duration],
 ) -> Bench {
+    bench_with_panel(mount, real_time, failures, waits, None).await
+}
+
+async fn bench_with_panel(
+    mount: MountState,
+    real_time: bool,
+    failures: usize,
+    waits: &[Duration],
+    panel: Option<Box<dyn Driver>>,
+) -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let folder = ImageFolder::open(dir.path(), 0).unwrap();
     let images = Failing(folder, AtomicUsize::new(failures));
@@ -376,13 +388,14 @@ async fn bench_with(
     rig.set_analysts(Arc::new(move || {
         Box::new(Solves(sky.clone(), offset.clone(), stars.clone()))
     }));
-    for (name, driver) in devices {
+    let mut train = vec![id("mount"), id("focuser"), id("wheel"), id("rotator")];
+    if panel.is_some() {
+        train.push(id("panel"));
+    }
+    for (name, driver) in devices.into_iter().chain(panel.map(|p| ("panel", p))) {
         rig.add(id(name), driver, OwnerConfig::default()).unwrap();
     }
-    rig.set_light_path(
-        id("camera"),
-        vec![id("mount"), id("focuser"), id("wheel"), id("rotator")],
-    );
+    rig.set_light_path(id("camera"), train);
     rig.set_light_path(id("guide"), vec![id("mount")]);
     for device in rig.devices() {
         assert!(device.settled(Duration::from_secs(5)).await);
@@ -505,6 +518,7 @@ fn auto_flat(source: FlatSource, filter: &str, degrees: f64) -> ExposureStep {
         image_type: ImageType::Flat,
         auto_flat: Some(AutoFlat {
             source,
+            brightness: None,
             target_adu: 30000,
             tolerance_percent: 5.,
             min_seconds: 0.01,

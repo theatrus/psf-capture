@@ -35,7 +35,7 @@ export default function CaptureSettings({ camera, state, locked }: {
       {current.length > 0 && <p className="muted">{current.join(' · ')}</p>}
       {mayOperate && !locked && settings && <CameraSettings device={camera} state={state} />}
       {attached.map((device) => (
-        <section key={device.id} aria-label={device.name}>
+        <section key={device.id} aria-label={device.name} {...(device.class === 'cover_calibrator' && { className: 'optical-panel', tabIndex: -1 })}>
           <h3>
             {device.name}
             {device.state?.class === 'cover_calibrator' && ` · ${panelStatus(device.state)}`}

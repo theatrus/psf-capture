@@ -265,7 +265,7 @@ export function nextStep(run: ExposureRun): number | null {
 
 /** A run's step, such as `Ha, 300 s` or `Dark, 60 s`. */
 export const stepName = ({ filter, seconds, image_type, settings, auto_flat }: ExposureStep) =>
-  [filter, image_type === 'light' && filter ? null : words(image_type), auto_flat ? `${auto_flat.target_adu} ADU` : `${seconds} s`, auto_flat?.rotation != null && `${auto_flat.rotation}°`, settings?.bin && `${settings.bin}×${settings.bin}`].filter(Boolean).join(', ');
+  [filter, image_type === 'light' && filter ? null : words(image_type), auto_flat ? `${auto_flat.target_adu} ADU` : `${seconds} s`, auto_flat?.brightness != null && `Lamp ${auto_flat.brightness}`, auto_flat?.rotation != null && `${auto_flat.rotation}°`, settings?.bin && `${settings.bin}×${settings.bin}`].filter(Boolean).join(', ');
 
 /** Where an exposure run stands, and the notice it deserves. */
 export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'warning' } {
@@ -283,7 +283,7 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
     case 'dithering':
       return { text: 'Dithering' };
     case 'finding_flat':
-      return { text: at.previous_adu == null ? `Test flat · ${at.seconds} s` : `Flat · ${at.seconds} s · Last ${at.previous_adu} ADU` };
+      return { text: at.previous_adu == null ? `Test flat · ${exposureTime(at.seconds)}` : `Flat · ${exposureTime(at.seconds)} · Last ${at.previous_adu} ADU` };
     case 'cooling':
       return { text: `Cooling · timeout ${new Date(at.until_ms).toLocaleTimeString()}` };
     case 'awaiting_flip':

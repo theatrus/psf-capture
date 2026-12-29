@@ -4,7 +4,7 @@ import { startLoop } from '../api/client';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { pathBlocked } from '../reservations';
-import { activeLoop } from '../rig';
+import { activeLoop, panelBlock } from '../rig';
 import LoopControls from './LoopControls';
 import type { DeviceSummary, ImageType } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
@@ -30,7 +30,8 @@ export default function ExposeControl({ camera, test = false, blocked = false, t
   const [save, setSave] = useState(!test);
   const value = Number(seconds);
   const exposing = camera.running?.command === 'expose';
-  const disabled = blocked || busy || pathBlocked(devices, camera.id, session) || loop.sending || link !== 'live' || !(value > 0);
+  const panel = panelBlock(devices, camera.id, { image_type: type });
+  const disabled = blocked || busy || !!panel || pathBlocked(devices, camera.id, session) || loop.sending || link !== 'live' || !(value > 0);
   if (preview) {
     return (
       <div className="controls loop-active">
@@ -84,6 +85,7 @@ export default function ExposeControl({ camera, test = false, blocked = false, t
         </div>
         {!test && <AbortControl device={camera} />}
       </div>
+      {panel && !busy && <p className="attention">{words(type)} · {panel}</p>}
       {value > 3600 && <p className="muted">Loop limit · 3,600 s</p>}
       {loop.error && <p className="command-error" role="alert">{loop.error}</p>}
       {!busy && latest?.stage.stage === 'failed' && <p className="command-error" role="alert">Loop stopped · {latest.stage.reason}</p>}

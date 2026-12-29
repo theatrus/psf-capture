@@ -75,6 +75,7 @@ export default function FrameDetails({ frame, analysis, solve, showStars, review
         {frame.settings?.region && <Fact name="Region">{frame.width} × {frame.height} at {frame.settings.region.x}, {frame.settings.region.y}</Fact>}
         {frame.object && <Fact name="Target">{frame.object}</Fact>}
         {frame.filter && <Fact name="Filter">{frame.filter}</Fact>}
+        {frame.panel_brightness != null && <Fact name="Lamp">{frame.panel_brightness}</Fact>}
         {frame.flat && <>
           <Fact name="Flat">{words(frame.flat.source)} · {frame.flat.accepted ? 'Accepted' : 'Test'}</Fact>
           <Fact name="Signal">{frame.flat.median_adu} / {frame.flat.target_adu} ADU</Fact>

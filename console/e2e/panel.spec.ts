@@ -68,7 +68,10 @@ test('intervene with the panel between lights, take a flat and resume', async ({
   await expect(current).toContainText('Paused');
 
   const manual = page.locator('.manual .exposure');
+  await expect(button('Test frame')).toBeDisabled();
+  await expect(button('Loop')).toBeDisabled();
   await manual.getByLabel('Type').selectOption('flat');
+  await expect(button('Test frame')).toBeEnabled();
   await manual.getByLabel('Seconds').fill('0.5');
   const taken = page.waitForResponse(r => r.url().endsWith('/main-camera/commands') && r.request().method() === 'POST');
   await button('Test frame').click();
@@ -121,5 +124,87 @@ test('Stop extinguishes the panel and reports a cover halted mid-travel', async 
   await expect(button('Lamp on')).toBeDisabled();
   await button('Open cover').click();
   await expect.poll(async () => (await state('panel')).cover).toBe('open');
+  await fits(page);
+});
+
+test('restore automatic panel flats across restart and keep one XISF per accepted frame', async ({ simulator, page, request }) => {
+  await simulator.stop();
+  await simulator.start('editable');
+  const api = simulator.url + '/api/v1';
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const state = async (id: string) => (await (await request.get(api + '/devices')).json())
+    .data.find((s: { id: string }) => s.id === id)?.state;
+  const park = async () => {
+    await expect.poll(async () => !!(await state('mount'))).toBe(true);
+    if (!(await state('mount')).parked) {
+      const reply = await request.post(api + '/devices/mount/commands', { data: { command: 'park' } });
+      expect(reply.ok()).toBe(true);
+    }
+    await expect.poll(async () => (await state('mount')).parked).toBe(true);
+  };
+  await page.goto(simulator.url + '/#/setup');
+  await page.getByLabel('Flat panel', { exact: true }).check();
+  await page.getByRole('combobox', { name: 'Local files' }).selectOption('xisf');
+  await button('Save & connect').click();
+  await expect(page).toHaveURL(/#\/devices$/);
+  await park();
+  await button('Close cover').click();
+  await expect(button('Open cover')).toBeEnabled();
+  await page.goto(simulator.url);
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Type').selectOption('flat');
+  await step.getByLabel('Frames').fill('2');
+  await step.getByLabel('Flat source').selectOption('panel');
+  await step.getByLabel('Start (s)').fill('2');
+  await expect(button('Start run')).toBeDisabled();
+  const level = step.getByLabel('Lamp');
+  await expect(level).toHaveAttribute('placeholder', 'Manual');
+  await level.fill('4097');
+  await expect(button('Start run')).toBeDisabled();
+  await level.fill('1536');
+  await expect(button('Test frame')).toHaveCount(0);
+  await expect(button('Panel controls')).toBeEnabled();
+  await step.getByLabel('Flat source').selectOption('twilight');
+  await expect(level).toBeHidden();
+  await step.getByLabel('Flat source').selectOption('panel');
+  await expect(level).toHaveValue('1536');
+  await fits(page);
+  await button('Start run').click();
+  const current = page.locator('.run-now strong');
+  await expect(current).toContainText('Test flat');
+  await expect.poll(async () => (await state('panel')).brightness).toBe(1536);
+  await button('Pause').click();
+  await expect(current).toContainText('Paused');
+  expect((await state('panel')).brightness).toBe(0);
+
+  await simulator.stop();
+  await expect(page.getByText(/Connection lost/)).toBeVisible();
+  await simulator.start('saved');
+  await expect(page.getByText(/Connection lost/)).toHaveCount(0);
+  await expect(page.locator('.run-actions')).toContainText('Close cover');
+  await expect(button('Resume')).toBeDisabled();
+  expect((await state('panel')).brightness).toBe(0);
+  await button('Sequence').click();
+  await button('Panel controls').click();
+  await expect(page.locator('.optical-panel')).toBeFocused();
+  await expect(button('Close cover')).toBeInViewport({ ratio: 1 });
+  await park();
+  await button('Close cover').click();
+  await button('Resume').click();
+  await expect(current).toHaveText('Run complete', { timeout: 45_000 });
+  expect((await state('panel')).brightness).toBe(0);
+  const captures = (await (await request.get(api + '/captures')).json()).data;
+  expect(captures).toHaveLength(2);
+  for (const entry of captures) {
+    expect(entry.record.file).toMatch(/\.xisf$/);
+    expect(entry.record.frame.panel_brightness).toBe(1536);
+  }
+  await button('Frame history').click();
+  await page.getByRole('dialog').getByRole('button', { name: /#/ }).first().click();
+  await expect(page.getByText(/^Saved #/)).toBeVisible();
+  await page.locator('.frame-info > summary').click();
+  const facts = page.getByLabel('Frame details');
+  await expect(facts).toContainText('Panel · Accepted');
+  await expect(facts).toContainText('Lamp1536');
   await fits(page);
 });

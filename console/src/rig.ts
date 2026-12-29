@@ -37,7 +37,7 @@ export function cameraFor<T extends DeviceSummary>(
 }
 
 /** Show the next required action. The owner rechecks at the shutter. */
-export function panelBlock(devices: readonly DeviceSummary[], camera: string | null | undefined, step?: ExposureStep) {
+export function panelBlock(devices: readonly DeviceSummary[], camera: string | null | undefined, step?: Pick<ExposureStep, 'image_type' | 'auto_flat'>) {
   const path = devices.find(d => d.id === camera)?.looks_through;
   const panel = devices.find(d => d.class === 'cover_calibrator' && path?.includes(d.id));
   if (!panel) return null;
@@ -48,6 +48,12 @@ export function panelBlock(devices: readonly DeviceSummary[], camera: string | n
   const lit = state.lamp === 'ready' && (state.brightness ?? 0) > 0;
   const closed = state.cover === 'absent' || state.cover === 'closed';
   if (step?.image_type === 'flat') {
+    if (step.auto_flat?.brightness != null) {
+      if (state.lamp === 'absent') return 'Connect a lamp';
+      if (!closed) return 'Close cover';
+      if (!off && !lit) return 'Check lamp';
+      return (state.max_brightness ?? 0) >= step.auto_flat.brightness ? null : 'Check brightness';
+    }
     if (step.auto_flat?.source === 'panel' && state.lamp !== 'absent') {
       if (!closed) return 'Close cover';
       return lit ? null : 'Light panel';

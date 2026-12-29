@@ -89,6 +89,7 @@ fn saturated_pixels_cannot_pass_as_a_good_flat() {
     let mut gate = FlatGate {
         config: AutoFlat {
             source: capture_types::FlatSource::Panel,
+            brightness: None,
             target_adu: 30000,
             tolerance_percent: 5.,
             min_seconds: 0.01,

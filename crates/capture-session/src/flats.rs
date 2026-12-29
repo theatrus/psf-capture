@@ -1,10 +1,11 @@
 //! Bound flat convergence and keep the equipment still through each frame.
-use crate::{Miss, Wanted, Worker, rejected};
+use crate::{Miss, Wanted, Worker, lock, rejected};
 use capture_device::{Claim, DeviceError, FlatGate, Metadata, Rig};
 use capture_types::{
     AutoFlat, Connection, DeviceClass, DeviceCommand, DeviceId, DeviceState, ExposureStage,
     ExposureStep, FlatReading, ImageType, JournalRecord,
 };
+use std::sync::Arc;
 
 const MAX_TRIALS: u32 = 8;
 
@@ -16,6 +17,13 @@ pub(super) fn check(rig: &Rig, camera: &DeviceId, step: &ExposureStep) -> Result
         return Err(rejected("Choose Flat for automatic exposure"));
     }
     config.check(step.seconds).map_err(rejected)?;
+    if let Some(level) = config.brightness {
+        rig.get(&camera.0)
+            .ok_or_else(|| rejected("Connect a camera"))?
+            .panel_state()?
+            .check_brightness(level)
+            .map_err(rejected)?;
+    }
     if let Some(degrees) = config.rotation {
         let (_, now) = rotation(rig, camera)?;
         now.travel.allow(now.degrees, degrees).map_err(rejected)?;
@@ -119,7 +127,10 @@ impl Worker {
     ) -> Result<(Claim, FlatGate), Miss> {
         let wheel = self.rig.behind(&self.camera, DeviceClass::FilterWheel);
         let rotator = self.rig.behind(&self.camera, DeviceClass::Rotator);
-        let devices = [wheel, rotator]
+        let lamp = config
+            .brightness
+            .and_then(|_| self.rig.behind(&self.camera, DeviceClass::CoverCalibrator));
+        let devices = [wheel, rotator, lamp]
             .into_iter()
             .flatten()
             .map(|d| d.id().clone())
@@ -188,7 +199,123 @@ impl Worker {
         position: (u64, u64),
     ) -> Result<bool, Miss> {
         self.safe()?;
-        let (_claim, gate) = self.train(step, config).await?;
+        let (claim, gate) = self.train(step, config).await?;
+        let Some(level) = config.brightness else {
+            return self.flat_frame(step, gate, position).await;
+        };
+        let device = self
+            .rig
+            .behind(&self.camera, DeviceClass::CoverCalibrator)
+            .ok_or_else(|| Miss::Pause("Connect a flat panel".into()))?;
+        let id = device.id().clone();
+        if self.panel_stopped(&claim, &id) {
+            return Err(Miss::Pause("Panel stopped".into()));
+        }
+        if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
+            return Ok(false);
+        }
+        self.safe()?;
+        self.ops
+            .camera()
+            .panel_ready(step)
+            .map_err(|e| Miss::Pause(e.to_string()))?;
+
+        // Arm cleanup before the first write. Dropping the worker on
+        // shutdown also releases the sender. Keep the claim through off.
+        let claim = Arc::new(claim);
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let cleanup = {
+            let claim = claim.clone();
+            let panel = id.clone();
+            tokio::spawn(async move {
+                let _ = released.await;
+                let result = claim.extinguish(&panel).await;
+                if let Err(e) = &result {
+                    tracing::error!(device=%panel,error=%e,"lamp off unconfirmed");
+                }
+                result
+            })
+        };
+        let result = match claim
+            .command(&id, DeviceCommand::Lamp { brightness: level })
+            .await
+        {
+            Ok(()) => {
+                self.lit_flats(&claim, &id, step.clone(), gate, position)
+                    .await
+            }
+            Err(e) => Err(Miss::Pause(e.to_string())),
+        };
+        drop(release);
+        cleanup
+            .await
+            .map_err(|_| Miss::Pause("Check the lamp".into()))?
+            .map_err(|e| Miss::Pause(format!("Check the lamp. {e}")))?;
+        if self.panel_stopped(&claim, &id) {
+            return Err(Miss::Pause("Panel stopped".into()));
+        }
+        result
+    }
+
+    fn panel_stopped(&self, claim: &Claim, id: &DeviceId) -> bool {
+        claim.ending() != capture_device::Ending::None
+            || self.rig.get(&id.0).map(|d| d.stops()) != self.panel_stops
+    }
+
+    /// Keep one level through the probes and this filter's frames. Keep
+    /// the normal run's exact receipt numbering and checkpoint each save.
+    async fn lit_flats(
+        &mut self,
+        claim: &Claim,
+        id: &DeviceId,
+        mut step: ExposureStep,
+        mut gate: FlatGate,
+        mut position: (u64, u64),
+    ) -> Result<bool, Miss> {
+        let index = self.tuning.as_ref().expect("tuned step").index;
+        loop {
+            if self.panel_stopped(claim, id) || self.ops.camera().stops() != self.ops.stops {
+                return Err(Miss::Pause("Check equipment after Stop".into()));
+            }
+            let state = self
+                .ops
+                .camera()
+                .panel_state()
+                .map_err(|e| Miss::Pause(e.to_string()))?;
+            if !state.lit() || state.brightness != gate.config.brightness {
+                return Err(Miss::Pause("Check panel brightness".into()));
+            }
+            let cooling = lock(&self.runs)[&self.camera].run.request.cooling;
+            if !self.ops.temperature_ready(cooling)
+                || self.ops.wanted() != Wanted::Frames
+                || self.cutoff.reached(step.seconds).is_some()
+            {
+                return Ok(false);
+            }
+            if self.flat_frame(&step, gate.clone(), position).await? {
+                let last = {
+                    let runs = lock(&self.runs);
+                    let run = &runs[&self.camera].run;
+                    run.single || (run.taken[index] + 1).is_multiple_of(step.count)
+                };
+                if last {
+                    return Ok(true);
+                }
+                self.taken(index);
+                position.1 += 1;
+            }
+            step.seconds = self.tuning.as_ref().expect("tuned step").seconds;
+            gate.probe = self.tuning.as_ref().is_none_or(|t| t.last.is_none());
+        }
+    }
+
+    async fn flat_frame(
+        &mut self,
+        step: &ExposureStep,
+        gate: FlatGate,
+        position: (u64, u64),
+    ) -> Result<bool, Miss> {
+        let config = gate.config;
         if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
             return Ok(false);
         }

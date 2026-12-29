@@ -1,10 +1,11 @@
 import { flatDraft, type FlatDraft } from '../flats';
 import type { StepDraft } from '../hooks/useRunDraft';
 
-export default function StepFlat({ step, change, rotator }: {
+export default function StepFlat({ step, change, rotator, maxLevel }: {
   step: StepDraft;
   change: (update: Partial<StepDraft>) => void;
   rotator: boolean;
+  maxLevel?: number | null;
 }) {
   const flat = step.flat;
   const field = (key: Exclude<keyof FlatDraft, 'source'>, name: string, unit: string, min: number, max: number) =>
@@ -30,6 +31,12 @@ export default function StepFlat({ step, change, rotator }: {
           <option value="twilight">Twilight</option>
         </select>
       </label>
+      {flat?.source === 'panel' && (!!maxLevel || !!flat.brightness) && (
+        <label>Lamp{maxLevel ? ` · 1–${maxLevel}` : ''}
+          <input type="number" min={1} max={maxLevel ?? undefined} step={1} inputMode="numeric" placeholder="Manual"
+            value={flat.brightness ?? ''} onChange={e => change({ flat: { ...flat, brightness: e.target.value } })} />
+        </label>
+      )}
       {field('target', 'Target', 'ADU', 1000, 60000)}
       {field('min', 'Min', 's', 0, 3600)}
       {field('max', 'Max', 's', 0, 3600)}

@@ -8,7 +8,7 @@ import { reserved } from '../reservations';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
-export default function PlanControls({ run, busy = false, children }: { run: PlanRun; busy?: boolean; children?: ReactNode }) {
+export default function PlanControls({ run, busy = false, children, onPanel }: { run: PlanRun; busy?: boolean; onPanel?: () => void; children?: ReactNode }) {
   const { link, safety, automationHold, devices, director } = useRig();
   const taken = reserved(devices, director?.camera, director?.settings.guide?.settings.camera);
   const { sending, send, error } = useSend();
@@ -33,7 +33,7 @@ export default function PlanControls({ run, busy = false, children }: { run: Pla
           onClick={() => void send(stopPlan)}>Stop plan</button>
         {children}
       </div>
-      {panel && <p className="attention" role="status">{panel}</p>}
+      {panel && <div className="panel-hint"><span className="attention" role="status">{panel}</span>{onPanel && <button type="button" onClick={onPanel}>Panel controls</button>}</div>}
       {error && <p className="command-error" role="alert">{error}</p>}
     </div>
   );

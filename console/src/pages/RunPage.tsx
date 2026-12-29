@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Aperture, ArrowRight, Focus, Crosshair, Target } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import type { DeviceSummary, ExposureRun } from '../api/types';
@@ -47,13 +47,14 @@ function firstStep(draft: ReturnType<typeof useSavedDraft>, run?: ExposureRun) {
   return `${center && step.image_type === 'light' ? 'Centre · ' : ''}#1 · ${stepName(step)}`;
 }
 
-function RunToolbar({ camera, run, selected, mode, busy, picker }: {
+function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
   camera: DeviceSummary;
   run?: ExposureRun;
   selected: Panel;
   mode: 'active' | 'paused' | 'idle';
   busy: boolean;
   picker: ReactNode;
+  onPanel: () => void;
 }) {
   const rig = useRig();
   const mayOperate = useMayOperate();
@@ -121,11 +122,11 @@ function RunToolbar({ camera, run, selected, mode, busy, picker }: {
         {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
         {!preview && routineControl && mode === 'idle' && <div className="controls run-actions"><div className="row">{routineControl}</div></div>}
         {!preview && !survey && !aligning && !action && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
-          <TestFrame key={camera.id} camera={camera} blocked={busy} />
+          <TestFrame key={camera.id} camera={camera} blocked={busy} onPanel={onPanel} />
         )}
-        {!preview && !survey && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy || !!review}>{routineControl}</PlanControls>}
+        {!preview && !survey && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy || !!review} onPanel={onPanel}>{routineControl}</PlanControls>}
         {!preview && !survey && active && mayOperate && (
-          <RunControls key={camera.id} run={run} busy={busy || !!review}>
+          <RunControls key={camera.id} run={run} busy={busy || !!review} onPanel={onPanel}>
             {routineControl ?? (!focusing && <AbortControl device={camera} />)}
           </RunControls>
         )}
@@ -179,7 +180,8 @@ function RunGuide({ camera, expected }: { camera: DeviceSummary; expected?: stri
   );
 }
 
-function RunPanel({ camera, run, busy, panel, onSelect }: {
+function RunPanel({ camera, run, busy, panel, onSelect, openPanel }: {
+  openPanel: Ref<() => void>;
   camera: DeviceSummary;
   run?: ExposureRun;
   busy: boolean;
@@ -197,10 +199,21 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
   const [pausedPanel, setPausedPanel] = useState<Panel>('manual');
   const chosen = paused ? pausedPanel : panel;
   const setChosen = paused ? setPausedPanel : onSelect;
+  const sidebar = useRef<HTMLElement>(null);
+  useImperativeHandle(openPanel, () => () => {
+    setChosen('manual');
+    requestAnimationFrame(() => {
+      const section = sidebar.current?.querySelector<HTMLElement>('.optical-panel');
+      const equipment = section?.closest('details');
+      if (equipment) equipment.open = true;
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView({ block: 'center' });
+    });
+  }, [setChosen]);
   const locked = active && !paused;
   const tab = planned ? (paused && chosen === 'manual' ? 'manual' : 'plan') : locked || (chosen === 'plan' && !plan) ? 'sequence' : chosen;
   return (
-    <aside className="run-sidebar panel" aria-label="Run tools">
+    <aside ref={sidebar} className="run-sidebar panel" aria-label="Run tools">
       {!locked && (!planned || paused) ? (
         <div role="group" className="run-tabs" aria-label="Run tools">
           {!planned && <button type="button" aria-pressed={tab === 'sequence'} onClick={() => setChosen('sequence')}>Sequence</button>}
@@ -250,6 +263,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
   const mayConfigure = useMayConfigure();
   const { camera: chosen } = useParams();
   const [showStars, setShowStars] = useState(false);
+  const openPanel = useRef<() => void>(null);
   const [choice, setPanel] = useState<Panel>();
   const cameras = devices.filter((d) => d.class === 'camera');
   const planned = director?.run && !planEnded(director.run.stage) ? director.camera : null;
@@ -297,6 +311,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         camera={camera}
         run={camera.id === planned ? undefined : run}
         picker={picker}
+        onPanel={() => openPanel.current?.()}
         selected={selected}
         mode={mode}
         busy={busy}
@@ -338,6 +353,7 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
         busy={busy}
         panel={selected}
         onSelect={setPanel}
+        openPanel={openPanel}
       />}
     </div>
   );

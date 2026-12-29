@@ -508,7 +508,9 @@ The console is a React app in `console/`. It works on phones and desktops.
   [Panel controls](docs/flat-panel.md) are in **Devices** and paused
   **Run → Equipment**. Park before moving a cover. Choose the
   filter and optional mechanical angle. **Add step** copies the settings
-  for the next filter or angle.
+  for the next filter or angle. Set **Lamp** to a device level for that
+  step, or leave it blank for manual illumination. Automatic levels turn
+  off on pause, failure and step completion. Check **History → Lamp**.
 - The first flat is an unsaved probe. The app adjusts exposure and checks
   every frame. A frame only counts when its median is within tolerance
   and at most 0.1% of pixels reach 65000 ADU. After eight misses or an

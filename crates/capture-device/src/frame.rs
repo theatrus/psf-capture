@@ -195,6 +195,7 @@ impl Frame {
             summary: FrameSummary {
                 backend: None,
                 flat: None,
+                panel_brightness: None,
                 settings: shot
                     .sensor
                     .readout

@@ -1424,6 +1424,17 @@ button.run-access {
   width: 100%;
 }
 
+.panel-hint {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.panel-hint button { padding-inline: .625rem; }
+.optical-panel { scroll-margin-block-start: 9rem; }
+
 .panel-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr));
