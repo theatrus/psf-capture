@@ -616,6 +616,7 @@ dependencies = [
  "capture-types",
  "tempfile",
  "tokio",
+ "tomoshibi",
  "tracing",
 ]
 

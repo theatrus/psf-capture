@@ -1,7 +1,7 @@
 import type { DeviceSummary, DirectorPlan, DirectorSettings, FrameUploads, PlannedGoal, PlanStage, PlanStep } from './api/types';
 import { coolingDraft, coolingOf, type CoolingDraft } from './cooling';
 import { flipDraft, flipOf, type FlipDraft } from './flip';
-import { runGuideDraft, runGuidingOf, type RunGuideDraft } from './guide';
+import { mountDitherOf, runGuideDraft, runGuidingOf, type RunGuideDraft } from './guide';
 
 /** One target of a plan, with its goals. */
 export interface PlannedTarget {
@@ -46,7 +46,7 @@ export const planDraft = (settings: DirectorSettings, guiders: readonly DeviceSu
   filter: settings.filter ?? '',
   gain: settings.gain === null ? '' : String(settings.gain),
   offset: settings.offset === null ? '' : String(settings.offset),
-  guide: runGuideDraft(guiders, settings.guide),
+  guide: runGuideDraft(guiders, settings.guide, undefined, settings.mount_dither),
   cooling: coolingDraft(settings.cooling),
   clouds: settings.cloud_guard,
   flip: flipDraft(settings.flip),
@@ -65,15 +65,17 @@ export function planSettings(draft: PlanDraft): DirectorSettings | null {
   if ((draft.gain.trim() && gain === null) || (draft.offset.trim() && offset === null)) return null;
   const cooling = coolingOf(draft.cooling);
   if (cooling === null) return null;
+  const mount = mountDitherOf(draft.guide);
   const [guide, flip] = [runGuidingOf(draft.guide), flipOf(draft.flip)];
   const [seconds, below] = [Number(draft.centerSeconds), Number(draft.sunBelow || NaN)];
-  if (guide === undefined || flip === undefined || !(seconds > 0) || !(below >= 0)) return null;
+  if (mount === undefined || guide === undefined || flip === undefined || !(seconds > 0) || !(below >= 0)) return null;
   return {
     camera: draft.camera || null,
     filter: draft.filter.trim() || null,
     gain,
     offset,
     guide,
+    ...(mount && { mount_dither: mount }),
     ...(cooling && { cooling }),
     ...(draft.clouds && { cloud_guard: true }),
     flip,

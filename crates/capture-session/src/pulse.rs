@@ -20,7 +20,7 @@ impl PulseTest {
     /// Consume the reservation. Never replay an uncertain pulse.
     pub async fn send(self) -> Result<(), DeviceError> {
         self.claim
-            .test_pulse(self.direction, self.milliseconds)
+            .recorded_pulse(self.direction, self.milliseconds)
             .await
     }
 }

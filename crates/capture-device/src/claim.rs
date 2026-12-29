@@ -165,9 +165,9 @@ impl Claim {
         self.device(id)?.run(pulse, None).await
     }
 
-    /// A single operator pulse. It obeys the same mount checks as the
+    /// An audited test or dither pulse. It obeys the same mount checks as the
     /// guider. The journal records both the operator and the result.
-    pub async fn test_pulse(
+    pub async fn recorded_pulse(
         &self,
         direction: capture_types::GuideDirection,
         milliseconds: u32,
@@ -179,7 +179,7 @@ impl Claim {
             return Err(ended());
         }
         self.device(mount)?
-            .test_pulse(DeviceCommand::PulseGuide {
+            .recorded_pulse(DeviceCommand::PulseGuide {
                 direction,
                 milliseconds,
             })

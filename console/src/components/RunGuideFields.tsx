@@ -6,19 +6,55 @@ import GuideFields from './GuideFields';
 export default function RunGuideFields({
   draft,
   cameras,
+  pulse,
   onChange,
 }: {
   draft: RunGuideDraft;
   cameras: DeviceSummary[];
+  pulse: boolean;
   onChange: (draft: RunGuideDraft) => void;
 }) {
   const change = (to: Partial<RunGuideDraft>) => onChange({ ...draft, ...to });
   return (
     <>
-      <label className="check">
-        <input type="checkbox" checked={draft.guides} onChange={(e) => change({ guides: e.target.checked })} />
-        Guide lights
-      </label>
+      {(cameras.length > 0 || draft.guides) && (
+        <label className="check">
+          <input type="checkbox" checked={draft.guides} onChange={e => change({ guides: e.target.checked, mount: false })} />
+          Guide lights
+        </label>
+      )}
+      {!draft.guides && (pulse || draft.mount) && (
+        <label className="check">
+          <input type="checkbox" checked={!!draft.mount} onChange={e => change({ mount: e.target.checked })} />
+          Mount dither
+        </label>
+      )}
+      {draft.mount && (
+        <div className="run-target controls">
+          <div className="row equal-fields">
+            <label>
+              Every (lights)
+              <input type="number" min="1" max="4294967295" inputMode="numeric" value={draft.every}
+                onChange={e => change({ every: e.target.value })} />
+            </label>
+            <label>
+              Radius (ms)
+              <input type="number" min="1" max="1500" inputMode="numeric" value={draft.radius ?? '250'}
+                onChange={e => change({ radius: e.target.value })} />
+            </label>
+            <label>
+              Settle (s)
+              <input type="number" min="0.1" max="60" step="any" inputMode="decimal" value={draft.settle ?? '2'}
+                onChange={e => change({ settle: e.target.value })} />
+            </label>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={!!draft.raOnly} onChange={e => change({ raOnly: e.target.checked })} />
+            RA only
+          </label>
+          <p className="muted">Timed pulses. Allow up to twice the radius per axis.</p>
+        </div>
+      )}
       {draft.guides && (
         <div className="run-target controls">
           <GuideFields draft={draft.guide} cameras={cameras} onChange={(guide) => change({ guide })} />

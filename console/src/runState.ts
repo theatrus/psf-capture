@@ -22,10 +22,15 @@ export function hasNextLight(run: ExposureRun, camera: DeviceSummary) {
   return lights > (exposing ? 1 : 0);
 }
 
-function describe(run: ExposureRun, step: ExposureStep, number: number) {
+function describe(run: ExposureRun, step: ExposureStep, number: number, inFlight?: ExposureStep) {
   const label = `#${number} · ${stepName(step)}`;
   if (step.image_type !== 'light') return label;
-  return [run.action_next && words(run.action_next), run.focus_next && 'Autofocus', label].filter(Boolean).join(' → ');
+  const interval = run.request.mount_dither?.every ?? run.request.guide?.dither?.every;
+  const lights = (run.lights_since_dither ?? 0) + (inFlight?.image_type === 'light' ? 1 : 0);
+  const due = interval && lights >= interval && run.stage.stage !== 'dithering';
+  const action = run.action_next;
+  return [action && action !== 'dither' && words(action), (due || action === 'dither') && 'Dither',
+    run.focus_next && 'Autofocus', label].filter(Boolean).join(' → ');
 }
 
 /** The step after the current exposure, including across a round boundary. */
@@ -35,7 +40,7 @@ export function followingStep(run: ExposureRun): string {
   const taken = run.taken.map((n, index) => index === i ? n + 1 : n);
   const following = nextStep({ ...run, taken });
   if (following === null) return 'Finish run';
-  return run.single ? 'Manual' : describe(run, run.request.steps[following], runTaken(run) + 2);
+  return run.single ? 'Manual' : describe(run, run.request.steps[following], runTaken(run) + 2, run.request.steps[i]);
 }
 
 /** The scheduler picks its next goal after the frame. Never predict a target. */

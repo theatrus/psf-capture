@@ -246,6 +246,8 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
       const when = new Date(at.at_ms).toLocaleTimeString();
       return { text: `Frame failed. Retry at ${when}. ${at.reason}`, tone: 'warning' };
     }
+    case 'dithering':
+      return { text: 'Dithering' };
     case 'finding_flat':
       return { text: at.previous_adu == null ? `Test flat · ${at.seconds} s` : `Flat · ${at.seconds} s · Last ${at.previous_adu} ADU` };
     case 'cooling':
@@ -492,6 +494,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const dec = dec_rate === null ? '' : `, Dec ${dec_rate.toFixed(2)} px/s`;
       const poor = problem ? `. Check calibration. ${problem}` : '';
       return line(`Guiding calibrated, RA ${ra_rate.toFixed(2)} px/s${dec}${poor}`, problem !== null);
+    }
+    case 'mount_dithered': {
+      const { east_ms, north_ms, settle_ms } = record;
+      const moves = [east_ms && `${east_ms > 0 ? 'E' : 'W'} ${Math.abs(east_ms)} ms`,
+        north_ms && `${north_ms > 0 ? 'N' : 'S'} ${Math.abs(north_ms)} ms`].filter(Boolean);
+      return line(`Mount dither · ${moves.join(' · ')} · ${(settle_ms / 1000).toFixed(1)} s settle`);
     }
     case 'guiding_dithered': {
       const { pixels, settled_seconds: settled } = record;

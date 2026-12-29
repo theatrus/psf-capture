@@ -125,10 +125,13 @@ pub(crate) fn report(
         exposure_min_ms: 1,
         exposure_max_ms: LONGEST_MS,
         enable_slew_center: rig.behind(&camera, DeviceClass::Mount).is_some(),
-        // without guiding, nothing can be dithered
-        dither_every: (settings.guide.as_ref())
-            .and_then(|guide| guide.dither.as_ref())
-            .map_or(0, |dither| dither.every),
+        dither_every: settings.mount_dither.map(|d| d.every).unwrap_or_else(|| {
+            settings
+                .guide
+                .as_ref()
+                .and_then(|guide| guide.dither.as_ref())
+                .map_or(0, |dither| dither.every)
+        }),
     };
     // another name whenever something in it changes
     let said = serde_json::to_vec(&(&configuration, &names)).map_err(|e| e.to_string())?;

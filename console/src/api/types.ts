@@ -512,7 +512,11 @@ settled_seconds: number | null, } | { "kind": "filter_offsets_set", profiles: Ar
 /**
  * The side it is on now.
  */
-pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "automation", hold: AutomationHold | null, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "pointing_drift", issued: number, off_arcsec: number, tolerance_arcsec: number, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
+pier_side: PierSide, } | { "kind": "guiding_finished", guiding: Guiding, } | { "kind": "mount_dithered", camera: DeviceId, mount: DeviceId,
+/**
+ * The actual pulse lengths, positive east and north.
+ */
+east_ms: number, north_ms: number, settle_ms: number, } | { "kind": "automation", hold: AutomationHold | null, } | { "kind": "exposure_run", run: ExposureRun, } | { "kind": "pointing_drift", issued: number, off_arcsec: number, tolerance_arcsec: number, } | { "kind": "sequence_changed", name: string, request: ExposureRequest | null, };
 
 /**
  * A request to find best focus.
@@ -1082,6 +1086,28 @@ every: number,
 pixels: number, };
 
 /**
+ * Timed mount offsets for a camera without a guider. Offsets are relative
+ * to one origin per pointing. The longest move is twice the radius.
+ */
+export type MountDither = {
+/**
+ * Saved lights per dither.
+ */
+every: number,
+/**
+ * Maximum signed offset on either axis in guide pulse milliseconds.
+ */
+radius_ms: number,
+/**
+ * Open-loop wait after the last pulse.
+ */
+settle_seconds: number,
+/**
+ * Leave Dec alone, for mounts with significant backlash.
+ */
+ra_only: boolean, };
+
+/**
  * How an exposure run guides.
  */
 export type RunGuiding = { settings: GuideSettings,
@@ -1155,6 +1181,10 @@ export type CameraLoop = { request: LoopRequest, started_at_ms: number, frames: 
  */
 export type ExposureRequest = {
 /**
+ * Mutually exclusive with a guide camera.
+ */
+mount_dither?: MountDither,
+/**
  * Pause and park on sustained loss of stars, guiding or plate solutions.
  */
 cloud_guard?: boolean, camera: DeviceId, cooling?: RunCooling,
@@ -1186,7 +1216,7 @@ flip: MeridianFlip | null, limits?: RunLimits, };
 /**
  * How a run uses each device. Claims are taken by individual operations.
  */
-export type RunUse = "expose" | "path" | "filter" | "center" | "flip" | "guide" | "pulse" | "focus" | "flat";
+export type RunUse = "expose" | "path" | "filter" | "center" | "flip" | "guide" | "dither" | "pulse" | "focus" | "flat";
 
 export type RunClaim = { device: DeviceId, class: DeviceClass, uses: Array<RunUse>, connected: boolean, busy: boolean, held_by?: string, };
 
@@ -1299,7 +1329,7 @@ started_at_ms: number,
  */
 taken: Array<number>, stage: ExposureStage, focus_next?: AutofocusRequest, action_next?: RunAction, deadline?: RunDeadline, };
 
-export type ExposureStage = { "stage": "finding_flat", attempt: number, seconds: number, previous_adu: number | null, } | { "stage": "cooling", until_ms: number, } | { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
+export type ExposureStage = { "stage": "finding_flat", attempt: number, seconds: number, previous_adu: number | null, } | { "stage": "cooling", until_ms: number, } | { "stage": "dithering", } | { "stage": "running", } | { "stage": "pausing", } | { "stage": "ending", } | { "stage": "retrying", reason: string, at_ms: number, } | { "stage": "awaiting_flip", at_ms: number, } | { "stage": "paused", reason: string | null, } | { "stage": "limited", reason: string, } | { "stage": "done", } | { "stage": "ended", };
 
 /**
  * What the event stream carries. Each event has the rig's version, which
@@ -1782,6 +1812,10 @@ export type EquipmentReport = { "standing": "waiting", reason: string, } | { "st
  */
 export type DirectorSettings = {
 /**
+ * Use timed mount offsets on a rig without a guide camera.
+ */
+mount_dither?: MountDither,
+/**
  * Pause and park on sustained loss of stars, guiding or plate solutions.
  */
 cloud_guard?: boolean, cooling?: RunCooling,
@@ -1805,7 +1839,7 @@ gain: number | null,
 offset: number | null,
 /**
  * How frames are guided, and how often PSF Guard is to plan a dither.
- * None does neither.
+ * Leave this out when using a mount dither.
  */
 guide: RunGuiding | null,
 /**

@@ -882,6 +882,10 @@ impl Shared {
         let images = images.ok_or_else(|| rejected("The rig has no folder to save images in"))?;
         images.ready().map_err(rejected)?;
         self.runs.check_cooling(camera, settings.cooling)?;
+        if let Some(dither) = settings.mount_dither {
+            self.runs
+                .check_mount_dither(camera, dither, settings.guide.is_some(), true)?;
+        }
         if let Some(guide) = &settings.guide {
             self.runs.check_guiding(camera, guide)?;
         }
@@ -1246,6 +1250,9 @@ impl Director {
             return Err(rejected(format!(
                 "The Sun can be asked to be 0 to {DARKEST}° below the horizon"
             )));
+        }
+        if let Some(dither) = settings.mount_dither {
+            ExposureRuns::validate_mount_dither(dither, settings.guide.is_some())?;
         }
         let dither = settings.guide.as_ref().and_then(|g| g.dither.as_ref());
         if dither.is_some_and(|dither| dither.every == 0) {

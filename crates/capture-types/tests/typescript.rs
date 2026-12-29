@@ -123,6 +123,7 @@ fn the_consoles_declarations_match_the_types() {
             GuideStep,
             GuideRms,
             Dither,
+            MountDither,
             RunGuiding,
             GuideLoss,
             MeridianFlip,

@@ -19,7 +19,7 @@ import RunGuideFields from './RunGuideFields';
 import TargetFields from './TargetFields';
 import { flipDraft, flipOf, isTimed } from '../flip';
 import { dms, duration, hms, nextStep, runEnded, runLeft, stepName, words } from '../format';
-import { guideCameras, runGuideDraft, runGuidingOf } from '../guide';
+import { guideCameras, mountDitherOf, pulseMount, runGuideDraft, runGuidingOf } from '../guide';
 import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { stepDraft, stepOf, type StepDraft, useRunDraft } from '../hooks/useRunDraft';
@@ -62,7 +62,7 @@ function StartForm({
     center: !!last?.request.center_on,
     draftTarget: targetDraft(last?.request.center_on ?? target),
     draftFlip: flipDraft(last?.request.flip, last?.request.center_on ? undefined : timed),
-    draftGuide: runGuideDraft(guiders, last?.request.guide, guided),
+    draftGuide: runGuideDraft(guiders, last?.request.guide, guided, last?.request.mount_dither),
     draftLimits: limitDraft(last?.request.limits),
     cooling: coolingDraft(last?.request.cooling),
     clouds: last?.request.cloud_guard,
@@ -70,6 +70,8 @@ function StartForm({
   const { steps, rounds, center, draftTarget, draftFlip, draftGuide } = draft;
   const { sending, error, send } = useSend();
   const guide = runGuidingOf(draftGuide);
+  const pulse = pulseMount(devices, camera);
+  const dither = mountDitherOf(draftGuide);
   const flip = center ? flipOf(draftFlip) : null;
   const change = (key: number, to: Partial<StepDraft>) =>
     update({ steps: steps.map((s) => (s.key === key ? { ...s, ...to } : s)) });
@@ -82,6 +84,7 @@ function StartForm({
     rounds: Number(rounds),
     center_on: center ? targetOf(draftTarget) : null,
     guide: guide ?? null,
+    ...(dither && { mount_dither: dither }),
     flip: flip ?? null,
     ...(limits && { limits }),
     ...(cooling && { cooling }),
@@ -93,6 +96,7 @@ function StartForm({
     center && draftTarget.filter,
   ].filter((f): f is string => !!f && !filters.includes(f)));
   if (request.cloud_guard && !siteConfigured) missing.add('Site');
+  if (draftGuide.mount && !pulse) missing.add('Pulse guiding');
   if (center && target === undefined) missing.add('Mount');
   const train = devices.find(d => d.id === camera)?.looks_through;
   const rotator = devices.some(d => d.class === 'rotator' && train?.includes(d.id));
@@ -110,7 +114,7 @@ function StartForm({
     missing.size === 0 &&
     flip !== undefined &&
     (!center || request.center_on !== null) &&
-    guide !== undefined &&
+    guide !== undefined && dither !== undefined &&
     whole(request.rounds) &&
     left.frames <= 10_000 &&
     request.steps.every((s) => s.seconds > 0 && s.seconds <= 3600 && whole(s.count));
@@ -125,7 +129,7 @@ function StartForm({
           center: !!r.center_on,
           draftTarget: targetDraft(r.center_on),
           draftFlip: flipDraft(r.flip),
-          draftGuide: runGuideDraft(guiders, r.guide, guided),
+          draftGuide: runGuideDraft(guiders, r.guide, guided, r.mount_dither),
           draftLimits: limitDraft(r.limits),
           cooling: coolingDraft(r.cooling),
           clouds: r.cloud_guard,
@@ -231,9 +235,7 @@ function StartForm({
             {(timed || draftFlip.flips) && <FlipFields draft={draftFlip} onChange={(draftFlip) => update({ draftFlip })} />}
           </div>
         )}
-        {(guiders.length > 0 || draftGuide.guides) && (
-          <RunGuideFields draft={draftGuide} cameras={guiders} onChange={(draftGuide) => update({ draftGuide })} />
-        )}
+        <RunGuideFields draft={draftGuide} cameras={guiders} pulse={pulse} onChange={(draftGuide) => update({ draftGuide })} />
         {center && <CloudGuard enabled={draft.clouds} onChange={clouds => update({ clouds })} />}
         <CoolingFields camera={sensor} draft={draft.cooling} onChange={cooling => update({ cooling })} />
         <LimitFields draft={draft.draftLimits} site={siteConfigured} center={center}
@@ -298,6 +300,11 @@ function Progress({ run }: { run: ExposureRun }) {
         <div><dt>Started</dt><dd>{new Date(run.started_at_ms).toLocaleString()}</dd></div>
         {request.rounds > 1 && <div><dt>Rounds</dt><dd>{request.rounds}</dd></div>}
         {guide && <div><dt>Guide camera</dt><dd>{guide.settings.camera}</dd></div>}
+        {request.mount_dither && (
+          <div><dt>Mount dither</dt>
+            <dd>Every {request.mount_dither.every} · {request.mount_dither.radius_ms} ms{request.mount_dither.ra_only && ' RA'} · {request.mount_dither.settle_seconds} s settle</dd>
+          </div>
+        )}
         {guide?.dither && (
           <div>
             <dt>Dither</dt>

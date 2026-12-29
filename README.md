@@ -764,6 +764,15 @@ curl -X POST -H 'content-type: application/json' \
   settings are those above, it guides from before its first light until it
   pauses or ends, and dithers after every third light. Each light waits
   until the guiding has settled, for a minute at most.
+- Without a guide camera, enable **Mount dither** on a tracking mount
+  with pulse guiding. Set **Every** in saved lights, **Radius** in ms of
+  pulse time per axis and **Settle** in seconds. **RA only** avoids
+  declination backlash. For example, set
+  `"mount_dither":{"every":3,"radius_ms":250,"settle_seconds":2,"ra_only":true}`
+  on a sequence or a Guard plan. Leave `guide` off. Use **Next light → Dither**
+  during a sequence for an earlier move. It resets the interval.
+  The journal shows the signed moves and actual wait. The wait is timed,
+  without a guide star to verify the result.
 - If the guide star disappears during a light, Run shows the elapsed time.
   By default it waits 30 seconds, finishes the light, flags it with
   `GUIDELOS` and tries twice to settle before taking another. To interrupt

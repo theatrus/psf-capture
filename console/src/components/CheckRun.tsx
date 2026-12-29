@@ -8,7 +8,7 @@ import { useRig } from '../hooks/useRig';
 
 const labels: Record<RunUse, string> = {
   expose: 'Capture', path: 'Light path', filter: 'Filter', center: 'Centre',
-  flip: 'Flip', guide: 'Guide', pulse: 'Guide pulses', focus: 'AF', flat: 'Flats',
+  flip: 'Flip', guide: 'Guide', dither: 'Mount dither', pulse: 'Guide pulses', focus: 'AF', flat: 'Flats',
 };
 
 function time(seconds: number) {
@@ -38,6 +38,7 @@ function Report({ report }: { report: RunCheck }) {
         {request.rounds > 1 && <p>{request.rounds} rounds</p>}
         {request.cooling && <p>Cool to {request.cooling.target_c} °C</p>}
         {request.guide?.dither && <p>Dither every {request.guide.dither.every}</p>}
+        {request.mount_dither && <p>Mount dither every {request.mount_dither.every} · {request.mount_dither.radius_ms} ms · {request.mount_dither.settle_seconds} s settle</p>}
         {request.cloud_guard && <p>Cloud hold</p>}
         {deadline && <p>{deadline.reason} · {new Date(deadline.at_ms).toLocaleString()}</p>}
       </section>

@@ -170,6 +170,10 @@ pub enum EquipmentReport {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct DirectorSettings {
+    /// Use timed mount offsets on a rig without a guide camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mount_dither: Option<crate::MountDither>,
     /// Pause and park on sustained loss of stars, guiding or plate solutions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -188,7 +192,7 @@ pub struct DirectorSettings {
     /// The offset for exposures whose plan leaves it to the camera.
     pub offset: Option<i32>,
     /// How frames are guided, and how often PSF Guard is to plan a dither.
-    /// None does neither.
+    /// Leave this out when using a mount dither.
     pub guide: Option<RunGuiding>,
     /// How the mount changes sides at the meridian. None never flips it.
     pub flip: Option<MeridianFlip>,
@@ -210,6 +214,7 @@ impl Default for DirectorSettings {
     fn default() -> Self {
         Self {
             cloud_guard: false,
+            mount_dither: None,
             camera: None,
             filter: None,
             gain: None,

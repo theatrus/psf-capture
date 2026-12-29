@@ -17,7 +17,8 @@ export default function RunActions({ camera, run }: { camera: DeviceSummary; run
   const canGuide = ready && guideCamera?.connection.state === 'connected' && guideCamera.looks_through.includes(mount.id);
   const choices: RunAction[] = [];
   if (ready && center_on) choices.push('recenter');
-  if (canGuide) choices.push('dither');
+  const dithers = canGuide || (ready && ready.can_guide && run.request.mount_dither);
+  if (dithers && run.stage.stage !== 'dithering') choices.push('dither');
   if (ready && center_on && flip && ready.pier_side && ready.sidereal_zero_ms !== null && !ready.slewing) {
     choices.push('flip');
   }

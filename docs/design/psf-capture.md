@@ -1105,7 +1105,17 @@ frame, looks at it and sends the pulses, all through the devices' owners.
   The synthetic six-cycle check in `capture-guide` learned 240.11 s for
   a 240 s period, with 0.079 px RA RMS over its last two cycles compared
   with 0.223 px for Hysteresis. Field results remain open.
-- **Open work.** [Dithering without a guide camera](https://github.com/theatrus/psf-capture/issues/50).
+- **[Mount dither](https://github.com/theatrus/psf-capture/issues/50).**
+  Without guiding, use a pulse radius of 1–1500 ms per axis. Tomoshibi
+  draws offsets around the starting point and Capture sends the difference,
+  up to 3000 ms per pulse. A new pointing starts a new pattern. The request
+  bounds commanded time. Actual sky motion depends on guide rate and backlash.
+  The operation reserves every camera on that mount through the timed
+  settle (0.1–60 s). No guiding or concurrent exposure can take the same
+  path. A pulse error or lost tracking pauses the run for inspection.
+  Local sequences count saved lights and accept a one-shot dither.
+  Guard uses the Director's filter cadence. Both use the same move and
+  record the actual pulse times and settle duration.
 
 **PHD2 beside the port (Proposed).** `capture-guider-phd2`, a small
 client of PHD2's event server, stays in the plan as a comparison tool.

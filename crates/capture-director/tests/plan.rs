@@ -973,6 +973,7 @@ async fn a_rig_without_leave_says_what_to_do() {
     refused(bench.director.unpair().await, "Stop it first");
     let request = ExposureRequest {
         cloud_guard: false,
+        mount_dither: None,
         camera: id("camera"),
         steps: vec![ExposureStep {
             auto_flat: None,
@@ -1321,6 +1322,46 @@ async fn equipment_hold_interrupts_a_managed_light_and_restores_before_any_decis
     assert!(paused(&b.run().unwrap()));
     b.director.resume().unwrap();
     b.until(|r| r.taken == 1).await;
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guard_can_dither_without_opening_the_guide_camera() {
+    let b = Bench::new(all_night(), goals()).await;
+    let settings = DirectorSettings {
+        mount_dither: Some(MountDither {
+            every: 1,
+            radius_ms: 200,
+            settle_seconds: 0.1,
+            ra_only: false,
+        }),
+        ..b.director.state().settings
+    };
+    refused(
+        b.director.set(DirectorSettings {
+            guide: Some(guided()),
+            ..settings.clone()
+        }),
+        "guided or mount",
+    );
+    b.director.set(settings).unwrap();
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    let run = b.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 3);
+    let story = b.story();
+    let order: Vec<_> = story
+        .iter()
+        .filter_map(|s| match s {
+            JournalRecord::PlanFrame { goal_id, .. } => Some(goal_id.as_str()),
+            JournalRecord::GuidingStarted { .. } => Some("unexpected guide"),
+            JournalRecord::MountDithered { .. } => Some("shift"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["first", "shift", "first", "second"]);
     b.director.stop().unwrap();
     b.until(|r| r.stage.ended()).await;
     b.rig.shutdown(Duration::from_secs(5));

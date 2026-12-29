@@ -58,6 +58,7 @@ mod flats;
 mod limits;
 mod looping;
 mod meridian;
+mod mount_dither;
 mod ops;
 mod pulse;
 pub use pulse::PulseTest;
@@ -302,11 +303,7 @@ impl ExposureRuns {
         });
         let run = ExposureRun {
             single: false,
-            lights_since_dither: request
-                .guide
-                .as_ref()
-                .and_then(|g| g.dither.as_ref())
-                .map(|_| 0),
+            lights_since_dither: has_dither(&request).then_some(0),
             cloud: None,
             started_at_ms,
             deadline,
@@ -443,8 +440,19 @@ impl ExposureRuns {
             if run.action_next.is_some() {
                 return Err(rejected("Remove the queued action first"));
             }
+            if action == RunAction::Dither && matches!(run.stage, ExposureStage::Dithering {}) {
+                return Err(rejected("Already dithering"));
+            }
             let request = &run.request;
             match action {
+                RunAction::Dither if let Some(settings) = request.mount_dither => {
+                    self.check_mount_dither(
+                        camera,
+                        settings,
+                        request.guide.is_some(),
+                        request.center_on.is_some(),
+                    )?;
+                }
                 RunAction::Dither => {
                     let guide = request
                         .guide
@@ -663,6 +671,7 @@ impl ExposureRuns {
             cooling,
             limits: _,
             cloud_guard: _,
+            mount_dither,
         } = request;
         let known = self.rig.get(&camera.0);
         if known.is_none_or(|c| c.info().class != DeviceClass::Camera) {
@@ -717,6 +726,17 @@ impl ExposureRuns {
                 ));
             }
             self.check_flip(camera, flip)?;
+        }
+        if let Some(settings) = mount_dither {
+            if !steps.iter().any(|step| step.image_type == ImageType::Light) {
+                return Err(rejected("Dithering needs lights"));
+            }
+            self.check_mount_dither(
+                camera,
+                *settings,
+                guide.is_some(),
+                parked_wait || center_on.is_some(),
+            )?;
         }
         if let Some(guide) = guide {
             self.check_guiding(camera, guide)?;
@@ -782,6 +802,10 @@ impl ExposureRuns {
         }
         Ok(())
     }
+}
+
+fn has_dither(request: &ExposureRequest) -> bool {
+    request.mount_dither.is_some() || request.guide.as_ref().is_some_and(|g| g.dither.is_some())
 }
 
 fn needs_the_sky(request: &ExposureRequest) -> bool {
@@ -855,13 +879,7 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
         }
         let mut run = *run;
         run.single = false;
-        if run.lights_since_dither.is_none()
-            && run
-                .request
-                .guide
-                .as_ref()
-                .is_some_and(|g| g.dither.is_some())
-        {
+        if run.lights_since_dither.is_none() && has_dither(&run.request) {
             run.lights_since_dither = Some(0);
         }
         reconcile(rig, &mut run)?;
@@ -1195,13 +1213,35 @@ impl Worker {
         self.ops.wait(wait).await
     }
 
-    fn reset_dither(&self) {
+    /// Consume the request and publish the active stage in one turn.
+    /// A scheduled dither and a button press at the same boundary share a move.
+    fn begin_dither(&self, every: Option<u32>) -> Option<bool> {
         let mut runs = lock(&self.runs);
         let kept = runs.get_mut(&self.camera).expect("a run is never removed");
-        if kept.run.lights_since_dither.is_some_and(|n| n != 0) {
-            kept.run.lights_since_dither = Some(0);
+        let manual = !kept.light_started && kept.run.action_next == Some(RunAction::Dither);
+        let due = every.is_some_and(|n| kept.run.lights_since_dither.unwrap_or(0) >= n);
+        if *kept.wanted.borrow() != Wanted::Frames || !(manual || due) {
+            return None;
+        }
+        kept.run.stage = ExposureStage::Dithering {};
+        if manual {
+            kept.run.action_next = None;
             record(&self.rig, &kept.run);
         }
+        publish(&self.rig, &kept.run);
+        Some(manual)
+    }
+
+    fn reset_dither(&self) {
+        self.update(|kept| {
+            if matches!(kept.run.stage, ExposureStage::Dithering {}) {
+                kept.run.stage = ExposureStage::Running {};
+            }
+            kept.run
+                .lights_since_dither
+                .as_mut()
+                .is_some_and(|count| std::mem::take(count) != 0)
+        });
     }
 
     fn action(&self) -> Option<RunAction> {
@@ -1311,6 +1351,18 @@ impl Worker {
                     return Ok(false);
                 }
             }
+            let mount_dither = lock(&self.runs)[&self.camera].run.request.mount_dither;
+            if let Some(settings) = mount_dither
+                && self.begin_dither(Some(settings.every)).is_some()
+            {
+                if !self.ops.mount_dither(settings).await? {
+                    return Ok(false);
+                }
+                self.reset_dither();
+                if self.ops.wanted() != Wanted::Frames {
+                    return Ok(false);
+                }
+            }
             if let Some(guide) = &guide {
                 if !self.ops.guide(guide).await? {
                     return Ok(false);
@@ -1319,16 +1371,7 @@ impl Worker {
                     return Ok(false);
                 }
                 self.safe()?;
-                let manual = self.consume(RunAction::Dither);
-                if manual
-                    || guide.dither.as_ref().is_some_and(|d| {
-                        lock(&self.runs)[&self.camera]
-                            .run
-                            .lights_since_dither
-                            .unwrap_or(0)
-                            >= d.every
-                    })
-                {
+                if let Some(manual) = self.begin_dither(guide.dither.as_ref().map(|d| d.every)) {
                     let pixels = guide.dither.as_ref().map_or(5.0, |d| d.pixels);
                     let result = self.ops.dither(pixels).await;
                     if manual && let Err(Miss::Failed(e)) = &result {
@@ -1339,6 +1382,9 @@ impl Worker {
                         return Ok(false);
                     }
                     self.reset_dither();
+                    if self.ops.wanted() != Wanted::Frames {
+                        return Ok(false);
+                    }
                 }
             }
             if let Some(filter) = &step.filter {

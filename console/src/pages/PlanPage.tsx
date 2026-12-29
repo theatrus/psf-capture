@@ -9,7 +9,7 @@ import { dms, duration, hms } from '../format';
 import CloudGuard from '../components/CloudGuard';
 import CoolingFields from '../components/CoolingFields';
 import { coolingOf } from '../cooling';
-import { guideCameras } from '../guide';
+import { guideCameras, pulseMount } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import LiveAccessPanel from '../components/LiveAccessPanel';
@@ -355,9 +355,8 @@ function SettingsForm({ director }: { director: DirectorState }) {
       <p className="muted">Plan values take priority. Leave blank for camera defaults.</p>
       <CloudGuard enabled={draft.clouds} onChange={clouds => change({ clouds })} />
       <CoolingFields camera={camera} draft={draft.cooling} onChange={cooling => change({ cooling })} />
-      {(guiders.length > 0 || draft.guide.guides) && (
-        <RunGuideFields draft={draft.guide} cameras={guiders} onChange={(guide) => change({ guide })} />
-      )}
+      <RunGuideFields draft={draft.guide} cameras={guiders} pulse={pulseMount(devices, draft.camera || director.camera)}
+        onChange={(guide) => change({ guide })} />
       {(timed || draft.flip.flips) && <FlipFields draft={draft.flip} onChange={(flip) => change({ flip })} />}
       {timed && !draft.flip.flips && <p className="muted">{NO_FLIP}</p>}
       <div className="row">

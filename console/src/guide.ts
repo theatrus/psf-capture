@@ -1,4 +1,4 @@
-import type { CalibrationPolicy, DeviceSummary, GuideSettings, RunGuiding } from './api/types';
+import type { CalibrationPolicy, DeviceSummary, GuideSettings, MountDither, RunGuiding } from './api/types';
 
 export const policyLabel = (policy: GuideSettings['poor_calibration']) =>
   policy === 'hold' ? 'Hold' : policy === 'recalibrate' ? 'Retry once' : 'Warn';
@@ -101,6 +101,10 @@ export interface RunGuideDraft {
   interrupt: boolean;
   grace: string;
   retries: string;
+  mount?: boolean;
+  radius?: string;
+  settle?: string;
+  raOnly?: boolean;
   dithers: boolean;
   every: string;
   pixels: string;
@@ -112,6 +116,7 @@ export function runGuideDraft(
   cameras: readonly DeviceSummary[],
   last: RunGuiding | null | undefined,
   guided?: GuideSettings,
+  mount?: MountDither,
 ): RunGuideDraft {
   return {
     guides: !!last,
@@ -122,9 +127,28 @@ export function runGuideDraft(
       ? { ...guideDraft(cameras, last.settings), camera: last.settings.camera, scale: String(last.settings.scale_arcsec ?? '') }
       : guideDraft(cameras, guided),
     dithers: last?.dither !== null,
-    every: String(last?.dither?.every ?? 1),
+    every: String(mount?.every ?? last?.dither?.every ?? 1),
+    mount: !!mount,
+    radius: String(mount?.radius_ms ?? 250),
+    settle: String(mount?.settle_seconds ?? 2),
+    raOnly: mount?.ra_only ?? false,
     pixels: String(last?.dither?.pixels ?? 5),
   };
+}
+
+export function pulseMount(devices: readonly DeviceSummary[], camera?: string | null) {
+  const path = devices.find(d => d.id === camera)?.looks_through;
+  return devices.some(d => path?.includes(d.id) && d.state?.class === 'mount' && d.state.can_guide);
+}
+
+export function mountDitherOf(draft: RunGuideDraft): MountDither | null | undefined {
+  if (!draft.mount) return null;
+  const every = whole(draft.every);
+  const radius = whole(draft.radius ?? '250');
+  const settle = Number(draft.settle ?? '2');
+  if (draft.guides || !every || every > 0xffff_ffff || !radius || radius > 1500 ||
+      !(settle >= 0.1 && settle <= 60)) return undefined;
+  return { every, radius_ms: radius, settle_seconds: settle, ra_only: !!draft.raOnly };
 }
 
 /** The guiding a draft means: null for none, undefined until it is

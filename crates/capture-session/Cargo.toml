@@ -18,6 +18,7 @@ capture-safety.workspace = true
 capture-store.workspace = true
 capture-types.workspace = true
 tokio.workspace = true
+tomoshibi.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -401,6 +401,7 @@ fn print_run(run: &ExposureRun) {
         Paused { .. } => "Paused",
         Limited { .. } => "Limit",
         Done {} => "Complete",
+        Dithering {} => "Dithering",
         Ended {} => "Ended",
     };
     println!(

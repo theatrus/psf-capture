@@ -199,6 +199,7 @@ pub struct Operations {
     /// The guiding this work started, by when it did.
     pub(crate) guided: Option<u64>,
     protection: guide_loss::Protection,
+    pub(crate) pattern: crate::mount_dither::Pattern,
     cooled: bool,
     missed: Option<capture_types::CloudField>,
 }
@@ -254,6 +255,7 @@ impl Operations {
             halted: false,
             guided: None,
             protection: Default::default(),
+            pattern: Default::default(),
             cooled: false,
             missed: None,
         }
@@ -618,6 +620,7 @@ impl Operations {
     /// The operator may have changed the pointing, parked the mount or
     /// aborted a manual exposure. Keep the safety and camera reservation.
     pub fn after_manual_work(&mut self) {
+        self.pattern.centered();
         self.protection = Default::default();
         self.cooled = false;
         self.stops_by_people = self.camera().stops_by_people();
@@ -768,6 +771,7 @@ impl Operations {
             }
             _ => return Err(stopped()),
         }
+        self.pattern.centered();
         self.centered_at = self.mount().and_then(place);
         self.tracked = true;
         self.halted = false;

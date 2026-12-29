@@ -169,6 +169,19 @@ impl ExposureRuns {
             {
                 uses.push(Center);
             }
+            if light
+                && request.mount_dither.is_some()
+                && let Some(mount) = self.rig.behind(&request.camera, Mount)
+                && (device.id() == mount.id()
+                    || class == DeviceClass::Camera
+                        && self
+                            .rig
+                            .light_path(device.id())
+                            .iter()
+                            .any(|m| m.id() == mount.id()))
+            {
+                uses.push(RunUse::Dither);
+            }
             if light && request.flip.is_some() && through && class == Mount {
                 uses.push(Flip);
             }

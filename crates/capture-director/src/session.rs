@@ -813,7 +813,7 @@ impl Session {
         if there && self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
         }
-        let guides = self.settings.guide.is_some();
+        let can_dither = self.settings.guide.is_some() || self.settings.mount_dither.is_some();
         let undithered = self.undithered.get(&recipe.filter_id).copied();
         let local = LocalState {
             previous_pointing: there.then(|| PointingContext {
@@ -823,8 +823,7 @@ impl Session {
             configuration,
             mount_parked: self.ops.mount_state().is_some_and(|m| m.parked),
             rotator_connected: self.ops.rotator_connected(),
-            // without guiding, nothing can be dithered
-            filter_exposures_since_dither: undithered.filter(|_| guides).unwrap_or(0),
+            filter_exposures_since_dither: undithered.filter(|_| can_dither).unwrap_or(0),
         };
         let id = Uuid::new_v4().to_string();
         let times = self.times();
@@ -976,6 +975,13 @@ impl Session {
             Operation::BeforeTarget => self.guide().await,
             Operation::Dither => {
                 self.step(PlanStep::Dithering);
+                if let Some(settings) = self.settings.mount_dither {
+                    if !self.ops.mount_dither(settings).await? {
+                        return Ok(false);
+                    }
+                    self.undithered.clear();
+                    return Ok(true);
+                }
                 let guide = self.settings.guide.as_ref();
                 let dither = guide.and_then(|guide| guide.dither.as_ref());
                 let pixels = dither.map_or(DITHER, |dither| dither.pixels);

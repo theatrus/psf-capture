@@ -1069,6 +1069,15 @@ pub enum JournalRecord {
     GuidingFinished {
         guiding: Box<Guiding>,
     },
+    /// A mount dither and its settle interval completed without guiding.
+    MountDithered {
+        camera: DeviceId,
+        mount: DeviceId,
+        /// The actual pulse lengths, positive east and north.
+        east_ms: i32,
+        north_ms: i32,
+        settle_ms: u64,
+    },
     /// Automation was held or released.
     Automation {
         hold: Option<AutomationHold>,
@@ -1828,6 +1837,24 @@ pub struct Dither {
     pub pixels: f64,
 }
 
+/// Timed mount offsets for a camera without a guider. Offsets are relative
+/// to one origin per pointing. The longest move is twice the radius.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct MountDither {
+    /// Saved lights per dither.
+    pub every: u32,
+    /// Maximum signed offset on either axis in guide pulse milliseconds.
+    pub radius_ms: u32,
+    /// Open-loop wait after the last pulse.
+    pub settle_seconds: f64,
+    /// Leave Dec alone, for mounts with significant backlash.
+    #[serde(default)]
+    pub ra_only: bool,
+}
+
 /// Reusable exposure settings. A sequence never includes progress or
 /// pending actions. Names are unique across the rig.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1911,6 +1938,8 @@ pub enum RunUse {
     Center,
     Flip,
     Guide,
+    /// Reserve the mount's pulse output and the cameras that share it.
+    Dither,
     /// The guider only sends corrections to the mount.
     Pulse,
     Focus,
@@ -1958,6 +1987,10 @@ pub struct RunCheck {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ExposureRequest {
+    /// Mutually exclusive with a guide camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mount_dither: Option<MountDither>,
     /// Pause and park on sustained loss of stars, guiding or plate solutions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -2151,6 +2184,8 @@ pub enum ExposureStage {
     Cooling {
         until_ms: u64,
     },
+    /// Moving the mount or waiting for it to settle.
+    Dithering {},
     /// Taking frames, or waiting for whoever is using the equipment.
     Running {},
     /// Someone paused it. The frame under way is finished first.
@@ -2490,6 +2525,7 @@ mod tests {
             cloud: None,
             request: ExposureRequest {
                 cloud_guard: false,
+                mount_dither: None,
                 camera: DeviceId::new("c"),
                 steps: vec![step(2), step(1), step(3)],
                 rounds: 2,

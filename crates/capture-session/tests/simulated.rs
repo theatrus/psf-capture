@@ -624,6 +624,7 @@ async fn automatic_flats_end_during_probe_is_final() {
 fn request(steps: Vec<ExposureStep>, rounds: u32) -> ExposureRequest {
     ExposureRequest {
         cloud_guard: false,
+        mount_dither: None,
         camera: id("camera"),
         steps,
         rounds,
@@ -2001,6 +2002,7 @@ impl Bench {
                 JournalRecord::CenteringFinished { .. } => Some("centred"),
                 JournalRecord::GuidingStarted { .. } => Some("guides"),
                 JournalRecord::GuidingDithered { .. } => Some("dithered"),
+                JournalRecord::MountDithered { .. } => Some("shift"),
                 JournalRecord::GuidingFinished { guiding } => Some(match guiding.stage {
                     GuideStage::Ended {} => "ended",
                     GuideStage::Stopped {} => "stopped",
@@ -3996,5 +3998,170 @@ async fn equipment_hold_keeps_a_tracking_rig_protected_and_resume_checks_weather
     b.runs.release_automation(hold.since_ms).unwrap();
     assert!(b.runs.resume(&id("camera")).is_err());
     assert_eq!(b.paused().await.0.taken, [0]);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+fn open_loop(every: u32, settle_seconds: f64) -> ExposureRequest {
+    ExposureRequest {
+        mount_dither: Some(MountDither {
+            every,
+            settle_seconds,
+            radius_ms: 200,
+            ra_only: true,
+        }),
+        ..request(vec![step(None, 0.3, 4)], 1)
+    }
+}
+
+#[tokio::test]
+async fn mount_dithers_only_between_lights_with_a_new_interval_after_dither_next() {
+    let b = bench(true, 0, &SOON).await;
+    let camera = b.rig.get("camera").unwrap();
+    b.runs.start(open_loop(2, 0.1)).unwrap();
+    b.until(|_| {
+        matches!(
+            camera.snapshot().running,
+            Some(DeviceCommand::Expose { save: true, .. })
+        )
+    })
+    .await;
+    b.runs.queue_action(camera.id(), RunAction::Dither).unwrap();
+    let done = b.until(|r| r.stage.ended()).await;
+    assert_eq!(done.taken, [4]);
+    assert_eq!(
+        b.story(),
+        ["light", "shift", "light", "light", "shift", "light"]
+    );
+    let logs = b.rig.journal().recent(None, 1000).unwrap();
+    let mut target = 0_i32;
+    let mut pulses = vec![];
+    let mut offsets = vec![];
+    for item in logs.iter().rev() {
+        match &item.record {
+            JournalRecord::MountDithered {
+                east_ms,
+                north_ms,
+                settle_ms,
+                ..
+            } => {
+                assert_eq!(*north_ms, 0);
+                assert!(*settle_ms >= 100);
+                target += east_ms;
+                assert!(target.abs() <= 200);
+                offsets.push(*east_ms);
+            }
+            JournalRecord::CommandIssued {
+                command:
+                    DeviceCommand::PulseGuide {
+                        direction,
+                        milliseconds,
+                    },
+                ..
+            } => {
+                assert!(matches!(
+                    direction,
+                    GuideDirection::East | GuideDirection::West
+                ));
+                pulses.push(
+                    *milliseconds as i32
+                        * if *direction == GuideDirection::East {
+                            1
+                        } else {
+                            -1
+                        },
+                )
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(offsets, pulses);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn mount_dither_holds_sibling_cameras_and_losing_tracking_interrupts_the_settle() {
+    let b = bench(true, 0, &SOON).await;
+    let sibling = b.rig.get("guide").unwrap();
+    b.runs.start(open_loop(1, 5.)).unwrap();
+    b.until(|r| {
+        matches!(r.stage, ExposureStage::Dithering {})
+            && sibling.summary().held_by.as_deref() == Some("Mount dither")
+    })
+    .await;
+    refused(
+        b.runs.queue_action(&id("camera"), RunAction::Dither),
+        "Already dithering",
+    );
+    refused(
+        sibling.command(DeviceCommand::look(0.1)).await,
+        "Mount dither",
+    );
+    b.command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    let (paused, why) = b.paused().await;
+    assert!(why.is_some_and(|s| s.contains("dither")));
+    assert_eq!(paused.taken, [1]);
+    assert_eq!(b.story(), ["light"]);
+    assert_eq!(sibling.summary().held_by, None);
+    refused(b.runs.resume(&id("camera")), "tracking");
+    b.runs.end(&id("camera")).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn mount_dither_pause_settles_once_and_step_keeps_the_cadence() {
+    let mut b = bench(true, 0, &SOON).await;
+    let camera = id("camera");
+    b.start_paused(open_loop(1, 0.3)).await;
+    b.runs.step(&camera).unwrap();
+    assert_eq!(b.paused().await.0.lights_since_dither, Some(1));
+    b.restart_runs();
+    b.runs.resume(&camera).unwrap();
+    b.until(|r| {
+        matches!(r.stage, ExposureStage::Dithering {})
+            && b.rig.journal().recent(None, 30).unwrap().iter().any(|e| {
+                matches!(
+                    e.record,
+                    JournalRecord::CommandIssued {
+                        command: DeviceCommand::PulseGuide { .. },
+                        ..
+                    }
+                )
+            })
+    })
+    .await;
+    b.runs.pause(&camera).unwrap();
+    let (paused, why) = b.paused().await;
+    assert_eq!(why, None);
+    assert_eq!(paused.lights_since_dither, Some(0));
+    assert_eq!(paused.taken, [1]);
+    b.runs.step(&camera).unwrap();
+    assert_eq!(b.paused().await.0.taken, [2]);
+    assert_eq!(b.story(), ["light", "shift", "light"]);
+    b.runs.end(&camera).unwrap();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn mount_dither_requires_known_tracking_and_valid_exclusive_settings() {
+    let b = bench(false, 0, &SOON).await;
+    let mut req = open_loop(1, 0.1);
+    req.guide = guided(2, None).guide;
+    refused(b.runs.start(req), "guided or mount");
+    refused(b.runs.start(open_loop(0, 1.)), "least one");
+    for seconds in [0., 0.09, 60.1, f64::NAN] {
+        refused(b.runs.start(open_loop(1, seconds)), "settling time");
+    }
+    for radius in [0, 1501, u32::MAX] {
+        let mut req = open_loop(1, 0.1);
+        req.mount_dither.as_mut().unwrap().radius_ms = radius;
+        refused(b.runs.start(req), "radius");
+    }
+    let mut req = open_loop(1, 0.1);
+    req.steps[0].image_type = ImageType::Dark;
+    refused(b.runs.start(req), "needs lights");
+    b.command("mount", DeviceCommand::Tracking { enabled: false })
+        .await;
+    refused(b.runs.start(open_loop(1, 0.1)), "tracking");
     b.rig.shutdown(Duration::from_secs(5));
 }
