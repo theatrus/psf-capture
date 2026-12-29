@@ -238,6 +238,49 @@ describe('the console', () => {
     expect(screen.getByText('Best focus 4,961')).toBeInTheDocument();
   });
 
+  it('measures filter pairs, reviews scatter and manages the shared offset policy', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['wheel', 'focuser'] };
+    const wheel: DeviceSummary = {
+      ...focuser, id: 'wheel', class: 'filter_wheel',
+      state: { class: 'filter_wheel', slots: ['L', 'Ha', 'OIII'], current: 2, moving: false },
+    };
+    open('/focus', [main, focuser, wheel]);
+    await userEvent.click(screen.getByText('Filter offsets'));
+    await userEvent.selectOptions(screen.getByLabelText('Pairs'), '3');
+    await userEvent.click(screen.getByRole('button', { name: 'Measure' }));
+    const request = { camera: 'main', seconds: 2, step: 100, side: 4, save: true };
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/offsets',
+      expect.objectContaining({ body: JSON.stringify({ action: 'measure', request, reference: 0, slot: 1, pairs: 3 }) }));
+    const offset = { mode: 'measure', reference: 'L', filter: 'Ha', pair: 3, pairs: 3, through: 'Ha' };
+    send({ type: 'autofocus', run: { ...focusRun({ stage: 'switching', filter: 'Ha' }), offset } });
+    expect(screen.getByText('Switching to Ha')).toBeVisible();
+    expect(screen.getByText('L → Ha · Pair 3/3 · Ha')).toBeVisible();
+    const update = (enabled: boolean) => send({ type: 'journal', entry: {
+      seq: 10 + Number(enabled), at_ms: 1_700_000_000_000, device: null,
+      record: { kind: 'filter_offsets_set', profiles: [{
+        request, wheel: 'wheel', focuser: 'focuser', slots: wheel.state?.class === 'filter_wheel' && wheel.state.slots,
+        enabled, reference: 0, estimates: [{ slot: 1, steps: 122, scatter: 2.4, samples: [{}, {}, {}] }],
+      }] },
+    } });
+    update(false);
+    send({ type: 'autofocus', run: { ...focusRun({ stage: 'measured', steps: 122, scatter: 2.4 }), offset } });
+    await userEvent.click(screen.getByText('Filter offsets · Off'));
+    expect(screen.getByText('122')).toBeVisible();
+    expect(screen.getByText('2.4')).toBeVisible();
+    expect(screen.getByLabelText('Reference')).toBeDisabled();
+    expect(screen.getByLabelText('Filter')).toHaveValue('2');
+    await userEvent.click(screen.getByRole('button', { name: 'Use offsets' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/offsets',
+      expect.objectContaining({ body: '{"action":"enable","camera":"main","enabled":true}' }));
+    update(true);
+    expect(screen.getByText('Filter offsets · On')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Clear offsets' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/autofocus/offsets',
+      expect.objectContaining({ body: '{"action":"clear","camera":"main"}' }));
+  });
+
   it('sets when autofocus starts by itself, and says why it did', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['focuser'] };

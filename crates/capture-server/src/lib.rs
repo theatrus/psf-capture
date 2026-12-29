@@ -19,6 +19,8 @@
 //! | `GET /api/v1/autofocus` | The autofocus run under way, or the last one |
 //! | `POST /api/v1/autofocus` | Start a run; the event stream carries its progress |
 //! | `POST /api/v1/autofocus/cancel` | End the run and put the focuser back |
+//! | `GET /api/v1/autofocus/offsets` | Filter references, paired samples and estimates |
+//! | `POST /api/v1/autofocus/offsets` | Measure, enable, disable or clear filter offsets |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
 //! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
@@ -351,6 +353,10 @@ pub fn router(state: AppState) -> Router {
         .route("/devices/{id}/commands", post(command))
         .route("/devices/{id}/frames/{frame}", get(frame))
         .route("/autofocus", get(autofocus).post(start_autofocus))
+        .route(
+            "/autofocus/offsets",
+            get(filter_offsets).post(change_offsets),
+        )
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
         .route("/targets", get(targets))
@@ -600,6 +606,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             devices: s.rig.summaries(),
             autofocus: s.focus.latest().map(Box::new),
             triggers: s.focus.triggers(),
+            offsets: s.focus.offsets(),
             centering: s.pointing.latest().map(Box::new),
             exposure_runs: s.exposures.latest(),
             sequences: s.exposures.sequences(),
@@ -719,6 +726,42 @@ async fn cancel_autofocus(State(s): State<AppState>) -> ApiResult<()> {
         )));
     }
     Ok(ok(()))
+}
+
+async fn filter_offsets(
+    State(s): State<AppState>,
+) -> ApiResponse<Vec<capture_types::FilterOffsets>> {
+    ok(s.focus.offsets())
+}
+
+async fn change_offsets(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::OffsetCommand>, JsonRejection>,
+) -> ApiResult<Option<AutofocusRun>> {
+    use capture_types::{OffsetCommand, PlanStage};
+    let Json(command) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let id = match &command {
+        OffsetCommand::Measure { request, .. } => &request.camera,
+        OffsetCommand::Enable { camera, .. } | OffsetCommand::Clear { camera } => camera,
+    };
+    let director = s.director.state();
+    if s.exposures.latest().iter().any(|r| {
+        &r.request.camera == id
+            && !r.stage.ended()
+            && !matches!(r.stage, ExposureStage::Paused { .. })
+    }) || director.camera.as_ref() == Some(id)
+        && director
+            .run
+            .is_some_and(|r| !r.stage.ended() && !matches!(r.stage, PlanStage::Paused { .. }))
+    {
+        return Err(ApiError::Device(DeviceError::Rejected(
+            "Pause the run first".into(),
+        )));
+    }
+    Ok(ok(s
+        .focus
+        .offset_command(command)
+        .map_err(ApiError::Device)?))
 }
 
 async fn triggers(State(s): State<AppState>) -> ApiResponse<Vec<AutofocusTriggers>> {
@@ -1982,6 +2025,21 @@ mod tests {
         let cancel = "/api/v1/autofocus/cancel";
         let (status, _) = call(&app, "POST", cancel, None).await;
         assert_eq!(status, StatusCode::CONFLICT, "nothing to cancel");
+        let offsets = "/api/v1/autofocus/offsets";
+        let (status, v) = call(&app, "GET", offsets, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["data"], json!([]));
+        let (status, v) = call(
+            &app,
+            "POST",
+            offsets,
+            Some(json!({"action":"enable","camera":"camera","enabled":true})),
+        )
+        .await;
+        assert_eq!(
+            (status, &v["code"]),
+            (StatusCode::CONFLICT, &json!("rejected"))
+        );
         let nonsense = json!({"camera": "camera", "seconds": 5.0, "step": 0});
         let (status, v) = call(&app, "POST", uri, Some(nonsense)).await;
         assert_eq!(
@@ -2214,6 +2272,7 @@ mod tests {
             ("GET", "/autofocus"),
             ("POST", "/autofocus"),
             ("PUT", "/autofocus/triggers"),
+            ("POST", "/autofocus/offsets"),
             ("GET", "/targets?name=M42"),
             ("GET", "/centering"),
             ("POST", "/centering"),

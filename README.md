@@ -434,6 +434,22 @@ curl -X PUT -H 'content-type: application/json' \
   the old focus. **Stop** ends the run and refuses the light.
 - The settings are kept across restarts.
 
+Under **Focus → Filter offsets**, choose a reference and one filter, then
+**Measure**. Each pair runs autofocus once through each filter. Start near
+focus. Measure 2–5 pairs at a time. The table shows the median shift in
+steps and its sample standard deviation over the last 20 pairs per filter.
+**Cancel & return** restores the starting filter and position. **Stop**
+ends motion immediately. Check both before continuing.
+
+Choose **Use offsets** after measuring every filter you plan to use.
+Manual AF, **Focus next** and automatic sweeps then use the reference.
+Each light checks the imaging filter and its absolute position against
+that reference. A missing offset, failed sweep, changed equipment or
+position mismatch blocks the light. The first light after a restart
+requires fresh reference focus. Pause to **Disable**, measure more pairs,
+or **Clear** the table before changing the reference or equipment.
+Use `GET /api/v1/autofocus/offsets` to review the individual pairs.
+
 A run's frames are saved in a folder of its own, unless **Save frames** is
 off or the request says `"save": false`:
 

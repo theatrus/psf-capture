@@ -457,7 +457,7 @@ pixels: number,
  * How long it took to settle. None if it did not in the time it
  * had.
  */
-settled_seconds: number | null, } | { "kind": "camera_turned", by: number | null, } | { "kind": "flip_rehearsal", report: FlipReport, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
+settled_seconds: number | null, } | { "kind": "filter_offsets_set", profiles: Array<FilterOffsets>, } | { "kind": "focus_shifted", camera: DeviceId, filter: string, position: number, steps: number, } | { "kind": "camera_turned", by: number | null, } | { "kind": "flip_rehearsal", report: FlipReport, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
 /**
  * The side it is on now.
  */
@@ -528,7 +528,7 @@ export type AutofocusReason = { "reason": "requested", } | { "reason": "no_run",
  * An autofocus run, as far as it has come. Once it has ended, this is its
  * report.
  */
-export type AutofocusRun = {
+export type AutofocusRun = { offset?: OffsetWork,
 /**
  * A guide failure always holds the next light, even on a routine sweep.
  */
@@ -569,7 +569,7 @@ not_saved: string | null,
  */
 reason: AutofocusReason | null, };
 
-export type AutofocusStage = { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "settling_guide", } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
+export type AutofocusStage = { "stage": "measured", steps: number, scatter: number, } | { "stage": "switching", filter: string, } | { "stage": "starting", } | { "stage": "measuring", position: number, } | { "stage": "checking", position: number, } | { "stage": "returning", reason: string, } | { "stage": "settling_guide", } | { "stage": "focused", position: number, hfr: number, } | { "stage": "failed", reason: string, position: number | null, } | { "stage": "cancelled", position: number | null, } | { "stage": "stopped", position: number | null, };
 
 /**
  * One position an autofocus run measured.
@@ -1020,7 +1020,7 @@ autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>,
+triggers: Array<AutofocusTriggers>, offsets: Array<FilterOffsets>,
 /**
  * The centring under way, or the last one.
  */
@@ -1050,7 +1050,7 @@ autofocus: AutofocusRun | null,
 /**
  * When autofocus starts by itself.
  */
-triggers: Array<AutofocusTriggers>,
+triggers: Array<AutofocusTriggers>, offsets: Array<FilterOffsets>,
 /**
  * The centring under way, or the last one.
  */
@@ -1171,6 +1171,24 @@ export type RotatorTravel = { min_degrees: number, max_degrees: number,
 reversed: boolean, };
 
 export type SkyAngle = { degrees: number, tolerance: number, };
+
+export type FilterOffsets = { request: AutofocusRequest, focuser: DeviceId, wheel: DeviceId, slots: Array<string>, reference: number, enabled: boolean, estimates: Array<OffsetEstimate>, };
+
+export type OffsetCommand = { "action": "measure", request: AutofocusRequest, reference: number, slot: number, pairs: number, } | { "action": "enable", camera: DeviceId, enabled: boolean, } | { "action": "clear", camera: DeviceId, };
+
+export type OffsetWork = { "mode": "measure", reference: string, filter: string, pair: number, pairs: number, through: string, } | { "mode": "apply", reference: string, imaging_slot: number, steps: number, reference_position: number | null, };
+
+export type OffsetEstimate = { slot: number, samples: Array<OffsetSample>,
+/**
+ * Median shift in steps. Positive means outward.
+ */
+steps: number,
+/**
+ * Sample standard deviation of the measured shifts in steps.
+ */
+scatter: number, };
+
+export type OffsetSample = { at_ms: number, reference_position: number, filter_position: number, reference_hfr: number, filter_hfr: number, };
 
 export type VerifyAngle = { started_at_ms: number, looks: number, };
 

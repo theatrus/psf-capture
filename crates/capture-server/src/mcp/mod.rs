@@ -149,6 +149,8 @@ enum Activity {
     Autofocus,
     /// When autofocus starts by itself, for each camera that has any.
     AutofocusTriggers,
+    /// Filter reference, measurements and active policy per camera.
+    FilterOffsets,
     /// The centring under way, or the last one, with each frame it took.
     Centering,
     /// The guiding under way, or the last one, with its newest steps.
@@ -245,6 +247,12 @@ struct LogArgs {
     level: Option<LogLevel>,
     /// How many lines, the newest ones. 100, if not given.
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OffsetArgs {
+    command: capture_types::OffsetCommand,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -421,6 +429,7 @@ impl Mcp {
             ("centering", "/centering"),
             ("autofocus", "/autofocus"),
             ("autofocus_triggers", "/autofocus/triggers"),
+            ("filter_offsets", "/autofocus/offsets"),
             ("psf_guard", "/director"),
             ("safety", "/safety"),
         ] {
@@ -458,6 +467,7 @@ impl Mcp {
         let path = match args.activity {
             Activity::Autofocus => "/autofocus",
             Activity::AutofocusTriggers => "/autofocus/triggers",
+            Activity::FilterOffsets => "/autofocus/offsets",
             Activity::Centering => "/centering",
             Activity::Guiding => "/guiding",
             Activity::ExposureRuns => "/exposures",
@@ -847,6 +857,19 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/autofocus", body).await
+    }
+
+    /// Measure 2–5 pairs of autofocus sweeps (reference and filter slots
+    /// count from zero), enable, disable or clear offsets. Pause first.
+    /// Measure moves the wheel and focuser. Use cancel_autofocus to return.
+    #[tool(annotations(destructive_hint = true))]
+    async fn set_filter_offsets(
+        &self,
+        Parameters(args): Parameters<OffsetArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/autofocus/offsets", Some(json_of(&args.command)))
+            .await
     }
 
     /// Ends the autofocus run and puts the focuser back.

@@ -1,6 +1,7 @@
 import type {
   AutofocusRequest,
   AutofocusRun,
+  OffsetCommand,
   AutofocusTriggers,
   Centering,
   CenteringRequest,
@@ -125,6 +126,13 @@ export const sendCommand = (id: DeviceId, command: DeviceCommand) =>
 /** Answers once the run has started; the stream carries the rest. */
 export const startAutofocus = (wanted: AutofocusRequest) =>
   request<AutofocusRun>('/autofocus', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(wanted),
+  });
+
+export const setOffsets = (wanted: OffsetCommand) =>
+  request<AutofocusRun | null>('/autofocus/offsets', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),

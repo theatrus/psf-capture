@@ -461,6 +461,7 @@
 @container page (max-width: 51.99rem) {
   .focus:has(.report) .focus-settings { display: contents; }
   .focus:has(.report) .focus-settings .triggers { grid-row: 3; }
+  .focus:has(.report) .focus-settings .offsets { grid-row: 4; }
 }
 
 @container (max-width: 36rem) {
@@ -1906,6 +1907,12 @@ dd {
 .focus-table {
   overflow: auto;
 }
+
+.offsets .focus-table table { width: 100%; }
+.offsets .focus-table :is(th, td):first-child { text-align: left; overflow-wrap: anywhere; }
+.offsets .focus-table :is(th, td):last-child { text-align: right; padding-right: 0; }
+.offsets .row { align-items: end; }
+.offsets .row > button { flex: 1 1 auto; }
 
 .focus-table table {
   margin-top: 0.4rem;

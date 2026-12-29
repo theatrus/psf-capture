@@ -101,11 +101,13 @@ fn tool_for(route: &str) -> &'static str {
         "POST /devices/{id}/commands" => "command_device",
         "GET /devices/{id}/frames/{run}-{sequence}" => "get_frame",
         "GET /autofocus"
+        | "GET /autofocus/offsets"
         | "GET /autofocus/triggers"
         | "GET /centering"
         | "GET /guiding"
         | "GET /exposures" => "get_activity",
         "POST /autofocus" => "start_autofocus",
+        "POST /autofocus/offsets" => "set_filter_offsets",
         "POST /autofocus/cancel" => "cancel_autofocus",
         "PUT /autofocus/triggers" => "set_autofocus_triggers",
         "GET /targets" => "search_targets",

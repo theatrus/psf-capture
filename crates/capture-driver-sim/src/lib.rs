@@ -29,11 +29,11 @@ pub const MAX_EXPOSURE_SECONDS: f64 = 3600.0;
 
 /// Where a simulated focuser's optics are, shared with a camera.
 #[derive(Debug, Clone, Default)]
-pub struct FocusLink(Arc<AtomicI32>);
+pub struct FocusLink(Arc<AtomicI32>, Arc<AtomicI32>);
 
 impl FocusLink {
     pub fn new(optics: i32) -> Self {
-        Self(Arc::new(AtomicI32::new(optics)))
+        Self(Arc::new(AtomicI32::new(optics)), Arc::default())
     }
 
     /// The optics' position, in focuser steps.
@@ -212,7 +212,11 @@ impl SimCamera {
     /// The star width added by defocus, as a standard deviation in pixels.
     fn blur(&self) -> f64 {
         self.defocus.as_ref().map_or(0.0, |d| {
-            f64::from(d.link.optics() - d.best).abs() * d.sigma_per_step
+            (f64::from(d.link.optics())
+                - f64::from(d.best)
+                - f64::from(d.link.1.load(Ordering::SeqCst)))
+            .abs()
+                * d.sigma_per_step
         })
     }
 
@@ -520,6 +524,7 @@ impl Driver for SimFocuser {
 
 /// A simulated filter wheel.
 pub struct SimFilterWheel {
+    shifts: Option<(FocusLink, Vec<i32>)>,
     slots: Vec<String>,
     current: u32,
     slot_time: Duration,
@@ -534,10 +539,21 @@ impl Default for SimFilterWheel {
 impl SimFilterWheel {
     pub fn new<S: Into<String>>(slots: impl IntoIterator<Item = S>) -> Self {
         Self {
+            shifts: None,
             slots: slots.into_iter().map(Into::into).collect(),
             current: 0,
             slot_time: Duration::from_millis(50),
         }
+    }
+
+    /// Set the shift in best focus introduced by each piece of glass.
+    pub fn with_focus_offsets(mut self, link: FocusLink, shifts: Vec<i32>) -> Self {
+        link.1.store(
+            shifts.first().copied().unwrap_or_default(),
+            Ordering::SeqCst,
+        );
+        self.shifts = Some((link, shifts));
+        self
     }
 
     /// How long the wheel takes per slot it turns through.
@@ -558,6 +574,12 @@ impl SimFilterWheel {
         let turns = (slot + count - self.current) % count;
         std::thread::sleep(self.slot_time.saturating_mul(turns));
         self.current = slot;
+        if let Some((link, shifts)) = &self.shifts {
+            link.1.store(
+                shifts.get(slot as usize).copied().unwrap_or_default(),
+                Ordering::SeqCst,
+            );
+        }
         Ok(())
     }
 }

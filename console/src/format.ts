@@ -98,7 +98,7 @@ export function commandText(sent: DeviceCommand): string {
   }
 }
 
-export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'failed', 'cancelled', 'stopped'].includes(stage);
+export const focusEnded = ({ stage }: AutofocusStage) => ['focused', 'measured', 'failed', 'cancelled', 'stopped'].includes(stage);
 
 /** Where an autofocus run stands, and the notice it deserves. */
 export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 'error' } {
@@ -110,6 +110,10 @@ export function focusStage(at: AutofocusStage): { text: string; tone?: 'good' | 
       return { text: `Measuring at ${at.position}` };
     case 'checking':
       return { text: `Checking focus at ${at.position}` };
+    case 'measured':
+      return { text: `Offset ${at.steps} steps · Scatter ${at.scatter.toFixed(1)}`, tone: 'good' };
+    case 'switching':
+      return { text: `Switching to ${at.filter}` };
     case 'settling_guide':
       return { text: 'Settling guider' };
     case 'returning':
@@ -385,6 +389,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line('Mount position lost', true)
         : line(`Mount position ${state}`);
     }
+    case 'filter_offsets_set':
+      return line(record.profiles.length
+        ? `Filter offsets · ${record.profiles.map((p) => p.request.camera + (p.enabled ? ' on' : ' off')).join(' · ')}`
+        : 'Filter offsets cleared');
+    case 'focus_shifted':
+      return line(`${record.camera} · ${record.filter} · Offset ${record.steps} · Position ${record.position}`);
     case 'autofocus_started': {
       const { focuser, position, reason } = record;
       const trigger = reason ? ` · ${focusReason(reason)}` : '';

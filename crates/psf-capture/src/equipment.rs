@@ -380,7 +380,7 @@ impl Parts {
             SIM_FOCUSER_START,
             SIM_FOCUSER_MAX,
             SIM_FOCUSER_BACKLASH,
-            link,
+            link.clone(),
         );
         let backlash = BacklashConfig {
             approach: FocusDirection::Outward,
@@ -394,7 +394,13 @@ impl Parts {
         add("guide-camera", Box::new(guide.in_real_time()))?;
         add("main-camera", Box::new(main.in_real_time()))?;
         add("focuser", Box::new(focuser))?;
-        add("filter-wheel", Box::<SimFilterWheel>::default())?;
+        add(
+            "filter-wheel",
+            Box::new(
+                SimFilterWheel::default()
+                    .with_focus_offsets(link, vec![0, 100, -50, 150, 200, 75, -80]),
+            ),
+        )?;
         Ok(())
     }
 }

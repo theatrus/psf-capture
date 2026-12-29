@@ -11,6 +11,7 @@ mod camera;
 mod director;
 mod flip;
 mod mount_limits;
+mod offsets;
 mod rotation;
 mod safety;
 mod setup;
@@ -19,6 +20,7 @@ pub use camera::*;
 pub use director::*;
 pub use flip::*;
 pub use mount_limits::*;
+pub use offsets::*;
 pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
@@ -706,9 +708,13 @@ pub enum MountMotion {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
     /// A local travel constraint stopped continued tracking.
-    MountLimit { reason: String },
+    MountLimit {
+        reason: String,
+    },
     /// The daemon started.
-    Started { version: String },
+    Started {
+        version: String,
+    },
     /// The daemon is stopping, cleanly.
     Stopping {},
     /// Someone changed which equipment the rig has. The devices are added
@@ -717,7 +723,9 @@ pub enum JournalRecord {
     /// Someone changed what watches the weather and the roof.
     SafetyChanged {},
     /// A source says that it is safe, or safe again.
-    SourceSafe { source: String },
+    SourceSafe {
+        source: String,
+    },
     /// A source is unsafe, or can no longer be believed.
     SourceUnsafe {
         source: String,
@@ -737,26 +745,42 @@ pub enum JournalRecord {
         seconds: Option<f64>,
     },
     /// Someone has a source count as unsafe, to see what the rig does.
-    SafetyDrilled { source: String },
+    SafetyDrilled {
+        source: String,
+    },
     /// A roof is about to be told to close. Written before it is.
-    RoofClosing { roof: String },
+    RoofClosing {
+        roof: String,
+    },
     /// Someone answers for a source until then, in milliseconds since the
     /// Unix epoch, whatever it says.
-    SafetyOverridden { source: String, until_ms: u64 },
+    SafetyOverridden {
+        source: String,
+        until_ms: u64,
+    },
     /// Nobody does any more.
-    SafetyOverrideEnded { source: String },
+    SafetyOverrideEnded {
+        source: String,
+    },
     /// Someone paired the rig with a PSF Guard, whose plans it now gets.
-    DirectorPaired { address: String },
+    DirectorPaired {
+        address: String,
+    },
     /// Someone ended that.
     DirectorUnpaired {},
     /// The rig began to carry out PSF Guard's plan.
     PlanStarted {},
     /// The operator has the equipment between planned lights.
-    PlanPaused { reason: Option<String> },
+    PlanPaused {
+        reason: Option<String>,
+    },
     /// The plan goes on after a pause or a daemon restart.
     PlanResumed {},
     /// It ended, after so many frames.
-    PlanEnded { reason: String, taken: u32 },
+    PlanEnded {
+        reason: String,
+        taken: u32,
+    },
     /// A frame of the plan is on the disk. PSF Guard knows it by its id.
     PlanFrame {
         capture_id: String,
@@ -765,7 +789,10 @@ pub enum JournalRecord {
         file: String,
     },
     /// PSF Guard did not want a frame. It stays where it is.
-    UploadRefused { file: String, reason: String },
+    UploadRefused {
+        file: String,
+        reason: String,
+    },
     /// The daemon was gone, so its watchdog stopped the mount.
     WatchdogStopped {
         /// What it was to end.
@@ -787,9 +814,14 @@ pub enum JournalRecord {
     },
     /// A command is about to go to the device. Written before it is sent;
     /// if the write fails, the command is not sent.
-    CommandIssued { command: DeviceCommand },
+    CommandIssued {
+        command: DeviceCommand,
+    },
     /// How the command written at `issued` ended.
-    CommandFinished { issued: u64, outcome: Outcome },
+    CommandFinished {
+        issued: u64,
+        outcome: Outcome,
+    },
     /// A frame is on the disk, in full. The exposure was written at
     /// `issued`.
     FrameSaved {
@@ -805,7 +837,10 @@ pub enum JournalRecord {
     },
     /// A diagnostic guide frame is about to be saved. Only this command's
     /// final FrameSaved record is eligible for History.
-    GuideEvidence { lost_at_ms: u64, reason: String },
+    GuideEvidence {
+        lost_at_ms: u64,
+        reason: String,
+    },
     /// The temporary file had no verified receipt. It must not be counted.
     FrameInterrupted {
         issued: u64,
@@ -813,10 +848,14 @@ pub enum JournalRecord {
         reason: String,
     },
     /// The device's connection changed.
-    ConnectionChanged { connection: Connection },
+    ConnectionChanged {
+        connection: Connection,
+    },
     /// How far a mount's position can be trusted changed, or it was lost
     /// as the daemon connected.
-    PositionStateChanged { position_state: PositionState },
+    PositionStateChanged {
+        position_state: PositionState,
+    },
     /// An autofocus run is about to start, with its focuser at `position`.
     /// If the daemon stops during the run, that is where it was.
     AutofocusStarted {
@@ -828,10 +867,14 @@ pub enum JournalRecord {
         reason: Option<AutofocusReason>,
     },
     /// A run ended. This is its report.
-    AutofocusFinished { run: Box<AutofocusRun> },
+    AutofocusFinished {
+        run: Box<AutofocusRun>,
+    },
     /// Someone changed when autofocus starts by itself. These are the
     /// settings of every camera that has any.
-    AutofocusTriggersSet { triggers: Vec<AutofocusTriggers> },
+    AutofocusTriggersSet {
+        triggers: Vec<AutofocusTriggers>,
+    },
     /// A run was due before a light, but could not start. The light was
     /// taken without it.
     AutofocusSkipped {
@@ -845,7 +888,9 @@ pub enum JournalRecord {
         mount: DeviceId,
     },
     /// A centring ended. This is its report.
-    CenteringFinished { centering: Box<Centering> },
+    CenteringFinished {
+        centering: Box<Centering>,
+    },
     /// Guiding is about to start.
     GuidingStarted {
         request: GuideRequest,
@@ -866,10 +911,23 @@ pub enum JournalRecord {
         /// had.
         settled_seconds: Option<f64>,
     },
+    FilterOffsetsSet {
+        profiles: Vec<FilterOffsets>,
+    },
+    FocusShifted {
+        camera: DeviceId,
+        filter: String,
+        position: i32,
+        steps: i32,
+    },
     /// The camera angle may have changed. Older guide calibrations no longer apply.
-    CameraTurned { by: Option<f64> },
+    CameraTurned {
+        by: Option<f64>,
+    },
     /// Outcome or progress of an attended flip.
-    FlipRehearsal { report: Box<FlipReport> },
+    FlipRehearsal {
+        report: Box<FlipReport>,
+    },
     /// A run had its mount change sides of the pier, and its target is
     /// centred again.
     MeridianFlipped {
@@ -879,10 +937,14 @@ pub enum JournalRecord {
         pier_side: PierSide,
     },
     /// Guiding ended. This is how it stood, without its steps.
-    GuidingFinished { guiding: Box<Guiding> },
+    GuidingFinished {
+        guiding: Box<Guiding>,
+    },
     /// An exposure run as it stands: when it starts, after each frame, and
     /// when it pauses, goes on or ends.
-    ExposureRun { run: Box<ExposureRun> },
+    ExposureRun {
+        run: Box<ExposureRun>,
+    },
     /// A solved light missed its intended target. The next light waits
     /// for centering. The original file stays on disk.
     PointingDrift {
@@ -987,6 +1049,9 @@ pub enum AutofocusReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AutofocusRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub offset: Option<OffsetWork>,
     /// A guide failure always holds the next light, even on a routine sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1024,18 +1089,35 @@ pub struct AutofocusRun {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum AutofocusStage {
+    /// A calibration restored the original equipment settings.
+    Measured {
+        steps: i32,
+        scatter: f64,
+    },
+    Switching {
+        filter: String,
+    },
     /// Measuring the stars where the focuser is.
     Starting {},
     /// Measuring the curve; now at, or on the way to, `position`.
-    Measuring { position: i32 },
+    Measuring {
+        position: i32,
+    },
     /// Looking whether the stars are small at the curve's lowest point.
-    Checking { position: i32 },
+    Checking {
+        position: i32,
+    },
     /// Going back to where it started.
-    Returning { reason: String },
+    Returning {
+        reason: String,
+    },
     /// Reacquiring the guide star after an off-axis focus sweep.
     SettlingGuide {},
     /// Done: the focuser is at best focus.
-    Focused { position: i32, hfr: f64 },
+    Focused {
+        position: i32,
+        hfr: f64,
+    },
     /// No best focus was found. `position` is where the focuser is now:
     /// back where it started, unless `reason` says otherwise.
     Failed {
@@ -1043,9 +1125,13 @@ pub enum AutofocusStage {
         position: Option<i32>,
     },
     /// Someone cancelled it, so the focuser was sent back.
-    Cancelled { position: Option<i32> },
+    Cancelled {
+        position: Option<i32>,
+    },
     /// Someone stopped the equipment. The focuser was left where it was.
-    Stopped { position: Option<i32> },
+    Stopped {
+        position: Option<i32>,
+    },
 }
 
 impl AutofocusStage {
@@ -1053,6 +1139,7 @@ impl AutofocusStage {
         matches!(
             self,
             Self::Focused { .. }
+                | Self::Measured { .. }
                 | Self::Failed { .. }
                 | Self::Cancelled { .. }
                 | Self::Stopped { .. }
@@ -1740,6 +1827,8 @@ pub enum EventKind {
         autofocus: Option<Box<AutofocusRun>>,
         /// When autofocus starts by itself.
         triggers: Vec<AutofocusTriggers>,
+        #[serde(default)]
+        offsets: Vec<FilterOffsets>,
         /// The centring under way, or the last one.
         centering: Option<Box<Centering>>,
         /// Each camera's exposure run: the one under way, or the last one.

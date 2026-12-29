@@ -1,5 +1,5 @@
 import { EVENTS_URL, getJournal, getSession, signIn, signOut } from './client';
-import type { AutofocusRun, AutofocusTriggers, Centering, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
+import type { AutofocusRun, AutofocusTriggers, FilterOffsets, Centering, DeviceSummary, DirectorState, ExposureRun, SavedSequence, Guiding, JournalEntry, RigEvent, SafetyState, Session, SignIn } from './types';
 
 /** `live`: the stream is open. `reconnecting`: it dropped, and what is
  *  shown may be old. */
@@ -18,6 +18,7 @@ export interface RigState {
   autofocus: AutofocusRun | null;
   /** When runs start by themselves, for each camera that has any. */
   triggers: readonly AutofocusTriggers[];
+  offsets: readonly FilterOffsets[];
   /** The centring under way, or the last one. */
   centering: Centering | null;
   /** Each camera's exposure run: the one under way, or the last one. */
@@ -52,6 +53,7 @@ const EMPTY: RigState = {
   devices: [],
   autofocus: null,
   triggers: [],
+  offsets: [],
   centering: null,
   exposureRuns: [],
   sequences: [],
@@ -193,11 +195,14 @@ export class RigStore {
 
   private apply(event: RigEvent, run: string) {
     if (event.type === 'journal') {
+      if (event.version > this.version && event.entry.record.kind === 'filter_offsets_set') {
+        this.set({ offsets: event.entry.record.profiles });
+      }
       this.addEntries([event.entry]);
     } else if (event.type === 'snapshot') {
       this.version = event.version;
       const { devices, autofocus, triggers, centering, exposure_runs: exposureRuns, guiding, director, safety } = event;
-      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
+      this.set({ run, loaded: true, devices, autofocus, triggers, centering, exposureRuns, offsets: event.offsets ?? [], sequences: event.sequences ?? [], siteConfigured: !!event.site_configured, guiding, director, safety });
       void this.loadJournal();
       return;
     } else if (event.version > this.version) {

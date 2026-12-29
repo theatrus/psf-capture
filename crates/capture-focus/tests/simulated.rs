@@ -21,6 +21,7 @@ struct Setup {
     max: i32,
     approach: FocusDirection,
     real_time: bool,
+    shift: i32,
     images: Option<Arc<dyn Images>>,
 }
 
@@ -31,6 +32,7 @@ impl Default for Setup {
             max: 10_000,
             approach: FocusDirection::Outward,
             real_time: false,
+            shift: 0,
             images: None,
         }
     }
@@ -40,10 +42,39 @@ struct Bench {
     rig: Arc<Rig>,
     focus: Arc<Autofocus>,
     link: FocusLink,
+    wheel_fault: Arc<AtomicUsize>,
 }
 
 fn id(id: &str) -> DeviceId {
     DeviceId::new(id)
+}
+
+struct Wheel(SimFilterWheel, Arc<AtomicUsize>);
+impl capture_device::Driver for Wheel {
+    fn info(&self) -> capture_device::DriverInfo {
+        self.0.info()
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        let mut state = self.0.state()?;
+        if self.1.load(Ordering::SeqCst) == 1
+            && let DeviceState::FilterWheel(w) = &mut state
+        {
+            w.current = None;
+        }
+        Ok(state)
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &capture_device::Interrupt,
+    ) -> Result<(), DeviceError> {
+        if self.1.load(Ordering::SeqCst) == 2
+            && matches!(command, DeviceCommand::SelectFilter { .. })
+        {
+            return Err(DeviceError::Failed("Jammed filter".into()));
+        }
+        self.0.command(command, interrupt)
+    }
 }
 
 impl Setup {
@@ -68,7 +99,11 @@ impl Setup {
             Some(images) => Rig::saving(Arc::new(Journal::in_memory().unwrap()), images),
             None => Rig::in_memory().unwrap(),
         };
-        let wheel = SimFilterWheel::new(["L", "R"]);
+        let wheel_fault = Arc::new(AtomicUsize::new(0));
+        let wheel = Wheel(
+            SimFilterWheel::new(["L", "R"]).with_focus_offsets(link.clone(), vec![0, self.shift]),
+            wheel_fault.clone(),
+        );
         for (name, driver) in [
             (
                 "camera",
@@ -91,6 +126,7 @@ impl Setup {
         Bench {
             focus: Arc::new(Autofocus::new(rig.clone())),
             rig,
+            wheel_fault,
             link,
         }
     }
@@ -542,6 +578,180 @@ async fn a_disk_that_fails_does_not_stop_the_run() {
     let saved = report.frames.iter().filter(|f| f.file.is_some());
     assert_eq!(saved.count(), 2);
     assert!(report.frames.iter().all(|f| f.stats.is_some()));
+}
+
+fn pair() -> OffsetCommand {
+    OffsetCommand::Measure {
+        request: request(5., 100),
+        reference: 0,
+        slot: 1,
+        pairs: 2,
+    }
+}
+
+impl Bench {
+    fn filter(&self) -> Option<u32> {
+        match self.rig.get("wheel").unwrap().snapshot().state {
+            Some(DeviceState::FilterWheel(w)) => w.current,
+            _ => None,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_measure_then_apply_the_same_reference_after_requested_manual_and_automatic_af() {
+    let dir = tempfile::tempdir().unwrap();
+    let bench = Setup {
+        shift: 120,
+        images: Some(Arc::new(ImageFolder::open(dir.path(), 0).unwrap())),
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    let start = bench.position();
+    bench.focus.offset_command(pair()).unwrap();
+    let run = bench.ended().await;
+    let AutofocusStage::Measured { steps, scatter } = run.stage else {
+        panic!("{run:?}")
+    };
+    assert!(
+        (steps - 120).abs() < 25 && scatter < 20.,
+        "{steps} +/- {scatter}"
+    );
+    assert_eq!(bench.filter(), Some(0));
+    assert_eq!(bench.position(), start);
+    let saved = bench.focus.offsets();
+    assert_eq!(saved[0].estimates[0].samples.len(), 2);
+    assert!(!saved[0].enabled);
+    assert_eq!(Autofocus::new(bench.rig.clone()).offsets(), saved);
+    bench
+        .focus
+        .offset_command(OffsetCommand::Enable {
+            camera: id("camera"),
+            enabled: true,
+        })
+        .unwrap();
+    bench
+        .command("wheel", DeviceCommand::SelectFilter { slot: 1 })
+        .await
+        .unwrap();
+    let camera = bench.rig.get("camera").unwrap();
+    let stops = camera.stops();
+    bench
+        .focus
+        .requested(request(5., 100), stops)
+        .await
+        .unwrap();
+    let done = bench.ended().await;
+    assert_eq!(done.filter.as_deref(), Some("R"));
+    let Some(OffsetWork::Apply {
+        reference_position: Some(base),
+        ..
+    }) = done.offset
+    else {
+        panic!()
+    };
+    assert_eq!(bench.position(), base + steps);
+    assert!(bench.link.optics().abs_diff(BEST + 120) < 30);
+    assert_eq!(bench.filter(), Some(1));
+    // A filter change uses the stored anchor without accumulating shifts.
+    for slot in [0, 1, 0, 1] {
+        bench
+            .command("wheel", DeviceCommand::SelectFilter { slot })
+            .await
+            .unwrap();
+        assert!(bench.light().await.is_none());
+        assert_eq!(
+            bench.position(),
+            if slot == 0 { base } else { base + steps }
+        );
+    }
+    bench.focus.start(request(5., 100)).unwrap();
+    let run = bench.ended().await;
+    assert!(matches!(run.stage, AutofocusStage::Focused { .. }));
+    assert!(matches!(run.offset, Some(OffsetWork::Apply { .. })));
+    assert_eq!(bench.filter(), Some(1));
+    // A new process must measure a fresh base before a light.
+    let again = Autofocus::new(bench.rig.clone());
+    let before = bench.position();
+    bench.wheel_fault.store(2, Ordering::SeqCst);
+    let rejected = again.command(&id("camera"), light(5.)).await.unwrap_err();
+    assert!(rejected.to_string().contains("Jammed filter"), "{rejected}");
+    assert_eq!(bench.position(), before);
+    assert_eq!(bench.filter(), Some(1));
+    bench.wheel_fault.store(0, Ordering::SeqCst);
+    again.command(&id("camera"), light(5.)).await.unwrap();
+    assert!(matches!(
+        again.latest().unwrap().reason,
+        Some(AutofocusReason::NoRun {})
+    ));
+    assert_eq!(bench.filter(), Some(1));
+    assert!(bench.link.optics().abs_diff(BEST + 120) < 30);
+    assert!(bench.free());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_fail_on_unknown_filter_and_never_count_a_jammed_pair() {
+    let bench = Setup::default().build().await;
+    bench.wheel_fault.store(1, Ordering::SeqCst);
+    bench
+        .command("wheel", DeviceCommand::SelectFilter { slot: 1 })
+        .await
+        .unwrap();
+    assert!(
+        bench
+            .focus
+            .offset_command(pair())
+            .unwrap_err()
+            .to_string()
+            .contains("Unknown filter")
+    );
+    bench.wheel_fault.store(0, Ordering::SeqCst);
+    bench
+        .command("wheel", DeviceCommand::SelectFilter { slot: 1 })
+        .await
+        .unwrap();
+    bench.wheel_fault.store(2, Ordering::SeqCst);
+    bench.focus.offset_command(pair()).unwrap();
+    let run = bench.ended().await;
+    assert!(
+        matches!(run.stage,AutofocusStage::Failed{ref reason,..} if reason.contains("Jam")),
+        "{run:?}"
+    );
+    assert!(bench.focus.offsets().is_empty());
+    assert_eq!(bench.filter(), Some(1));
+    assert!(bench.free());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_cancel_restores_the_wheel_and_rejects_partial_calibration() {
+    let bench = Setup {
+        real_time: true,
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    bench
+        .command("wheel", DeviceCommand::SelectFilter { slot: 1 })
+        .await
+        .unwrap();
+    let at = bench.position();
+    bench.focus.offset_command(pair()).unwrap();
+    bench
+        .until(|r| r.offset.is_some() && bench.filter() == Some(0))
+        .await;
+    assert!(bench.focus.cancel());
+    let run = bench.ended().await;
+    assert!(
+        matches!(run.stage, AutofocusStage::Cancelled { .. }),
+        "{run:?}"
+    );
+    assert!(bench.focus.offsets().is_empty());
+    assert_eq!(bench.filter(), Some(1));
+    assert_eq!(bench.position(), at);
+    bench.rig.shutdown(Duration::from_secs(5));
 }
 
 fn triggers() -> AutofocusTriggers {

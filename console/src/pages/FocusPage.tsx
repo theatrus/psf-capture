@@ -3,6 +3,8 @@ import { cancelAutofocus, startAutofocus } from '../api/client';
 import type { AutofocusRun, DeviceSummary } from '../api/types';
 import FocusChart, { FocusTable } from '../components/FocusChart';
 import FocusTriggers from '../components/FocusTriggers';
+import OffsetSettings from '../components/OffsetSettings';
+import { planEnded } from '../plan';
 import FocusFields from '../components/FocusFields';
 import { useFocusSettings } from '../hooks/useFocusSettings';
 import { focusReason, focusStage, focusEnded, runEnded } from '../format';
@@ -10,14 +12,15 @@ import { useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
 function StartForm({ cameras }: { cameras: DeviceSummary[] }) {
-  const { autofocus, exposureRuns } = useRig();
+  const { autofocus, exposureRuns, director } = useRig();
   const previous = cameras.find((c) => c.id === autofocus?.request.camera);
   const [camera, setCamera] = useState(previous?.id ?? cameras[0].id);
   const settings = useFocusSettings(camera);
   const { sending, error, send } = useSend();
   const { request, problem } = settings;
   const complete = !problem;
-  const active = exposureRuns.some((r) => r.request.camera === camera && !runEnded(r.stage) && r.stage.stage !== 'paused');
+  const plan = director?.camera === camera && director.run;
+  const active = !!(plan && !planEnded(plan.stage) && plan.stage.stage !== 'paused') || exposureRuns.some((r) => r.request.camera === camera && !runEnded(r.stage) && r.stage.stage !== 'paused');
   return (
     <div className="focus-settings">
       <form
@@ -53,6 +56,7 @@ function StartForm({ cameras }: { cameras: DeviceSummary[] }) {
         )}
       </form>
       <FocusTriggers key={camera} request={request} complete={complete} />
+      <OffsetSettings request={request} active={active} complete={complete} />
     </div>
   );
 }
@@ -78,11 +82,12 @@ function Cancel() {
 function Report({ run }: { run: AutofocusRun }) {
   const { curve, start_hfr, filter, temperature_c, stage, folder, not_saved, reason } = run;
   const started = new Date(run.started_at_ms);
+  const offset = run.offset;
   const facts: [string, string][] = [
     ['Started', `${started.toLocaleString()}, at ${run.start_position}`],
     ...(reason ? [['Trigger', focusReason(reason)] as [string, string]] : []),
     ...(start_hfr !== null ? [['Initial HFR', `${start_hfr.toFixed(2)} px`] as [string, string]] : []),
-    ...(stage.stage === 'focused' ? [['Final HFR', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
+    ...(stage.stage === 'focused' ? [[offset?.mode === 'apply' ? 'Reference HFR' : 'Final HFR', `${stage.hfr.toFixed(2)} px`] as [string, string]] : []),
     ...(curve
       ? ([
           [
@@ -104,8 +109,17 @@ function Report({ run }: { run: AutofocusRun }) {
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {offset?.mode === 'measure' && (
+        <p className="muted">
+          {offset.reference} → {offset.filter} · Pair {offset.pair}/{offset.pairs}
+          {!focusEnded(stage) && ` · ${offset.through}`}
+        </p>
+      )}
+      {offset?.mode === 'apply' && (
+        <p className="muted">Reference {offset.reference} · Offset {offset.steps} steps</p>
+      )}
       {reason && !focusEnded(stage) && (
-        <p className="muted">{reason.reason === 'requested' ? 'Cancel to pause the run.' : 'Light pending. Cancel to use the previous focus.'}</p>
+        <p className="muted">{reason.reason === 'requested' || offset ? 'Cancel to pause the run.' : 'Light pending. Cancel to use the previous focus.'}</p>
       )}
       {not_saved && (
         <p className="notice notice-error" role="status">

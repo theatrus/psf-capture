@@ -22,6 +22,7 @@
 //! the camera's [`AutofocusTriggers`] say it is due. The light waits for it
 //! in [`Autofocus::command`].
 
+mod offsets;
 mod report;
 mod triggers;
 
@@ -94,6 +95,8 @@ struct Latest {
     triggers: Vec<AutofocusTriggers>,
     /// What changed since each camera's last run.
     watches: HashMap<DeviceId, Watch>,
+    profiles: Vec<capture_types::FilterOffsets>,
+    anchors: HashMap<DeviceId, offsets::Anchor>,
 }
 
 fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
@@ -125,6 +128,7 @@ impl Autofocus {
             d.info().class == DeviceClass::Camera
                 && rig.behind(d.id(), DeviceClass::Focuser).is_some()
         });
+        let profiles = offsets::saved(&rig);
         let gates = cameras.map(|c| (c.id().clone(), tokio::sync::Mutex::new(c.analyses())));
         Self {
             gates: gates.collect(),
@@ -134,6 +138,8 @@ impl Autofocus {
                 end: None,
                 guider: None,
                 triggers,
+                profiles,
+                anchors: HashMap::new(),
                 watches,
             })),
             closing: watch::Sender::new(false),
@@ -303,6 +309,7 @@ impl Autofocus {
             }
             ready = ready => ready?,
         };
+        let _train = self.verified_train(id)?;
         let filter = filter_behind(&self.rig, id);
         let receipt = device
             .command_with_metadata(command, Some(stops), metadata)
@@ -317,9 +324,7 @@ impl Autofocus {
 
     /// A camera's triggers, if any is on.
     fn triggers_of(&self, camera: &DeviceId) -> Option<AutofocusTriggers> {
-        let latest = lock(&self.latest);
-        let mut of = latest.triggers.iter();
-        of.find(|t| t.request.camera == *camera && t.any()).cloned()
+        self.effective(camera)
     }
 
     /// Runs autofocus if it is due, and returns once it has ended. Fails if
@@ -371,12 +376,19 @@ impl Autofocus {
             }
             watch.due(&triggers, &conditions)
         };
-        let Some(reason) = due else { return Ok(()) };
+        let offsets = self.active_offsets(id).is_some();
+        let need_base = offsets && !lock(&self.latest).anchors.contains_key(id);
+        let Some(reason) = due.or_else(|| need_base.then_some(AutofocusReason::NoRun {})) else {
+            return self.shift(id, stops).await;
+        };
         tracing::info!(camera = %id, ?reason, "autofocus is due");
         let run = match self.begin(triggers.request, Some(reason.clone()), Some(stops)) {
             Ok((_, run)) => run,
             // the rig's lights go on, and the next one tries again
             Err(e) => {
+                if offsets {
+                    return Err(e);
+                }
                 tracing::warn!(error = %e, "autofocus could not start");
                 let record = JournalRecord::AutofocusSkipped {
                     camera: id.clone(),
@@ -398,6 +410,15 @@ impl Autofocus {
                 stage: AutofocusStage::Stopped { .. },
                 ..
             })) => Err(stopped()),
+            Ok(Some(AutofocusRun {
+                stage: AutofocusStage::Focused { .. },
+                ..
+            })) => Ok(()),
+            Ok(Some(AutofocusRun {
+                stage: AutofocusStage::Failed { reason, .. },
+                ..
+            })) if offsets => Err(DeviceError::Aborted(reason)),
+            _ if offsets => Err(DeviceError::Aborted("Check filter focus".into())),
             _ => Ok(()),
         }
     }
@@ -472,9 +493,17 @@ impl Autofocus {
         reason: Option<AutofocusReason>,
         stops: Option<u64>,
     ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
+        self.begin_with(request, reason, stops, None)
+    }
+    fn begin_with(
+        &self,
+        request: AutofocusRequest,
+        reason: Option<AutofocusReason>,
+        stops: Option<u64>,
+        measurement: Option<(u32, u32, u32)>,
+    ) -> Result<(AutofocusRun, JoinHandle<Option<AutofocusRun>>), DeviceError> {
         let (camera, focuser, step) = self.check(&request)?;
         let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
-        let filter = filter_behind(&self.rig, &request.camera);
 
         // held before the state is read, so it stays true
         let mut devices = vec![request.camera.clone(), focuser.id().clone()];
@@ -491,7 +520,12 @@ impl Autofocus {
                 at.max_position
             )));
         }
+        let filter = filter_behind(&self.rig, &request.camera);
+        let (offset_plan, offset) = self
+            .plan_offsets(&request, focuser.id(), measurement)?
+            .unzip();
         let run = AutofocusRun {
+            offset,
             guide_error: None,
             focuser: focuser.id().clone(),
             started_at_ms: now_ms(),
@@ -521,6 +555,7 @@ impl Autofocus {
             })?;
         lock(&self.latest).end = Some(claim.end());
         let sweep = Sweep {
+            offset_plan,
             results: camera.analyses(),
             ahead: at.approach.unwrap_or(FocusDirection::Outward).sign(),
             step,
@@ -645,6 +680,7 @@ fn last_run(rig: &Rig) -> Result<Option<AutofocusRun>, StoreError> {
         return Ok(None);
     };
     Ok(Some(AutofocusRun {
+        offset: None,
         guide_error: None,
         request,
         focuser,
@@ -680,6 +716,7 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, run: AutofocusRun) {
         let mut latest = lock(latest);
         latest.run = Some(run.clone());
         latest.end = None;
+        offsets::finished(&mut latest, &run);
         let watch = latest.watches.entry(run.request.camera.clone());
         watch.or_default().ran(conditions(&run, now_ms()));
     }
@@ -709,6 +746,7 @@ impl From<DeviceError> for Problem {
 
 /// A run under way.
 struct Sweep {
+    offset_plan: Option<offsets::Plan>,
     rig: Arc<Rig>,
     claim: Claim,
     latest: Arc<Mutex<Latest>>,
@@ -824,10 +862,7 @@ impl Sweep {
         let stage = match hold {
             Err(e) => self.guide_failed(e),
             Ok(hold) => {
-                let stage = match self.find().await {
-                    Ok((position, hfr)) => AutofocusStage::Focused { position, hfr },
-                    Err(Problem(reason)) => self.put_back(reason).await,
-                };
+                let stage = self.run_sweep().await;
                 match hold {
                     Some(hold) if self.claim.ending() != Ending::Stopped => {
                         self.stage(AutofocusStage::SettlingGuide {});
@@ -900,7 +935,7 @@ impl Sweep {
         let frame = self.expose(Purpose::Start).await?;
         self.run.start_hfr = self.measured(frame).await?.ok().map(|hfr| hfr.median);
 
-        let mut centre = self.run.start_position;
+        let mut centre = self.at.position;
         for again in [true, false] {
             self.walk(centre).await?;
             let curve = self.fit().ok_or_else(|| {

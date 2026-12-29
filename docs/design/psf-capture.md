@@ -2098,10 +2098,16 @@ Focus page or the API.
   directions. In a sweep of 100-step points there, HFR went from 3.77 to
   1.90 px in 31 s, with exposures of 2 s. The simulated blur is Gaussian. No run has been made
   with a real focuser or on real defocused stars.
-- **Still to do:** the replay corpus and the replay tool (step 1),
-  deleting old runs' frames, filter offsets and the autofocus filter,
-  turning the focuser's own temperature compensation off, pausing
-  guiding, the rest of step 6 (the HFR ceiling, temperature compensation
+- **Filter offsets.** The operator can measure 2–5 pairs per batch,
+  inspect the median shift and scatter and then enable the table. Manual,
+  queued and triggered sweeps focus through the reference. Other filters
+  use the reference position plus the measured shift. Capture checks the
+  original wheel, slots, focuser and final position before every light.
+  A restart discards the live reference position and keeps the measurements.
+  Off-axis guiding holds for focus and settles before the next light.
+- **Still to do** are the replay corpus and the replay tool (step 1),
+  deleting old runs' frames, turning the focuser's own temperature
+  compensation off, the rest of step 6 (the HFR ceiling, temperature compensation
   and the saved reference), and step 7.
 
 ## The console
