@@ -233,6 +233,7 @@ pub fn until_dawn(ms: u64) -> Timing {
         night: Some((0, now_ms() + ms)),
         longest_step: Duration::from_millis(50),
         back: Duration::from_millis(50),
+        look: Duration::from_secs(60),
     }
 }
 
@@ -273,6 +274,16 @@ impl Bench {
     }
 
     pub async fn session(mount: MountState, timing: Timing, goals: Vec<Goal>, focus: bool) -> Self {
+        Self::build(mount, timing, goals, focus, false).await
+    }
+
+    pub async fn build(
+        mount: MountState,
+        timing: Timing,
+        goals: Vec<Goal>,
+        focus: bool,
+        on_disk: bool,
+    ) -> Self {
         let with_rotator = goals.iter().any(|g| g.angle.is_some());
         let guard = Guard::start().await;
         {
@@ -323,7 +334,12 @@ impl Bench {
             ),
             ("guide", Box::new(guide)),
         ];
-        let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), folder);
+        let journal = if on_disk {
+            Journal::open(&data.path().join("journal.sqlite")).unwrap()
+        } else {
+            Journal::in_memory().unwrap()
+        };
+        let mut rig = Rig::saving(Arc::new(journal), folder);
         let clouds = Arc::new(AtomicBool::new(false));
         let sky = clouds.clone();
         let no_stars = Arc::new(AtomicBool::new(false));

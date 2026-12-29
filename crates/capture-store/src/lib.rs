@@ -417,10 +417,33 @@ fn kind_of(body: &str) -> String {
         .unwrap_or_default()
 }
 
-fn now_ms() -> u64 {
+/// UTC milliseconds shared by capture, the planner and the journal.
+pub fn now_ms() -> u64 {
+    #[cfg(feature = "simulated-time")]
+    if let Some((start, at)) = *CLOCK.lock().unwrap_or_else(|p| p.into_inner()) {
+        return start + at.elapsed().as_millis() as u64;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+// A dedicated test executable owns this process-wide wall clock. Leave
+// Instant, device interrupts and all I/O timeouts on the real clock.
+#[cfg(feature = "simulated-time")]
+static CLOCK: std::sync::Mutex<Option<(u64, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// Advance the synthetic sky and all UTC deadlines together.
+#[cfg(feature = "simulated-time")]
+pub fn advance_to(ms: u64) {
+    let mut clock = CLOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((start, at)) = *clock {
+        assert!(
+            ms >= start + at.elapsed().as_millis() as u64,
+            "clock went backwards"
+        );
+    }
+    *clock = Some((ms, std::time::Instant::now()));
 }
 
 #[cfg(test)]

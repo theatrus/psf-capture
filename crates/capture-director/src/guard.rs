@@ -1,10 +1,13 @@
 //! The downloaded plan stays useful offline only for the rig that started
 //! it. Check the values even on files rewritten with their old timestamp.
 
-use crate::{Director, Shared, kept};
+use crate::{Director, Shared, client::Trouble, kept};
+
 use capture_types::{MeridianFlip, MountLimits, Setup};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+
+pub(crate) const CHECK_CLOCK: &str = "Clock differs from PSF Guard. Check both clocks and refresh";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Bounds {
@@ -35,6 +38,29 @@ impl Director {
 }
 
 impl Shared {
+    /// The coordinator timestamps each status. Allow for travel in both
+    /// directions and 30 s of skew. A missing response cannot clear a trip.
+    pub(crate) fn compare_clock(
+        &self,
+        sent: u64,
+        server: u64,
+        received: u64,
+    ) -> Result<(), Trouble> {
+        const TOLERANCE: u64 = 30_000;
+        let wrong = server.saturating_add(TOLERANCE) < sent
+            || server > received.saturating_add(TOLERANCE)
+            || received.saturating_add(TOLERANCE) < sent;
+        let mut now = self.lock();
+        if wrong != now.kept.clock_wrong {
+            now.keep(|k| k.clock_wrong = wrong).map_err(|e| {
+                // Keep the in-memory guard active even if its write failed.
+                now.kept.clock_wrong = true;
+                Trouble::Odd(format!("Cannot save clock check. {e}"))
+            })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn bounds(&self) -> Bounds {
         let mut bounds = self
             .setup
@@ -97,7 +123,7 @@ impl Shared {
     }
 
     pub(crate) async fn invalid(self: &Arc<Self>) -> bool {
-        if self.remote_changed() {
+        if self.remote_changed() || self.lock().kept.clock_wrong {
             return true;
         }
         let saved = self

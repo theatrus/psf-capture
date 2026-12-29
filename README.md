@@ -304,6 +304,9 @@ the console's types after changing `capture-types` with the following command.
 UPDATE_TYPES=1 cargo test -p capture-types --features ts
 ```
 
+Run `python tools/check_nights.py` for a [72-hour simulated soak](docs/fault-tests.md).
+Use `--short` for the one-day CI exercise and `--seed` to replay a fault order.
+
 Run `python tools/check_director.py` for the [13 Director cases](docs/director-matrix.md).
 It checks simulated FITS uploads against the journal and coordinator receipts.
 
@@ -631,6 +634,9 @@ rig with it on the Plan page:
   turned on in the rig's setup, under **Plugins**.
 - A frame you reject in PSF Guard is not taken again. PSF Guard goes on
   counting it as one that waits to be judged.
+- A clock difference of more than 30 seconds on a status check blocks the
+  plan. Check the clocks on both computers and press **Refresh**. A restart
+  or outage cannot clear a known mismatch.
 - It goes on when PSF Guard cannot be reached, with the plan it has, for up
   to a day. What it took is told and sent afterwards.
 - What fails is tried again until dawn, since clouds pass. The mount stands

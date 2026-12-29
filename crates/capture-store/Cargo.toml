@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Only the isolated accelerated-night test sets this clock.
+simulated-time = []
+
 [dependencies]
 capture-types.workspace = true
 rusqlite.workspace = true

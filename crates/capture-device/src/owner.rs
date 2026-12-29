@@ -145,6 +145,8 @@ impl Shared {
 
 #[derive(Default)]
 struct Output {
+    /// The caller deadline and the portion available to the camera itself.
+    exposure: Option<(Instant, Duration)>,
     actor: Option<Box<capture_types::CommandActor>>,
     folder: Option<String>,
     metadata: Option<Box<Metadata>>,
@@ -553,6 +555,12 @@ impl DeviceHandle {
         let moves = command.moves();
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.deadline(&command);
+        if matches!(command, DeviceCommand::Expose { .. }) {
+            let end = Instant::now()
+                .checked_add(deadline)
+                .ok_or_else(|| DeviceError::Rejected("Exposure duration out of range".into()))?;
+            output.exposure = Some((end, self.config.command_deadline + command.duration()));
+        }
         let (reply, answer) = oneshot::channel();
         if matches!(command, DeviceCommand::Abort {}) {
             self.interrupt.raise();
@@ -1013,9 +1021,18 @@ impl Owner {
                         || self.interrupt.clone(),
                         |cancel| self.interrupt.including(cancel),
                     );
+                // A queue delay or a slow disk must not let a camera
+                // outlive its caller. Keep file publication on its own clock.
+                let (by, budget) = output.exposure.expect("exposure has a deadline");
+                let end = Instant::now().checked_add(budget).unwrap_or(by).min(by);
+                let interrupt = interrupt.until(end);
                 interrupt.check()?;
                 self.announce(&command);
-                self.driver.command(&command, &interrupt)?;
+                let outcome = self.driver.command(&command, &interrupt);
+                if interrupt.expired() {
+                    return Err(DeviceError::Failed("Exposure timed out".into()));
+                }
+                outcome?;
                 let object = match &command {
                     DeviceCommand::Expose { object, .. } => object.clone(),
                     _ => None,
@@ -1984,7 +2001,9 @@ mod tests {
             command: &DeviceCommand,
             interrupt: &Interrupt,
         ) -> Result<(), DeviceError> {
-            if command.duration() >= Duration::from_secs(60) {
+            if command.duration() >= Duration::from_secs(60)
+                || matches!(command,DeviceCommand::Expose{object:Some(name),..} if name=="stalled")
+            {
                 assert!(!interrupt.sleep(Duration::from_secs(20)), "never aborted");
                 return Err(DeviceError::Aborted("stopped".into()));
             }
@@ -2039,6 +2058,33 @@ mod tests {
         fn save_beside(&self, _: &str, _: &str, _: &[u8]) -> Result<Saved, String> {
             unreachable!("no operation runs here")
         }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_exposure_stops_without_cancelling_the_next_frame() {
+        let images = Arc::new(FakeImages::default());
+        let mut rig = Rig::saving(Arc::new(Journal::in_memory().unwrap()), images.clone());
+        rig.add(DeviceId::new("c"), Box::new(FakeCamera(None)), fast())
+            .unwrap();
+        let camera = rig.get("c").unwrap();
+        let light = |name: &str| DeviceCommand::Expose {
+            settings: None,
+            seconds: 0.02,
+            image_type: ImageType::Light,
+            save: true,
+            object: Some(name.into()),
+        };
+        let result = tokio::time::timeout(Duration::from_secs(5), camera.command(light("stalled")))
+            .await
+            .unwrap();
+        assert!(matches!(result,Err(DeviceError::Failed(e)) if e.contains("timed out")));
+        assert!(camera.summary().running.is_none());
+        assert!(camera.frame().is_none());
+        assert!(images.saw.lock().unwrap().is_empty());
+        assert_eq!(camera.stops(), 0);
+        camera.command(light("next")).await.unwrap();
+        assert_eq!(images.saw.lock().unwrap().len(), 1);
+        rig.shutdown(Duration::from_secs(2));
     }
 
     #[tokio::test]

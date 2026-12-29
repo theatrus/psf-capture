@@ -49,6 +49,8 @@ pub(crate) struct Kept {
     pub(crate) profile_id: Option<Uuid>,
     pub(crate) pairing: Option<Pairing>,
     pub(crate) settings: DirectorSettings,
+    /// A confirmed discrepancy needs a fresh coordinator reading, even after restart.
+    pub(crate) clock_wrong: bool,
     /// The work PSF Guard counts the rig as having.
     pub(crate) work: Option<Held>,
     /// Whose work and frames these are: PSF Guard's catalog, and the rig in

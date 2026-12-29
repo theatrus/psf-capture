@@ -44,8 +44,6 @@ pub(crate) const WAITS: [Duration; 5] = [
 ];
 /// The mount does not track through waits from this one on.
 const LONG: Duration = Duration::from_secs(60);
-/// How often a rig with nothing to take looks again.
-const LOOK: Duration = Duration::from_secs(60);
 /// How long to wait if a frame was not begun after all.
 const PAUSE: Duration = Duration::from_secs(1);
 /// Work is not begun this close to its end, in milliseconds.
@@ -313,7 +311,11 @@ impl Session {
         }) {
             tracing::error!(error = %e, "could not persist the stop for changed limits");
         }
-        let mut reason = String::from("Site or limits changed. Check setup");
+        let mut reason = String::from(if shared.lock().kept.clock_wrong {
+            crate::guard::CHECK_CLOCK
+        } else {
+            "Site or limits changed. Check setup"
+        });
         if owned && self.ops.recover().await.is_ok() && !self.ops.safety().state().acting {
             self.finish().await;
             if self.settings.park && !self.ops.mount_state().is_some_and(|m| m.parked) {
@@ -591,7 +593,11 @@ impl Session {
         }
         self.stage(PlanStage::Waiting { reason, until_ms });
         let next = until_ms.unwrap_or(self.night.dawn_ms);
-        let wait = LOOK.min(Duration::from_millis(next.saturating_sub(now_ms())));
+        let wait = self
+            .shared
+            .timing
+            .look
+            .min(Duration::from_millis(next.saturating_sub(now_ms())));
         let changed = self.shared.changed.notified();
         let safety = self.ops.safety().clone();
         tokio::select! {

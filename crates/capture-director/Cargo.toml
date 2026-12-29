@@ -33,7 +33,7 @@ capture-focus.workspace = true
 capture-guide.workspace = true
 capture-imaging.workspace = true
 capture-pointing.workspace = true
-capture-store.workspace = true
+capture-store = { workspace = true, features = ["simulated-time"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

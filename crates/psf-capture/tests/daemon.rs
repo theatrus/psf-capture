@@ -470,3 +470,55 @@ fn nothing_moves_under_a_roof_that_is_shut() {
     assert!(fake.mount(|m| !m.parked && !m.slewing() && !m.tracking));
     assert_eq!(sky.server.times("PUT closeshutter"), 0);
 }
+
+#[test]
+fn a_crash_during_a_light_keeps_only_saved_frames_until_manual_resume() {
+    let data = tempfile::tempdir().unwrap();
+    let start = || {
+        let daemon = Daemon::start(data.path(), &["--simulate", "--keep-free", "0"]);
+        daemon.until(|d| d.len() == 5 && connected(d));
+        daemon
+    };
+    let daemon = start();
+    let run = daemon.call(
+        "POST",
+        "/exposures",
+        Some(json!({
+            "camera":"main-camera","steps":[{"count":1,"seconds":0.1},{"count":1,"seconds":6.0}]
+        })),
+    );
+    daemon.until(|devices| {
+        devices.iter().any(|d| {
+            d["id"] == "main-camera"
+                && d["running"]["command"] == "expose"
+                && d["running"]["seconds"] == 6.0
+        })
+    });
+    daemon.crash();
+
+    let daemon = start();
+    let restored = daemon.call("GET", "/exposures", None);
+    assert_eq!(restored[0]["started_at_ms"], run["started_at_ms"]);
+    assert_eq!(restored[0]["stage"]["stage"], "paused", "{restored}");
+    assert_eq!(restored[0]["taken"], json!([1, 0]));
+    let first = daemon.call("GET", "/captures?camera=main-camera", None);
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    assert!(
+        daemon
+            .until(|_| true)
+            .iter()
+            .all(|d| d["running"].is_null() && d["held_by"].is_null())
+    );
+    daemon.call("POST", "/exposures/main-camera/resume", None);
+    wait("finish after restart", Duration::from_secs(60), || {
+        daemon.call("GET", "/exposures", None)[0]["stage"]["stage"] == "done"
+    });
+    let files = daemon.call("GET", "/captures?camera=main-camera", None);
+    assert_eq!(files.as_array().unwrap().len(), 2);
+    assert_eq!(files[1]["seq"], first[0]["seq"]);
+    assert_ne!(files[0]["record"]["file"], files[1]["record"]["file"]);
+    assert_eq!(
+        daemon.call("GET", "/exposures", None)[0]["taken"],
+        json!([1, 1])
+    );
+}

@@ -1048,3 +1048,69 @@ async fn restart_checks_the_original_limits_before_resuming() {
     b.director.close();
     b.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_discrepancy_blocks_plans_until_rechecked() {
+    let mut b = Bench::new(all_night(), goals()).await;
+    b.guard.said().skew_ms = 120_000;
+    assert!(
+        b.director
+            .refresh()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Clock")
+    );
+    refused(b.director.start(ATTENDED), "Clock");
+    b.guard.said().down = true;
+    b.restart(all_night()).await;
+    refused(b.director.start(ATTENDED), "Clock");
+    {
+        let mut said = b.guard.said();
+        said.down = false;
+        said.skew_ms = 0;
+    }
+    b.director.refresh().await.unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.until(waits_for_judgement).await;
+    b.guard.said().skew_ms = -90_000;
+    assert!(b.director.refresh().await.is_err());
+    let run = b.until(|r| r.stage.ended()).await;
+    assert!(
+        matches!(&run.stage,PlanStage::Stopped{reason} if reason.contains("Clock")),
+        "{run:?}"
+    );
+    assert!(b.mount().parked && !b.mount().tracking);
+    b.director.close();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unacknowledged_upload_retries_the_same_file() {
+    let mut first = goals().remove(0);
+    first.requested = 1;
+    let mut b = Bench::new(all_night(), vec![first]).await;
+    b.guard.said().lose_reply = true;
+    b.director.start(ATTENDED).unwrap();
+    b.until(waits_for_judgement).await;
+    b.heard(|s| s.images.len() == 1 && s.saved("first") == 1)
+        .await;
+    wait_for_disk(|| b.director.state().uploads.problem.is_some()).await;
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    let attempts = b.guard.said().posts.len();
+    assert!(attempts > 0);
+    assert_eq!(b.director.state().uploads.waiting, 1);
+    b.guard.said().lose_reply = false;
+    b.restart(all_night()).await;
+    b.director.refresh().await.unwrap();
+    b.emptied().await;
+    let said = b.guard.said();
+    assert!(said.posts.len() > attempts);
+    assert!(said.posts.iter().all(|hash| *hash == said.posts[0]));
+    assert_eq!(said.images.len(), 1);
+    assert_eq!(said.saved("first"), 1);
+    drop(said);
+    b.director.close();
+    b.rig.shutdown(Duration::from_secs(5));
+}

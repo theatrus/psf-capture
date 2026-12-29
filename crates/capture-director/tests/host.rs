@@ -41,6 +41,7 @@ impl Drop for Case {
                 "case":self.0, "passed":!std::thread::panicking(),
                 "run":self.run(), "journal":self.story(),
                 "events":said.events, "operations":said.operations, "handoff":said.back,
+                "upload_attempts":said.posts,"retired":said.retired,
                 "uploads":said.images.iter().map(|(name,bytes)|json!({"file":name,"bytes":bytes.len()})).collect::<Vec<_>>(),
                 "mount":self.mount(),
             });
@@ -121,6 +122,9 @@ async fn deferred_checkin() {
     b.director.stop().unwrap();
     b.until(|r| r.stage.ended()).await;
     assert_eq!(b.guard.said().saved("first"), 0);
+    // Only ledger check-ins are deferred here. A lost upload response
+    // is exercised separately in plan.rs.
+    b.emptied().await;
     b.restart(all_night()).await;
     b.guard.said().defer = false;
     b.director.refresh().await.unwrap();
@@ -131,6 +135,7 @@ async fn deferred_checkin() {
     b.director.refresh().await.unwrap();
     let said = b.guard.said();
     assert_eq!(said.events, events);
+    assert_eq!(said.posts.len(), 3);
     assert_eq!((said.saved("first"), said.saved("second")), (2, 1));
     assert_eq!(said.images.len(), 3);
     assert_eq!(frames(&b).len(), 3);
@@ -360,7 +365,11 @@ async fn constraint_change(name: &'static str) {
         ) && matches!(camera.summary().running, Some(DeviceCommand::Expose { .. }))
     })
     .await;
-    b.guard.said().down = true;
+    let allocation = {
+        let mut said = b.guard.said();
+        said.down = true;
+        said.work.as_ref().unwrap().0.clone()
+    };
     let began = std::time::Instant::now();
     if name == "meridian-change" {
         let saved = b.data.path().join("director.json");
@@ -411,11 +420,22 @@ async fn constraint_change(name: &'static str) {
     assert!(b.run().is_none());
     b.guard.said().down = false;
     b.director.refresh().await.unwrap();
-    b.heard(|s| !s.back.is_empty()).await;
+    b.heard(|s| s.retired.iter().any(|(id, _)| id == &allocation))
+        .await;
+    b.director.refresh().await.unwrap();
     assert!(b.mount().parked && !b.mount().tracking && frames(&b).is_empty());
     let said = b.guard.said();
     assert!(said.images.is_empty());
-    assert_eq!(said.back.len(), 1);
+    // The host may already have reconciled a previous allocation while
+    // refreshing its setup. Check the one actually interrupted in the field.
+    let ended: Vec<_> = said
+        .retired
+        .iter()
+        .filter(|(id, _)| id == &allocation)
+        .map(|(_, kind)| *kind)
+        .collect();
+    assert_eq!(ended, ["released"], "{:?}", said.retired);
+    assert!(said.work.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -82,6 +82,8 @@ pub struct Timing {
     pub longest_step: Duration,
     /// How long a daemon that is back waits before it goes on.
     pub back: Duration,
+    /// Maximum time between decisions for an idle planner.
+    pub look: Duration,
 }
 
 impl Default for Timing {
@@ -91,6 +93,7 @@ impl Default for Timing {
             night: None,
             longest_step: Duration::from_secs(600),
             back: Duration::from_secs(60),
+            look: Duration::from_secs(60),
         }
     }
 }
@@ -375,16 +378,23 @@ impl Shared {
             let revision = issued.map(|(issued, _)| issued.revision.clone());
             (status, revision, issued.map(|(_, tag)| tag.clone()))
         };
-        client
+        let sent = now_ms();
+        let received = client
             .status(
                 pairing,
                 profile,
                 self.session,
                 revision.as_deref(),
                 status,
-                now_ms(),
+                sent,
             )
             .await?;
+        if let Some(ms) = received {
+            self.compare_clock(sent, ms, now_ms())?;
+        }
+        if self.lock().kept.clock_wrong {
+            return Err(Trouble::Odd(guard::CHECK_CLOCK.into()));
+        }
         // the report's standing changes when someone accepts it over there,
         // which shows only in the plan
         let pulled = client.program(pairing, profile, tag.as_deref()).await?;
@@ -828,6 +838,9 @@ impl Shared {
 
     /// Whether the rig can begin a plan's frames with `camera`.
     fn ready(&self, camera: &DeviceId, settings: &DirectorSettings) -> Result<(), DeviceError> {
+        if self.lock().kept.clock_wrong {
+            return Err(rejected(guard::CHECK_CLOCK));
+        }
         self.rig.storage_clear(camera)?;
         if self.rig.behind(camera, DeviceClass::Mount).is_none() {
             return Err(rejected(format!("{camera} has no mount to point it")));

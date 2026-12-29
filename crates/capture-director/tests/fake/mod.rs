@@ -42,8 +42,10 @@ pub struct Said {
     /// Answers nothing sensible.
     pub down: bool,
     pub defer: bool,
+    pub skew_ms: i64,
     pub moon: Option<&'static str>,
     pub goals: Vec<Goal>,
+    pub windows: std::collections::BTreeMap<&'static str, (u64, u64)>,
     /// Where the rig is, in degrees.
     pub latitude: f64,
     pub longitude: f64,
@@ -55,6 +57,7 @@ pub struct Said {
     pub ledger: Option<String>,
     /// How each piece of work came back: `released` or `reconciled`.
     pub back: Vec<&'static str>,
+    pub retired: Vec<(String, &'static str)>,
     /// Every event, and every operation, of every ledger.
     pub events: Vec<Value>,
     pub operations: Vec<Value>,
@@ -62,6 +65,8 @@ pub struct Said {
     pub takes: bool,
     /// The names and the contents of those it has.
     pub images: Vec<(String, Vec<u8>)>,
+    pub posts: Vec<String>,
+    pub lose_reply: bool,
     /// The answer to a frame, if it is not to be taken.
     pub refuses: Option<StatusCode>,
 }
@@ -146,18 +151,23 @@ impl Guard {
             nothing: None,
             down: false,
             defer: false,
+            skew_ms: 0,
             moon: None,
             goals: goals(),
+            windows: Default::default(),
             latitude: 40.0,
             longitude: -3.0,
             allows: true,
             work: None,
             ledger: None,
             back: Vec::new(),
+            retired: Vec::new(),
             events: Vec::new(),
             operations: Vec::new(),
             takes: true,
             images: Vec::new(),
+            posts: Vec::new(),
+            lose_reply: false,
             refuses: None,
         }));
         let rig = Router::new()
@@ -273,7 +283,9 @@ async fn status(
     }
     assert!(status["session_id"].is_string());
     said.statuses.push(status["status"].clone());
-    ok(json!({ "accepted": true, "program_changed": false }))
+    ok(
+        json!({ "accepted": true, "program_changed": false, "received_at_ms":now_ms().saturating_add_signed(said.skew_ms) }),
+    )
 }
 
 async fn program(
@@ -335,8 +347,18 @@ impl Said {
     }
 
     fn plan(&self, configuration: &Value, id: &str) -> Value {
-        let now = now_ms();
+        let now = self
+            .windows
+            .values()
+            .map(|w| w.0)
+            .min()
+            .unwrap_or_else(now_ms)
+            .min(now_ms());
         let end = now + 86_400_000;
+        let window = |goal: &Goal| {
+            let (start, stop) = self.windows.get(goal.id).copied().unwrap_or((now, end));
+            json!({"start_ms":start,"end_ms":stop})
+        };
         let mas = |degrees: f64| (degrees * 3_600_000.0).round() as i64;
         let wanted = self.goals.iter().filter(|g| {
             // the real one leaves out what is done as well
@@ -358,7 +380,7 @@ impl Said {
                     "id": g.id, "priority": g.priority, "requested": g.requested,
                     "accepted": g.accepted, "pending": g.pending, "attempts_remaining": 200,
                     "exposure_ms": (g.seconds * 1000.0) as u64, "overhead_ms": 0,
-                    "eligible_windows": [{ "start_ms": now, "end_ms": end }], "transits": null,
+                    "eligible_windows": [window(g)], "transits": null,
                 })),
             },
             "configuration": configuration,
@@ -406,6 +428,8 @@ impl Said {
     }
 
     fn end(&mut self, how: &'static str) -> Response {
+        self.retired
+            .push((self.work.as_ref().unwrap().0.clone(), how));
         self.back.push(how);
         (self.work, self.ledger) = (None, None);
         ok(json!({ "retired": true }))
@@ -605,6 +629,21 @@ async fn image(
     if let Some(status) = said.refuses {
         return no(status, "It has another frame of that name");
     }
-    said.images.push((name, bytes));
-    ok(json!({ "stored": true }))
+    // Match Guard's receive folder. A restart after publication but before
+    // the HTTP acknowledgement may send identical bytes a second time.
+    said.posts.push(sha256.clone());
+    let length = bytes.len();
+    let already_present = if let Some((_, data)) = said.images.iter().find(|(f, _)| *f == name) {
+        if data != &bytes {
+            return no(StatusCode::CONFLICT, "Different content");
+        }
+        true
+    } else {
+        said.images.push((name, bytes));
+        false
+    };
+    if said.lose_reply {
+        return no(StatusCode::SERVICE_UNAVAILABLE, "Lost the acknowledgement");
+    }
+    ok(json!({ "already_present":already_present,"sha256":sha256,"bytes":length }))
 }

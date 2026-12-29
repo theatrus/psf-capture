@@ -20,18 +20,28 @@ const LOOK: Duration = Duration::from_millis(5);
 /// wherever a command waits.
 type Signal = Arc<watch::Sender<usize>>;
 #[derive(Debug, Clone)]
-pub struct Interrupt(Signal, Option<Signal>);
+pub struct Interrupt(Signal, Option<Signal>, Option<Instant>);
 
 impl Default for Interrupt {
     fn default() -> Self {
-        Self(Arc::new(watch::Sender::new(0)), None)
+        Self(Arc::new(watch::Sender::new(0)), None, None)
     }
 }
 
 impl Interrupt {
     /// Add an exposure-scoped stop without raising the equipment abort.
     pub(crate) fn including(&self, other: &Self) -> Self {
-        Self(self.0.clone(), Some(other.0.clone()))
+        Self(self.0.clone(), Some(other.0.clone()), self.2)
+    }
+
+    /// Bound only this command. A later exposure must not inherit its deadline.
+    pub(crate) fn until(mut self, end: Instant) -> Self {
+        self.2 = Some(end);
+        self
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.2.is_some_and(|end| Instant::now() >= end)
     }
 
     /// Counts one more abort on its way. The handle does this; a driver
@@ -47,7 +57,7 @@ impl Interrupt {
     }
 
     pub fn is_raised(&self) -> bool {
-        *self.0.borrow() > 0 || self.1.as_ref().is_some_and(|s| *s.borrow() > 0)
+        self.expired() || *self.0.borrow() > 0 || self.1.as_ref().is_some_and(|s| *s.borrow() > 0)
     }
 
     /// Fails once raised, for use before starting something new.
@@ -66,10 +76,17 @@ impl Interrupt {
         async fn wait(signal: &Signal) {
             let _ = signal.subscribe().wait_for(|aborts| *aborts > 0).await;
         }
-        if let Some(other) = &self.1 {
-            tokio::select! { ()=wait(&self.0)=>{}, ()=wait(other)=>{} }
+        let signal = async {
+            if let Some(other) = &self.1 {
+                tokio::select! { ()=wait(&self.0)=>{}, ()=wait(other)=>{} }
+            } else {
+                wait(&self.0).await;
+            }
+        };
+        if let Some(end) = self.2 {
+            tokio::select! { ()=signal=>{}, ()=tokio::time::sleep_until(end.into())=>{} }
         } else {
-            wait(&self.0).await;
+            signal.await;
         }
     }
 

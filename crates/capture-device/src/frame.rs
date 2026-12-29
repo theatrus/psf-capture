@@ -6,13 +6,13 @@
 //! [`crate::analysis`] for where that happens.
 
 use crate::DeviceError;
+pub use capture_store::now_ms;
 use capture_types::{FrameHfr, FrameStats, FrameSummary, ImageType, StarSummary};
 use seiza_fits::{BayerPattern, debayer_rgb16};
 use seiza_stars::hocus_focus_star_detection::{
     DefocusOptions, HocusFocusParams, HocusFocusStar, detect_stars_hocus_focus,
 };
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A 16-bit frame. Cloning it shares the pixels.
 #[derive(Debug, Clone)]
@@ -78,12 +78,6 @@ pub struct Shot {
     /// When it started, in milliseconds since the Unix epoch.
     pub started_at_ms: u64,
     pub sensor: Sensor,
-}
-
-/// The time now, in milliseconds since the Unix epoch.
-pub fn now_ms() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl Frame {

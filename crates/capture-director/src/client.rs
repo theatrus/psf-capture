@@ -384,15 +384,15 @@ impl Client {
         revision: Option<&str>,
         status: Value,
         now_ms: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let what = json!({
             "session_id": session,
             "reported_at_ms": now_ms,
             "program_revision": revision,
             "status": status,
         });
-        let _: Value = self.post(on, profile, "status", what).await?;
-        Ok(())
+        let ack: Value = self.post(on, profile, "status", what).await?;
+        Ok(ack["received_at_ms"].as_u64())
     }
 
     /// The plan, unless it is still the one with the tag `known`.
@@ -571,7 +571,14 @@ impl Client {
             .timeout(UPLOAD)
             .header("x-content-sha256", sha256)
             .multipart(multipart::Form::new().part("image", part));
-        let _: Value = data(sent.send().await.map_err(unreachable)?).await?;
+        let ack: Value = data(sent.send().await.map_err(unreachable)?).await?;
+        if ack.get("sha256").is_some_and(|hash| hash != sha256)
+            || ack.get("bytes").is_some_and(|size| size != bytes)
+        {
+            return Err(Trouble::Odd(
+                "The frame receipt does not match its file".into(),
+            ));
+        }
         Ok(())
     }
 }
