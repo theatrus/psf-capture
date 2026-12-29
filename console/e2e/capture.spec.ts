@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { expect } from '@playwright/test';
 import { test } from './simulator';
@@ -1496,4 +1496,77 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
   await button('Retry').click();
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   await expect(button('Zoom in')).toBeEnabled();
+});
+
+test('retry a failed XISF save while paused and resume with one receipt', async ({ page, simulator, request }) => {
+  test.setTimeout(90_000);
+  await simulator.stop();
+  await simulator.start('editable');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const captures = async () => (await (await request.get(simulator.url + '/api/v1/captures')).json()).data;
+  await page.goto(simulator.url + '/#/setup');
+  await page.getByRole('combobox', { name: 'Local files' }).selectOption('xisf');
+  await button('Save & connect').click();
+  await expect(page).toHaveURL(/#\/devices$/);
+  await page.goto(simulator.url);
+
+  // Leave the volume writable, but obstruct the light folder. Cover either
+  // side of local noon, when Capture changes the night in the path.
+  const blocked: string[] = [];
+  for (const offset of [-1, 0]) {
+    const date = new Date();
+    date.setDate(date.getDate() + offset);
+    const night = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+      .map(n => String(n).padStart(2, '0')).join('-');
+    const path = resolve(simulator.directory, 'images', night);
+    await mkdir(path, { recursive: true });
+    blocked.push(resolve(path, 'LIGHT'));
+    await writeFile(blocked.at(-1)!, 'Test obstruction', { flag: 'wx' });
+  }
+  const step = page.getByRole('listitem', { name: 'Step 1' });
+  await step.getByLabel('Seconds').fill('0.25');
+  await step.getByLabel('Frames').fill('2');
+  await button('Start run').click();
+  await expect(page.locator('.run-now strong')).toHaveText('Save failed');
+  await expect(page.locator('.run-next strong')).toContainText('Retry ·');
+  await button('Pause').click();
+  await expect(button('Resume')).toBeEnabled();
+  await expect(page.locator('.run-next strong')).toHaveText('Retry save');
+  await expect(button('Retry save')).toBeEnabled();
+  const image = page.getByRole('img', { name: /^Frame / });
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  const first = await image.getAttribute('src');
+  const progress = page.getByRole('progressbar', { name: 'Frames taken' });
+  await expect(progress).toHaveJSProperty('value', 0);
+  await button('Retry save').click();
+  await expect(page.locator('.retry-save').getByRole('alert')).toBeVisible();
+  const details = page.locator('.retry-save summary');
+  await details.click();
+  await expect(page.locator('.retry-save details p')).toContainText('LIGHT');
+  await details.click();
+  expect(await page.locator('.zoom-container').evaluate(div => div.clientHeight)).toBeGreaterThan(150);
+  expect(await captures()).toHaveLength(0);
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  for (const path of blocked) await rename(path, path + '.moved');
+  await button('Retry save').click();
+  await expect(progress).toHaveJSProperty('value', 1);
+  await expect(button('Retry save')).toHaveCount(0);
+  await expect(button('Resume')).toBeEnabled();
+  expect(await image.getAttribute('src')).toBe(first);
+  const [saved] = await captures();
+  expect(saved.record.file).toMatch(/\.xisf$/);
+  expect(saved.record.frame.sequence).toBe(1);
+  await simulator.stop();
+  await simulator.start('saved');
+  await page.reload();
+  await expect(page.locator('.review-caption')).toContainText('Last saved · XISF');
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await expect(progress).toHaveJSProperty('value', 1);
+  await button('Resume').click();
+  await expect(page.locator('.run-now strong')).toHaveText('Run complete');
+  const files = await captures();
+  expect(files).toHaveLength(2);
+  expect(files[1].record.issued).toBe(saved.record.issued);
+  expect(files[0].record.frame.run_frame[1]).toBe(2);
 });

@@ -7,6 +7,7 @@ import EquipmentHold from './EquipmentHold';
 import { reserved } from '../reservations';
 import { useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
+import { hasFailedSave } from '../runState';
 
 export function RunControls({ run, busy, children }: { run: ExposureRun; busy: boolean; children?: ReactNode }) {
   const { sending, error, send } = useSend();
@@ -15,9 +16,10 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
   const taken = reserved(devices, run.request.camera, run.request.guide?.settings.camera);
   const { camera } = run.request;
   const { stage } = run.stage;
+  const retrySave = hasFailedSave(run, devices.find(d => d.id === camera));
   const actions: Partial<Record<ExposureRun['stage']['stage'], string>> = {
     paused: 'Resume',
-    retrying: 'Retry',
+    retrying: retrySave ? 'Retry save' : 'Retry',
     pausing: 'Cancel pause',
     ending: 'Cancel end',
   };
@@ -30,7 +32,7 @@ export function RunControls({ run, busy, children }: { run: ExposureRun; busy: b
         {resume && !(stage === 'paused' && held) && (
           <button
             type="button"
-            className={stage === 'paused' ? 'primary' : undefined}
+            className={stage === 'paused' && !retrySave ? 'primary' : undefined}
             disabled={sending || held || taken || (stage === 'paused' && busy)}
             onClick={() => void send(() => resumeExposures(camera))}
           >

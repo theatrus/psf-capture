@@ -20,6 +20,8 @@ use capture_session::ExposureRuns;
 mod horizon;
 #[path = "simulated/moving.rs"]
 mod moving;
+#[path = "simulated/retry_save.rs"]
+mod retry_save;
 #[path = "../../capture-astro/tests/support/mod.rs"]
 mod support;
 use capture_store::Journal;
@@ -1213,13 +1215,24 @@ async fn stop_pauses_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_frame_that_fails_is_taken_again() {
+async fn a_temporary_write_failure_retries_the_same_exposure() {
     let bench = bench(false, 2, &SOON).await;
     let steps = vec![step(None, 1.0, 3)];
     bench.runs.start(request(steps, 1)).unwrap();
     let run = bench.until(|run| run.stage.ended()).await;
     assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![3]));
     assert_eq!(bench.files().len(), 3);
+    assert_eq!(
+        bench
+            .rig
+            .get("camera")
+            .unwrap()
+            .frame()
+            .unwrap()
+            .summary
+            .sequence,
+        3
+    );
     bench.rig.shutdown(Duration::from_secs(5));
 }
 

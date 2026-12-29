@@ -1046,6 +1046,16 @@ button.run-access {
 }
 .review-caption { font-size: .85rem; color: var(--color-text-secondary); overflow-wrap: anywhere; }
 .review-caption strong { color: var(--color-primary); }
+.retry-save { font-size: .9rem; overflow-wrap: anywhere; }
+.retry-save details { margin-top: .4rem; }
+.retry-save details p { max-height: 6rem; overflow: auto; margin: .4rem 0 0; }
+.retry-copy { display: grid; flex: 1 1 9rem; gap: .15rem; }
+.retry-copy span { color: var(--color-text-secondary); }
+@container page (max-width: 51.99rem) {
+  .frame-viewer:has(.retry-save) .zoom-container { min-height: 11rem; }
+}
+.retry-save .row { align-items: center; flex-wrap: wrap; }
+.retry-save strong { color: var(--state-attention-fg); }
 .history-dialog,
 .hold-dialog,
 .check-dialog {

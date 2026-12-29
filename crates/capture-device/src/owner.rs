@@ -627,8 +627,10 @@ impl DeviceHandle {
         if matches!(command, DeviceCommand::FindHome {}) {
             deadline += home::LIMIT;
         }
-        if matches!(command, DeviceCommand::Expose { save: true, .. })
-            && let Some(images) = &self.board.shared.images
+        if matches!(
+            command,
+            DeviceCommand::Expose { save: true, .. } | DeviceCommand::RetrySave { .. }
+        ) && let Some(images) = &self.board.shared.images
         {
             deadline += images.write_deadline() * 2;
         }
@@ -866,6 +868,8 @@ struct Owner {
     home: Option<capture_types::HomeCheck>,
     /// Enriched summary kept alongside the driver's newest frame.
     saved: Option<FrameSummary>,
+    /// Unchanged exposure and light path. Pixels are shared with the camera.
+    retry: Option<(u64, Job)>,
     late: Option<mpsc::Receiver<Result<FrameSummary, DeviceError>>>,
     /// A camera's desk, where its frames are measured.
     desk: Option<Desk>,
@@ -938,6 +942,7 @@ fn spawn(
         blocked: false,
         home,
         saved: None,
+        retry: None,
         late: None,
         desk,
         unmeasured: None,
@@ -1120,6 +1125,10 @@ impl Owner {
                     self.shared
                         .record(Some(&self.id), JournalRecord::CameraTurned { by: None })
                         .map_err(|e| DeviceError::Storage(format!("Save rotation: {e}")))?;
+                }
+                if let DeviceCommand::RetrySave { issued: original } = command {
+                    self.announce(&command);
+                    return self.retry_save(original);
                 }
                 let save = match &command {
                     // a camera alone can expose, and any other driver says so
@@ -1304,6 +1313,7 @@ impl Owner {
             folder: output.folder,
             object,
         };
+        self.retry = None;
         let gate = output.metadata.as_ref().and_then(|m| m.flat.clone());
         if let Some(metadata) = output.metadata {
             job.frame.summary.run_frame = metadata.run_frame;
@@ -1374,6 +1384,9 @@ impl Owner {
             .map(|images| self.save(images, &mut job, issued))
             .transpose();
         self.saved = Some(job.frame.summary.clone());
+        if saved.is_err() {
+            self.retain_failed_save(issued, &job);
+        }
         self.unmeasured = Some(job);
         saved.map(drop)
     }

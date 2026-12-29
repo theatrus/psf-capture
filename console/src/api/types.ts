@@ -338,6 +338,10 @@ export type FrameSummary = { flat?: FlatReading,
  */
 settings?: ExposureSettings,
 /**
+ * Original command to retry while the camera still holds a failed local save.
+ */
+retry_save?: number,
+/**
  * The saved exposure's journal command ID, unique across restarts.
  */
 capture_id?: number,
@@ -482,13 +486,13 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
+export type DeviceCommand = { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "retry_save", issued: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
 image_type: ImageType,
 /**
- * Save the frame as a FITS file. The exposure is not done until
+ * Save the frame in the configured format. The exposure is not done until
  * the file is on the disk. Yes, if not given.
  */
 save: boolean,

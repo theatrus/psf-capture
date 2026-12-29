@@ -2726,8 +2726,13 @@ frame is measured after that, [elsewhere](#the-analysis-worker).
   journaled staged files are checked against their size and SHA-256 before
   publication. The final extension identifies the Seiza decoder even when
   recovering a temporary file from a previous setup.
-- **Still to do** includes real-camera trials and an explicit retry for a
-  frame that could not be saved.
+- **Retry save** reuses the latest local failed exposure, its capture-time
+  metadata and the original journal ID. A responsive disk can use the
+  normal retry budget without taking another exposure. A paused run stays
+  paused on a manual retry and counts the receipt once. The owner rejects
+  stale requests and never retries a staged, pending or managed delivery.
+  The next exposure or a restart replaces the in-memory copy.
+- **Still to do** are the [field trials](https://github.com/theatrus/psf-capture/issues/32).
 
 #### The analysis worker
 

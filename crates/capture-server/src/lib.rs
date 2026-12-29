@@ -994,14 +994,17 @@ async fn command(
         }
         _ => None,
     };
-    let (focus, id) = (s.focus.clone(), device.id().clone());
+    let (focus, exposures, id) = (s.focus.clone(), s.exposures.clone(), device.id().clone());
     tokio::spawn(capture_device::operator::run(
         capture_device::operator::current(),
         async move {
             match (home, pulse) {
                 (Some(search), _) => search.send().await,
                 (_, Some(pulse)) => pulse.send().await,
-                _ => focus.command(&id, command).await,
+                _ => match command {
+                    DeviceCommand::RetrySave { issued } => exposures.retry_save(&id, issued).await,
+                    _ => focus.command(&id, command).await,
+                },
             }
         },
     ))

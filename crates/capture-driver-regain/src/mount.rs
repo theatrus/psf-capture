@@ -197,6 +197,7 @@ impl Driver for RegainMount {
                 milliseconds,
             } => return self.pulse(direction, milliseconds, interrupt),
             DeviceCommand::Expose { .. }
+            | DeviceCommand::RetrySave { .. }
             | DeviceCommand::SetCamera { .. }
             | DeviceCommand::Cool { .. }
             | DeviceCommand::CoolerOff {}

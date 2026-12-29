@@ -549,6 +549,10 @@ pub struct FrameSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub settings: Option<ExposureSettings>,
+    /// Original command to retry while the camera still holds a failed local save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub retry_save: Option<u64>,
     /// The saved exposure's journal command ID, unique across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -647,6 +651,10 @@ pub enum DeviceCommand {
         direction: GuideDirection,
         milliseconds: u32,
     },
+    /// Save the latest failed local exposure again, without opening the shutter.
+    RetrySave {
+        issued: u64,
+    },
     /// Camera: take one frame.
     Expose {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,7 +664,7 @@ pub enum DeviceCommand {
         /// What the frame is of. A light, if not given.
         #[serde(default)]
         image_type: ImageType,
-        /// Save the frame as a FITS file. The exposure is not done until
+        /// Save the frame in the configured format. The exposure is not done until
         /// the file is on the disk. Yes, if not given.
         #[serde(default = "yes")]
         save: bool,

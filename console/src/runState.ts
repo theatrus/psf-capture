@@ -12,6 +12,12 @@ export type RunState = {
   tone?: 'good' | 'warning' | 'error';
 };
 
+export function hasFailedSave(run: ExposureRun, camera?: DeviceSummary) {
+  const frame = camera?.state?.class === 'camera' && camera.state.last_frame;
+  return !!frame && frame.retry_save != null && frame.run_frame?.[0] === run.started_at_ms
+    && frame.run_frame[1] === runTaken(run) + 1;
+}
+
 export function hasNextLight(run: ExposureRun, camera: DeviceSummary) {
   if (runEnded(run.stage) || run.stage.stage === 'ending') return false;
   const { steps, rounds } = run.request;
@@ -83,6 +89,20 @@ export function runState(rig: RigState, camera: DeviceSummary, run?: ExposureRun
   const step = run && upcoming !== null ? run.request.steps[upcoming] : null;
   const next = step && run ? describe(run, step, runTaken(run) + 1) : 'Finish run';
   const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
+
+  if (automatic && hasFailedSave(run, camera)) {
+    if (running?.command === 'retry_save') {
+      return { now: 'Saving', next: manually ? 'Manual' : followingStep(run) };
+    }
+    if (run.stage.stage === 'retrying') {
+      return { now: 'Save failed', next: 'Retry · ' + new Date(run.stage.at_ms).toLocaleTimeString(), tone: 'warning' };
+    }
+    if (run.stage.stage === 'paused' && !running && !held_by && !focusing) {
+      const reason = run.stage.reason;
+      const now = reason && !reason.startsWith('Save failed') ? `Paused. ${reason}` : 'Paused';
+      return { now, next: 'Retry save', tone: 'warning' };
+    }
+  }
 
   if (automatic && !starting && !manually) {
     const { text, tone } = runStage(run.stage);

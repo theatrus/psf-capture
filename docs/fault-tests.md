@@ -56,6 +56,7 @@ to reach states that require a different driver, clock or process.
 | Daemon crash | Restart, `a_crash_during_a_light_keeps_only_saved_frames_until_manual_resume` | Reopen the ledger. Count a published frame once. Keep an interrupted local sequence paused. |
 | Reboot or power loss | `a_pulled_cable_is_survived_and_a_lost_position_noticed`, `rehearsal_never_parks_blind_after_losing_position` | Detect lost pointing and refuse blind motion. Physical power cycling remains an [attended check](https://github.com/theatrus/psf-capture/issues/32). |
 | PSF Guard offline | Network, `offline_native` | Honor cached work, defer check-in and transfer each saved light. |
+| Save failure | `retry_after_manual_changes_keeps_the_original_pixels_and_receipt`, `a_new_preview_invalidates_the_previous_retry` | Preserve the original exposure through equipment changes. A second request, stale ID or different camera cannot publish it again. |
 | Full or slow disk | Disk, `a_late_local_save_counts_once_across_pause_and_restart` | Hold the next frame through a stalled write and reconcile once. |
 | Solve failure | Solve | Take no light until the next successful solve. |
 | Star or guide camera loss | `guide_loss_exhaustion_pauses_without_saving_an_interrupted_light` | Bound retries and retain evidence. |

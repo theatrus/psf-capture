@@ -11,6 +11,7 @@ import ExposeControl from '../components/ExposeControl';
 import FrameDetails from '../components/FrameDetails';
 import FrameReview, { LastSaved } from '../components/FrameReview';
 import FrameViewer from '../components/FrameViewer';
+import RetrySave from '../components/RetrySave';
 import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
@@ -34,7 +35,7 @@ import { FlipResult } from '../components/FlipCheck';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { planEnded } from '../plan';
 import { activeLoop, cameraFor } from '../rig';
-import { runState } from '../runState';
+import { hasFailedSave, runState } from '../runState';
 import { RunPart } from './PlanPage';
 
 type Panel = 'sequence' | 'manual' | 'plan';
@@ -305,6 +306,12 @@ export default function RunPage({ initial = 'sequence' }: { initial?: Panel }) {
           <>
             <FrameViewer
               key={camera.id}
+              caption={frame.retry_save != null && (
+                <RetrySave key={frame.retry_save} camera={camera} issued={frame.retry_save} active={mode === 'active'}
+                  reason={run && hasFailedSave(run, camera) && (run.stage.stage === 'retrying'
+                    || (run.stage.stage === 'paused' && run.stage.reason?.startsWith('Save failed')))
+                    ? run.stage.reason : undefined} />
+              )}
               camera={camera.id}
               name={camera.name}
               run={session}

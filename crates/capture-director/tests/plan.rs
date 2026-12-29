@@ -277,6 +277,16 @@ async fn a_late_plan_save_is_held_and_sent_once() {
     .await;
     let pending = journal.pending_frames().unwrap().pop().unwrap();
     assert!(journal.capture(pending.issued).unwrap().is_none());
+    let camera = id("camera");
+    let frame = bench.rig.get("camera").unwrap().frame().unwrap();
+    assert_eq!(frame.summary.retry_save, None);
+    assert!(
+        bench
+            .runs
+            .retry_save(&camera, pending.issued)
+            .await
+            .is_err()
+    );
     finish.send(()).unwrap();
     bench
         .until(|r| r.taken == 1 && matches!(r.stage, PlanStage::Paused { .. }))
@@ -337,6 +347,19 @@ async fn a_late_local_save_counts_once_across_pause_and_restart() {
     })
     .await;
     assert_eq!(bench.runs.latest()[0].taken, [0, 0]);
+    let issued = bench.rig.journal().pending_frames().unwrap()[0].issued;
+    assert_eq!(
+        bench
+            .rig
+            .get("camera")
+            .unwrap()
+            .frame()
+            .unwrap()
+            .summary
+            .retry_save,
+        None
+    );
+    assert!(bench.runs.retry_save(&camera, issued).await.is_err());
     assert!(bench.runs.resume(&camera).is_err());
     assert!(matches!(
         bench
@@ -357,6 +380,7 @@ async fn a_late_local_save_counts_once_across_pause_and_restart() {
     wait_for_disk(|| !bench.rig.journal().writing(&camera).unwrap()).await;
     wait_for_disk(|| bench.runs.latest()[0].taken == [1, 0]).await;
     bench.restart(all_night()).await;
+    assert!(bench.runs.retry_save(&camera, issued).await.is_err());
     assert_eq!(bench.runs.latest()[0].taken, [1, 0]);
     bench.runs.resume(&camera).unwrap();
     wait_for_disk(|| bench.runs.latest().iter().any(|r| r.stage.ended())).await;

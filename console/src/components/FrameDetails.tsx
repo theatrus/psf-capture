@@ -56,7 +56,7 @@ export default function FrameDetails({ frame, analysis, solve, showStars, review
         {frame.guide_lost && <span className="command-error">Guide lost</span>}
         {frame.mount_moved && <span className="command-error">Mount moved</span>}
         <span>{words(frame.image_type)} · {exposureTime(frame.exposure_seconds)}</span>
-        {!frame.file && frame.image_type !== 'focus' && <span>Unsaved</span>}
+        {!frame.file && frame.retry_save == null && frame.image_type !== 'focus' && <span>Unsaved</span>}
         {fresh && stats && <span>{stats.star_count} stars</span>}
         {fresh && stats?.hfr && <span>HFR {stats.hfr.median.toFixed(2)} px</span>}
         {!fresh && <span>{review ? 'No measurements' : 'Measuring'}</span>}

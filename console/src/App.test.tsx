@@ -1435,6 +1435,21 @@ describe('the console', () => {
     expect(screen.queryByText('Save pending')).toBeNull();
   });
 
+  it('retries just the matching save without resuming or sending another exposure', async () => {
+    const fetch = stubFetch([]);
+    const run = captureRun({ stage: 'paused', reason: null });
+    const failed = frame(4, { retry_save: 71, run_frame: [run.started_at_ms, 4] });
+    open('/run', [camera(failed)], null, [], [run]);
+    expect(document.querySelector('.run-next strong')).toHaveTextContent('Retry save');
+    await userEvent.click(screen.getByRole('button', { name: 'Retry save' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/guide/commands', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ command: 'retry_save', issued: 71 }),
+    }));
+    send({ type: 'device', device: camera(frame(4, { file: 'original.xisf', capture_id: 71 })) });
+    expect(screen.queryByRole('button', { name: 'Retry save' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
+  });
+
   it('restores only this camera’s last saved frame until the first live exposure', async () => {
     const old = frame(2, { capture_id: 82, file: 'old.xisf' });
     const fetch = stubFetch([]);

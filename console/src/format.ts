@@ -76,6 +76,8 @@ export function words(name: string): string {
 /** Compact command details for both the journal and live device cards. */
 export function commandText(sent: DeviceCommand): string {
   switch (sent.command) {
+    case 'retry_save':
+      return `Retry save · #${sent.issued}`;
     case 'expose':
       return `${words(sent.image_type)} · ${sent.seconds} s${sent.save ? '' : ' · Unsaved'}`;
     case 'slew':

@@ -227,6 +227,30 @@ impl ExposureRuns {
         lock(&self.runs).values().map(|k| k.run.clone()).collect()
     }
 
+    /// Save a failed local exposure again. No shutter command is sent.
+    pub async fn retry_save(&self, camera: &DeviceId, issued: u64) -> Result<(), DeviceError> {
+        if lock(&self.runs).get(camera).is_some_and(|k| {
+            !k.run.stage.ended() && !matches!(k.run.stage, ExposureStage::Paused { .. })
+        }) {
+            return Err(rejected("Pause the run first"));
+        }
+        let result = self
+            .focus
+            .command(camera, capture_types::DeviceCommand::RetrySave { issued })
+            .await;
+        if matches!(result, Err(DeviceError::Rejected(_))) {
+            return result;
+        }
+        // A timed-out write can still finish while the run is paused.
+        follow_save(
+            self.rig.clone(),
+            self.runs.clone(),
+            camera.clone(),
+            self.closing.subscribe(),
+        );
+        result
+    }
+
     /// Saved drafts, including those whose equipment has since changed.
     pub fn sequences(&self) -> Vec<SavedSequence> {
         Self::list(&self.library.lock().unwrap_or_else(|e| e.into_inner()))
@@ -920,6 +944,40 @@ fn last_runs(rig: &Rig) -> Result<Runs, StoreError> {
     Ok(runs)
 }
 
+// Wait without holding equipment. Subscribe before checking the receipt
+// so a fast writer cannot race the pause or an operator's retry.
+fn follow_save(
+    rig: Arc<Rig>,
+    runs: Arc<Mutex<Runs>>,
+    camera: DeviceId,
+    mut closing: watch::Receiver<bool>,
+) {
+    let Some(stamp) = lock(&runs).get(&camera).map(|k| k.run.started_at_ms) else {
+        return;
+    };
+    let mut events = rig.bus().subscribe(None).receiver;
+    if rig.storage_clear(&camera).is_ok() {
+        refresh_late(&rig, &runs, &camera, stamp);
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = closing.wait_for(|closed|*closed) => return,
+                event = events.recv() => match event {
+                    Ok(event) if !matches!(event.kind, EventKind::Journal {..}) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+            if rig.storage_clear(&camera).is_ok() {
+                refresh_late(&rig, &runs, &camera, stamp);
+                return;
+            }
+        }
+    });
+}
+
 fn refresh_late(rig: &Rig, runs: &Mutex<Runs>, camera: &DeviceId, stamp: u64) {
     let mut runs = lock(runs);
     let Some(kept) = runs.get_mut(camera) else {
@@ -1136,7 +1194,6 @@ impl Worker {
     }
 
     fn pause(&self, reason: String) {
-        let mut events = self.rig.bus().subscribe(None).receiver;
         tracing::warn!(camera = %self.camera, reason, "the exposure run paused");
         self.update(|kept| {
             kept.light_started = false;
@@ -1155,33 +1212,12 @@ impl Worker {
             }
             true
         });
-        // No equipment hold while the disk catches up. Subscribe before
-        // checking the receipt so a fast writer cannot race the pause.
-        let camera = self.camera.clone();
-        let rig = self.rig.clone();
-        let runs = self.runs.clone();
-        let mut closing = self.closing.clone();
-        let stamp = lock(&runs)[&camera].run.started_at_ms;
-        if rig.storage_clear(&camera).is_ok() {
-            refresh_late(&rig, &runs, &camera, stamp);
-            return;
-        }
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = closing.wait_for(|closed|*closed) => return,
-                    event = events.recv() => match event {
-                        Ok(event) if !matches!(event.kind, EventKind::Journal {..}) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                        _ => {}
-                    }
-                }
-                if rig.storage_clear(&camera).is_ok() {
-                    refresh_late(&rig, &runs, &camera, stamp);
-                    return;
-                }
-            }
-        });
+        follow_save(
+            self.rig.clone(),
+            self.runs.clone(),
+            self.camera.clone(),
+            self.closing.clone(),
+        );
     }
 
     fn taken(&self, index: usize) {
@@ -1499,6 +1535,38 @@ impl Worker {
     /// Takes one frame. `false` if a person wanted something else before it
     /// began.
     async fn take(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
+        let position = {
+            let runs = lock(&self.runs);
+            let run = &runs[&self.camera].run;
+            (run.started_at_ms, count(run) + 1)
+        };
+        // Use the existing failure budget for temporary disk errors. Retry
+        // the original pixels before focusing, dithering or opening a shutter.
+        if let Some(frame) = self.ops.camera().frame()
+            && frame.summary.run_frame == Some(position)
+            && let Some(issued) = frame.summary.retry_save
+        {
+            if !self.ops.free().await? || self.ops.wanted() != Wanted::Frames {
+                return Ok(false);
+            }
+            let listener = self.clouds.listen(&self.ops);
+            let saved = self
+                .ops
+                .camera()
+                .command_with_frame(
+                    capture_types::DeviceCommand::RetrySave { issued },
+                    self.ops.stops,
+                )
+                .await?
+                .ok_or_else(|| Miss::Pause("Missing save receipt".into()))?;
+            if step.image_type == ImageType::Light {
+                if let Some(on) = self.plan().on {
+                    self.clouds.saved(&self.ops, &on, &saved, listener).await;
+                }
+                self.drift.captured(&saved);
+            }
+            return Ok(true);
+        }
         if step.auto_flat.is_some() {
             self.ops.stop_guiding().await;
             if self.ops.guider.latest().is_some_and(|g| !g.stage.ended()) {
@@ -1559,11 +1627,6 @@ impl Worker {
             return Ok(false);
         }
         let target = self.plan().on.filter(|_| light);
-        let position = {
-            let runs = lock(&self.runs);
-            let run = &runs[&self.camera].run;
-            (run.started_at_ms, count(run) + 1)
-        };
         if let Some(config) = step.auto_flat {
             return self.flat(step, config, position).await;
         }

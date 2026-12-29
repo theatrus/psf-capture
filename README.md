@@ -595,6 +595,14 @@ images/2026-12-21/LIGHT/2026-12-21_23-15-02_main-camera_LIGHT_Ha_300s_0007.fits
   Astropy and compare them with the journal and upload.
 - An exposure to be saved is refused while the disk has less than 2 GB
   free; `--keep-free` changes that. The daemon deletes nothing.
+- **Retry save** writes the last failed local exposure again with the original
+  pixels, filter, target and camera settings. A temporary error uses the
+  run’s retry schedule. **Pause** to fix the folder and use **Retry save**
+  without resuming. Check the count before **Resume** or **Step**.
+  A new exposure replaces the in-memory copy. Restarting loses it too.
+  Previews, rejected flats and managed deliveries have no manual save retry.
+  The device command is `{"command":"retry_save","issued":71}`, where
+  `71` is the current frame’s `retry_save` value. MCP uses `command_device`.
 - A storage check or write has 30 seconds. A timeout pauses capture. Wait
   for **Frame saved** or check the image folder before resuming. The
   journal tracks each write through the final rename. On restart, verified

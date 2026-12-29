@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::images::Saved;
+use capture_types::ImageType;
 
 fn problem(error: impl std::fmt::Display) -> DeviceError {
     DeviceError::Storage(error.to_string())
@@ -201,6 +202,76 @@ impl Owner {
         }
     }
 
+    pub(super) fn retain_failed_save(&mut self, issued: u64, job: &Job) {
+        if job.folder.is_some()
+            || job.frame.metadata.plan_capture_id.is_some()
+            || job.frame.metadata.calibration_id.is_some()
+            || matches!(
+                job.frame.summary.image_type,
+                ImageType::Guide | ImageType::Focus
+            )
+        {
+            return;
+        }
+        self.retry = Some((issued, job.clone()));
+        self.offer_retry();
+    }
+
+    fn offer_retry(&mut self) {
+        let Some((issued, _)) = self.retry.as_ref() else {
+            return;
+        };
+        if let Some(frame) = &mut self.saved {
+            // No second writer while a timed-out or already staged file
+            // is awaiting a receipt. Only expose a local command ID.
+            frame.retry_save = (self.late.is_none()
+                && self.shared.storage_clear(&self.id).is_ok()
+                && matches!(self.shared.journal.capture(*issued), Ok(None)))
+            .then_some(*issued);
+        }
+    }
+
+    pub(super) fn retry_save(&mut self, issued: u64) -> Result<(), DeviceError> {
+        let stale = || DeviceError::Rejected("No matching failed save".into());
+        let (_, mut job) = self
+            .retry
+            .as_ref()
+            .filter(|(id, _)| *id == issued)
+            .cloned()
+            .ok_or_else(stale)?;
+        if self.saved.as_ref().and_then(|frame| frame.retry_save) != Some(issued)
+            || !self.driver.frame().is_some_and(|frame| {
+                frame.summary.sequence == job.frame.summary.sequence
+                    && frame.summary.started_at_ms == job.frame.summary.started_at_ms
+            })
+        {
+            return Err(stale());
+        }
+        let images = self.shared.images.clone().ok_or_else(stale)?;
+        self.storage_ready(images.clone())?;
+        let journal = &self.shared.journal;
+        if journal.capture(issued).map_err(problem)?.is_some() {
+            return Err(stale());
+        }
+        if let Some(position) = job.frame.summary.run_frame
+            && journal
+                .run_receipt(&self.id, position)
+                .map_err(problem)?
+                .is_some()
+        {
+            return Err(stale());
+        }
+        self.interrupt.check()?;
+        if let Err(e) = self.save(images, &mut job, issued) {
+            self.offer_retry();
+            return Err(e);
+        }
+        self.retry = None;
+        self.saved = Some(job.frame.summary.clone());
+        self.unmeasured = Some(job);
+        Ok(())
+    }
+
     pub(super) fn check_late_save(&mut self) {
         let Some(rx) = self.late.take() else { return };
         match rx.try_recv() {
@@ -209,8 +280,13 @@ impl Owner {
                     s.sequence == frame.sequence && s.started_at_ms == frame.started_at_ms
                 }) =>
             {
+                if let Some((_, mut job)) = self.retry.take() {
+                    job.frame.summary = frame.clone();
+                    self.unmeasured = Some(job);
+                }
                 self.saved = Some(frame)
             }
+            Ok(Err(_)) => self.offer_retry(),
             Err(mpsc::TryRecvError::Empty) => self.late = Some(rx),
             _ => {}
         }

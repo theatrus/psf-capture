@@ -190,6 +190,7 @@ impl Frame {
                 object: None,
                 filter: None,
                 capture_id: None,
+                retry_save: None,
                 mount_moved: false,
                 guide_lost: false,
                 sequence: shot.sequence,

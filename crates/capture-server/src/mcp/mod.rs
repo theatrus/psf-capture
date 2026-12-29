@@ -957,7 +957,8 @@ impl Mcp {
     }
 
     /// Sends one command to a device: slew, pulse, track, park or home a
-    /// mount, move a focuser, choose a filter, expose, or abort. Returns
+    /// mount, move a focuser, choose a filter, expose, retry a failed save
+    /// with the last frame's retry_save ID as issued, or abort. Returns
     /// the device after it. Prefer the start_ tools for what they do.
     #[tool(annotations(destructive_hint = true))]
     async fn command_device(
