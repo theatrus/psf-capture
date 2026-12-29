@@ -1051,3 +1051,97 @@ async fn triggers_that_make_no_sense_are_refused() {
     assert!(bench.focus.triggers().is_empty());
     bench.rig.shutdown(Duration::from_secs(5));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_reject_an_unknown_slot_and_keep_existing_behavior_when_unset() {
+    let bench = Setup::default().build().await;
+    // Unknown slot number is rejected before any measurement starts.
+    let err = bench
+        .focus
+        .offset_command(OffsetCommand::Measure {
+            request: request(5., 100),
+            reference: 0,
+            slot: 9,
+            pairs: 2,
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("Unknown filter slot"), "{err}");
+    assert!(bench.focus.offsets().is_empty());
+
+    // With no offsets configured, normal autofocus still works.
+    let run = bench.focus.start(request(5., 100)).unwrap();
+    assert_eq!(run.request.camera, id("camera"));
+    let done = bench.ended().await;
+    assert!(
+        matches!(done.stage, AutofocusStage::Focused { .. }),
+        "{done:?}"
+    );
+    assert!(done.offset.is_none());
+    assert!(bench.free());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_reject_a_shift_that_exceeds_focuser_travel() {
+    // Shift is larger than the focuser's travel, so the shifted sweep cannot
+    // reach focus and the run fails without saving a usable offset.
+    let bench = Setup {
+        max: 6_000,
+        shift: 5_000,
+        ..Setup::default()
+    }
+    .build()
+    .await;
+    bench.focus.offset_command(pair()).unwrap();
+    let run = bench.ended().await;
+    assert!(
+        matches!(run.stage, AutofocusStage::Failed { .. }),
+        "{run:?}"
+    );
+    assert!(bench.focus.offsets().is_empty());
+    assert!(bench.free());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offsets_verify_final_position_before_exposure() {
+    let bench = Setup::default().build().await;
+    // Establish a measured+enabled offset and a fresh anchor.
+    bench.focus.offset_command(pair()).unwrap();
+    let measured = bench.ended().await;
+    assert!(matches!(measured.stage, AutofocusStage::Measured { .. }));
+    bench
+        .focus
+        .offset_command(OffsetCommand::Enable {
+            camera: id("camera"),
+            enabled: true,
+        })
+        .unwrap();
+    bench.focus.start(request(5., 100)).unwrap();
+    let focused = bench.ended().await;
+    assert!(matches!(focused.stage, AutofocusStage::Focused { .. }));
+    assert!(matches!(focused.offset, Some(OffsetWork::Apply { .. })));
+
+    // A manual focuser move after focus leaves the anchor position stale;
+    // the next light must verify the final position before exposure.
+    let pos = bench.position();
+    bench
+        .command("focuser", DeviceCommand::MoveFocuser { position: pos + 10 })
+        .await
+        .unwrap();
+    let err = bench
+        .focus
+        .command(&id("camera"), light(5.))
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("focus")
+            || msg.contains("position")
+            || msg.contains("backlash")
+            || msg.contains("Run AF"),
+        "{msg}"
+    );
+    assert!(bench.free());
+    bench.rig.shutdown(Duration::from_secs(5));
+}
