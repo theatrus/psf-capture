@@ -3,12 +3,17 @@
 mod discovery;
 pub use discovery::discover;
 mod imagebytes;
-mod rotator;
 mod wire;
-pub use rotator::Rotator;
 
 use capture_device::{DeviceError, Driver};
 use capture_types::AlpacaAddress;
+
+pub fn rotator(
+    address: &AlpacaAddress,
+    travel: capture_types::RotatorTravel,
+) -> Result<impl Driver + use<>, DeviceError> {
+    capture_driver_ascom::Rotator::new(wire::Api::new(address, "rotator", 4)?, travel)
+}
 
 pub fn telescope(address: &AlpacaAddress) -> Result<impl Driver + use<>, DeviceError> {
     let api = wire::Api::new(address, "telescope", 4)?;

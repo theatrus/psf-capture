@@ -145,6 +145,8 @@ fn the_consoles_declarations_match_the_types() {
             MountMake,
             MountMotion,
             MountConnection,
+            AscomAddress,
+            DriverDialog,
             DriverChoice,
             Discovery,
             FoundDriver,

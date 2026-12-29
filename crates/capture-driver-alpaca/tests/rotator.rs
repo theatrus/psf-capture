@@ -6,7 +6,7 @@ use axum::{
     routing::get,
 };
 use capture_device::{DeviceError, Driver, Interrupt};
-use capture_driver_alpaca::Rotator;
+use capture_driver_alpaca::rotator;
 use capture_types::{AlpacaAddress, DeviceCommand, DeviceState, RotatorTravel};
 use serde_json::{Value, json};
 use std::{
@@ -91,7 +91,7 @@ async fn old_and_new_rotators_obey_limits_and_reconcile_a_missing_reply() {
             .with_state(shared.clone());
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         tokio::task::spawn_blocking(move || {
-            let mut driver = Rotator::new(
+            let mut driver = rotator(
                 &address,
                 RotatorTravel {
                     min_degrees: 0.,

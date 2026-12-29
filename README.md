@@ -71,6 +71,11 @@ psf-capture run
   cooler goes off for some seconds during a change or USB search.
 - With accounts, this takes one with the **configure** role.
 
+On **Windows**, choose **Hardware**, enable the device and set **Driver**
+to **ASCOM**. Use **Find** to select an installed driver. Run **Driver
+setup** on the rig before you **Save & connect**. See [local ASCOM
+hosts, sign-in and recovery](docs/ascom.md).
+
 To **connect through INDI**, select **Hardware** in **Setup**, enable
 a camera, mount, focuser or wheel and select **INDI**. Enter the server
 as `host:port`, select **Find**, choose the device and **Save & connect**.
@@ -91,7 +96,7 @@ and set **Driver** to **Alpaca**. You can mix native and network devices.
 
 Discovery only runs when requested. Use a trusted rig network for
 Alpaca HTTP. See [tested devices and measurements](docs/imagebytes.md).
-For either bridge, see [mount controls and recovery](docs/mount-drivers.md).
+For all three, see [mount controls and recovery](docs/mount-drivers.md).
 The command-line options below select native devices and lock Setup.
 
 To **connect real cameras, a focuser and a filter wheel** from the command
@@ -219,9 +224,12 @@ psf-capture service install -- --listen 0.0.0.0:7340
 
 - On Linux and macOS, run it as yourself. It asks for the password with
   `sudo`. On Windows, run it in a terminal opened as administrator.
-- The daemon runs as you, with nobody signed in, from where the program and
-  the folder you are in are now. To move or update it, stop it first, and
-  install it again.
+- On Windows, installation detects ASCOM in the saved setup. The task
+  starts at your next sign-in and runs in that desktop session. To install
+  before adding a COM driver, use `psf-capture service install --at-sign-in`.
+  Reinstall after adding COM to a rig that started at boot.
+- Other rigs start at boot as your account. To move or update the program,
+  stop it first, then install it again from the intended working folder.
 - `psf-capture service stop` stops it, also when the computer starts anew,
   until `psf-capture service start`. `psf-capture service remove` undoes the
   installation and leaves the data.
@@ -415,8 +423,8 @@ curl -X POST -H 'content-type: application/json' \
   by the signed correction and choose **Verify** within five minutes.
   Check the measured angle again. Sequences and plans with a requested
   angle need a connected motor.
-- In **Setup**, add an **Alpaca rotator** with its host, port and device
-  number. Choose the mechanical travel range and reverse the direction if
+- In **Setup**, enable **Rotator** and select an installed ASCOM driver
+  or enter an Alpaca host, port and device number. Choose the mechanical travel range and reverse the direction if
   a positive motor move reduces the measured sky angle. Restricted travel
   blocks turns across zero and ambiguous half turns. Leave the whole
   circle enabled only on hardware with the necessary clearance.
@@ -857,7 +865,7 @@ what it missed.
 | `focus-curve` | Focus curve fitting and the rules of the sweep, ported from Hocus Focus. Its licence is MPL-2.0. |
 | `capture-driver-regain` | regain's native drivers as devices: mounts, cameras through `regain-core`'s camera session, the ZWO EAF and EFW; and the `regain-device` worker they start. |
 | `capture-driver-alpaca` | Network connections and [ImageBytes transfer tests](docs/imagebytes.md). |
-| `capture-driver-ascom` | Shared ASCOM camera behavior. |
+| `capture-driver-ascom` | Windows driver hosts and shared ASCOM device controls. |
 | `capture-driver-sim` | Simulated devices. |
 | `capture-safety` | What watches the weather and the roof: its Alpaca client, the rules by which it is safe, and what is done when it is not. |
 | `capture-server` | The Axum API under `/api/v1`, in PSF Guard's response envelope; the event stream; frame previews; the MCP server; accounts and their API tokens; the built console. |

@@ -18,6 +18,10 @@ pub enum ServiceCommand {
     /// Starts the daemon now, whenever the computer starts, and again if it
     /// crashes. It takes the place of one installed before.
     Install {
+        /// Run in your Windows session for driver dialogs. Automatic for saved ASCOM rigs.
+        #[cfg(windows)]
+        #[arg(long)]
+        at_sign_in: bool,
         /// What `psf-capture run` is to be given, after `--`, such as
         /// `-- --listen 0.0.0.0:7340`.
         #[arg(last = true, value_name = "OPTIONS")]
@@ -39,6 +43,7 @@ struct Job {
     /// Where it runs, for the paths among its arguments.
     folder: String,
     user: String,
+    at_sign_in: bool,
 }
 
 /// How long the daemon may take to end.
@@ -91,7 +96,17 @@ fn arguments(
     Ok(arguments)
 }
 
-fn job(options: &[String], data: &Path) -> Result<Job> {
+/// A command-line setup takes precedence over the saved rig, as in run.
+fn needs_desktop(data: &Path, named: Option<capture_types::Setup>) -> bool {
+    named
+        .or_else(|| {
+            let bytes = std::fs::read(data.join(crate::equipment::FILE)).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        })
+        .is_some_and(|setup| setup.ascom_drivers().next().is_some())
+}
+
+fn job(options: &[String], data: &Path, at_sign_in: bool) -> Result<Job> {
     let quit = cfg!(windows).then(quit_file).transpose()?;
     let program = std::env::current_exe().context("Could not find this program's own file")?;
     Ok(Job {
@@ -99,6 +114,7 @@ fn job(options: &[String], data: &Path) -> Result<Job> {
         arguments: arguments(options, data, quit.as_deref(), !cfg!(target_os = "linux"))?,
         folder: text(&std::env::current_dir()?)?,
         user: user()?,
+        at_sign_in,
     })
 }
 
@@ -125,15 +141,31 @@ fn ran(program: &str, arguments: &[&str], input: &str) -> Result<String> {
     Ok(said(&done.stdout))
 }
 
-pub fn run(command: ServiceCommand, data: impl FnOnce(&[String]) -> Result<PathBuf>) -> Result<()> {
+pub fn run(
+    command: ServiceCommand,
+    data: impl FnOnce(&[String]) -> Result<(PathBuf, Option<capture_types::Setup>)>,
+) -> Result<()> {
     let said = match command {
-        ServiceCommand::Install { options } => {
-            let data = std::path::absolute(data(&options)?)?;
-            let job = job(&options, &data)?;
+        ServiceCommand::Install {
+            options,
+            #[cfg(windows)]
+            at_sign_in,
+        } => {
+            #[cfg(not(windows))]
+            let at_sign_in = false;
+            let (data, named) = data(&options)?;
+            let data = std::path::absolute(data)?;
+            let at_sign_in = at_sign_in || (cfg!(windows) && needs_desktop(&data, named));
+            let job = job(&options, &data, at_sign_in)?;
             system::install(&job)?;
             format!(
-                "The daemon runs as {}, and starts with the computer. Its data is in {}. {}",
+                "The daemon runs as {} and starts {}. Its data is in {}. {}",
                 job.user,
+                if job.at_sign_in {
+                    "at sign-in"
+                } else {
+                    "with the computer"
+                },
                 data.display(),
                 system::LOG
             )
@@ -446,18 +478,30 @@ fn for_windows(argument: &str) -> String {
     quoted + &"\\".repeat(slashes) + "\""
 }
 
-/// The task. Its first trigger is the computer's start. The second starts
+/// The first trigger is boot or this user's sign-in. The second starts
 /// the daemon again: Windows does nothing while the task runs, and its own
 /// way to restart a task is only for one that could not be started.
 #[cfg(any(windows, test))]
 fn task(job: &Job) -> String {
     let arguments: Vec<_> = job.arguments.iter().map(|a| for_windows(a)).collect();
+    let user = for_xml(&job.user);
+    let (trigger, logon) = if job.at_sign_in {
+        (
+            format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>"),
+            "InteractiveToken",
+        )
+    } else {
+        (
+            "<BootTrigger><Enabled>true</Enabled></BootTrigger>".into(),
+            "S4U",
+        )
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Runs a telescope rig</Description></RegistrationInfo>
   <Triggers>
-    <BootTrigger><Enabled>true</Enabled></BootTrigger>
+    {trigger}
     <TimeTrigger>
       <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
       <StartBoundary>2020-01-01T00:00:00</StartBoundary>
@@ -467,7 +511,7 @@ fn task(job: &Job) -> String {
   <Principals>
     <Principal id="Author">
       <UserId>{user}</UserId>
-      <LogonType>S4U</LogonType>
+      <LogonType>{logon}</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -495,7 +539,6 @@ fn task(job: &Job) -> String {
   </Actions>
 </Task>
 "#,
-        user = for_xml(&job.user),
         program = for_xml(&job.program),
         arguments = for_xml(&arguments.join(" ")),
         folder = for_xml(&job.folder),
@@ -513,6 +556,7 @@ mod tests {
             arguments: options.map(String::from).into(),
             folder: "/home/ada/100%".into(),
             user: "ada".into(),
+            at_sign_in: false,
         }
     }
 
@@ -554,6 +598,32 @@ mod tests {
                 .any(|line| line == "WorkingDirectory=/home/ada/100%%")
         );
         assert!(unit.lines().any(|line| line == "KillMode=process"));
+    }
+
+    #[test]
+    fn ascom_uses_the_signed_in_session_and_never_a_boot_trigger() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(!needs_desktop(folder.path(), None));
+        std::fs::write(folder.path().join(crate::equipment::FILE),r#"{"main_camera":{"model":"Simulator","driver":{"via":"ascom","device":{"prog_id":"ASCOM.Simulator.Camera","bits":32}}}}"#).unwrap();
+        assert!(needs_desktop(folder.path(), None));
+        assert!(!needs_desktop(
+            folder.path(),
+            Some(capture_types::Setup::default())
+        ));
+        let mut job = a_job();
+        let boot = task(&job);
+        assert!(boot.contains("<BootTrigger>") && boot.contains("<LogonType>S4U</LogonType>"));
+        assert!(!boot.contains("<LogonTrigger>"));
+        job.at_sign_in = true;
+        job.user = "home\\Ada & Tom".into();
+        let sign = task(&job);
+        assert!(
+            sign.contains(
+                "<LogonTrigger><Enabled>true</Enabled><UserId>home\\Ada &amp; Tom</UserId>"
+            )
+        );
+        assert!(sign.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(!sign.contains("BootTrigger") && !sign.contains("S4U"));
     }
 
     #[test]

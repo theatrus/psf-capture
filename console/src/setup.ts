@@ -1,4 +1,5 @@
 import type {
+  AscomAddress,
   CameraSetup,
   DriverChoice,
   FocusDirection,
@@ -13,7 +14,7 @@ import type {
 /** A setup as its form has it: a part that is off keeps its fields. */
 export interface SetupDraft {
   simulate: boolean;
-  rotator: { on: boolean; address: string; number: string; min: string; max: string; reversed: boolean };
+  rotator: { on: boolean; driver: DriverDraft; min: string; max: string; reversed: boolean };
   clearance: {
     on: boolean;
     minAlt: string;
@@ -56,6 +57,7 @@ export interface SetupDraft {
 
 export interface DriverDraft {
   via: DriverChoice['via'] | 'native';
+  ascom?: AscomAddress;
   address: string;
   number: string;
   name: string;
@@ -63,7 +65,8 @@ export interface DriverDraft {
 
 export const driverDraft = (driver?: DriverChoice, name = ''): DriverDraft => ({
   via: driver?.via ?? 'native',
-  address: driver?.via === 'indi' ? driver.address : driver?.device.address ?? '',
+  address: driver?.via === 'indi' ? driver.address : driver?.via === 'alpaca' ? driver.device.address : '',
+  ...(driver?.via === 'ascom' && { ascom: driver.device }),
   number: String(driver?.via === 'alpaca' ? driver.device.number : 0),
   name: driver?.via === 'indi' ? driver.device : driver ? name : '',
 });
@@ -90,8 +93,9 @@ export function draftOf({ simulate, rotator, clearance, optics, mount, main_came
     simulate,
     rotator: {
       on: !!rotator,
-      address: rotator?.alpaca?.address ?? '',
-      number: String(rotator?.alpaca?.number ?? 0),
+      driver: driverDraft(rotator?.ascom
+        ? { via: 'ascom', device: rotator.ascom }
+        : { via: 'alpaca', device: rotator?.alpaca ?? { address: '', number: 0 } }),
       min: String(rotator?.travel.min_degrees ?? 0),
       max: String(rotator?.travel.max_degrees ?? 360),
       reversed: rotator?.travel.reversed ?? false,
@@ -164,6 +168,10 @@ function whole(text: string, what: string): number {
 
 export function driverOf(d: DriverDraft): DriverChoice | undefined {
   if (d.via === 'native') return undefined;
+  if (d.via === 'ascom') {
+    if (!d.ascom) throw new Error('Select an ASCOM driver');
+    return { via: d.via, device: d.ascom };
+  }
   if (!d.address.trim()) throw new Error('Enter host and port');
   if (d.via === 'indi') {
     if (!d.name.trim()) throw new Error('Enter the INDI device name');
@@ -175,7 +183,7 @@ export function driverOf(d: DriverDraft): DriverChoice | undefined {
 function cameraOf({ on, model, serial, direct, driver }: CameraDraft): CameraSetup | null {
   if (!on) return null;
   const selected = driverOf(driver);
-  if (selected) return { model: driver.name.trim() || `Alpaca camera #${driver.number}`, driver: selected, serial: null, direct_usb: false };
+  if (selected) return { model: driver.name.trim() || driver.ascom?.prog_id || `Alpaca camera #${driver.number}`, driver: selected, serial: null, direct_usb: false };
   return { model: model.trim(), serial: serial.trim() || null, direct_usb: direct };
 }
 
@@ -231,9 +239,11 @@ function rotatorOf(r: SetupDraft['rotator'], simulate: boolean): Pick<Setup, 'ro
   const min_degrees = number(r.min, 'Rotator minimum', 0, 360);
   const max_degrees = number(r.max, 'Rotator maximum', 0, 360);
   if (min_degrees >= max_degrees) throw new Error('Rotator minimum must be below maximum.');
-  const alpaca = simulate ? null : { address: r.address.trim(), number: whole(r.number, 'Device number') };
+  const selected = simulate ? undefined : driverOf(r.driver);
+  const alpaca = selected?.via === 'alpaca' ? selected.device : null;
+  const ascom = selected?.via === 'ascom' ? selected.device : undefined;
   if (alpaca && !/^([\w.-]+|\[[\da-f:]+\]):\d+$/i.test(alpaca.address)) throw new Error('Enter the Alpaca host and port.');
-  return { rotator: { alpaca, travel: { min_degrees, max_degrees, reversed: r.reversed } } };
+  return { rotator: { alpaca, ...(ascom && { ascom }), travel: { min_degrees, max_degrees, reversed: r.reversed } } };
 }
 
 function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {

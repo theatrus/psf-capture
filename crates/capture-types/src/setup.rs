@@ -4,12 +4,47 @@
 use crate::FocusDirection;
 use serde::{Deserialize, Serialize};
 
+/// A Windows driver registered with ASCOM for the selected device class.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AscomAddress {
+    pub prog_id: String,
+    pub bits: u8,
+}
+
+impl AscomAddress {
+    pub fn check(&self) -> Result<(), String> {
+        if !matches!(self.bits, 32 | 64)
+            || self.prog_id.is_empty()
+            || self.prog_id.len() > 160
+            || self.prog_id.bytes().enumerate().any(|(i, c)| {
+                !(c.is_ascii_alphanumeric() || c == b'_' || (i != 0 && matches!(c, b'.' | b'-')))
+            })
+        {
+            return Err("Choose a registered 32-bit or 64-bit ASCOM driver".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct DriverDialog {
+    pub class: crate::DeviceClass,
+    pub device: AscomAddress,
+}
+
 /// None on a part selects its native regain driver.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DriverChoice {
+    Ascom { device: AscomAddress },
     Alpaca { device: crate::AlpacaAddress },
     Indi { address: String, device: String },
 }
@@ -17,6 +52,7 @@ pub enum DriverChoice {
 impl DriverChoice {
     pub fn check(&self) -> Result<(), String> {
         match self {
+            Self::Ascom { device } => device.check(),
             Self::Alpaca { device } => device.check(),
             Self::Indi { address, device } => {
                 check_indi_address(address)?;
@@ -26,6 +62,9 @@ impl DriverChoice {
     }
     fn same_device(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Ascom { device: a }, Self::Ascom { device: b }) => {
+                a.prog_id.eq_ignore_ascii_case(&b.prog_id)
+            }
             (Self::Alpaca { device: a }, Self::Alpaca { device: b }) => {
                 a.number == b.number && a.address.eq_ignore_ascii_case(&b.address)
             }
@@ -49,6 +88,7 @@ impl DriverChoice {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Discovery {
+    Ascom {},
     /// No address means an explicit local subnet discovery request.
     Alpaca {
         address: Option<String>,
@@ -275,6 +315,46 @@ fn text(what: &str, value: &str) -> Result<(), String> {
 }
 
 impl Setup {
+    pub fn ascom_drivers(&self) -> impl Iterator<Item = (crate::DeviceClass, &AscomAddress)> {
+        use crate::DeviceClass::*;
+        [
+            (
+                Camera,
+                self.main_camera.as_ref().and_then(|v| v.driver.as_ref()),
+            ),
+            (
+                Camera,
+                self.guide_camera.as_ref().and_then(|v| v.driver.as_ref()),
+            ),
+            (
+                Focuser,
+                self.focuser.as_ref().and_then(|v| v.driver.as_ref()),
+            ),
+            (
+                FilterWheel,
+                self.filter_wheel.as_ref().and_then(|v| v.driver.as_ref()),
+            ),
+            (
+                Mount,
+                self.mount.as_ref().and_then(|v| match &v.connection {
+                    MountConnection::Driver { driver } => Some(driver),
+                    _ => None,
+                }),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(class, choice)| match choice? {
+            DriverChoice::Ascom { device } => Some((class, device)),
+            _ => None,
+        })
+        .chain(
+            self.rotator
+                .as_ref()
+                .and_then(|v| v.ascom.as_ref())
+                .map(|d| (Rotator, d)),
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -284,17 +364,18 @@ impl Setup {
         if let Some(r) = &self.rotator {
             r.travel.check()?;
             if self.simulate {
-                if r.alpaca.is_some() {
+                if r.alpaca.is_some() || r.ascom.is_some() {
                     return Err("Use a simulated rotator".into());
                 }
             } else {
                 if self.main_camera.is_none() {
                     return Err("Add a main camera before the rotator".into());
                 }
-                r.alpaca
-                    .as_ref()
-                    .ok_or("Enter the rotator address")?
-                    .check()?;
+                match (&r.alpaca, &r.ascom) {
+                    (Some(device), None) => device.check()?,
+                    (None, Some(device)) => device.check()?,
+                    _ => return Err("Choose one rotator driver".into()),
+                }
             }
         }
         if let Some(limits) = &self.clearance {
@@ -432,6 +513,10 @@ impl MountSetup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SetupState {
+    /// The daemon can start a local Windows driver host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ascom: Option<bool>,
     pub setup: Setup,
     /// Why it cannot be changed here. None if it can.
     pub fixed: Option<String>,
@@ -506,6 +591,25 @@ mod tests {
         assert!(check(pair("other:7624", "CCD")).is_ok());
         assert!(check(pair("http://scope:7624", "CCD")).is_err());
         assert!(check(pair("scope:7624", " ")).is_err());
+    }
+
+    #[test]
+    fn ascom_cameras_require_distinct_installed_ids_regardless_of_bitness() {
+        let camera = |id: &str, bits: u8| json!({"model":"Camera","driver":{"via":"ascom","device":{"prog_id":id,"bits":bits}}});
+        let pair = |id: &str, bits: u8| json!({"main_camera":camera("ASCOM.Sim.Camera",32),"guide_camera":camera(id,bits)});
+        assert!(check(pair("ascom.sim.camera", 64)).is_err());
+        assert!(check(pair("ASCOM.Guide.Camera", 64)).is_ok());
+        for (id, bits) in [
+            ("", 32),
+            ("..", 64),
+            ("C:/Camera", 32),
+            ("a\\b", 32),
+            ("Good", 16),
+        ] {
+            assert!(check(pair(id, bits)).is_err());
+        }
+        let setup: Setup = serde_json::from_value(pair("ASCOM.Guide.Camera", 64)).unwrap();
+        assert_eq!(setup.ascom_drivers().count(), 2);
     }
 
     #[test]

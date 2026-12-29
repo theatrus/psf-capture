@@ -20,6 +20,18 @@ pub struct Camera<T> {
     frame: Option<Frame>,
     // Never start a second light while the first has an unknown outcome.
     started: bool,
+    generation: u64,
+    verified: Verified,
+    restore_error: Option<DeviceError>,
+}
+
+/// Only values explicitly set and read back on this owner. Never copy a
+/// one-frame override, exposure, or movement into a replacement session.
+#[derive(Default)]
+struct Verified {
+    gain: Option<i32>,
+    offset: Option<i32>,
+    cooling: Option<Option<i32>>,
 }
 
 #[derive(Clone)]
@@ -104,6 +116,21 @@ impl Chip {
         })
     }
 
+    fn same_sensor(&self, other: &Self) -> bool {
+        let a = &self.state;
+        let b = &other.state;
+        let limits = |v: Option<CameraSetting>| v.map(|x| (x.min, x.max));
+        a.model == b.model
+            && a.width == b.width
+            && a.height == b.height
+            && a.modes == b.modes
+            && self.bayer == other.bayer
+            && self.pixel_um == other.pixel_um
+            && self.can_cool == other.can_cool
+            && limits(a.gain) == limits(b.gain)
+            && limits(a.offset) == limits(b.offset)
+    }
+
     fn pattern(&self, read: Readout) -> Option<&'static str> {
         if read.bin != 1 {
             return None;
@@ -126,6 +153,9 @@ impl<T: Connection> Camera<T> {
             chip: None,
             frame: None,
             started: false,
+            generation: 0,
+            verified: Verified::default(),
+            restore_error: None,
         }
     }
 
@@ -135,9 +165,44 @@ impl<T: Connection> Camera<T> {
             return Err(invalid("busy or in error"));
         }
         self.started = false;
-        if self.chip.is_none() {
-            self.chip = Some(Chip::read(&mut self.api)?);
+        let generation = self.api.generation();
+        let changed = self.generation != generation;
+        if changed || self.chip.is_none() {
+            let chip = Chip::read(&mut self.api)?;
+            if changed
+                && self
+                    .chip
+                    .as_ref()
+                    .is_some_and(|old| !old.same_sensor(&chip))
+            {
+                return Err(DeviceError::Rejected("Camera changed. Check Setup".into()));
+            }
+            self.chip = Some(chip);
         }
+        if changed {
+            let state = self.read_settings()?;
+            self.generation = generation;
+            self.restore_error = self.restore(&state).err();
+        }
+        if let Some(error) = &self.restore_error {
+            return Err(uncertain(format!(
+                "Check camera settings in Setup. {error}"
+            )));
+        }
+        self.read_settings()
+    }
+
+    fn restore(&mut self, state: &CameraState) -> Result<()> {
+        self.controls(self.verified.gain, self.verified.offset)?;
+        if let Some(target) = self.verified.cooling
+            && state.cooler.map(|c| c.target_c) != Some(target)
+        {
+            self.cooling(state, target)?;
+        }
+        Ok(())
+    }
+
+    fn read_settings(&mut self) -> Result<CameraState> {
         let chip = self.chip.as_ref().unwrap();
         let mut s = chip.state.clone();
         for (key, setting) in [("gain", &mut s.gain), ("offset", &mut s.offset)] {
@@ -393,7 +458,7 @@ impl<T: Connection> Driver for Camera<T> {
     }
     fn state(&mut self) -> Result<DeviceState> {
         let state = self.current();
-        if state.is_err() {
+        if state.is_err() && self.generation == 0 {
             self.chip = None;
         }
         state.map(DeviceState::Camera)
@@ -426,10 +491,21 @@ impl<T: Connection> Driver for Camera<T> {
                         ..Default::default()
                     })
                     .map_err(DeviceError::Rejected)?;
-                self.controls(gain, offset)
+                self.controls(gain, offset)?;
+                self.verified.gain = gain.or(self.verified.gain);
+                self.verified.offset = offset.or(self.verified.offset);
+                Ok(())
             }
-            DeviceCommand::Cool { target_c } => self.cooling(&state, Some(target_c)),
-            DeviceCommand::CoolerOff {} => self.cooling(&state, None),
+            DeviceCommand::Cool { target_c } => {
+                self.cooling(&state, Some(target_c))?;
+                self.verified.cooling = Some(Some(target_c));
+                Ok(())
+            }
+            DeviceCommand::CoolerOff {} => {
+                self.cooling(&state, None)?;
+                self.verified.cooling = Some(None);
+                Ok(())
+            }
             _ => Err(not_for(DeviceClass::Camera, command)),
         }
     }

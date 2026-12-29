@@ -2,7 +2,8 @@
 
 In **Setup** choose **Hardware**, enable **Mount** and choose the
 driver. Use **regain** for a native connection. For **Alpaca** or
-**INDI**, select the device on its server. Enter the site's latitude
+**INDI**, select the device on its server. On Windows, **ASCOM** lists
+[local drivers](ascom.md). Enter the site's latitude
 and east longitude. Verify site, time, park position and limits in
 the mount's own controller before moving it. The bridges leave these
 settings alone.
@@ -10,7 +11,7 @@ settings alone.
 - **Mount** shows only supported controls. A manual ASCOM slew needs
   **Track** first. **Slew & centre** requests tracking through the
   normal safety checks. A parked mount needs **Unpark**.
-- Both bridges report **Assumed** position. Neither can attest to
+- ASCOM and INDI report **Assumed** position. The drivers cannot confirm
   encoder history. **Setup** can block motion at assumed positions.
   Without a reported pier side, pier-specific limits block motion.
 - Check the reported destination after a connection loss. PSF Capture

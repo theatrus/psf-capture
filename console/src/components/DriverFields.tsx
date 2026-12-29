@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { discoverDrivers } from '../api/client';
-import type { DeviceClass, FoundDriver } from '../api/types';
+import { discoverDrivers, driverDialog } from '../api/client';
+import type { DeviceClass, DriverChoice, FoundDriver, SetupState } from '../api/types';
 import { useSend } from '../hooks/useSend';
 import { driverDraft, type DriverDraft } from '../setup';
 
@@ -10,12 +10,33 @@ interface Props {
   driver: DriverDraft;
   onChange: (driver: DriverDraft) => void;
   native?: string;
+  state: SetupState;
 }
 
-export default function DriverFields({ name, kind, driver, onChange, native }: Props) {
+function description(driver: DriverChoice) {
+  switch (driver.via) {
+    case 'indi': return driver.address;
+    case 'ascom': return `${driver.device.prog_id} · ${driver.device.bits}-bit`;
+    case 'alpaca': return `${driver.device.address} · #${driver.device.number}`;
+  }
+}
+
+function assigned({ setup }: SetupState, id: string) {
+  const mount = setup.mount?.connection;
+  return [
+    setup.main_camera?.driver, setup.guide_camera?.driver, setup.focuser?.driver,
+    setup.filter_wheel?.driver, mount?.by === 'driver' ? mount.driver : undefined,
+  ].some((d) => d?.via === 'ascom' && d.device.prog_id.toLowerCase() === id.toLowerCase())
+    || setup.rotator?.ascom?.prog_id.toLowerCase() === id.toLowerCase();
+}
+
+export default function DriverFields({ name, kind, driver, onChange, native, state }: Props) {
   const { send, error, sending } = useSend();
   const [matches, setMatches] = useState<FoundDriver[] | null>(null);
   const indi = driver.via === 'indi';
+  const com = driver.via === 'ascom';
+  const device = com ? driver.ascom : undefined;
+  const dialog = useSend();
   const address = driver.address.trim();
   const change = (patch: Partial<DriverDraft>) => {
     setMatches(null);
@@ -23,20 +44,29 @@ export default function DriverFields({ name, kind, driver, onChange, native }: P
   };
   const find = () => void send(async () => {
     setMatches(null);
-    const found = await discoverDrivers(indi ? { via: 'indi', address } : { via: 'alpaca', address: address || null });
+    const found = await discoverDrivers(com ? { via: 'ascom' } : indi ? { via: 'indi', address } : { via: 'alpaca', address: address || null });
     setMatches(found.filter((d) => d.class === kind));
   });
   return (
-    <fieldset className="driver-fields" aria-label={`${name} connection`} disabled={sending}>
+    <fieldset className="driver-fields" aria-label={`${name} connection`} disabled={sending || dialog.sending}>
       <div className="driver-row">
-        {native && <label>Driver
-          <select aria-label={`${name} driver`} value={driver.via} onChange={(e) => change({ via: e.target.value as DriverDraft['via'], address: '', number: '0' })}>
-            <option value="native">{native}</option>
+        {(native || state.ascom || com) && <label>Driver
+          <select aria-label={`${name} driver`} value={driver.via} onChange={(e) => change({ via: e.target.value as DriverDraft['via'], address: '', number: '0', ascom: undefined })}>
+            {native && <option value="native">{native}</option>}
+            {(state.ascom || com) && <option value="ascom">ASCOM</option>}
             <option value="alpaca">Alpaca</option>
-            <option value="indi">INDI</option>
+            {native && <option value="indi">INDI</option>}
           </select>
         </label>}
-        {driver.via !== 'native' && <>
+        {com && <>
+          <button type="button" onClick={find} disabled={!state.ascom}>{sending ? 'Scanning…' : 'Find'}</button>
+          {device && state.ascom && !assigned(state, device.prog_id) && (
+            <button type="button" onClick={() => void dialog.send(() => driverDialog({ class: kind, device }))}>
+              Driver setup
+            </button>
+          )}
+        </>}
+        {(indi || driver.via === 'alpaca') && <>
           <label className="driver-host">Address
             <input type="text" aria-label={`${name} address`} value={driver.address} autoComplete="off" spellCheck={false}
               placeholder={indi ? 'Host:7624' : 'Host and port'} onChange={(e) => change({ address: e.target.value })} />
@@ -54,14 +84,18 @@ export default function DriverFields({ name, kind, driver, onChange, native }: P
         </>}
       </div>
       {driver.via !== 'native' && <>
-        {!indi && driver.name && <span className="muted">{driver.name}</span>}
+        {device && <span className="driver-selection">{driver.name || device.prog_id} · {device.bits}-bit</span>}
+        {com && !state.ascom && <span role="alert">ASCOM needs Windows</span>}
+        {com && dialog.sending && <span role="status">Finish setup on the rig</span>}
+        {com && dialog.error && <p className="command-error" role="alert">{dialog.error}</p>}
+        {driver.via === 'alpaca' && driver.name && <span className="muted">{driver.name}</span>}
         {error && <p className="command-error" role="alert">{error}</p>}
         {matches && !matches.length && <span role="status">None found</span>}
         {matches?.map((m, i) => (
           <button className="driver-result" key={i} type="button"
             onClick={() => { onChange(driverDraft(m.driver, m.name)); setMatches(null); }}>
             <strong>{m.name}</strong>
-            <span>{m.driver.via === 'indi' ? m.driver.address : `${m.driver.device.address} · #${m.driver.device.number}`}</span>
+            <span>{description(m.driver)}</span>
           </button>
         ))}
       </>}

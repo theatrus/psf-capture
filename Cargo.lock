@@ -410,6 +410,7 @@ dependencies = [
  "capture-types",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2259,6 +2260,7 @@ dependencies = [
  "capture-astro",
  "capture-device",
  "capture-driver-alpaca",
+ "capture-driver-ascom",
  "capture-driver-indi",
  "capture-driver-regain",
  "capture-driver-sim",

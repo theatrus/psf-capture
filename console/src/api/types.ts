@@ -1288,9 +1288,9 @@ export type VerifyAngle = { started_at_ms: number, looks: number, };
 
 export type RotatorSetup = {
 /**
- * None on a simulated rig.
+ * Both absent on a simulated rig.
  */
-alpaca: AlpacaAddress | null, travel: RotatorTravel, };
+alpaca: AlpacaAddress | null, ascom?: AscomAddress, travel: RotatorTravel, };
 
 export type RotatorState = { degrees: number, moving: boolean, travel: RotatorTravel, };
 
@@ -1343,11 +1343,18 @@ baud: number | null, } | { "by": "network",
 address: string, } | { "by": "simulated", };
 
 /**
+ * A Windows driver registered with ASCOM for the selected device class.
+ */
+export type AscomAddress = { prog_id: string, bits: number, };
+
+export type DriverDialog = { class: DeviceClass, device: AscomAddress, };
+
+/**
  * None on a part selects its native regain driver.
  */
-export type DriverChoice = { "via": "alpaca", device: AlpacaAddress, } | { "via": "indi", address: string, device: string, };
+export type DriverChoice = { "via": "ascom", device: AscomAddress, } | { "via": "alpaca", device: AlpacaAddress, } | { "via": "indi", address: string, device: string, };
 
-export type Discovery = { "via": "alpaca", address: string | null, } | { "via": "indi", address: string, };
+export type Discovery = { "via": "ascom", } | { "via": "alpaca", address: string | null, } | { "via": "indi", address: string, };
 
 export type FoundDriver = { class: DeviceClass, name: string, driver: DriverChoice, };
 
@@ -1398,7 +1405,11 @@ filters: Array<string>, };
 /**
  * The setup as it stands.
  */
-export type SetupState = { setup: Setup,
+export type SetupState = {
+/**
+ * The daemon can start a local Windows driver host.
+ */
+ascom?: boolean, setup: Setup,
 /**
  * Why it cannot be changed here. None if it can.
  */

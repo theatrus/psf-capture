@@ -1,22 +1,19 @@
-use super::wire::{Api, uncertain};
+use super::{Connection, uncertain};
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, not_for};
 use capture_types::{
-    AlpacaAddress, Backend, DeviceClass, DeviceCommand, DeviceState, RotatorState, RotatorTravel,
+    Backend, DeviceClass, DeviceCommand, DeviceState, RotatorState, RotatorTravel,
 };
 use std::time::{Duration, Instant};
 
-pub struct Rotator {
-    api: Api,
+pub struct Rotator<T> {
+    api: T,
     travel: RotatorTravel,
 }
 
-impl Rotator {
-    pub fn new(address: &AlpacaAddress, travel: RotatorTravel) -> Result<Self, DeviceError> {
+impl<T: Connection> Rotator<T> {
+    pub fn new(api: T, travel: RotatorTravel) -> Result<Self, DeviceError> {
         travel.check().map_err(DeviceError::Rejected)?;
-        Ok(Self {
-            api: Api::new(address, "rotator", 4)?,
-            travel,
-        })
+        Ok(Self { api, travel })
     }
 
     fn read(&mut self) -> Result<RotatorState, DeviceError> {
@@ -47,12 +44,17 @@ impl Rotator {
     }
 }
 
-impl Driver for Rotator {
+impl<T: Connection> Driver for Rotator<T> {
     fn info(&self) -> DriverInfo {
         DriverInfo {
             class: DeviceClass::Rotator,
-            backend: Backend::Alpaca,
-            name: "Alpaca rotator".into(),
+            backend: self.api.backend(),
+            name: if self.api.backend() == Backend::Ascom {
+                "ASCOM rotator"
+            } else {
+                "Alpaca rotator"
+            }
+            .into(),
         }
     }
 

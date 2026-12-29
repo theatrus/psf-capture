@@ -1542,13 +1542,17 @@ describe('the console', () => {
       'api/v1/session': { accounts: false, name: null, role },
       'api/v1/setup': { setup: NO_SETUP, fixed: null, problem: null, ...state },
       'api/v1/setup/search': found,
+      'api/v1/setup/dialog': true,
       'api/v1/setup/discover': [
         { class: 'camera', name: 'Scope camera', driver: { via: 'alpaca', device: { address: 'scope:11111', number: 2 } } },
         { class: 'focuser', name: 'Other device', driver: { via: 'alpaca', device: { address: 'scope:11111', number: 3 } } },
       ],
     };
     const fetch = vi.fn((url: string, init?: RequestInit) => {
-      const data = url.endsWith('/setup/discover') && JSON.parse(init!.body as string).via === 'indi' ? [
+      const via = url.endsWith('/setup/discover') && JSON.parse(init!.body as string).via;
+      const data = via === 'ascom' ? [64, 32].map((bits) => ({
+        class: 'camera', name: 'Simulator', driver: { via: 'ascom', device: { prog_id: 'ASCOM.Simulator.Camera', bits } },
+      })) : via === 'indi' ? [
         { class: 'camera', name: 'CCD Simulator', driver: { via: 'indi', address: 'scope:7624', device: 'CCD Simulator' } },
         { class: 'focuser', name: 'Other device', driver: { via: 'indi', address: 'scope:7624', device: 'Other device' } },
       ] : answers[url] ?? [];
@@ -1558,11 +1562,33 @@ describe('the console', () => {
     return fetch;
   }
 
+  it('selects a local camera, opens its Windows dialog and keeps the chosen host', async () => {
+    const user = userEvent.setup();
+    const fetch = stubSetup({ ascom: true });
+    open('/setup', []);
+    await user.click(await screen.findByLabelText('Main camera'));
+    await user.selectOptions(await screen.findByLabelText('Main camera driver'), 'ascom');
+    const group = within(screen.getByRole('group', { name: 'Main camera connection' }));
+    expect(group.queryByLabelText('Main camera address')).toBeNull();
+    await user.click(group.getByRole('button', { name: 'Find' }));
+    await user.click(await group.findByRole('button', { name: /Simulator.*32-bit/ }));
+    await user.click(group.getByRole('button', { name: 'Driver setup' }));
+    const device = { prog_id: 'ASCOM.Simulator.Camera', bits: 32 };
+    const post = fetch.mock.calls.find(([url]) => url.endsWith('setup/dialog'))!;
+    expect(JSON.parse(post[1]!.body as string)).toEqual({ class: 'camera', device });
+    await user.click(screen.getByRole('button', { name: 'Save & connect' }));
+    const put = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(JSON.parse(put[1]!.body as string).main_camera).toEqual({
+      model: 'Simulator', driver: { via: 'ascom', device }, serial: null, direct_usb: false,
+    });
+  });
+
   it('finds INDI cameras on the requested server and permits a manual wheel', async () => {
     const user = userEvent.setup();
     const fetch = stubSetup({ setup: { ...NO_SETUP, main_camera: { model: 'ASI', serial: '123', direct_usb: true } } });
     open('/setup', []);
     await user.selectOptions(await screen.findByLabelText('Main camera driver'), 'indi');
+    expect(screen.queryByRole('option', { name: 'ASCOM' })).toBeNull();
     expect(screen.queryByLabelText('Main camera number')).toBeNull();
     const find = within(screen.getByRole('group', { name: 'Main camera connection' })).getByRole('button', { name: 'Find' });
     expect(find).toBeDisabled();

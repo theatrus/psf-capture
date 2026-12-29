@@ -8,6 +8,7 @@
 use anyhow::{Context, Result};
 use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
 use capture_device::{Driver, frame::now_ms};
+use capture_driver_ascom::{self as ascom, com::Com};
 use capture_driver_indi::Indi;
 use capture_driver_regain::{
     CameraSelection, MountAddress, MountSelection, RegainCamera, RegainFilterWheel, RegainFocuser,
@@ -159,6 +160,9 @@ pub fn bridge_mount(driver: &DriverChoice, site: &MountSetup) -> Result<Box<dyn 
         DriverChoice::Indi { address, device } => {
             Box::new(Indi::mount(address, device, site.longitude)?)
         }
+        DriverChoice::Ascom { device } => {
+            Box::new(ascom::Telescope::new(Com::new(DeviceClass::Mount, device)?))
+        }
         DriverChoice::Alpaca { device } => Box::new(capture_driver_alpaca::telescope(device)?),
     })
 }
@@ -253,14 +257,17 @@ impl Parts {
             rig.add(DeviceId::new("mount"), driver, config(MOUNT_DEADLINE))?;
         }
         if let Some(rotator) = &setup.rotator {
-            let driver: Box<dyn Driver> = match &rotator.alpaca {
-                None if setup.simulate => {
+            let driver: Box<dyn Driver> = match (&rotator.alpaca, &rotator.ascom) {
+                (None, None) if setup.simulate => {
                     Box::new(capture_driver_sim::SimRotator::new(rotator.travel))
                 }
-                Some(address) if !setup.simulate => Box::new(capture_driver_alpaca::Rotator::new(
-                    address,
+                (None, Some(address)) if !setup.simulate => Box::new(ascom::Rotator::new(
+                    Com::new(DeviceClass::Rotator, address)?,
                     rotator.travel,
                 )?),
+                (Some(address), None) if !setup.simulate => {
+                    Box::new(capture_driver_alpaca::rotator(address, rotator.travel)?)
+                }
                 _ => anyhow::bail!("Check rotator connection"),
             };
             rig.add(
@@ -311,6 +318,10 @@ impl Parts {
             let Some(camera) = camera else { continue };
             let id = regain_id(rig, id);
             let driver: Box<dyn Driver> = match &camera.driver {
+                Some(DriverChoice::Ascom { device }) => Box::new(ascom::Camera::new(
+                    camera.model.clone(),
+                    Com::new(DeviceClass::Camera, device)?,
+                )),
                 Some(DriverChoice::Indi { address, device }) => {
                     Box::new(Indi::new(address, device, DeviceClass::Camera, vec![])?)
                 }
@@ -332,6 +343,9 @@ impl Parts {
         }
         if let Some(focuser) = &setup.focuser {
             let driver: Box<dyn Driver> = match &focuser.driver {
+                Some(DriverChoice::Ascom { device }) => {
+                    Box::new(ascom::Focuser::new(Com::new(DeviceClass::Focuser, device)?))
+                }
                 Some(DriverChoice::Indi { address, device }) => {
                     Box::new(Indi::new(address, device, DeviceClass::Focuser, vec![])?)
                 }
@@ -352,6 +366,10 @@ impl Parts {
         }
         if let Some(wheel) = &setup.filter_wheel {
             let driver: Box<dyn Driver> = match &wheel.driver {
+                Some(DriverChoice::Ascom { device }) => Box::new(ascom::FilterWheel::new(
+                    Com::new(DeviceClass::FilterWheel, device)?,
+                    wheel.filters.clone(),
+                )),
                 Some(DriverChoice::Indi { address, device }) => Box::new(Indi::new(
                     address,
                     device,
@@ -456,6 +474,9 @@ pub struct RigSetup {
     /// None if the command line decides.
     file: Option<PathBuf>,
     inner: Mutex<Inner>,
+    // A modal setup dialog may stay open for minutes. Keep state reads
+    // available and reject competing edits immediately.
+    edit: Mutex<()>,
     /// Counts the changes.
     changes: watch::Sender<u64>,
 }
@@ -472,6 +493,7 @@ impl RigSetup {
         Self {
             parts,
             file,
+            edit: Mutex::new(()),
             inner: Mutex::new(Inner {
                 setup,
                 problem,
@@ -505,6 +527,12 @@ impl RigSetup {
             }
         };
         Self::new(parts, Some(file), setup, problem)
+    }
+
+    fn editing(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.edit
+            .try_lock()
+            .map_err(|_| "Finish driver setup first".into())
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -589,6 +617,7 @@ impl capture_server::Equipment for RigSetup {
         let inner = self.lock();
         let fixed = "Setup locked by command line. Restart without equipment flags to edit";
         SetupState {
+            ascom: cfg!(windows).then_some(true),
             setup: inner.setup.clone(),
             fixed: self.file.is_none().then(|| fixed.into()),
             problem: inner.problem.clone(),
@@ -596,6 +625,16 @@ impl capture_server::Equipment for RigSetup {
     }
 
     fn change(&self, setup: Setup) -> Result<SetupState, String> {
+        let _editing = self.editing()?;
+        if setup.ascom_drivers().next().is_some() {
+            let found = ascom::com::discover().map_err(|e| e.to_string())?;
+            for (class, address) in setup.ascom_drivers() {
+                if !found.iter().any(|d|d.class==class && matches!(&d.driver,DriverChoice::Ascom{device}
+                    if device.bits==address.bits && device.prog_id.eq_ignore_ascii_case(&address.prog_id))) {
+                    return Err(format!("Choose an installed ASCOM driver for {class:?}"));
+                }
+            }
+        }
         if let (Some(file), mut inner) = (&self.file, self.lock())
             && (setup != inner.setup || inner.problem.is_some())
         {
@@ -612,8 +651,25 @@ impl capture_server::Equipment for RigSetup {
         }
     }
 
+    fn dialog(&self, request: capture_types::DriverDialog) -> Result<(), String> {
+        let _editing = self.editing()?;
+        if self.file.is_none() {
+            return Err("Setup locked by command line".into());
+        }
+        if self
+            .lock()
+            .setup
+            .ascom_drivers()
+            .any(|(_, d)| d.prog_id.eq_ignore_ascii_case(&request.device.prog_id))
+        {
+            return Err("Remove this driver and save Setup before opening its dialog".into());
+        }
+        ascom::com::dialog(&request).map_err(|e| e.to_string())
+    }
+
     fn discover(&self, request: Discovery) -> Result<Vec<FoundDriver>, String> {
         match request {
+            Discovery::Ascom {} => ascom::com::discover().map_err(|e| e.to_string()),
             Discovery::Indi { address } => {
                 capture_driver_indi::discover(&address).map_err(|e| e.to_string())
             }

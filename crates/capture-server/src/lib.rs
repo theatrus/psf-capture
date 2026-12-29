@@ -53,6 +53,7 @@
 //! | `PUT /api/v1/setup` | Change it. The daemon then connects the new rig, which ends this one's event stream |
 //! | `POST /api/v1/setup/search` | Look for equipment that could be in it |
 //! | `POST /api/v1/setup/discover` | Find available drivers for Setup. Configure role only |
+//! | `POST /api/v1/setup/dialog` | Open the installed driver's setup dialog on the rig. Configure role only |
 //! | `GET /api/v1/director` | Whether the rig is paired with PSF Guard, and what that plans |
 //! | `POST /api/v1/director/pair` | Pair it, with a code from PSF Guard; needs the configure role |
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
@@ -168,6 +169,10 @@ pub trait Equipment: Send + Sync {
     /// Looks for equipment, for as long as that takes. The rig's cameras,
     /// focuser and wheel are let go meanwhile.
     fn search(&self) -> Result<FoundEquipment, String>;
+    /// Show a disconnected driver's setup window in the rig's interactive session.
+    fn dialog(&self, _request: capture_types::DriverDialog) -> Result<(), String> {
+        Err("Driver dialogs require Windows".into())
+    }
     /// Discover device drivers without connecting to any device.
     fn discover(
         &self,
@@ -423,6 +428,7 @@ pub fn router(state: AppState) -> Router {
         .route("/safety/test", post(test_source))
         .route("/setup", get(setup).put(change_setup))
         .route("/setup/search", post(search_equipment))
+        .route("/setup/dialog", post(driver_dialog))
         .route("/setup/discover", post(discover_equipment))
         .route("/stop", post(stop))
         .route("/journal", get(journal))
@@ -636,6 +642,22 @@ async fn change_setup(
     let changed = changed.map_err(|e| ApiError::Internal(e.to_string()))?;
     let rejected = |why| ApiError::Device(DeviceError::Rejected(why));
     Ok(ok(changed.map_err(rejected)?))
+}
+
+async fn driver_dialog(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::DriverDialog>, JsonRejection>,
+) -> ApiResult<bool> {
+    let equipment = equipment(&s, &headers)?;
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    request.device.check().map_err(ApiError::BadRequest)?;
+    at_rest(&s, false)?;
+    tokio::task::spawn_blocking(move || equipment.dialog(request))
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Device(DeviceError::Rejected(e)))?;
+    Ok(ok(true))
 }
 
 async fn discover_equipment(
@@ -2268,6 +2290,7 @@ mod tests {
     impl Equipment for FakeEquipment {
         fn state(&self) -> SetupState {
             SetupState {
+                ascom: None,
                 setup: self.0.lock().unwrap().clone(),
                 fixed: None,
                 problem: None,
@@ -2338,6 +2361,13 @@ mod tests {
         for (method, path, body) in [
             ("PUT", "/setup", wheel(json!([]))),
             ("POST", "/setup/search", None),
+            (
+                "POST",
+                "/setup/dialog",
+                Some(
+                    json!({"class":"camera","device":{"prog_id":"ASCOM.Simulator.Camera","bits":64}}),
+                ),
+            ),
             (
                 "POST",
                 "/setup/discover",

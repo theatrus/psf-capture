@@ -7,10 +7,13 @@ use std::sync::Arc;
 
 mod accessories;
 mod camera;
+pub mod com;
 mod mount;
+mod rotator;
 pub use accessories::{FilterWheel, Focuser};
 pub use camera::Camera;
 pub use mount::Telescope;
+pub use rotator::Rotator;
 
 pub type Result<T> = std::result::Result<T, DeviceError>;
 
@@ -20,6 +23,10 @@ pub type Result<T> = std::result::Result<T, DeviceError>;
 pub trait Connection: Send {
     fn backend(&self) -> Backend;
     fn connect(&mut self) -> Result<()>;
+    /// Changes only after a fresh session replaces a lost driver.
+    fn generation(&self) -> u64 {
+        0
+    }
     fn get<T: DeserializeOwned>(&mut self, method: &str) -> Result<T>;
     fn put(&mut self, method: &str, args: &[(&str, String)]) -> Result<()>;
     fn image(&mut self, width: usize, height: usize, stop: &Interrupt) -> Result<Arc<[u16]>>;

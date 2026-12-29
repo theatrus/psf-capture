@@ -12,6 +12,7 @@ publish.workspace = true
 capture-device.workspace = true
 capture-driver-regain.workspace = true
 capture-driver-alpaca.workspace = true
+capture-driver-ascom.workspace = true
 capture-driver-indi.workspace = true
 capture-driver-sim.workspace = true
 capture-focus.workspace = true

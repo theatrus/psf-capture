@@ -922,10 +922,10 @@ fn main() -> Result<()> {
             let options = command.iter().chain(options);
             match Cli::try_parse_from(options)?.command {
                 Command::Run(args) => {
-                    args.setup()?;
+                    let named = args.setup()?;
                     let folder = data_folder(args.data_dir)?;
                     check_listen(args.listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
-                    Ok(folder)
+                    Ok((folder, named))
                 }
                 _ => bail!("These are not options of psf-capture run"),
             }

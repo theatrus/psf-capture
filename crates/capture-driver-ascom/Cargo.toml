@@ -15,5 +15,8 @@ capture-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

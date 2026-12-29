@@ -174,13 +174,14 @@ function MountLimitsPart({ draft: c, change }: { draft: Clearance; change: (to: 
 function CameraPart(props: {
   name: string;
   camera: CameraDraft;
+  state: SetupState;
   found: FoundEquipment;
   onChange: (camera: CameraDraft) => void;
 }) {
   const { name, camera, found, onChange } = props;
   return (
     <Part name={name} on={camera.on} onSwitch={(on) => onChange({ ...camera, on })}>
-      <DriverFields kind="camera" name={name} native="regain" driver={camera.driver}
+      <DriverFields state={props.state} kind="camera" name={name} native="regain" driver={camera.driver}
         onChange={(driver) => onChange({ ...camera, driver })} />
       {camera.driver.via === 'native' && <>
         <div className="row">
@@ -278,7 +279,7 @@ function Form({ state }: { state: SetupState }) {
               </div>
             )}
             <Part name="Mount" on={mount.on} onSwitch={(on) => setMount({ on })}>
-              <DriverFields name="Mount" kind="mount" native="regain" driver={mount.driver}
+              <DriverFields state={state} name="Mount" kind="mount" native="regain" driver={mount.driver}
                 onChange={(driver) => setMount({ driver })} />
               {mount.driver.via === 'native' && <div className="row">
                 <Select label="Make" value={mount.make} options={MAKES} onChange={(make) => setMount({ make })} />
@@ -332,10 +333,10 @@ function Form({ state }: { state: SetupState }) {
                 South and west use negative values. The watchdog stops slews on disconnect and tracking after timeout.
               </p>
             </Part>
-            <CameraPart name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />
-            <CameraPart name="Guide camera" camera={guide} found={known} onChange={(to) => change({ guide: to })} />
+            <CameraPart state={state} name="Main camera" camera={main} found={known} onChange={(to) => change({ main: to })} />
+            <CameraPart state={state} name="Guide camera" camera={guide} found={known} onChange={(to) => change({ guide: to })} />
             <Part name="Focuser" on={focuser.on} onSwitch={(on) => setFocuser({ on })}>
-              <DriverFields kind="focuser" name="Focuser" native="ZWO EAF" driver={focuser.driver}
+              <DriverFields state={state} kind="focuser" name="Focuser" native="ZWO EAF" driver={focuser.driver}
                 onChange={(driver) => setFocuser({ driver })} />
               <div className="row">
                 {focuser.driver.via === 'native' && <Text
@@ -365,7 +366,7 @@ function Form({ state }: { state: SetupState }) {
               </p>
             </Part>
             <Part name="Filter wheel" on={wheel.on} onSwitch={(on) => setWheel({ on })}>
-              <DriverFields kind="filter_wheel" name="Wheel" native="ZWO EFW" driver={wheel.driver}
+              <DriverFields state={state} kind="filter_wheel" name="Wheel" native="ZWO EFW" driver={wheel.driver}
                 onChange={(driver) => setWheel({ driver })} />
               <div className="row">
                 {wheel.driver.via === 'native' && <Text
@@ -389,9 +390,9 @@ function Form({ state }: { state: SetupState }) {
           <MountLimitsPart draft={draft.clearance} change={(to) => change({ clearance: { ...draft.clearance, ...to } })} />
         )}
         {(draft.simulate || main.on) && (
-          <Part name={draft.simulate ? 'Rotator' : 'Alpaca rotator'} on={rotator.on} onSwitch={(on) => setRotator({ on })}>
-            {!draft.simulate && <DriverFields name="Rotator" kind="rotator" driver={{ via: 'alpaca', address: rotator.address, number: rotator.number, name: '' }}
-              onChange={({ address, number }) => setRotator({ address, number })} />}
+          <Part name="Rotator" on={rotator.on} onSwitch={(on) => setRotator({ on })}>
+            {!draft.simulate && <DriverFields state={state} name="Rotator" kind="rotator" driver={rotator.driver}
+              onChange={(driver) => setRotator({ driver })} />}
             <div className="row">
               <Text label="Min angle (°)" value={rotator.min} onChange={(min) => setRotator({ min })} />
               <Text label="Max angle (°)" value={rotator.max} onChange={(max) => setRotator({ max })} />

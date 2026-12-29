@@ -1330,7 +1330,19 @@ impl Mcp {
         )
     }
 
-    /// Lists INDI or Alpaca drivers at a host and port for Setup.
+    /// Open a disconnected ASCOM driver's configuration dialog on the rig's
+    /// Windows desktop. Someone at the rig must dismiss the dialog.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = false))]
+    async fn driver_dialog(
+        &self,
+        Parameters(args): Parameters<capture_types::DriverDialog>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/setup/dialog", Some(json_of(&args)))
+            .await
+    }
+
+    /// Lists installed ASCOM drivers or INDI and Alpaca drivers on a server.
     /// An empty Alpaca address broadcasts on the local subnet.
     #[tool(annotations(destructive_hint = false))]
     async fn discover_drivers(

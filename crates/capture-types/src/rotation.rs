@@ -73,8 +73,11 @@ fn turn(from: f64, to: f64) -> f64 {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct RotatorSetup {
-    /// None on a simulated rig.
+    /// Both absent on a simulated rig.
     pub alpaca: Option<AlpacaAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ascom: Option<crate::AscomAddress>,
     pub travel: RotatorTravel,
 }
 
