@@ -257,6 +257,13 @@ impl Operations {
         self.rig.behind(&self.camera, DeviceClass::Mount)
     }
 
+    /// Whether a plan can request an automatic turn on this camera.
+    pub fn rotator_connected(&self) -> bool {
+        self.rig
+            .behind(&self.camera, DeviceClass::Rotator)
+            .is_some_and(|d| d.snapshot().connection == Connection::Connected)
+    }
+
     /// The mount's state. None if it cannot be asked.
     pub fn mount_state(&self) -> Option<MountState> {
         self.mount().and_then(mount_state)

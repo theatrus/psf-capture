@@ -87,6 +87,8 @@ export function commandText(sent: DeviceCommand): string {
       return sent.enabled ? 'Start tracking' : 'Stop tracking';
     case 'move_focuser':
       return `Move to ${sent.position}`;
+    case 'rotate':
+      return `Rotate to ${sent.degrees.toFixed(2)}°`;
     case 'select_filter':
       return `Filter slot ${sent.slot}`;
     case 'pulse_guide':
@@ -153,7 +155,7 @@ export function triggerList({ filter, degrees, minutes, hfr_percent }: Autofocus
     .join(', ');
 }
 
-export const centeringEnded = ({ stage }: CenteringStage) => stage !== 'slewing' && stage !== 'looking';
+export const centeringEnded = ({ stage }: CenteringStage) => stage !== 'slewing' && stage !== 'looking' && stage !== 'rotating';
 
 /** Where a centring stands, and the notice it deserves. */
 export function centeringStage(at: CenteringStage): { text: string; tone?: 'good' | 'error' } {
@@ -162,6 +164,8 @@ export function centeringStage(at: CenteringStage): { text: string; tone?: 'good
       return { text: 'Slewing' };
     case 'looking':
       return { text: 'Checking alignment' };
+    case 'rotating':
+      return { text: `${at.manual ? 'Turn camera' : 'Rotating'} · ${at.by > 0 ? '+' : ''}${at.by.toFixed(2)}°` };
     case 'centered':
       return { text: `Centred · ${angle(at.off_arcsec)} offset`, tone: 'good' };
     case 'failed':
@@ -418,6 +422,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       const { stage, reason, acknowledged } = record.report;
       return line(`Flip check · ${acknowledged ? 'Reviewed' : stage}${reason ? ' · ' + reason : ''}`, !!reason && !acknowledged);
     }
+    case 'camera_turned':
+      return line('Rotation · Recalibrate guiding');
     case 'meridian_flipped':
       return line(`${record.mount} flipped · Pier ${record.pier_side}`);
     case 'guiding_started':

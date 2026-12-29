@@ -12,7 +12,7 @@
 //! if the abort was the camera's. Nothing is slewed back.
 //!
 //! What it does not do: keep the mount from its limits, which are its own
-//! to enforce; unpark it; or turn a rotator.
+//! to enforce, or unpark it.
 
 use capture_astro::{Place, apparent, corrected, separation_arcsec};
 use capture_device::{Claim, DeviceError, DeviceHandle, EndClaim, Ending, Rig, frame::now_ms};
@@ -83,6 +83,7 @@ struct Latest {
     centering: Option<Centering>,
     /// Ends the one under way.
     end: Option<EndClaim>,
+    verify: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 fn lock(latest: &Mutex<Latest>) -> MutexGuard<'_, Latest> {
@@ -110,6 +111,7 @@ impl Pointing {
             latest: Arc::new(Mutex::new(Latest {
                 centering,
                 end: None,
+                verify: None,
             })),
             patience,
         }
@@ -128,6 +130,24 @@ impl Pointing {
             end.cancel();
         }
         latest.end.is_some()
+    }
+
+    /// Only a confirmation of this exact measurement may request a new solve.
+    pub fn verify(&self, started_at_ms: u64, looks: usize) -> Result<(), DeviceError> {
+        let mut latest = lock(&self.latest);
+        if !latest.centering.as_ref().is_some_and(|c| {
+            c.started_at_ms == started_at_ms
+                && c.looks.len() == looks
+                && matches!(c.stage, CenteringStage::Rotating { manual: true, .. })
+        }) {
+            return rejected("Review the current rotation first");
+        }
+        latest
+            .verify
+            .take()
+            .ok_or_else(|| DeviceError::Rejected("Already checking the angle".into()))?
+            .send(())
+            .map_err(|_| DeviceError::Rejected("Rotation ended".into()))
     }
 
     /// Starts and returns at once; the rig's bus carries its progress. Must
@@ -180,6 +200,12 @@ impl Pointing {
         if let Some(filter) = &on.filter {
             self.rig.filter_slot(id, filter)?;
         }
+        if let Some(angle) = on.angle {
+            angle.check().map_err(DeviceError::Rejected)?;
+            if let Some(rotator) = self.rig.behind(id, DeviceClass::Rotator) {
+                rotation_state(rotator)?;
+            }
+        }
         let now = mount_state(mount)?;
         if now.parked {
             return rejected("The mount is parked. Unpark it first");
@@ -212,6 +238,11 @@ impl Pointing {
         let wheel = self.rig.behind(&request.camera, DeviceClass::FilterWheel);
         let mut devices = vec![mount.id().clone(), request.camera.clone()];
         devices.extend(wheel.map(|w| w.id().clone()));
+        devices.extend(
+            self.rig
+                .behind(&request.camera, DeviceClass::Rotator)
+                .map(|r| r.id().clone()),
+        );
         let claim = Claim::take(self.rig.clone(), devices, NAME)?;
         // from here on, an abort ends the claim
         if stops.is_some_and(|stops| stops != camera.stops()) {
@@ -271,6 +302,22 @@ impl Pointing {
 }
 
 /// A connected mount's state.
+fn rotation_state(device: &DeviceHandle) -> Result<capture_types::RotatorState, DeviceError> {
+    let snapshot = device.snapshot();
+    match snapshot.state {
+        Some(DeviceState::Rotator(r))
+            if !r.moving
+                && snapshot.connection == Connection::Connected
+                && snapshot
+                    .read_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(15)) =>
+        {
+            Ok(r)
+        }
+        _ => rejected("Check rotator connection and position"),
+    }
+}
+
 fn mount_state(mount: &DeviceHandle) -> Result<MountState, DeviceError> {
     let now = mount.snapshot();
     match (now.connection, now.state) {
@@ -322,6 +369,7 @@ fn finish(rig: &Rig, latest: &Mutex<Latest>, centering: &Centering) {
         let mut latest = lock(latest);
         latest.centering = Some(*centering.clone());
         latest.end = None;
+        latest.verify = None;
     }
     rig.bus().publish(EventKind::Centering { centering });
 }
@@ -398,6 +446,47 @@ impl Work {
     }
 
     /// Returns how far off the target is, once that is little enough.
+    /// Correct an angle in the *measured* sky frame. A mechanical zero
+    /// need not be north. A fresh solve confirms both axes afterwards.
+    async fn rotate(&mut self, measured: f64, by: f64) -> Result<(), DeviceError> {
+        let camera = &self.centering.request.camera;
+        let motor = self
+            .rig
+            .behind(camera, DeviceClass::Rotator)
+            .map(|m| m.id().clone());
+        let stage = CenteringStage::Rotating {
+            measured,
+            by,
+            manual: motor.is_none(),
+        };
+        if let Some(id) = motor {
+            let at = rotation_state(self.rig.get(&id.0).expect("configured rotator"))?;
+            let degrees = at
+                .travel
+                .destination(at.degrees, by)
+                .map_err(DeviceError::Rejected)?;
+            self.stage(stage);
+            self.claim
+                .command(&id, DeviceCommand::Rotate { degrees })
+                .await?;
+        } else {
+            // Before asking for a hand turn, invalidate calibration even
+            // if the operator stops here instead of taking another solve.
+            self.rig
+                .record(JournalRecord::CameraTurned { by: Some(by) })
+                .map_err(|e| DeviceError::Storage(e.to_string()))?;
+            let (verify, resolved) = tokio::sync::oneshot::channel();
+            lock(&self.latest).verify = Some(verify);
+            self.stage(stage);
+            self.claim
+                .wait(tokio::time::timeout(Duration::from_secs(300), resolved))
+                .await?
+                .map_err(|_| DeviceError::Failed("Manual turn timed out".into()))?
+                .map_err(|_| DeviceError::Aborted("Manual turn cancelled".into()))?;
+        }
+        Ok(())
+    }
+
     async fn center(&mut self) -> Result<f64, DeviceError> {
         let on = self.centering.request.on.clone();
         if let Some(filter) = &on.filter {
@@ -412,14 +501,34 @@ impl Work {
         let target = (on.ra_hours * 15.0, on.dec_degrees);
         let mut aim = target;
         let mut before: Option<f64> = None;
+        let mut turns = 0;
         for _ in 0..TRIES {
             self.slew(aim).await?;
-            let seen = self.look(target).await?;
-            let seen = (seen.ra_hours * 15.0, seen.dec_degrees);
-            let off = separation_arcsec(seen, target);
-            if off <= on.tolerance_arcsec {
-                return Ok(off);
-            }
+            let (seen, off) = loop {
+                let plate = self.look(target).await?;
+                let seen = (plate.ra_hours * 15., plate.dec_degrees);
+                let off = separation_arcsec(seen, target);
+                if off > on.tolerance_arcsec {
+                    break (seen, off);
+                }
+                let Some(angle) = on.angle else {
+                    return Ok(off);
+                };
+                let Some(by) = angle
+                    .correction(plate.rotation_degrees)
+                    .map_err(DeviceError::Failed)?
+                else {
+                    return Ok(off);
+                };
+                if turns >= 3 {
+                    return Err(DeviceError::Failed(format!(
+                        "Sky angle still off by {by:.2}°. Check rotator direction"
+                    )));
+                }
+                self.rotate(plate.rotation_degrees, by).await?;
+                turns += 1;
+                before = None;
+            };
             let error = separation_arcsec(seen, aim);
             if error > LOST {
                 return Err(DeviceError::Failed(format!(

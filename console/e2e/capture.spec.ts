@@ -116,3 +116,51 @@ test('save a cropped light with step overrides', async ({ page, simulator }) => 
   await expect(facts).toContainText('Binning2×2');
   await expect(facts).toContainText('320 × 240 at 10, 0');
 });
+
+test('set mount limits and verify rotator travel', async ({ page, simulator }) => {
+  await simulator.stop();
+  await simulator.start('editable');
+  await page.goto(simulator.url + '/#/setup');
+  const field = (name: string) => page.getByLabel(name, { exact: true });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const fits = async () => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  };
+  await field('Mount limits').check();
+  await button('Add horizon').click();
+  await field('Azimuth (°)').fill('20');
+  await field('Horizon (°)').fill('12');
+  const point = page.locator('.horizon-point');
+  expect(await point.evaluate(node => {
+    const fields = [...node.querySelectorAll('input,button')];
+    const bottom = fields.map(f => f.getBoundingClientRect().bottom);
+    return Math.max(...bottom) - Math.min(...bottom);
+  })).toBeLessThanOrEqual(1);
+  await expect(page.getByRole('img', { name: 'Horizon and altitude limits' })).toBeVisible();
+  await field('Allow assumed position').check();
+  await field('Pier limits · Hour angle').check();
+  await field('Rotator').check();
+  await field('Min angle (°)').fill('10');
+  await field('Max angle (°)').fill('160');
+  await fits();
+  await button('Save & connect').click();
+  await expect(page).toHaveURL(/#\/devices$/);
+  const motor = page.locator('.device-rotator');
+  await expect(motor).toContainText('10.00°');
+  await motor.getByLabel('Mechanical (°)').fill('200');
+  await expect(button('Rotate')).toBeDisabled();
+  await motor.getByLabel('Mechanical (°)').fill('42');
+  await button('Rotate').click();
+  await expect(motor).toContainText('42.00°');
+  await fits();
+  await page.goto(simulator.url + '/#/mount');
+  await field('Sky angle (°)').fill('42');
+  await expect(field('Angle tolerance (°)')).toHaveValue('0.5');
+  await page.getByText('Flip check', { exact: true }).click();
+  await expect(button('Check flip')).toBeDisabled();
+  await expect(page.locator('.device-rotator')).toContainText('42.00°');
+  await fits();
+  await page.goto(simulator.url + '/#/setup');
+  await expect(field('Azimuth (°)')).toHaveValue('20');
+  await expect(field('Max angle (°)')).toHaveValue('160');
+});

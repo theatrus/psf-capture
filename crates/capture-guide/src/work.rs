@@ -52,6 +52,7 @@ pub(crate) struct Work {
     frame: (usize, usize),
     /// The calibration in use, as it is kept.
     stored: Option<Stored>,
+    rotation: Option<(u64, Option<f64>)>,
     /// The next one to be saved is new.
     fresh: bool,
     /// How far the last dither went, and when, until it has settled.
@@ -92,6 +93,7 @@ impl Work {
             lost: false,
             frame: (0, 0),
             stored: None,
+            rotation: None,
             fresh: false,
             dither: None,
         }
@@ -144,8 +146,38 @@ impl Work {
         self.frame = (frame.width, frame.height);
         let mount = self.rig.get(&self.guiding.mount.0);
         let mount = mount_state(mount.expect("devices are never removed"))?;
+        let turned = self
+            .rig
+            .journal()
+            .last_of("camera_turned")
+            .map_err(|e| DeviceError::Storage(e.to_string()))?
+            .map_or(0, |r| r.seq);
+        let mut degrees = None;
+        for rotator in self
+            .rig
+            .devices()
+            .iter()
+            .filter(|d| d.info().class == capture_types::DeviceClass::Rotator)
+        {
+            let snapshot = rotator.snapshot();
+            match snapshot.state {
+                Some(capture_types::DeviceState::Rotator(at))
+                    if !at.moving
+                        && snapshot.connection == capture_types::Connection::Connected =>
+                {
+                    degrees = Some(at.degrees)
+                }
+                _ => {
+                    return Err(DeviceError::Rejected(
+                        "Check rotator position before guiding".into(),
+                    ));
+                }
+            }
+        }
+        self.rotation = (degrees.is_some() || turned > 0).then_some((turned, degrees));
         if !self.guiding.request.recalibrate {
             self.stored = self.calibrations.find(&Fits {
+                rotation: self.rotation,
                 camera: &settings.camera,
                 mount: &self.guiding.mount,
                 pier_side: mount.pier_side,
@@ -405,6 +437,7 @@ impl Work {
             _ => now_ms(),
         };
         let stored = Stored {
+            rotation: self.rotation,
             camera: self.devices.camera.clone(),
             mount: self.guiding.mount.clone(),
             scale_arcsec: self.guiding.request.settings.scale_arcsec,

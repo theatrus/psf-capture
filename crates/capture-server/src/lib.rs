@@ -25,6 +25,7 @@
 //! | `GET /api/v1/centering` | The centring under way, or the last one |
 //! | `POST /api/v1/centering` | Centre a target; the event stream carries its progress |
 //! | `POST /api/v1/flip` | Preview, start, stop or acknowledge an attended flip. Safety carries progress. |
+//! | `POST /api/v1/centering/verify` | Verify a hand rotation with another plate solve |
 //! | `POST /api/v1/centering/cancel` | End it and stop the mount |
 //! | `GET /api/v1/guiding` | The guiding under way, or the last one, with its newest steps |
 //! | `POST /api/v1/guiding` | Guide; the event stream carries its progress |
@@ -355,6 +356,7 @@ pub fn router(state: AppState) -> Router {
         .route("/targets", get(targets))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
+        .route("/centering/verify", post(verify_angle))
         .route("/flip", post(rehearse_flip))
         .route("/guiding", get(guiding).post(start_guiding))
         .route("/guiding/dither", post(dither))
@@ -780,6 +782,17 @@ async fn rehearse_flip(
         .exposures
         .rehearsal(command)
         .map_err(ApiError::Device)?))
+}
+
+async fn verify_angle(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::VerifyAngle>, JsonRejection>,
+) -> ApiResult<()> {
+    let Json(command) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    s.pointing
+        .verify(command.started_at_ms, command.looks)
+        .map_err(ApiError::Device)?;
+    Ok(ok(()))
 }
 
 async fn cancel_centering(State(s): State<AppState>) -> ApiResult<()> {

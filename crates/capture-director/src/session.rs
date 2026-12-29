@@ -644,6 +644,10 @@ impl Session {
         let seconds = recipe.exposure_ms as f64 / 1000.0;
         let place = target.position_at(now_ms() + recipe.exposure_ms / 2);
         let on = CenterOn {
+            angle: target.position_angle_mas.map(|a| capture_types::SkyAngle {
+                degrees: (f64::from(a) / 3_600_000.).rem_euclid(360.),
+                tolerance: 0.5,
+            }),
             name: Some(target.name.clone()),
             ra_hours: (place.ra_degrees / 15.0).rem_euclid(24.0),
             dec_degrees: place.dec_degrees,
@@ -696,7 +700,9 @@ impl Session {
         }
         let place = |on: &CenterOn| (on.ra_hours * 15.0, on.dec_degrees);
         let same = self.on.as_ref().is_some_and(|(id, was)| {
-            *id == target.id && separation_arcsec(place(was), place(&on)) <= DRIFTED
+            *id == target.id
+                && was.angle == on.angle
+                && separation_arcsec(place(was), place(&on)) <= DRIFTED
         });
         let there = same && !due && !self.ops.astray();
         if there && self.ops.stalled() {
@@ -711,7 +717,7 @@ impl Session {
             }),
             configuration,
             mount_parked: self.ops.mount_state().is_some_and(|m| m.parked),
-            rotator_connected: false,
+            rotator_connected: self.ops.rotator_connected(),
             // without guiding, nothing can be dithered
             filter_exposures_since_dither: undithered.filter(|_| guides).unwrap_or(0),
         };

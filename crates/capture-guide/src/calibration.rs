@@ -28,11 +28,15 @@ pub(crate) struct Stored {
     /// Of the frames it was made on, in pixels.
     pub frame: (usize, usize),
     pub made_at_ms: u64,
+    /// Journal sequence and physical angle when this calibration was made.
+    #[serde(default)]
+    pub rotation: Option<(u64, Option<f64>)>,
     pub saved: SavedCalibration,
 }
 
 /// What a calibration has to fit to be used again.
 pub(crate) struct Fits<'a> {
+    pub rotation: Option<(u64, Option<f64>)>,
     pub camera: &'a DeviceId,
     pub mount: &'a DeviceId,
     /// None if the mount does not say.
@@ -68,6 +72,7 @@ impl Stored {
         };
         let slower = |a: &RestoreAdvisory| matches!(a, RestoreAdvisory::GuideSpeedsChanged { .. });
         scale
+            && self.rotation == now.rotation
             && self.mount == *now.mount
             && self.frame == now.frame
             && !self.saved.check(&context).iter().any(slower)

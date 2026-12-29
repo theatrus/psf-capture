@@ -15,6 +15,7 @@ import type {
   SavedSequence,
   SavedCapture,
   ExposureRun,
+  VerifyAngle,
   FlipCommand,
   FlipReport,
   FoundEquipment,
@@ -149,6 +150,13 @@ export const startCentering = (wanted: CenteringRequest) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const verifyAngle = (measurement: VerifyAngle) =>
+  request<null>('/centering/verify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(measurement),
   });
 
 export const rehearseFlip = (command: FlipCommand) =>

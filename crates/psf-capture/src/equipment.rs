@@ -88,14 +88,28 @@ fn sky_behind(
     since: Instant,
     scale: f64,
     size: (u32, u32),
+    rotates: bool,
 ) -> Option<View> {
     let mount = rig.get("mount")?.view();
+    let rotator = rig.get("rotator").filter(|_| rotates).map(|r| r.view());
     let sky = sky.clone();
     Some(Box::new(move || {
         let Some(DeviceState::Mount(mount)) = mount().state else {
             return None;
         };
-        let stars = sky.stars(&mount, now_ms(), wander(since.elapsed()), scale, size);
+        let angle = match rotator.as_ref().and_then(|view| view().state) {
+            Some(DeviceState::Rotator(r)) if r.travel.reversed => -r.degrees,
+            Some(DeviceState::Rotator(r)) => r.degrees,
+            _ => 0.,
+        };
+        let stars = sky.stars_at_angle(
+            &mount,
+            now_ms(),
+            wander(since.elapsed()),
+            scale,
+            size,
+            angle,
+        );
         // a magnitude 8 star gives four million a second, enough to solve a
         // short exposure
         let flux = |magnitude: f64| 4e6 * 10_f64.powf(-0.4 * (magnitude - 8.0));
@@ -204,6 +218,7 @@ impl Parts {
         let real = Setup {
             simulate: false,
             clearance: None,
+            rotator: None,
             optics: None,
             ..setup.clone()
         };
@@ -219,11 +234,34 @@ impl Parts {
                 config(REGAIN_MOUNT_DEADLINE),
             )?;
         }
+        if let Some(rotator) = &setup.rotator {
+            let driver: Box<dyn Driver> = match &rotator.alpaca {
+                None if setup.simulate => {
+                    Box::new(capture_driver_sim::SimRotator::new(rotator.travel))
+                }
+                Some(address) if !setup.simulate => Box::new(capture_driver_alpaca::Rotator::new(
+                    address,
+                    rotator.travel,
+                )?),
+                _ => anyhow::bail!("Check rotator connection"),
+            };
+            rig.add(
+                DeviceId::new("rotator"),
+                driver,
+                config(Duration::from_secs(160)),
+            )?;
+        }
         if setup.simulate {
             self.add_simulated(&mut rig)?;
         }
         if let Some(workers) = &workers {
             self.add_regain(&mut rig, setup, workers)?;
+        }
+        if setup.rotator.is_some() {
+            let id = DeviceId::new("main-camera");
+            let mut train: Vec<_> = rig.light_path(&id).iter().map(|d| d.id().clone()).collect();
+            train.push(DeviceId::new("rotator"));
+            rig.set_light_path(id, train);
         }
         Ok(Built {
             rig,
@@ -314,18 +352,19 @@ impl Parts {
                 .ok()
         });
         let (sky, since) = (sky.map(Arc::new), Instant::now());
-        let look = |camera: SimCamera, scale: f64, size: (u32, u32)| {
+        let look = |camera: SimCamera, scale: f64, size: (u32, u32), rotates: bool| {
             let sky = sky.as_ref();
-            match sky.and_then(|sky| sky_behind(rig, sky, since, scale, size)) {
+            match sky.and_then(|sky| sky_behind(rig, sky, since, scale, size, rotates)) {
                 Some(view) => camera.looking_at(view),
                 None => camera,
             }
         };
-        let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480));
+        let guide = look(SimCamera::default(), SIM_GUIDE_SCALE, (640, 480), false);
         let main = look(
             SimCamera::new(800, 600).with_focus_field(),
             SIM_MAIN_SCALE,
             (800, 600),
+            true,
         );
         let link = FocusLink::default();
         let defocus = Defocus {

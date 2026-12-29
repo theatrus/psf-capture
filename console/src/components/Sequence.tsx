@@ -51,7 +51,7 @@ function StartForm({
   /** How the mount was guided last. */
   guided: GuideSettings | undefined;
 }) {
-  const { siteConfigured } = useRig();
+  const { siteConfigured, devices } = useRig();
   const [draft, update] = useRunDraft(camera, last, {
     steps: last?.request.steps.map((s, key) => stepDraft(key, s)) ?? [stepDraft(0)],
     rounds: String(last?.request.rounds ?? 1),
@@ -87,6 +87,8 @@ function StartForm({
     center && draftTarget.filter,
   ].filter((f): f is string => !!f && !filters.includes(f)));
   if (center && target === undefined) missing.add('Mount');
+  const train = devices.find(d => d.id === camera)?.looks_through;
+  if (request.center_on?.angle && !devices.some(d => d.class === 'rotator' && train?.includes(d.id))) missing.add('Rotator');
   if (center && flip && !timed) missing.add('Meridian time');
   if (draftGuide.guides && !guiders.some(g => g.id === draftGuide.guide.camera)) {
     missing.add(draftGuide.guide.camera || 'Guide camera');
@@ -289,6 +291,7 @@ function Progress({ run }: { run: ExposureRun }) {
           </div>
         )}
         {on && <div><dt>Target</dt><dd>{on.name ?? `${hms(on.ra_hours)}, ${dms(on.dec_degrees)}`}</dd></div>}
+        {on?.angle && <div><dt>Sky angle</dt><dd>{on.angle.degrees}° ± {on.angle.tolerance}°</dd></div>}
         {flip && <div><dt>Flip</dt><dd>{Number(flip.at_minutes.toFixed(1))} min past meridian</dd></div>}
       </dl>
     </>

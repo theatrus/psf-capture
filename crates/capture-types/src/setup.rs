@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 pub struct Setup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub rotator: Option<crate::RotatorSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub clearance: Option<crate::MountLimits>,
     /// Simulated equipment of every kind, to try things out. Nothing else
     /// may be given with it.
@@ -193,6 +196,22 @@ impl Setup {
 
     /// Whether this can be a rig, or what is wrong with it.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(r) = &self.rotator {
+            r.travel.check()?;
+            if self.simulate {
+                if r.alpaca.is_some() {
+                    return Err("Use a simulated rotator".into());
+                }
+            } else {
+                if self.main_camera.is_none() {
+                    return Err("Add a main camera before the rotator".into());
+                }
+                r.alpaca
+                    .as_ref()
+                    .ok_or("Enter the rotator address")?
+                    .check()?;
+            }
+        }
         if let Some(limits) = &self.clearance {
             if self.mount.is_none() && !self.simulate {
                 return Err("Add a mount before setting travel limits".into());
@@ -209,6 +228,7 @@ impl Setup {
             simulate: true,
             optics: self.optics.clone(),
             clearance: self.clearance.clone(),
+            rotator: self.rotator.clone(),
             ..Self::default()
         };
         if self.simulate && *self != alone {

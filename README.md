@@ -350,8 +350,8 @@ curl -X POST -H 'content-type: application/json' \
 - `GET /api/v1/targets?name=veil` gives the same list.
 - Coordinates are J2000, as catalogs give them. The page reads `5 35 17`,
   `5h 35m 17s` and `5.588`, in hours for RA and degrees for Dec.
-- An arcminute is close enough unless you say otherwise. It gives up after
-  five frames, and says how far off each one was.
+- Centering allows five pointing attempts and up to three angle corrections.
+  The default pointing tolerance is one arcminute.
 - Its frames are not saved. One that cannot be solved is taken once more,
   for twice as long.
 - **Cancel** stops the mount where it is. **Stop** does too. Until the
@@ -359,7 +359,24 @@ curl -X POST -H 'content-type: application/json' \
   but an abort.
 - The mount is never told that it points elsewhere (no sync), so its own
   idea of where it points is left as it was.
-- It turns tracking on. It does not unpark the mount or rotate the camera.
+- Unpark first. Centering turns tracking on.
+- **Sky angle** is optional. On **Mount** without a motor, turn the camera
+  by the signed correction and choose **Verify** within five minutes.
+  Check the measured angle again. Sequences and plans with a requested
+  angle need a connected motor.
+- In **Setup**, add an **Alpaca rotator** with its host, port and device
+  number. Choose the mechanical travel range and reverse the direction if
+  a positive motor move reduces the measured sky angle. Restricted travel
+  blocks turns across zero and ambiguous half turns. Leave the whole
+  circle enabled only on hardware with the necessary clearance.
+- The driver requires mechanical position and moves. It accepts the older
+  connected property and asynchronous connections documented in the
+  [ASCOM interface](https://ascom-standards.org/help/html/Methods_T_ASCOM_DeviceInterface_IRotatorV4.htm).
+  The loopback tests exercise both. Verify actual limits and direction
+  under supervision before using a real rig.
+- Every correction requires a new solve. Capture checks both the sky
+  angle and the field center again, including after a flip. A turn
+  invalidates the previous guide calibration.
 - A mount that has lost its position is refused until it is found again,
   as below.
 - Nothing here knows about your horizon, or about cables and piers. Only

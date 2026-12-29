@@ -40,20 +40,34 @@ impl Sky {
         at_ms: u64,
         off_arcsec: (f64, f64),
         scale_arcsec: f64,
+        size: (u32, u32),
+    ) -> Vec<SkyStar> {
+        self.stars_at_angle(mount, at_ms, off_arcsec, scale_arcsec, size, 0.)
+    }
+    pub fn stars_at_angle(
+        &self,
+        mount: &MountState,
+        at_ms: u64,
+        off_arcsec: (f64, f64),
+        scale_arcsec: f64,
         (width, height): (u32, u32),
+        rotation: f64,
     ) -> Vec<SkyStar> {
         let (ra, dec) = j2000(mount.ra_hours, mount.dec_degrees, at_ms);
         // a tangent plane's own centre, so that it works at a pole too
         let (x, y) = seiza::image_center(width, height);
         // west is to the right, and south further down
-        let (turned, ahead) = match mount.pier_side {
-            Some(PierSide::East) => (180.0, -1.0),
-            _ => (0.0, 1.0),
-        };
+        let turned = rotation
+            + if mount.pier_side == Some(PierSide::East) {
+                180.
+            } else {
+                0.
+            };
+        let (s, c) = turned.to_radians().sin_cos();
         let (east, north) = off_arcsec;
         let crpix = (
-            x + ahead * east / scale_arcsec,
-            y + ahead * north / scale_arcsec,
+            x + (east * c - north * s) / scale_arcsec,
+            y + (north * c + east * s) / scale_arcsec,
         );
         let wcs = Wcs::from_center_scale_rotation((ra, dec), crpix, scale_arcsec, turned, false);
         let (x, y) = (f64::from(width), f64::from(height));

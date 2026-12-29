@@ -14,7 +14,7 @@ export default function CaptureSettings({ camera, state, locked }: {
   const mayOperate = useMayOperate();
   const [expanded, setExpanded] = useState(!locked);
   const attached = devices.filter(
-    (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel'),
+    (d) => camera.looks_through.includes(d.id) && (d.class === 'focuser' || d.class === 'filter_wheel' || d.class === 'rotator'),
   );
   const settings = state.gain || state.offset || state.cooler;
   if (!settings && !attached.length && state.temperature_c === null) return null;
@@ -32,6 +32,7 @@ export default function CaptureSettings({ camera, state, locked }: {
         <section key={device.id} aria-label={device.name}>
           <h3>
             {device.name}
+            {device.state?.class === 'rotator' && ` · ${device.state.degrees.toFixed(2)}°`}
             {device.state?.class === 'focuser' && ` · ${device.state.position}`}
             {device.state?.class === 'filter_wheel' && device.state.current !== null &&
               ` · ${device.state.slots[device.state.current]}`}

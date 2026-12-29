@@ -143,6 +143,9 @@ pub(crate) fn report(
     };
     let any = defaults.gain.is_some() || defaults.offset.is_some();
     Ok(Report {
+        rotator: rig
+            .behind(&camera, DeviceClass::Rotator)
+            .is_some_and(|r| r.snapshot().connection == capture_types::Connection::Connected),
         configuration,
         filter_names: names,
         camera_defaults: any.then_some(defaults),

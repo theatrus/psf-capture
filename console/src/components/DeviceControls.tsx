@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { CameraState, DeviceSummary, FilterWheelState, FocuserState, MountState } from '../api/types';
+import type { CameraState, DeviceSummary, FilterWheelState, FocuserState, MountState, RotatorState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
 import { useMayOperate } from '../hooks/useRig';
 import AbortControl from './AbortControl';
@@ -202,6 +202,31 @@ function FocuserControls({ device, state }: { device: DeviceSummary; state: Focu
   );
 }
 
+function RotatorControls({ device, state }: { device: DeviceSummary; state: RotatorState }) {
+  const { busy, failure, send } = useCommand(device);
+  const [target, setTarget] = useState('');
+  const degrees = parse(target);
+  const { min_degrees: min, max_degrees: max } = state.travel;
+  const allowed = degrees !== null && degrees >= min && degrees <= max && degrees < 360 &&
+    ((min === 0 && max === 360) || Math.abs(degrees - state.degrees) < 180);
+  return (
+    <div className="controls">
+      <div className="row">
+        <label>
+          Mechanical (°)
+          <input type="number" inputMode="decimal" step="any" min={min} max={max} value={target}
+            onChange={(e) => setTarget(e.target.value)} placeholder={state.degrees.toFixed(2)} />
+        </label>
+        <button type="button" disabled={busy || state.moving || !allowed}
+          onClick={() => allowed && void send({ command: 'rotate', degrees })}>Rotate</button>
+        <AbortControl device={device} />
+      </div>
+      {target && !allowed && <p className="attention">Check travel · {min}° – {max}°</p>}
+      <CommandError failure={failure} />
+    </div>
+  );
+}
+
 function FilterControls({ device, state }: { device: DeviceSummary; state: FilterWheelState }) {
   const { busy, failure, send } = useCommand(device);
   return (
@@ -239,6 +264,8 @@ export default function DeviceControls({ device, showSlew = true }: { device: De
       );
     case 'focuser':
       return <FocuserControls device={device} state={state} />;
+    case 'rotator':
+      return <RotatorControls device={device} state={state} />;
     case 'filter_wheel':
       return <FilterControls device={device} state={state} />;
     case undefined:

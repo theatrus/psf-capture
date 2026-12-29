@@ -13,6 +13,7 @@ members = [
     "crates/capture-device",
     "crates/capture-store",
     "crates/capture-imaging",
+    "crates/capture-driver-alpaca",
     "crates/capture-driver-sim",
     "crates/capture-driver-regain",
     "crates/capture-server",
@@ -40,6 +41,7 @@ capture-types = { path = "crates/capture-types" }
 capture-device = { path = "crates/capture-device" }
 capture-imaging = { path = "crates/capture-imaging" }
 capture-store = { path = "crates/capture-store" }
+capture-driver-alpaca = { path = "crates/capture-driver-alpaca" }
 capture-driver-sim = { path = "crates/capture-driver-sim" }
 capture-driver-regain = { path = "crates/capture-driver-regain" }
 capture-server = { path = "crates/capture-server" }

@@ -9,9 +9,12 @@ use std::collections::BTreeMap;
 const MAS_PER_DEGREE: f64 = 3_600_000.0;
 
 /// Why the rig cannot take a goal's frames, if it cannot.
-fn problem(target: &Target, has_mount: bool) -> Option<String> {
+fn problem(target: &Target, has_mount: bool, rotator: bool) -> Option<String> {
     if !has_mount {
         return Some("The camera has no mount to point it".into());
+    }
+    if rotator {
+        return None;
     }
     let angle = f64::from(target.position_angle_mas?) / MAS_PER_DEGREE;
     Some(format!(
@@ -51,6 +54,9 @@ pub(crate) fn shown(issued: &Issued, report: Option<&Report>) -> DirectorPlan {
             ra_hours: place.ra_degrees / 15.0,
             dec_degrees: place.dec_degrees,
             moves: target.track.is_some(),
+            angle_degrees: target
+                .position_angle_mas
+                .map(|a| (f64::from(a) / MAS_PER_DEGREE).rem_euclid(360.)),
             filter: filter(recipe),
             seconds: recipe.exposure_ms as f64 / 1000.0,
             gain: recipe.gain,
@@ -58,7 +64,11 @@ pub(crate) fn shown(issued: &Issued, report: Option<&Report>) -> DirectorPlan {
             wanted: goal.requested,
             accepted: goal.accepted,
             pending: goal.pending,
-            problem: problem(target, program.configuration.enable_slew_center),
+            problem: problem(
+                target,
+                program.configuration.enable_slew_center,
+                report.is_some_and(|r| r.rotator),
+            ),
         })
     });
     DirectorPlan {

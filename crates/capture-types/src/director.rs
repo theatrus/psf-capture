@@ -246,6 +246,9 @@ pub struct PlannedGoal {
     pub dec_degrees: f64,
     /// Whether it moves among the stars.
     pub moves: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub angle_degrees: Option<f64>,
     pub filter: String,
     pub seconds: f64,
     pub gain: Option<i32>,

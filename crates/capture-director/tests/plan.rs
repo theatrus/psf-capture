@@ -573,6 +573,7 @@ async fn the_mount_flips_when_the_target_has_crossed() {
     let mut wanted = goals();
     wanted.truncate(1);
     wanted[0].requested = 60;
+    wanted[0].angle = Some(45);
     // it crosses the meridian in eight seconds, and is flipped a second
     // later
     let (ra, dec) = wanted[0].place;
@@ -606,6 +607,16 @@ async fn the_mount_flips_when_the_target_has_crossed() {
     let before = frames(&story[..flip]).len();
     assert!((1..60).contains(&before), "{before} before the flip");
     assert_eq!(story.iter().filter(|r| flipped(r)).count(), 1);
+    let rotations = story
+        .iter()
+        .filter_map(|r| match r {
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::Rotate { degrees },
+            } => Some(*degrees),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rotations, [45., 225.]);
     // it centred before, and again after
     let centred = |r: &&JournalRecord| matches!(r, JournalRecord::CenteringFinished { .. });
     assert_eq!(story.iter().filter(centred).count(), 2);

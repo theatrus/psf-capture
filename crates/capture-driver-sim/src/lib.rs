@@ -587,6 +587,51 @@ impl Driver for SimFilterWheel {
     }
 }
 
+/// Uses the same mechanical bounds and direction as a hardware rotator.
+pub struct SimRotator(capture_types::RotatorState);
+
+impl SimRotator {
+    pub fn new(travel: capture_types::RotatorTravel) -> Self {
+        Self(capture_types::RotatorState {
+            travel,
+            moving: false,
+            degrees: travel.min_degrees,
+        })
+    }
+}
+
+impl Driver for SimRotator {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Rotator,
+            backend: Backend::Simulator,
+            name: "Simulated rotator".into(),
+        }
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        Ok(DeviceState::Rotator(self.0))
+    }
+    fn command(
+        &mut self,
+        command: &DeviceCommand,
+        interrupt: &Interrupt,
+    ) -> Result<(), DeviceError> {
+        match *command {
+            DeviceCommand::Rotate { degrees } => {
+                self.0
+                    .travel
+                    .allow(self.0.degrees, degrees)
+                    .map_err(DeviceError::Rejected)?;
+                interrupt.check()?;
+                self.0.degrees = degrees;
+                Ok(())
+            }
+            DeviceCommand::Abort {} => Ok(()),
+            _ => Err(not_for(DeviceClass::Rotator, command)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -249,6 +249,7 @@ function Plan({ plan }: { plan: DirectorPlan }) {
             {goals[0].project && `${goals[0].project}, `}
             {hms(goals[0].ra_hours)}, {dms(goals[0].dec_degrees)}
             {goals[0].moves && ', moving'}
+            {goals[0].angle_degrees !== undefined && ` · ${goals[0].angle_degrees.toFixed(1)}°`}
           </p>
           {goals[0].problem && <p className="attention">{goals[0].problem}.</p>}
           <table className="run-table">

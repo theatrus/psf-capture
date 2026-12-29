@@ -85,7 +85,7 @@ impl Driver for Mount {
 /// The number counts the frames, from 1.
 type Truth = Arc<dyn Fn(Place, u64) -> Result<Place, String> + Send + Sync>;
 
-struct Solves(Truth);
+struct Solves(Truth, Arc<Mutex<f64>>);
 
 impl Analyst for Solves {
     fn analyse(&mut self, _: &Frame) -> Result<FrameStats, String> {
@@ -105,7 +105,18 @@ impl Analyst for Solves {
             ra_hours: ra / 15.0,
             dec_degrees: dec,
             scale_arcsec: 1.0,
-            rotation_degrees: 0.0,
+            rotation_degrees: exposure
+                .after
+                .iter()
+                .find_map(|d| match d.state {
+                    Some(DeviceState::Rotator(r)) => Some(if r.travel.reversed {
+                        (-r.degrees).rem_euclid(360.)
+                    } else {
+                        r.degrees
+                    }),
+                    _ => None,
+                })
+                .unwrap_or_else(|| *self.1.lock().unwrap()),
             mirrored: false,
             matched_stars: 50,
             rms_arcsec: 0.5,
@@ -115,6 +126,7 @@ impl Analyst for Solves {
 }
 
 struct Bench {
+    hand: Arc<Mutex<f64>>,
     rig: Arc<Rig>,
     pointing: Pointing,
     told: Arc<Mutex<Told>>,
@@ -128,6 +140,12 @@ const PATIENCE: Patience = Patience {
 
 async fn bench(
     truth: impl Fn(Place, u64) -> Result<Place, String> + Send + Sync + 'static,
+) -> Bench {
+    with_motor(truth, None).await
+}
+async fn with_motor(
+    truth: impl Fn(Place, u64) -> Result<Place, String> + Send + Sync + 'static,
+    travel: Option<RotatorTravel>,
 ) -> Bench {
     let truth: Truth = Arc::new(truth);
     let told = Arc::new(Mutex::new(Told {
@@ -159,7 +177,11 @@ async fn bench(
         slew: None,
     };
     let mut rig = Rig::in_memory().unwrap();
-    rig.set_analysts(Arc::new(move || Box::new(Solves(truth.clone()))));
+    let hand = Arc::new(Mutex::new(0.));
+    let reading = hand.clone();
+    rig.set_analysts(Arc::new(move || {
+        Box::new(Solves(truth.clone(), reading.clone()))
+    }));
     let wheel = SimFilterWheel::new(["L", "Ha"]).with_slot_time(Duration::from_millis(1));
     let devices: [(&str, Box<dyn Driver>); 4] = [
         ("camera", Box::new(SimCamera::new(64, 48))),
@@ -174,22 +196,146 @@ async fn bench(
         };
         rig.add(id(name), driver, config).unwrap();
     }
-    rig.set_light_path(id("camera"), vec![id("mount"), id("wheel")]);
+    if let Some(travel) = travel {
+        rig.add(
+            id("rotator"),
+            Box::new(capture_driver_sim::SimRotator::new(travel)),
+            OwnerConfig::default(),
+        )
+        .unwrap();
+    }
+    rig.set_light_path(id("camera"), vec![id("mount"), id("wheel"), id("rotator")]);
     for device in rig.devices() {
         assert!(device.settled(Duration::from_secs(5)).await);
     }
     let rig = Arc::new(rig);
     Bench {
+        hand,
         pointing: Pointing::with_patience(rig.clone(), PATIENCE),
         rig,
         told,
     }
 }
 
+fn oriented(angle: f64) -> CenteringRequest {
+    let mut request = on(30.);
+    request.on.angle = Some(SkyAngle {
+        degrees: angle,
+        tolerance: 0.2,
+    });
+    request
+}
+
+#[tokio::test]
+async fn rotation_rechecks_the_field_after_a_motor_turn() {
+    let travel = RotatorTravel {
+        min_degrees: 0.,
+        max_degrees: 360.,
+        reversed: true,
+    };
+    let bench = with_motor(
+        |(ra, dec), n| Ok((ra + if n > 1 { 0.05 } else { 0. }, dec)),
+        Some(travel),
+    )
+    .await;
+    let done = bench.center(oriented(90.)).await;
+    assert!(
+        matches!(done.stage, CenteringStage::Centered { .. }),
+        "{done:?}"
+    );
+    assert!(done.looks.len() >= 3, "{done:?}");
+    assert_eq!(bench.slews(), 2);
+    let Some(DeviceState::Rotator(r)) = bench.rig.get("rotator").unwrap().snapshot().state else {
+        panic!()
+    };
+    assert_eq!(r.degrees, 270.);
+    assert_eq!(
+        bench
+            .rig
+            .journal()
+            .recent_of("camera_turned", 5)
+            .unwrap()
+            .len(),
+        1
+    );
+    bench.rig.shutdown(Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn rotation_never_commands_a_blocked_turn_or_an_unsolved_field() {
+    for clouds in [false, true] {
+        let travel = RotatorTravel {
+            min_degrees: 0.,
+            max_degrees: 90.,
+            reversed: false,
+        };
+        let bench = with_motor(
+            move |p, _| if clouds { Err("Clouds".into()) } else { Ok(p) },
+            Some(travel),
+        )
+        .await;
+        let done = bench.center(oriented(120.)).await;
+        let CenteringStage::Failed { reason } = done.stage else {
+            panic!("{done:?}")
+        };
+        assert!(
+            reason.contains(if clouds { "Clouds" } else { "Rotator limit" }),
+            "{reason}"
+        );
+        assert!(
+            bench
+                .rig
+                .journal()
+                .last_of("camera_turned")
+                .unwrap()
+                .is_none()
+        );
+        bench.rig.shutdown(Duration::from_secs(3));
+    }
+}
+
+#[tokio::test]
+async fn rotation_instructions_wait_for_the_exact_look_and_verify_again() {
+    let bench = bench(|p, _| Ok(p)).await;
+    *bench.hand.lock().unwrap() = 359.;
+    let adjust = async {
+        loop {
+            if let Some(c) = bench.pointing.latest()
+                && let CenteringStage::Rotating {
+                    measured,
+                    by,
+                    manual,
+                } = c.stage
+            {
+                assert!(manual);
+                assert_eq!((measured, by), (359., 2.));
+                assert!(bench.pointing.verify(c.started_at_ms, 0).is_err());
+                *bench.hand.lock().unwrap() = 1.;
+                bench.pointing.verify(c.started_at_ms, 1).unwrap();
+                assert!(bench.pointing.verify(c.started_at_ms, 1).is_err());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let (done, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(bench.center(oriented(1.)), adjust)
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(done.stage, CenteringStage::Centered { .. }),
+        "{done:?}"
+    );
+    assert_eq!((done.looks.len(), bench.slews()), (2, 1));
+    bench.rig.shutdown(Duration::from_secs(3));
+}
+
 fn on(tolerance_arcsec: f64) -> CenteringRequest {
     CenteringRequest {
         camera: id("camera"),
         on: CenterOn {
+            angle: None,
             name: Some("M 42".into()),
             ra_hours: M42.0 / 15.0,
             dec_degrees: M42.1,

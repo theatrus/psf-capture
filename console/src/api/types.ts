@@ -49,7 +49,7 @@ age_ms: number | null,
  */
 looks_through: Array<DeviceId>, running_since_ms?: number, };
 
-export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState;
+export type DeviceState = { "class": "mount" } & MountState | { "class": "camera" } & CameraState | { "class": "focuser" } & FocuserState | { "class": "filter_wheel" } & FilterWheelState | { "class": "rotator" } & RotatorState;
 
 /**
  * The way a focuser moves: outward is toward higher positions.
@@ -383,7 +383,7 @@ export type GuideDirection = "north" | "south" | "east" | "west";
  * A command for one device. The daemon runs it through the device's
  * owner, the only code that talks to the device.
  */
-export type DeviceCommand = { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
+export type DeviceCommand = { "command": "rotate", degrees: number, } | { "command": "slew", ra_hours: number, dec_degrees: number, } | { "command": "abort", } | { "command": "tracking", enabled: boolean, } | { "command": "park", } | { "command": "unpark", } | { "command": "find_home", } | { "command": "set_home", } | { "command": "confirm_position", } | { "command": "pulse_guide", direction: GuideDirection, milliseconds: number, } | { "command": "expose", settings?: ExposureSettings, seconds: number,
 /**
  * What the frame is of. A light, if not given.
  */
@@ -457,7 +457,7 @@ pixels: number,
  * How long it took to settle. None if it did not in the time it
  * had.
  */
-settled_seconds: number | null, } | { "kind": "flip_rehearsal", report: FlipReport, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
+settled_seconds: number | null, } | { "kind": "camera_turned", by: number | null, } | { "kind": "flip_rehearsal", report: FlipReport, } | { "kind": "meridian_flipped", camera: DeviceId, mount: DeviceId,
 /**
  * The side it is on now.
  */
@@ -651,6 +651,10 @@ size_arcmin: number | null, };
  */
 export type CenterOn = {
 /**
+ * Desired sky position angle from a plate solution.
+ */
+angle?: SkyAngle,
+/**
  * What is there, for people.
  */
 name: string | null,
@@ -699,7 +703,7 @@ export type CenteringLook = { seconds: number, result: CenteringResult, };
 
 export type CenteringResult = { "result": "solved", off_arcsec: number, solution: PlateSolution, } | { "result": "unsolved", reason: string, };
 
-export type CenteringStage = { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
+export type CenteringStage = { "stage": "rotating", measured: number, by: number, manual: boolean, } | { "stage": "slewing", } | { "stage": "looking", } | { "stage": "centered", off_arcsec: number, } | { "stage": "failed", reason: string, } | { "stage": "cancelled", } | { "stage": "stopped", };
 
 /**
  * How a camera guides its mount. What is not here is as PHD2 has it.
@@ -1118,7 +1122,7 @@ address: string | null, };
 /**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = { clearance?: MountLimits,
+export type Setup = { rotator?: RotatorSetup, clearance?: MountLimits,
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
@@ -1159,6 +1163,30 @@ home_clear: boolean,
  * Allow the position the mount assumed at start.
  */
 allow_assumed: boolean, };
+
+export type RotatorTravel = { min_degrees: number, max_degrees: number,
+/**
+ * Increasing the mechanical angle decreases the sky angle.
+ */
+reversed: boolean, };
+
+export type SkyAngle = { degrees: number, tolerance: number, };
+
+export type VerifyAngle = { started_at_ms: number, looks: number, };
+
+export type RotatorSetup = {
+/**
+ * None on a simulated rig.
+ */
+alpaca: AlpacaAddress | null, travel: RotatorTravel, };
+
+export type RotatorState = { degrees: number, moving: boolean, travel: RotatorTravel, };
+
+export type AlpacaAddress = {
+/**
+ * Host and port, without a path or credentials.
+ */
+address: string, number: number, };
 
 export type MountSetup = { make: MountMake, connection: MountConnection,
 /**
@@ -1731,7 +1759,7 @@ ra_hours: number, dec_degrees: number,
 /**
  * Whether it moves among the stars.
  */
-moves: boolean, filter: string, seconds: number, gain: number | null, offset: number | null,
+moves: boolean, angle_degrees?: number, filter: string, seconds: number, gain: number | null, offset: number | null,
 /**
  * How many frames are wanted, how many of those PSF Guard has accepted,
  * and how many it has yet to judge.

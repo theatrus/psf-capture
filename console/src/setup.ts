@@ -12,6 +12,7 @@ import type {
 /** A setup as its form has it: a part that is off keeps its fields. */
 export interface SetupDraft {
   simulate: boolean;
+  rotator: { on: boolean; address: string; number: string; min: string; max: string; reversed: boolean };
   clearance: {
     on: boolean;
     minAlt: string;
@@ -65,10 +66,18 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, rotator, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
+    rotator: {
+      on: !!rotator,
+      address: rotator?.alpaca?.address ?? '',
+      number: String(rotator?.alpaca?.number ?? 0),
+      min: String(rotator?.travel.min_degrees ?? 0),
+      max: String(rotator?.travel.max_degrees ?? 360),
+      reversed: rotator?.travel.reversed ?? false,
+    },
     clearance: {
       on: !!clearance,
       minAlt: String(clearance?.min_altitude ?? 0),
@@ -173,6 +182,16 @@ export function limitsOf(c: SetupDraft['clearance']): MountLimits {
     home_clear: c.home, allow_assumed: c.assumed };
 }
 
+function rotatorOf(r: SetupDraft['rotator'], simulate: boolean): Pick<Setup, 'rotator'> {
+  if (!r.on) return {};
+  const min_degrees = number(r.min, 'Rotator minimum', 0, 360);
+  const max_degrees = number(r.max, 'Rotator maximum', 0, 360);
+  if (min_degrees >= max_degrees) throw new Error('Rotator minimum must be below maximum.');
+  const alpaca = simulate ? null : { address: r.address.trim(), number: whole(r.number, 'Device number') };
+  if (alpaca && !/^([\w.-]+|\[[\da-f:]+\]):\d+$/i.test(alpaca.address)) throw new Error('Enter the Alpaca host and port.');
+  return { rotator: { alpaca, travel: { min_degrees, max_degrees, reversed: r.reversed } } };
+}
+
 function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
   if (!draft.on) return {};
   const size = (value: string, name: string) => value.trim() ? number(value, name, 0.0001, 1_000_000) : null;
@@ -195,14 +214,15 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
 
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, rotator, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
   if (simulate) {
-    return { simulate, ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...rotatorOf(rotator, true), ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
     ...(mount.on && clearance.on && { clearance: limitsOf(clearance) }),
     ...(main.on ? opticsOf(optics) : {}),
+    ...(main.on ? rotatorOf(rotator, false) : {}),
     mount: mount.on
       ? {
           make: mount.make,

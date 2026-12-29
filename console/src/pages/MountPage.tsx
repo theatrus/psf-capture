@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cancelCentering, startCentering } from '../api/client';
+import { cancelCentering, startCentering, verifyAngle } from '../api/client';
 import type { Centering, CenteringLook, DeviceSummary } from '../api/types';
 import AbortControl from '../components/AbortControl';
 import DeviceCard from '../components/DeviceCard';
@@ -93,12 +93,25 @@ function Report({ centering }: { centering: Centering }) {
   const { stage, looks, request, started_at_ms } = centering;
   const { name, ra_hours, dec_degrees, tolerance_arcsec } = request.on;
   const { text, tone } = centeringStage(stage);
+  const mayOperate = useMayOperate();
+  const { sending, send, error } = useSend();
   return (
     <section className="panel report" aria-label={centeringEnded(stage) ? 'Last target' : 'Centring'}>
       <p className={`notice ${tone ? `notice-${tone}` : 'focus-stage'}`} role="status">
         {text}
       </p>
+      {stage.stage === 'rotating' && stage.manual && mayOperate && (
+        <div className="controls">
+          <div className="row">
+            <strong>Measured {stage.measured.toFixed(2)}°</strong>
+            <button type="button" className="primary" disabled={sending}
+              onClick={() => void send(() => verifyAngle({ started_at_ms, looks: looks.length }))}>Verify</button>
+          </div>
+          {error && <p className="command-error" role="alert">{error}</p>}
+        </div>
+      )}
       <dl className="frame-facts">
+        {request.on.angle && <div><dt>Sky angle</dt><dd>{request.on.angle.degrees}° ± {request.on.angle.tolerance}°</dd></div>}
         <div>
           <dt>Target</dt>
           <dd>
@@ -121,6 +134,7 @@ function Report({ centering }: { centering: Centering }) {
             <tr>
               <th scope="col">Frame</th>
               <th scope="col">Offset</th>
+              <th scope="col">Angle</th>
             </tr>
           </thead>
           <tbody>
@@ -130,6 +144,7 @@ function Report({ centering }: { centering: Centering }) {
                   {index + 1}, {look.seconds} s
                 </td>
                 <td>{found(look)}</td>
+                <td>{look.result.result === 'solved' ? `${look.result.solution.rotation_degrees.toFixed(2)}°` : '—'}</td>
               </tr>
             ))}
           </tbody>
@@ -144,7 +159,7 @@ export default function MountPage() {
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
   const mounts = devices.filter((d) => d.class === 'mount');
-  const available = mounts.filter((d) => !lost.includes(d));
+  const available = [...mounts.filter((d) => !lost.includes(d)), ...devices.filter((d) => d.class === 'rotator')];
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
   if (!mounts.length && !centering) {
     return <p className="empty">{loaded ? 'No mount' : 'Connecting…'}</p>;

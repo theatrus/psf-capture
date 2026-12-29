@@ -1,3 +1,4 @@
+import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { changeSetup, findEquipment, getSetup } from '../api/client';
@@ -133,11 +134,11 @@ function MountLimitsPart({ draft: c, change }: { draft: Clearance; change: (to: 
       </div>
       <Horizon draft={c} />
       {c.horizon.map((p, i) => (
-        <div className="row" key={i}>
+        <div className="row horizon-point" key={i}>
           <Text label="Azimuth (°)" value={p.azimuth} onChange={(azimuth) => point(i, { azimuth })} />
           <Text label="Horizon (°)" value={p.altitude} onChange={(altitude) => point(i, { altitude })} />
           <button type="button" aria-label={`Remove point ${i + 1}`}
-            onClick={() => change({ horizon: c.horizon.filter((_, j) => i !== j) })}>Remove</button>
+            onClick={() => change({ horizon: c.horizon.filter((_, j) => i !== j) })}><Trash2 size={17} aria-hidden="true" /></button>
         </div>
       ))}
       <div className="row">
@@ -213,8 +214,9 @@ function Form({ state }: { state: SetupState }) {
   const navigate = useNavigate();
   const busy = search.sending || save.sending;
   const known = found ?? NOTHING_FOUND;
-  const { mount, main, guide, focuser, wheel, optics } = draft;
+  const { mount, main, guide, focuser, wheel, optics, rotator } = draft;
   const change = (to: Partial<SetupDraft>) => setDraft({ ...draft, ...to });
+  const setRotator = (to: Partial<typeof rotator>) => change({ rotator: { ...rotator, ...to } });
   const setOptics = (to: Partial<typeof optics>) => change({ optics: { ...optics, ...to } });
   const setBand = (index: number, to: Partial<(typeof optics.filters)[number]>) =>
     setOptics({ filters: optics.filters.map((f, i) => i === index ? { ...f, ...to } : f) });
@@ -375,6 +377,24 @@ function Form({ state }: { state: SetupState }) {
         )}
         {(draft.simulate || mount.on) && (
           <MountLimitsPart draft={draft.clearance} change={(to) => change({ clearance: { ...draft.clearance, ...to } })} />
+        )}
+        {(draft.simulate || main.on) && (
+          <Part name={draft.simulate ? 'Rotator' : 'Alpaca rotator'} on={rotator.on} onSwitch={(on) => setRotator({ on })}>
+            {!draft.simulate && (
+              <div className="row">
+                <Text label="Host and port" placeholder="192.168.1.10:11111" value={rotator.address} onChange={(address) => setRotator({ address })} />
+                <Text label="Device number" value={rotator.number} onChange={(number) => setRotator({ number })} />
+              </div>
+            )}
+            <div className="row">
+              <Text label="Min angle (°)" value={rotator.min} onChange={(min) => setRotator({ min })} />
+              <Text label="Max angle (°)" value={rotator.max} onChange={(max) => setRotator({ max })} />
+              <label className="check">
+                <input type="checkbox" checked={rotator.reversed} onChange={(e) => setRotator({ reversed: e.target.checked })} />
+                Reverse direction
+              </label>
+            </div>
+          </Part>
         )}
         {(draft.simulate || main.on) && (
           <Part name="Optics" on={optics.on} onSwitch={(on) => setOptics({ on })}>

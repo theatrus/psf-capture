@@ -599,6 +599,33 @@ impl Guard for UnderRoof {
                     return Err("Wait for the flip check".into());
                 }
             }
+            // Neither a manual move nor a frame may start while the
+            // other is in progress on the same optical path.
+            match command {
+                DeviceCommand::Rotate { .. } if class == DeviceClass::Rotator => {
+                    if shared.rig.devices().iter().any(|d| {
+                        d.info().class == DeviceClass::Camera
+                            && shared
+                                .rig
+                                .behind(d.id(), DeviceClass::Rotator)
+                                .is_some_and(|r| r.id() == id)
+                            && matches!(d.snapshot().running, Some(DeviceCommand::Expose { .. }))
+                    }) {
+                        return Err("Wait for the exposure before rotating".into());
+                    }
+                }
+                DeviceCommand::Expose { .. } if class == DeviceClass::Camera => {
+                    if let Some(r) = shared.rig.behind(id, DeviceClass::Rotator) {
+                        let s = r.snapshot();
+                        if matches!(s.running, Some(DeviceCommand::Rotate { .. }))
+                            || matches!(s.state,Some(capture_types::DeviceState::Rotator(at)) if at.moving)
+                        {
+                            return Err("Wait for the rotator".into());
+                        }
+                    }
+                }
+                _ => {}
+            }
             if let Some(limits) = shared.clearance.get() {
                 limits.check(&shared.rig, id, class, command)?;
             }
@@ -609,7 +636,7 @@ impl Guard for UnderRoof {
             DeviceCommand::PulseGuide { .. } => true,
             other => other.moves(),
         };
-        if class != DeviceClass::Mount || !moves {
+        if !matches!(class, DeviceClass::Mount | DeviceClass::Rotator) || !moves {
             return Ok(());
         }
         let blocked = self.0.upgrade().and_then(|shared| {

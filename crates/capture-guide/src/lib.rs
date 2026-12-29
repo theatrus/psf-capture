@@ -187,7 +187,14 @@ impl Guider {
         if live.is_some() {
             return rejected("The rig is guiding already");
         }
-        let camera = vec![request.settings.camera.clone()];
+        let mut camera = vec![request.settings.camera.clone()];
+        camera.extend(
+            self.rig
+                .devices()
+                .iter()
+                .filter(|d| d.info().class == DeviceClass::Rotator)
+                .map(|d| d.id().clone()),
+        );
         let mut claim = Claim::take(self.rig.clone(), camera, NAME)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {

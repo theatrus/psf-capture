@@ -72,6 +72,16 @@ describe('the setup’s form', () => {
     expect(setupOf(draft).clearance).toBeUndefined();
   });
 
+  it('keeps a simulated rotator offline and rejects reversed travel bounds', () => {
+    const travel = { min_degrees: 10, max_degrees: 175, reversed: true };
+    const setup = { ...RIG, rotator: { travel, alpaca: { address: '127.0.0.1:11111', number: 1 } } };
+    const draft = draftOf(setup);
+    expect(setupOf(draft)).toEqual(setup);
+    expect(setupOf({ ...draft, simulate: true }).rotator).toEqual({ travel, alpaca: null });
+    draft.rotator.max = '5';
+    expect(() => setupOf(draft)).toThrow('Rotator minimum');
+  });
+
   it('says what is wrong with a number', () => {
     const draft = draftOf(RIG);
     const at = (latitude: string) => () => setupOf({ ...draft, mount: { ...draft.mount, latitude } });

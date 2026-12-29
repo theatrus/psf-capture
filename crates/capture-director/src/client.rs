@@ -125,6 +125,8 @@ struct Paired {
 /// The rig's equipment, as PSF Guard is told of it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Report {
+    #[serde(skip)]
+    pub(crate) rotator: bool,
     pub(crate) configuration: Configuration,
     pub(crate) filter_names: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]

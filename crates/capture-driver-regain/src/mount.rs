@@ -197,6 +197,7 @@ impl Driver for RegainMount {
             | DeviceCommand::Cool { .. }
             | DeviceCommand::CoolerOff {}
             | DeviceCommand::MoveFocuser { .. }
+            | DeviceCommand::Rotate { .. }
             | DeviceCommand::SelectFilter { .. } => {
                 return Err(not_for(DeviceClass::Mount, command));
             }

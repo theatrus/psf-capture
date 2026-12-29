@@ -12,6 +12,8 @@ export interface TargetDraft {
   filter: string;
   /** In arcminutes, unlike the API's. */
   tolerance: string;
+  positionAngle: string;
+  angleTolerance: string;
 }
 
 export const targetDraft = (on?: CenterOn | null): TargetDraft => ({
@@ -20,6 +22,8 @@ export const targetDraft = (on?: CenterOn | null): TargetDraft => ({
   ra: on ? hms(on.ra_hours, 1) : '',
   dec: on ? dms(on.dec_degrees) : '',
   seconds: String(on?.seconds ?? 5),
+  positionAngle: String(on?.angle?.degrees ?? ''),
+  angleTolerance: String(on?.angle?.tolerance ?? 0.5),
   filter: on?.filter ?? '',
   tolerance: String(on ? Number((on.tolerance_arcsec / 60).toFixed(3)) : 1),
 });
@@ -57,6 +61,10 @@ export const targetNote = ({ also, kind, size_arcmin, magnitude }: Target): stri
 /** The target a draft means, or null until it is complete. */
 export function targetOf(draft: TargetDraft): CenterOn | null {
   const [ra, dec] = [parseRightAscension(draft.ra), parseDeclination(draft.dec)];
+  const degrees = Number(draft.positionAngle);
+  const margin = Number(draft.angleTolerance);
+  const rotate = !!draft.positionAngle.trim();
+  if (rotate && !(degrees >= 0 && degrees < 360 && margin >= 0.01 && margin <= 10)) return null;
   const [seconds, tolerance] = [Number(draft.seconds), Number(draft.tolerance)];
   if (ra === null || dec === null || !(seconds > 0) || !(tolerance > 0)) return null;
   return {
@@ -66,5 +74,6 @@ export function targetOf(draft: TargetDraft): CenterOn | null {
     seconds,
     filter: draft.filter || null,
     tolerance_arcsec: tolerance * 60,
+    ...(rotate && { angle: { degrees, tolerance: margin } }),
   };
 }

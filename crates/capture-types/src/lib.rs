@@ -11,6 +11,7 @@ mod camera;
 mod director;
 mod flip;
 mod mount_limits;
+mod rotation;
 mod safety;
 mod setup;
 
@@ -18,6 +19,7 @@ pub use camera::*;
 pub use director::*;
 pub use flip::*;
 pub use mount_limits::*;
+pub use rotation::*;
 pub use safety::*;
 pub use setup::*;
 
@@ -130,6 +132,7 @@ pub enum DeviceState {
     Camera(CameraState),
     Focuser(FocuserState),
     FilterWheel(FilterWheelState),
+    Rotator(RotatorState),
 }
 
 /// The way a focuser moves: outward is toward higher positions.
@@ -480,6 +483,10 @@ pub struct StarSummary {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceCommand {
+    /// Rotator: move to a mechanical angle.
+    Rotate {
+        degrees: f64,
+    },
     /// Mount: slew to J-now coordinates.
     Slew {
         ra_hours: f64,
@@ -614,6 +621,7 @@ impl DeviceCommand {
         matches!(
             self,
             Self::Slew { .. }
+                | Self::Rotate { .. }
                 | Self::Tracking { enabled: true }
                 | Self::Park {}
                 | Self::Unpark {}
@@ -858,6 +866,8 @@ pub enum JournalRecord {
         /// had.
         settled_seconds: Option<f64>,
     },
+    /// The camera angle may have changed. Older guide calibrations no longer apply.
+    CameraTurned { by: Option<f64> },
     /// Outcome or progress of an attended flip.
     FlipRehearsal { report: Box<FlipReport> },
     /// A run had its mount change sides of the pier, and its target is
@@ -1117,6 +1127,10 @@ pub struct Target {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct CenterOn {
+    /// Desired sky position angle from a plate solution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub angle: Option<SkyAngle>,
     /// What is there, for people.
     #[serde(default)]
     pub name: Option<String>,
@@ -1189,6 +1203,12 @@ pub enum CenteringResult {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum CenteringStage {
+    /// Measured PA and required change, in degrees.
+    Rotating {
+        measured: f64,
+        by: f64,
+        manual: bool,
+    },
     /// Slewing, or waiting for the mount to settle.
     Slewing {},
     /// Taking a frame and solving it.
@@ -1205,7 +1225,10 @@ pub enum CenteringStage {
 
 impl CenteringStage {
     pub fn ended(&self) -> bool {
-        !matches!(self, Self::Slewing {} | Self::Looking {})
+        !matches!(
+            self,
+            Self::Slewing {} | Self::Looking {} | Self::Rotating { .. }
+        )
     }
 }
 

@@ -141,7 +141,22 @@ impl Analyst for Solves {
             ra_hours: ra / 15.0,
             dec_degrees: dec,
             scale_arcsec: 1.0,
-            rotation_degrees: 0.0,
+            rotation_degrees: exposure
+                .after
+                .iter()
+                .find_map(|d| match d.state {
+                    Some(DeviceState::Rotator(r)) => Some(
+                        (r.degrees
+                            + if mount.pier_side == Some(PierSide::East) {
+                                180.
+                            } else {
+                                0.
+                            })
+                        .rem_euclid(360.),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_default(),
             mirrored: false,
             matched_stars: 50,
             rms_arcsec: 0.5,
@@ -240,6 +255,7 @@ impl Bench {
     }
 
     pub async fn session(mount: MountState, timing: Timing, goals: Vec<Goal>, focus: bool) -> Self {
+        let with_rotator = goals.iter().any(|g| g.angle.is_some());
         let guard = Guard::start().await;
         {
             let mut said = guard.said();
@@ -302,6 +318,17 @@ impl Bench {
             rig.add(id("focuser"), Box::new(focuser), OwnerConfig::default())
                 .unwrap();
             path.push(id("focuser"));
+        }
+        if with_rotator {
+            let travel = RotatorTravel {
+                min_degrees: 0.,
+                max_degrees: 360.,
+                reversed: false,
+            };
+            let motor = capture_driver_sim::SimRotator::new(travel);
+            rig.add(id("rotator"), Box::new(motor), OwnerConfig::default())
+                .unwrap();
+            path.push(id("rotator"));
         }
         rig.set_light_path(id("camera"), path);
         rig.set_light_path(id("guide"), vec![id("mount")]);

@@ -1579,6 +1579,7 @@ async fn it_waits_for_whoever_has_the_equipment() {
 fn target(steps: Vec<ExposureStep>) -> ExposureRequest {
     ExposureRequest {
         center_on: Some(CenterOn {
+            angle: None,
             name: None,
             ra_hours: 5.5881,
             dec_degrees: -5.3911,

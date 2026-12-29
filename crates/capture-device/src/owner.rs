@@ -932,6 +932,14 @@ impl Owner {
                 _ => self.interrupt.check(),
             };
             go.and_then(|()| allowed()).and_then(|()| {
+                if matches!(command, DeviceCommand::Rotate { .. })
+                    && self.info.class == DeviceClass::Rotator
+                {
+                    // Invalidate before dispatch, including a move with no reply.
+                    self.shared
+                        .record(Some(&self.id), JournalRecord::CameraTurned { by: None })
+                        .map_err(|e| DeviceError::Storage(format!("Save rotation: {e}")))?;
+                }
                 let save = match &command {
                     // a camera alone can expose, and any other driver says so
                     DeviceCommand::Expose { save, .. }

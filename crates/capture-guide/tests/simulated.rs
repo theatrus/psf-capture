@@ -273,6 +273,24 @@ fn logs(folder: &Path) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rotation_invalidates_the_previous_guide_calibration() {
+    let bench = bench().await;
+    let first = bench.guiding().await.calibration.unwrap();
+    bench.guider.stop();
+    bench.over().await;
+    bench
+        .rig
+        .record(JournalRecord::CameraTurned { by: Some(42.) })
+        .unwrap();
+    let second = bench.guiding().await.calibration.unwrap();
+    assert_ne!(first.made_at_ms, second.made_at_ms);
+    assert_eq!(bench.calibrations(), 2);
+    bench.guider.stop();
+    bench.over().await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn it_calibrates_once_and_holds_the_star() {
     let bench = bench().await;
     let folder = tempfile::tempdir().unwrap();

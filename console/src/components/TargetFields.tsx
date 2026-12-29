@@ -127,6 +127,18 @@ export default function TargetFields({
             onChange={(e) => change({ tolerance: e.target.value })}
           />
         </label>
+        <label>
+          Sky angle (°)
+          <input type="number" inputMode="decimal" min={0} max={359.99999} step="any" placeholder="Any"
+            value={draft.positionAngle} onChange={(e) => change({ positionAngle: e.target.value })} />
+        </label>
+        {draft.positionAngle && (
+          <label>
+            Angle tolerance (°)
+            <input type="number" min={0.01} max={10} step="any" inputMode="decimal"
+              value={draft.angleTolerance} onChange={(e) => change({ angleTolerance: e.target.value })} />
+          </label>
+        )}
       </div>
     </div>
   );

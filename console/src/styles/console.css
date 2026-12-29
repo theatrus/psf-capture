@@ -440,7 +440,7 @@
     max-width: 72rem;
   }
 
-  .mount:has(.mount-devices) .mount-form {
+  .mount:has(.mount-devices) :is(.mount-form, .flip-check, .flip-result) {
     max-width: none;
   }
 
@@ -1740,6 +1740,13 @@ dd {
   padding-bottom: 0.95rem;
 }
 
+.setup-part > .row.horizon-point {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 2.75rem;
+  align-items: end;
+}
+
+.horizon-point button { padding-inline: 0; }
 .setup-horizon {
   color: var(--color-text-secondary);
   font-size: 0.85rem;

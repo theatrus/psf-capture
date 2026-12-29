@@ -638,6 +638,11 @@ impl ExposureRuns {
         }
         if let Some(on) = center_on {
             self.pointing.check(&centering(camera, on))?;
+            if on.angle.is_some() && self.rig.behind(camera, DeviceClass::Rotator).is_none() {
+                return Err(rejected(
+                    "Use Mount for manual rotation or connect a rotator",
+                ));
+            }
         }
         if let Some(flip) = flip {
             if center_on.is_none() {

@@ -893,6 +893,18 @@ impl Mcp {
             .await
     }
 
+    /// After the operator has turned the camera by hand, repeat the
+    /// plate solve for this centring and frame count.
+    #[tool(annotations(destructive_hint = true))]
+    async fn verify_angle(
+        &self,
+        Parameters(args): Parameters<capture_types::VerifyAngle>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/centering/verify", Some(json_of(&args)))
+            .await
+    }
+
     /// Ends the centring and stops the mount.
     #[tool(annotations(destructive_hint = false))]
     async fn cancel_centering(&self, context: RequestContext<RoleServer>) -> Answer {
