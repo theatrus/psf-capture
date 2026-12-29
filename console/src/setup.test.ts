@@ -51,6 +51,27 @@ describe('the setup’s form', () => {
     expect(setupOf(draft).optics).toBeUndefined();
   });
 
+  it('keeps horizon, home and pier limits with the mount', () => {
+    const clearance = {
+      min_altitude: 5, max_altitude: 88, min_declination: -70, max_declination: 90,
+      horizon: [{ azimuth: 10, altitude: 13 }, { azimuth: 300, altitude: 17 }],
+      pier: { east_min: -1, east_max: 6, west_min: -7, west_max: 0.25 },
+      allow_assumed: false, home_clear: true,
+    };
+    for (const setup of [{ ...RIG, clearance }, { ...NOTHING, simulate: true, clearance }]) {
+      expect(setupOf(draftOf(setup))).toEqual(setup);
+    }
+    const draft = draftOf({ ...RIG, clearance });
+    draft.clearance.eastMin = '7';
+    expect(() => setupOf(draft)).toThrow('East pier');
+    draft.clearance.pier = false;
+    expect(setupOf(draft).clearance?.pier).toBeNull();
+    draft.clearance.horizon.reverse();
+    expect(() => setupOf(draft)).toThrow('increasing azimuths');
+    draft.mount.on = false;
+    expect(setupOf(draft).clearance).toBeUndefined();
+  });
+
   it('says what is wrong with a number', () => {
     const draft = draftOf(RIG);
     const at = (latitude: string) => () => setupOf({ ...draft, mount: { ...draft.mount, latitude } });

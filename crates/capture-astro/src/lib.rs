@@ -82,8 +82,16 @@ pub fn local_sidereal(longitude: f64, at_ms: u64) -> f64 {
 /// apparent equatorial position in hours and degrees.
 pub fn horizontal(site: (f64, f64), ra_hours: f64, dec: f64, at_ms: u64) -> (f64, f64) {
     let angle = local_sidereal(site.1, at_ms) - ra_hours * 15.;
-    let [az, alt] =
-        sofars::coords::hd2ae(angle.to_radians(), dec.to_radians(), site.0.to_radians());
+    horizontal_at_angle(site.0, angle / 15., dec)
+}
+
+/// Horizontal position for a mount's own apparent hour angle, in hours.
+pub fn horizontal_at_angle(latitude: f64, hour_angle: f64, dec: f64) -> (f64, f64) {
+    let [az, alt] = sofars::coords::hd2ae(
+        (hour_angle * 15.).to_radians(),
+        dec.to_radians(),
+        latitude.to_radians(),
+    );
     (az.to_degrees(), alt.to_degrees())
 }
 

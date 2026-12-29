@@ -123,7 +123,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
   panel: Panel;
   onSelect: (panel: Panel) => void;
 }) {
-  const { director, autofocus } = useRig();
+  const { director, autofocus, safety } = useRig();
   const focusing = autofocus?.request.camera === camera.id && !focusEnded(autofocus.stage);
   const mayOperate = useMayOperate();
   const active = run && !runEnded(run.stage);
@@ -153,6 +153,7 @@ function RunPanel({ camera, run, busy, panel, onSelect }: {
       {(planned || (tab !== 'plan' && (active || tab === 'manual' || focusing))) && (
         <RunFocus camera={camera} run={active ? run : undefined} plan={planned && plan.run ? plan.run : undefined} busy={busy} />
       )}
+      {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
       {active && <RunActions key={run.started_at_ms} camera={camera} run={run} />}
       {tab === 'manual' && <Manual camera={camera} paused={paused} busy={busy} />}
       {tab === 'sequence' && <Sequence camera={camera} run={run} busy={busy} />}

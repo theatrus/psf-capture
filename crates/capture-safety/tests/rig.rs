@@ -123,6 +123,7 @@ impl Bench {
         for device in rig.devices() {
             assert!(device.settled(Duration::from_secs(20)).await);
         }
+        rig.set_light_path(DeviceId::new("camera"), vec![DeviceId::new("mount")]);
         let rig = Arc::new(rig);
         let pace = Pace {
             first_wait: Duration::from_millis(20),
@@ -829,6 +830,168 @@ async fn a_drill_does_all_of_it() {
     let state = bench.until("over", |s| !s.sources[0].drill).await;
     assert!(state.sources[0].reading.is_none_or(|r| r.safe));
     assert!(!bench.safety.emergency().at_once);
+}
+
+fn hour_at(hours: f64) -> u64 {
+    capture_astro::sidereal_zero(hours, capture_device::frame::now_ms())
+}
+
+#[test]
+fn clearance_interpolates_across_north_and_rejects_bad_profiles() {
+    let mut limits = MountLimits {
+        min_altitude: 8.,
+        horizon: vec![
+            HorizonPoint {
+                azimuth: 10.,
+                altitude: 10.,
+            },
+            HorizonPoint {
+                azimuth: 350.,
+                altitude: 30.,
+            },
+        ],
+        ..Default::default()
+    };
+    limits.check().unwrap();
+    assert_eq!(limits.floor(0.), 20.);
+    assert_eq!(limits.floor(360.), 20.);
+    assert_eq!(limits.floor(-10.), 30.);
+    assert_eq!(limits.floor(10.), 10.);
+    limits.horizon[1].azimuth = 10.;
+    assert!(limits.check().is_err());
+    limits.horizon.truncate(1);
+    assert_eq!(limits.floor(43.), 10.);
+    limits.max_altitude = 8.;
+    assert!(limits.check().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearance_blocks_slews_and_blind_homing_but_allows_stopping_and_parking() {
+    let m = MountState {
+        position_state: PositionState::Known,
+        sidereal_zero_ms: Some(hour_at(5.)),
+        ..standing()
+    };
+    let b = Bench::with(m, false, |_| SafetySettings::default()).await;
+    b.safety
+        .set_clearance(
+            MountLimits {
+                min_altitude: 10.,
+                max_declination: 75.,
+                ..Default::default()
+            },
+            (0., 0.),
+        )
+        .unwrap();
+    let slew = |ra_hours, dec_degrees| DeviceCommand::Slew {
+        ra_hours,
+        dec_degrees,
+    };
+    for (cmd, why) in [
+        (slew(17., 0.), "Horizon"),
+        (slew(6., 80.), "Declination"),
+        (DeviceCommand::FindHome {}, "home clearance"),
+    ] {
+        let error = b.tell(cmd.clone()).await.unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(b.told(&cmd), 0);
+    }
+    b.tell(slew(4., 40.)).await.unwrap();
+    b.tell(DeviceCommand::Abort {}).await.unwrap();
+    b.tell(DeviceCommand::Tracking { enabled: false })
+        .await
+        .unwrap();
+    b.tell(DeviceCommand::Park {}).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearance_respects_position_trust_and_home_procedures() {
+    for (position_state, homing, can_home) in [
+        (PositionState::Unknown, Homing::GoTo, false),
+        (PositionState::Assumed, Homing::GoTo, false),
+        (PositionState::Unknown, Homing::Search, true),
+    ] {
+        let m = MountState {
+            position_state,
+            homing,
+            tracking: false,
+            ..standing()
+        };
+        let b = Bench::with(m, false, |_| SafetySettings::default()).await;
+        b.safety
+            .set_clearance(
+                MountLimits {
+                    home_clear: true,
+                    min_altitude: -90.,
+                    ..Default::default()
+                },
+                (0., 0.),
+            )
+            .unwrap();
+        let mount = b.rig.get("mount").unwrap();
+        assert_eq!(mount.may(&DeviceCommand::FindHome {}).is_ok(), can_home);
+        let error = b
+            .tell(DeviceCommand::Slew {
+                ra_hours: 0.,
+                dec_degrees: 0.,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("position"), "{error}");
+        assert!(mount.may(&DeviceCommand::ConfirmPosition {}).is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearance_checks_actual_pier_sides_stops_tracking_and_reports_the_cause() {
+    let pier = PierLimits {
+        east_min: 0.,
+        east_max: 11.,
+        west_min: -11.,
+        west_max: 0.,
+    };
+    for (side, lst, why) in [
+        (Some(PierSide::East), 4., "East pier"),
+        (Some(PierSide::West), 6., "West pier"),
+        (None, 5., "Pier side unknown"),
+    ] {
+        let m = MountState {
+            position_state: PositionState::Known,
+            pier_side: side,
+            sidereal_zero_ms: Some(hour_at(lst)),
+            ..standing()
+        };
+        let b = Bench::with(m, false, |_| SafetySettings::default()).await;
+        b.safety
+            .set_clearance(
+                MountLimits {
+                    pier: Some(pier),
+                    ..Default::default()
+                },
+                (0., 0.),
+            )
+            .unwrap();
+        let camera = b.rig.get("camera").unwrap();
+        let err = camera.command(DeviceCommand::look(0.01)).await.unwrap_err();
+        assert!(err.to_string().contains(why), "{err}");
+        b.until("limit", |s| {
+            s.mount_limit.as_deref().is_some_and(|r| r.contains(why))
+        })
+        .await;
+        b.mount(|m| !m.tracking).await;
+        assert!(
+            b.story()
+                .iter()
+                .any(|r| matches!(r,JournalRecord::MountLimit{reason} if reason.contains(why)))
+        );
+        assert!(
+            b.tell(DeviceCommand::Tracking { enabled: true })
+                .await
+                .is_err()
+        );
+        b.tell(DeviceCommand::Park {}).await.unwrap();
+    }
 }
 
 async fn warming(seconds: u32) -> Bench {

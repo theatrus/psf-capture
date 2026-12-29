@@ -416,7 +416,7 @@ seq: number,
  */
 at_ms: number, device: DeviceId | null, record: JournalRecord, };
 
-export type JournalRecord = { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
@@ -1098,7 +1098,7 @@ address: string | null, };
 /**
  * The rig's equipment. A part that is not given is not in the rig.
  */
-export type Setup = {
+export type Setup = { clearance?: MountLimits,
 /**
  * Simulated equipment of every kind, to try things out. Nothing else
  * may be given with it.
@@ -1116,6 +1116,29 @@ focuser: FocuserSetup | null,
  * A ZWO EFW.
  */
 filter_wheel: FilterWheelSetup | null, };
+
+export type HorizonPoint = { azimuth: number, altitude: number, };
+
+export type PierLimits = { east_min: number, east_max: number, west_min: number, west_max: number, };
+
+export type MountLimits = { min_altitude: number, max_altitude: number, min_declination: number, max_declination: number,
+/**
+ * Rising azimuth east of north. Interpolate across 360° too.
+ */
+horizon: Array<HorizonPoint>,
+/**
+ * Hour-angle range of each physical pier side, when known.
+ */
+pier: PierLimits | null,
+/**
+ * A home path is an opaque controller action. Allow it only
+ * when the operator has checked clearance for that path.
+ */
+home_clear: boolean,
+/**
+ * Allow the position the mount assumed at start.
+ */
+allow_assumed: boolean, };
 
 export type MountSetup = { make: MountMake, connection: MountConnection,
 /**
@@ -1595,7 +1618,11 @@ export type SafetyVerdict = { "is": "unwatched", } | { "is": "safe", } | { "is":
 /**
  * The rig's safety.
  */
-export type SafetyState = { verdict: SafetyVerdict, sources: Array<SafetySourceState>,
+export type SafetyState = {
+/**
+ * Local clearance at the mount's current position.
+ */
+mount_limit?: string, verdict: SafetyVerdict, sources: Array<SafetySourceState>,
 /**
  * Why the mount may not move, for the roof's sake.
  */

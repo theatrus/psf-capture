@@ -187,6 +187,11 @@ impl Pointing {
         if now.position_state == PositionState::Unknown {
             return rejected("The mount does not know where it points. Find its home first");
         }
+        let (ra_hours, dec_degrees) = apparent((on.ra_hours * 15., on.dec_degrees), now_ms());
+        mount.may(&DeviceCommand::Slew {
+            ra_hours,
+            dec_degrees,
+        })?;
         Ok((camera, mount))
     }
 

@@ -4,7 +4,7 @@ import { changeSetup, findEquipment, getSetup } from '../api/client';
 import type { FoundEquipment, MountConnection, MountMake, SetupState } from '../api/types';
 import { useMayConfigure } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-import { draftOf, foundLines, setupOf, withModel, type CameraDraft, type SetupDraft } from '../setup';
+import { draftOf, foundLines, limitsOf, setupOf, withModel, type CameraDraft, type SetupDraft } from '../setup';
 
 const MAKES: [MountMake, string][] = [
   ['zwo', 'ZWO AM'],
@@ -87,6 +87,85 @@ function Part(props: { name: string; on: boolean; onSwitch: (on: boolean) => voi
       </label>
       {props.on && props.children}
     </div>
+  );
+}
+
+type Clearance = SetupDraft['clearance'];
+
+function Horizon({ draft }: { draft: Clearance }) {
+  let limits;
+  try {
+    limits = limitsOf(draft);
+  } catch {
+    return null;
+  }
+  const { horizon, min_altitude: floor, max_altitude: top } = limits;
+  if (!horizon.length) return null;
+  const first = horizon[0]!;
+  const last = horizon[horizon.length - 1]!;
+  const north = last.altitude + (first.altitude - last.altitude) * (360 - last.azimuth) /
+    (360 - last.azimuth + first.azimuth);
+  const points = horizon.map(({ azimuth, altitude }) => `${azimuth},${90 - altitude}`).join(' ');
+  return (
+    <div className="setup-horizon">
+      <svg role="img" aria-label="Horizon and altitude limits" viewBox="0 0 360 180" preserveAspectRatio="none">
+        <path d="M90 0V180 M180 0V180 M270 0V180 M0 90H360" stroke="currentColor" opacity=".25" />
+        <path d={`M0 0H360V${90 - top}H0Z M0 180H360V${90 - floor}H0Z`} fill="currentColor" opacity=".16" />
+        <polygon points={`0,180 0,${90 - north} ${points} 360,${90 - north} 360,180`} fill="var(--color-primary-alpha-20)" />
+        <polyline points={`0,${90 - north} ${points} 360,${90 - north}`} fill="none" stroke="var(--color-primary)"
+          vectorEffect="non-scaling-stroke" strokeWidth="2" />
+      </svg>
+      <div aria-hidden="true">{[...'NESWN'].map((dir, i) => <span key={i}>{dir}</span>)}</div>
+    </div>
+  );
+}
+
+function MountLimitsPart({ draft: c, change }: { draft: Clearance; change: (to: Partial<Clearance>) => void }) {
+  const point = (i: number, edit: Partial<Clearance['horizon'][number]>) =>
+    change({ horizon: c.horizon.map((p, j) => i === j ? { ...p, ...edit } : p) });
+  return (
+    <Part name="Mount limits" on={c.on} onSwitch={(on) => change({ on })}>
+      <div className="row">
+        <Text label="Min alt (°)" value={c.minAlt} onChange={(minAlt) => change({ minAlt })} />
+        <Text label="Max alt (°)" value={c.maxAlt} onChange={(maxAlt) => change({ maxAlt })} />
+        <Text label="Min Dec (°)" value={c.minDec} onChange={(minDec) => change({ minDec })} />
+        <Text label="Max Dec (°)" value={c.maxDec} onChange={(maxDec) => change({ maxDec })} />
+      </div>
+      <Horizon draft={c} />
+      {c.horizon.map((p, i) => (
+        <div className="row" key={i}>
+          <Text label="Azimuth (°)" value={p.azimuth} onChange={(azimuth) => point(i, { azimuth })} />
+          <Text label="Horizon (°)" value={p.altitude} onChange={(altitude) => point(i, { altitude })} />
+          <button type="button" aria-label={`Remove point ${i + 1}`}
+            onClick={() => change({ horizon: c.horizon.filter((_, j) => i !== j) })}>Remove</button>
+        </div>
+      ))}
+      <div className="row">
+        <button type="button" disabled={c.horizon.length >= 720}
+          onClick={() => change({ horizon: [...c.horizon, { azimuth: '', altitude: '' }] })}>Add horizon</button>
+        <span>North 0° · East 90°</span>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={c.pier} onChange={(e) => change({ pier: e.target.checked })} />
+        Pier limits · Hour angle
+      </label>
+      {c.pier && (
+        <div className="row">
+          <Text label="East min (h)" value={c.eastMin} onChange={(eastMin) => change({ eastMin })} />
+          <Text label="East max (h)" value={c.eastMax} onChange={(eastMax) => change({ eastMax })} />
+          <Text label="West min (h)" value={c.westMin} onChange={(westMin) => change({ westMin })} />
+          <Text label="West max (h)" value={c.westMax} onChange={(westMax) => change({ westMax })} />
+        </div>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={c.home} onChange={(e) => change({ home: e.target.checked })} />
+        Home path clear
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={c.assumed} onChange={(e) => change({ assumed: e.target.checked })} />
+        Allow assumed position
+      </label>
+    </Part>
   );
 }
 
@@ -293,6 +372,9 @@ function Form({ state }: { state: SetupState }) {
               </div>
             </Part>
           </>
+        )}
+        {(draft.simulate || mount.on) && (
+          <MountLimitsPart draft={draft.clearance} change={(to) => change({ clearance: { ...draft.clearance, ...to } })} />
         )}
         {(draft.simulate || main.on) && (
           <Part name="Optics" on={optics.on} onSwitch={(on) => setOptics({ on })}>

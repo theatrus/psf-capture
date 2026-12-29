@@ -203,6 +203,7 @@ impl Parts {
         }
         let real = Setup {
             simulate: false,
+            clearance: None,
             optics: None,
             ..setup.clone()
         };

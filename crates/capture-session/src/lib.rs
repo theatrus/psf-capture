@@ -1248,6 +1248,12 @@ impl Worker {
         if self.ops.wanted() != Wanted::Frames || self.cutoff.reached(step.seconds).is_some() {
             return Ok(false);
         }
+        if light {
+            self.ops
+                .camera()
+                .may(&capture_types::DeviceCommand::look(step.seconds))
+                .map_err(|e| Miss::Pause(e.to_string()))?;
+        }
         if !self.ops.temperature_ready(cooling) {
             return Ok(false);
         }

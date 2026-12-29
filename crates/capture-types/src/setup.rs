@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub clearance: Option<crate::MountLimits>,
     /// Simulated equipment of every kind, to try things out. Nothing else
     /// may be given with it.
     pub simulate: bool,
@@ -190,6 +193,12 @@ impl Setup {
 
     /// Whether this can be a rig, or what is wrong with it.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(limits) = &self.clearance {
+            if self.mount.is_none() && !self.simulate {
+                return Err("Add a mount before setting travel limits".into());
+            }
+            limits.check()?;
+        }
         if let Some(optics) = &self.optics {
             optics.check()?;
             if !self.simulate && self.main_camera.is_none() {
@@ -199,6 +208,7 @@ impl Setup {
         let alone = Self {
             simulate: true,
             optics: self.optics.clone(),
+            clearance: self.clearance.clone(),
             ..Self::default()
         };
         if self.simulate && *self != alone {

@@ -85,7 +85,8 @@ struct Shared {
 /// for every command, whoever sends it.
 pub trait Guard: Send + Sync {
     /// Why not, if not.
-    fn may(&self, class: DeviceClass, command: &DeviceCommand) -> Result<(), String>;
+    fn may(&self, id: &DeviceId, class: DeviceClass, command: &DeviceCommand)
+    -> Result<(), String>;
 }
 
 /// What a camera's owner may read of the other devices.
@@ -497,10 +498,11 @@ impl DeviceHandle {
         Ok(())
     }
 
-    fn may(&self, command: &DeviceCommand) -> Result<(), DeviceError> {
+    /// Check a proposed command without reserving a device or moving it.
+    pub fn may(&self, command: &DeviceCommand) -> Result<(), DeviceError> {
         match self.board.shared.guard.get() {
             Some(guard) => {
-                let may = guard.may(self.info.class, command);
+                let may = guard.may(&self.id, self.info.class, command);
                 may.map_err(DeviceError::Rejected)
             }
             None => Ok(()),
@@ -884,8 +886,16 @@ impl Owner {
 
     /// Journals the intent, runs the command, journals the outcome.
     fn execute(&mut self, command: DeviceCommand, mut output: Output) -> Result<(), DeviceError> {
+        // A queue wait can be longer than the time to a limit. Commands
+        // must still be allowed immediately before the driver runs them.
+        let allowed = || match self.shared.guard.get() {
+            Some(guard) => guard
+                .may(&self.id, self.info.class, &command)
+                .map_err(DeviceError::Rejected),
+            None => Ok(()),
+        };
         if command.routine() {
-            let result = self.interrupt.check();
+            let result = self.interrupt.check().and_then(|()| allowed());
             let result = result.and_then(|()| self.guide(&command));
             // An abort is how guiding ends.
             if let Err(e) = &result
@@ -921,7 +931,7 @@ impl Owner {
                 DeviceCommand::Abort {} => Ok(()),
                 _ => self.interrupt.check(),
             };
-            go.and_then(|()| {
+            go.and_then(|()| allowed()).and_then(|()| {
                 let save = match &command {
                     // a camera alone can expose, and any other driver says so
                     DeviceCommand::Expose { save, .. }

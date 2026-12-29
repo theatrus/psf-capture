@@ -474,6 +474,7 @@ export default function SafetyPage() {
             {doing}.
           </p>
         )}
+        {safety.mount_limit && <p className="attention">Mount limit · {safety.mount_limit}</p>}
         {blocked && !doing?.includes(blocked) && <p className="attention">Mount blocked. {blocked}.</p>}
         {sources.map((source) => (
           <Source key={source.name} source={source} wait={acting} />

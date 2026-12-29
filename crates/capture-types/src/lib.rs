@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 
 mod camera;
 mod director;
+mod mount_limits;
 mod safety;
 mod setup;
 
 pub use camera::*;
 pub use director::*;
+pub use mount_limits::*;
 pub use safety::*;
 pub use setup::*;
 
@@ -692,6 +694,8 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    /// A local travel constraint stopped continued tracking.
+    MountLimit { reason: String },
     /// The daemon started.
     Started { version: String },
     /// The daemon is stopping, cleanly.

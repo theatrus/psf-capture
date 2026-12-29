@@ -491,6 +491,7 @@ name = "capture-safety"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "capture-astro",
  "capture-device",
  "capture-driver-sim",
  "capture-store",

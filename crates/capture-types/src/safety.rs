@@ -389,6 +389,10 @@ pub enum SafetyVerdict {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SafetyState {
+    /// Local clearance at the mount's current position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mount_limit: Option<String>,
     pub verdict: SafetyVerdict,
     pub sources: Vec<SafetySourceState>,
     /// Why the mount may not move, for the roof's sake.

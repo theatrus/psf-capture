@@ -1,0 +1,259 @@
+//! Site and mechanical clearance for all command sources, independent
+//! of plan scheduling. The driver's own interlocks remain authoritative.
+use super::*;
+use capture_astro::{horizontal_at_angle, hour_angle, local_sidereal, sidereal_zero};
+use capture_device::DeviceHandle;
+use capture_types::{
+    Connection, DeviceId, DeviceState, Homing, ImageType, MountLimits, MountState, PierSide,
+    PositionState,
+};
+
+pub(super) struct Clearance {
+    site: (f64, f64),
+    limits: MountLimits,
+}
+
+impl Safety {
+    pub fn set_clearance(&self, limits: MountLimits, site: (f64, f64)) -> Result<(), String> {
+        limits.check()?;
+        if !(-90.0..=90.).contains(&site.0) || !(-180.0..=180.).contains(&site.1) {
+            return Err("Check the mount's site".into());
+        }
+        self.shared
+            .clearance
+            .set(Clearance { site, limits })
+            .map_err(|_| "Mount limits already set".to_owned())
+    }
+}
+
+fn connected(mount: &DeviceHandle) -> Result<MountState, String> {
+    let now = mount.snapshot();
+    if now.connection != Connection::Connected
+        || now
+            .read_at
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(15))
+    {
+        return Err("Mount position unavailable. Check the connection".into());
+    }
+    match now.state {
+        Some(DeviceState::Mount(m)) => Ok(m),
+        _ => Err("Missing mount position".into()),
+    }
+}
+
+impl Clearance {
+    pub(super) fn check(
+        &self,
+        rig: &Rig,
+        id: &DeviceId,
+        class: DeviceClass,
+        command: &DeviceCommand,
+    ) -> Result<(), String> {
+        use DeviceCommand::*;
+        let mount = match (class, command) {
+            (
+                DeviceClass::Mount,
+                Slew { .. }
+                | Tracking { enabled: true }
+                | FindHome {}
+                | Unpark {}
+                | PulseGuide { .. },
+            ) => rig.get(&id.0),
+            (
+                DeviceClass::Camera,
+                Expose {
+                    image_type: ImageType::Light | ImageType::Guide | ImageType::Focus,
+                    ..
+                },
+            ) => rig.behind(id, DeviceClass::Mount),
+            // Parking, stopping, position confirmation and covered frames
+            // must remain available even outside an observing limit.
+            _ => return Ok(()),
+        };
+        let Some(mount) = mount else { return Ok(()) };
+        let m = connected(mount)?;
+        self.allowed(&m, command, now_ms())
+    }
+
+    fn trusted(&self, m: &MountState) -> Result<(), String> {
+        match m.position_state {
+            PositionState::Unknown => Err("Unknown mount position. Verify home".into()),
+            PositionState::Assumed if !self.limits.allow_assumed => {
+                Err("Assumed mount position. Verify home or review Setup".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn allowed(&self, m: &MountState, command: &DeviceCommand, now: u64) -> Result<(), String> {
+        if matches!(command, DeviceCommand::FindHome {}) {
+            if !self.limits.home_clear {
+                return Err("Check home clearance in Setup".into());
+            }
+            return match m.homing {
+                Homing::None => Err("Mount has no home procedure".into()),
+                Homing::Search => Ok(()),
+                Homing::GoTo => self.trusted(m),
+            };
+        }
+        self.trusted(m)?;
+        if self.limits.pier.is_some() && m.pier_side.is_none() {
+            return Err("Pier side unknown. Check mount limits".into());
+        }
+        match command {
+            DeviceCommand::Slew {
+                ra_hours,
+                dec_degrees,
+            } => self.path(m, (*ra_hours, *dec_degrees), None, now, 0.),
+            DeviceCommand::Expose { seconds, .. } => {
+                if m.parked || m.slewing {
+                    return Err("Wait for the mount to be unparked and still".into());
+                }
+                self.path(m, (m.ra_hours, m.dec_degrees), m.pier_side, now, *seconds)
+            }
+            DeviceCommand::PulseGuide { milliseconds, .. } => self.path(
+                m,
+                (m.ra_hours, m.dec_degrees),
+                m.pier_side,
+                now,
+                f64::from(*milliseconds) / 1000.,
+            ),
+            _ => self.path(m, (m.ra_hours, m.dec_degrees), m.pier_side, now, 1.),
+        }
+    }
+
+    /// Check both endpoints and one-second samples. Hold the current
+    /// physical side throughout a light. A fresh goto uses the expected
+    /// side, which is checked against actual readback before any exposure.
+    fn path(
+        &self,
+        m: &MountState,
+        (ra, dec): (f64, f64),
+        side: Option<PierSide>,
+        now: u64,
+        seconds: f64,
+    ) -> Result<(), String> {
+        let limits = &self.limits;
+        if !(0.0..24.).contains(&ra) || !(-90.0..=90.).contains(&dec) {
+            return Err("Missing or invalid mount coordinates".into());
+        }
+        if !(limits.min_declination..=limits.max_declination).contains(&dec) {
+            return Err(format!(
+                "Declination {dec:.2}° outside {} to {}°",
+                limits.min_declination, limits.max_declination
+            ));
+        }
+        if !(0.0..=86400.).contains(&seconds) {
+            return Err("Invalid exposure duration".into());
+        }
+        let zero = m
+            .sidereal_zero_ms
+            .unwrap_or_else(|| sidereal_zero(local_sidereal(self.site.1, now) / 15., now));
+        let mut i = 0;
+        let duration = (seconds * 1000.).ceil() as u64;
+        loop {
+            let ha = hour_angle(ra, zero, now.saturating_add(i));
+            let (az, alt) = horizontal_at_angle(self.site.0, ha, dec);
+            let floor = limits.floor(az);
+            let when = || {
+                if i == 0 {
+                    String::new()
+                } else {
+                    format!(" in {:.0} s", i as f64 / 1000.)
+                }
+            };
+            if !alt.is_finite() || alt < floor {
+                return Err(format!(
+                    "Horizon{}. Alt {alt:.2}° below {floor:.2}° at az {az:.1}°",
+                    when()
+                ));
+            }
+            if alt > limits.max_altitude {
+                return Err(format!(
+                    "Altitude{}. {alt:.2}° above {}°",
+                    when(),
+                    limits.max_altitude
+                ));
+            }
+            if let Some(p) = limits.pier {
+                let actual = side.unwrap_or(if ha < 0. {
+                    PierSide::West
+                } else {
+                    PierSide::East
+                });
+                let (name, low, high) = match actual {
+                    PierSide::East => ("East", p.east_min, p.east_max),
+                    PierSide::West => ("West", p.west_min, p.west_max),
+                };
+                if !(low..=high).contains(&ha) {
+                    return Err(format!(
+                        "{name} pier limit{}. Hour angle {ha:.3} h outside {low} to {high} h",
+                        when()
+                    ));
+                }
+            }
+            if i == duration {
+                return Ok(());
+            }
+            i = (i + 1000).min(duration);
+        }
+    }
+}
+
+impl Shared {
+    /// Tracking changes the hour angle even when nobody sends a command.
+    /// Keep this monitor separate from weather and roof supervision.
+    pub(super) async fn guard_tracking(self: Arc<Self>) {
+        let mut last_stop = None;
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let Some(clearance) = self.clearance.get() else {
+                continue;
+            };
+            let mut reason = None;
+            for mount in self
+                .rig
+                .devices()
+                .iter()
+                .filter(|d| d.info().class == DeviceClass::Mount)
+            {
+                let snapshot = mount.snapshot();
+                let Some(DeviceState::Mount(m)) = snapshot.state else {
+                    continue;
+                };
+                if m.slewing || m.parked || snapshot.running.as_ref().is_some_and(|c| c.moves()) {
+                    continue;
+                }
+                let command = DeviceCommand::Tracking { enabled: true };
+                let Err(why) =
+                    connected(mount).and_then(|m| clearance.allowed(&m, &command, now_ms()))
+                else {
+                    continue;
+                };
+                reason = Some(why.clone());
+                if m.tracking
+                    && last_stop.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(1))
+                {
+                    last_stop = Some(Instant::now());
+                    self.record(JournalRecord::MountLimit { reason: why });
+                    let _ = mount.halt().await;
+                    if let Err(e) = mount
+                        .command(DeviceCommand::Tracking { enabled: false })
+                        .await
+                    {
+                        tracing::error!(error=%e,"tracking limit");
+                    }
+                }
+            }
+            let changed = {
+                let mut now = self.lock();
+                let changed = now.mount_limit != reason;
+                now.mount_limit = reason;
+                changed
+            };
+            if changed {
+                self.look();
+            }
+        }
+    }
+}

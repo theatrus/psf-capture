@@ -34,6 +34,7 @@ use tokio::task::AbortHandle;
 
 mod act;
 mod alpaca;
+mod clearance;
 mod evidence;
 mod roof;
 
@@ -120,6 +121,7 @@ pub struct Safety {
 
 struct Shared {
     rig: Arc<Rig>,
+    clearance: std::sync::OnceLock<clearance::Clearance>,
     pace: Pace,
     began: Instant,
     now: Mutex<Now>,
@@ -257,6 +259,7 @@ struct Now {
     /// What did not work the last time, and why it was tried.
     trouble: Option<(String, SafetyCause)>,
     /// What its mount says holds for a real telescope.
+    mount_limit: Option<String>,
     real_mount: bool,
     published: Option<SafetyState>,
     looked: (Instant, SystemTime),
@@ -381,6 +384,7 @@ impl Now {
         let verdict = self.verdict(at, at_ms);
         let owed = self.owed();
         let state = SafetyState {
+            mount_limit: self.mount_limit.clone(),
             verdict,
             sources: self.watched.iter().map(Watched::state).collect(),
             blocked: self.blocked(),
@@ -570,7 +574,17 @@ impl Shared {
 struct UnderRoof(Weak<Shared>);
 
 impl Guard for UnderRoof {
-    fn may(&self, class: DeviceClass, command: &DeviceCommand) -> Result<(), String> {
+    fn may(
+        &self,
+        id: &capture_types::DeviceId,
+        class: DeviceClass,
+        command: &DeviceCommand,
+    ) -> Result<(), String> {
+        if let Some(shared) = self.0.upgrade()
+            && let Some(limits) = shared.clearance.get()
+        {
+            limits.check(&shared.rig, id, class, command)?;
+        }
         let moves = match command {
             // it only says where the mount stands
             DeviceCommand::SetHome {} => false,
@@ -692,9 +706,11 @@ impl Safety {
                 still: false,
                 trouble: None,
                 real_mount: false,
+                mount_limit: None,
                 published: None,
                 looked: (Instant::now(), SystemTime::now()),
             }),
+            clearance: Default::default(),
             verdict: watch::Sender::new(SafetyVerdict::Unwatched {}),
             owed: watch::Sender::new(None),
             asked: watch::Sender::new(None),
@@ -753,6 +769,7 @@ impl Safety {
             tokio::select! {
                 _ = closing.wait_for(|closing| *closing) => {}
                 () = shared.clone().keep_looking() => {}
+                () = shared.clone().guard_tracking() => {}
                 () = shared.clone().supervise() => {}
             }
             // what they said stays known for as long as it holds

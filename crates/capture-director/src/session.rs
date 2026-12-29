@@ -939,6 +939,12 @@ impl Session {
         if self.ops.stalled() {
             return Err(Miss::Pause("The mount no longer tracks".into()));
         }
+        if let Err(e) = self.ops.camera().may(&capture_types::DeviceCommand::look(
+            recipe.exposure_ms as f64 / 1000.,
+        )) {
+            self.shared.pause_for(Some(e.to_string()))?;
+            return Ok(false);
+        }
         if !self.ops.temperature_ready(self.settings.cooling) {
             return Ok(false);
         }

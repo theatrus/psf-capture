@@ -522,6 +522,7 @@ impl RunArgs {
         let real = Setup {
             simulate: false,
             optics: None,
+            clearance: None,
             mount: mount.setup(),
             main_camera: camera(&main, &regain.regain_camera_serial, regain.regain_direct),
             guide_camera: camera(
@@ -793,6 +794,20 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_equipment(equipment.clone());
         let real = equipment.real_mount().is_some();
         state.safety().set_real_mount(real);
+        if let Some(limits) = &setup.clearance {
+            // The built-in iOptron simulator uses 40° N, 75° W and its
+            // own sidereal clock. A configured mount supplies its own site.
+            let site = setup
+                .mount
+                .as_ref()
+                .map(|m| (m.latitude, m.longitude))
+                .or_else(|| setup.simulate.then_some((40., -75.)))
+                .context("Mount limits need a site")?;
+            state
+                .safety()
+                .set_clearance(limits.clone(), site)
+                .map_err(anyhow::Error::msg)?;
+        }
         *safety.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.safety().clone());
         if let Some(mount) = &setup.mount {
             state = state.with_site(mount.latitude, mount.longitude);

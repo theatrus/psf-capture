@@ -168,6 +168,27 @@ psf-capture run --regain-mount ioptron --mount-port COM4 --site 40.7,-74.0
   stop it with Ctrl+C. Otherwise the watchdog stops that program's tracking.
 - A Sky-Watcher has no limits of its own, so do not leave one alone.
 
+### Set mount limits
+
+In **Setup → Mount limits**, enter the altitude and declination ranges
+you have checked for this rig. **Add horizon** lists obstacles in order
+of azimuth, starting at north (0°) and moving east. Capture interpolates
+between points, including across north, and keeps the higher of the
+horizon and minimum altitude. **Pier limits** are signed hour angles
+in hours for the reported side of the pier. Negative is before transit.
+For a slew, Capture estimates the destination side from the hour angle.
+
+Capture checks targets before a slew, checks each second of a proposed
+sky exposure and watches tracking even during a pause. A violation
+stops tracking. See **Mount** or **Safety** for the reason. Stop and park
+stay available. Verify the mount's position after power loss. Enable
+**Home path clear** only after checking the entire path to home.
+
+Keep physical stops and controller limits in place. These checks depend
+on the reported position, side, time and site. They cannot predict a
+controller's exact slew, flip, home or park path, or prevent a collision
+between readings. Test under supervision before using a new setup.
+
 ### Start with the computer
 
 This has the computer start the daemon, and start it again when it crashes.

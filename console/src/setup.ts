@@ -5,12 +5,28 @@ import type {
   FoundEquipment,
   MountConnection,
   MountMake,
+  MountLimits,
   Setup,
 } from './api/types';
 
 /** A setup as its form has it: a part that is off keeps its fields. */
 export interface SetupDraft {
   simulate: boolean;
+  clearance: {
+    on: boolean;
+    minAlt: string;
+    maxAlt: string;
+    minDec: string;
+    maxDec: string;
+    horizon: { azimuth: string; altitude: string }[];
+    pier: boolean;
+    eastMin: string;
+    eastMax: string;
+    westMin: string;
+    westMax: string;
+    home: boolean;
+    assumed: boolean;
+  };
   optics: {
     on: boolean;
     name: string;
@@ -49,10 +65,25 @@ const cameraDraft = (camera: CameraSetup | null): CameraDraft => ({
   direct: camera?.direct_usb ?? false,
 });
 
-export function draftOf({ simulate, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
+export function draftOf({ simulate, clearance, optics, mount, main_camera, guide_camera, focuser, filter_wheel }: Setup): SetupDraft {
   const connection = mount?.connection;
   return {
     simulate,
+    clearance: {
+      on: !!clearance,
+      minAlt: String(clearance?.min_altitude ?? 0),
+      maxAlt: String(clearance?.max_altitude ?? 90),
+      minDec: String(clearance?.min_declination ?? -90),
+      maxDec: String(clearance?.max_declination ?? 90),
+      horizon: (clearance?.horizon ?? []).map((p) => ({ azimuth: String(p.azimuth), altitude: String(p.altitude) })),
+      pier: !!clearance?.pier,
+      eastMin: String(clearance?.pier?.east_min ?? -12),
+      eastMax: String(clearance?.pier?.east_max ?? 12),
+      westMin: String(clearance?.pier?.west_min ?? -12),
+      westMax: String(clearance?.pier?.west_max ?? 12),
+      home: clearance?.home_clear ?? false,
+      assumed: clearance?.allow_assumed ?? false,
+    },
     optics: {
       on: !!optics,
       name: optics?.telescope ?? '',
@@ -115,6 +146,33 @@ function connectionOf({ by, port, baud, address }: SetupDraft['mount']): MountCo
   }
 }
 
+export function limitsOf(c: SetupDraft['clearance']): MountLimits {
+  function range(min: string, max: string, name: string, bound: number) {
+    const low = number(min, name, -bound, bound);
+    const high = number(max, name, -bound, bound);
+    if (low >= high) throw new Error(`${name} minimum must be below maximum.`);
+    return [low, high] as const;
+  }
+  const [min_altitude, max_altitude] = range(c.minAlt, c.maxAlt, 'Altitude', 90);
+  const [min_declination, max_declination] = range(c.minDec, c.maxDec, 'Declination', 90);
+  if (c.horizon.length > 720) throw new Error('Use up to 720 horizon points.');
+  let last = -1;
+  const horizon = c.horizon.map((point) => {
+    const azimuth = number(point.azimuth, 'Azimuth', 0, 360);
+    if (azimuth <= last || azimuth >= 360) throw new Error('Enter increasing azimuths below 360°.');
+    last = azimuth;
+    return { azimuth, altitude: number(point.altitude, 'Horizon', -90, 90) };
+  });
+  let pier: MountLimits['pier'] = null;
+  if (c.pier) {
+    const [east_min, east_max] = range(c.eastMin, c.eastMax, 'East pier', 12);
+    const [west_min, west_max] = range(c.westMin, c.westMax, 'West pier', 12);
+    pier = { east_min, east_max, west_min, west_max };
+  }
+  return { min_altitude, max_altitude, min_declination, max_declination, horizon, pier,
+    home_clear: c.home, allow_assumed: c.assumed };
+}
+
 function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
   if (!draft.on) return {};
   const size = (value: string, name: string) => value.trim() ? number(value, name, 0.0001, 1_000_000) : null;
@@ -137,12 +195,13 @@ function opticsOf(draft: SetupDraft['optics']): Pick<Setup, 'optics'> {
 
 /** What a form asks for. Throws what is wrong with it; the daemon checks
  *  the rest. */
-export function setupOf({ simulate, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
+export function setupOf({ simulate, clearance, optics, mount, main, guide, focuser, wheel }: SetupDraft): Setup {
   if (simulate) {
-    return { simulate, ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
+    return { simulate, ...(clearance.on && { clearance: limitsOf(clearance) }), ...opticsOf(optics), mount: null, main_camera: null, guide_camera: null, focuser: null, filter_wheel: null };
   }
   return {
     simulate,
+    ...(mount.on && clearance.on && { clearance: limitsOf(clearance) }),
     ...(main.on ? opticsOf(optics) : {}),
     mount: mount.on
       ? {

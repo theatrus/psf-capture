@@ -139,7 +139,7 @@ function Report({ centering }: { centering: Centering }) {
 }
 
 export default function MountPage() {
-  const { devices, centering, loaded } = useRig();
+  const { devices, centering, loaded, safety } = useRig();
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.state?.class === 'mount' && d.state.position_state === 'unknown');
   const mounts = devices.filter((d) => d.class === 'mount');
@@ -152,6 +152,7 @@ export default function MountPage() {
   return (
     <div className="workspace mount">
       <div className="mount-target">
+        {safety?.mount_limit && <p className="notice notice-warning" role="status">{safety.mount_limit}</p>}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
             {mount.state?.class === 'mount' && mount.state.slewing ? (

@@ -597,6 +597,47 @@ fn cooled(wait: u32) -> ExposureRequest {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn clearance_holds_a_light_that_would_cross_a_pier_limit() {
+    let m = MountState {
+        position_state: PositionState::Known,
+        pier_side: Some(PierSide::West),
+        sidereal_zero_ms: Some(capture_astro::sidereal_zero(
+            5.,
+            capture_device::frame::now_ms(),
+        )),
+        ..MOUNT
+    };
+    let b = bench_with(m, true, 0, &SOON).await;
+    b.safety
+        .set_clearance(
+            MountLimits {
+                pier: Some(PierLimits {
+                    east_min: 0.,
+                    east_max: 12.,
+                    west_min: -12.,
+                    west_max: 0.01,
+                }),
+                ..Default::default()
+            },
+            (0., 0.),
+        )
+        .unwrap();
+    b.safety.begin();
+    b.runs
+        .start(request(vec![step(None, 0.2, 1), step(None, 90., 1)], 1))
+        .unwrap();
+    let (run, reason) = b.paused().await;
+    let reason = reason.unwrap();
+    assert!(
+        reason.contains("West pier limit") && reason.contains(" in "),
+        "{reason}"
+    );
+    assert_eq!(run.taken, [1, 0]);
+    assert_eq!(b.files().len(), 1);
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cooling_requires_a_cooler_and_waits_for_fresh_samples() {
     let b = bench(true, 0, &SOON).await;
     refused(

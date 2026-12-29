@@ -331,6 +331,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Plan frame · ${record.target} · ${record.file}`);
     case 'upload_refused':
       return line(`PSF Guard rejected ${record.file}. ${record.reason}`, true);
+    case 'mount_limit':
+      return line(`Mount limit · ${record.reason}`, true);
     case 'watchdog_stopped': {
       const what = record.motion === 'slew' ? 'slew' : 'motion';
       return line(
