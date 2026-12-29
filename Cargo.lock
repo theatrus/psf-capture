@@ -411,6 +411,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "capture-driver-indi"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "capture-device",
+ "capture-imaging",
+ "capture-types",
+ "flate2",
+ "quick-xml",
+ "seiza-fits",
+ "seiza-image-io",
+ "tempfile",
+]
+
+[[package]]
 name = "capture-driver-regain"
 version = "0.1.0"
 dependencies = [
@@ -2241,6 +2256,7 @@ dependencies = [
  "capture-astro",
  "capture-device",
  "capture-driver-alpaca",
+ "capture-driver-indi",
  "capture-driver-regain",
  "capture-driver-sim",
  "capture-focus",

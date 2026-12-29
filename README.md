@@ -71,6 +71,11 @@ psf-capture run
   cooler goes off for some seconds during a change or USB search.
 - With accounts, this takes one with the **configure** role.
 
+To **connect through INDI**, select **Hardware** in **Setup**, enable
+a camera, focuser or filter wheel, then choose **INDI**. Enter the server
+as `host:port`, select **Find**, choose the device and **Save & connect**.
+See [INDI settings and checks](docs/indi.md).
+
 To **connect through Alpaca**, choose **Hardware**, enable the device
 and set **Driver** to **Alpaca**. You can mix native and network devices.
 

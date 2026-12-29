@@ -557,9 +557,7 @@ fn modes(info: &serde_json::Value) -> CameraModes {
 // A shifted crop starts on a different colour. Do not guess a Bayer
 // pattern once the camera has combined sensor pixels.
 fn shifted_bayer(bayer: &str, e: &Exposure) -> Option<&'static str> {
-    let patterns = ["RGGB", "GRBG", "GBRG", "BGGR"];
-    let index = patterns.iter().position(|&p| p == bayer)?;
-    (e.bin == 1).then_some(patterns[index ^ (e.x as usize & 1) ^ ((e.y as usize & 1) << 1)])
+    Sensor::bayer_at(bayer, e.bin, e.x, e.y)
 }
 
 /// What regain knows of the camera, for the frame's header.

@@ -323,6 +323,7 @@ impl Driver for RegainFocuser {
             .map_err(|_| DeviceError::Failed("The EAF reported an impossible travel".into()))?;
         self.max = Some(max);
         Ok(DeviceState::Focuser(FocuserState {
+            can_abort: None,
             position: i32::try_from(position)
                 .map_err(|_| DeviceError::Failed(format!("Impossible position {position}")))?,
             max_position: max,

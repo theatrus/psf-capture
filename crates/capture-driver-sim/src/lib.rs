@@ -508,6 +508,7 @@ impl Driver for SimFocuser {
 
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         Ok(DeviceState::Focuser(FocuserState {
+            can_abort: None,
             position: self.motor,
             max_position: self.max,
             moving: false,

@@ -71,6 +71,7 @@ fn mount(position_state: PositionState) -> DeviceSummary {
 
 fn focuser(position: i32) -> DeviceSummary {
     let state = FocuserState {
+        can_abort: None,
         position,
         max_position: 50_000,
         moving: false,

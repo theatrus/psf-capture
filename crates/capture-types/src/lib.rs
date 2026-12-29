@@ -78,6 +78,8 @@ pub enum Backend {
     Ascom,
     /// An Alpaca device, on this computer or another.
     Alpaca,
+    /// A device on an INDI server.
+    Indi,
     /// A simulator built into the daemon.
     Simulator,
 }
@@ -177,6 +179,10 @@ impl FocusDirection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FocuserState {
+    /// Some focusers must finish a move before they accept another command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub can_abort: Option<bool>,
     pub position: i32,
     pub max_position: i32,
     pub moving: bool,

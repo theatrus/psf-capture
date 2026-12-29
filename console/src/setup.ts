@@ -62,9 +62,9 @@ export interface DriverDraft {
 
 export const driverDraft = (driver?: DriverChoice, name = ''): DriverDraft => ({
   via: driver?.via ?? 'native',
-  address: driver?.device.address ?? '',
-  number: String(driver?.device.number ?? 0),
-  name: driver ? name : '',
+  address: driver?.via === 'indi' ? driver.address : driver?.device.address ?? '',
+  number: String(driver?.via === 'alpaca' ? driver.device.number : 0),
+  name: driver?.via === 'indi' ? driver.device : driver ? name : '',
 });
 
 export interface CameraDraft {
@@ -163,6 +163,10 @@ function whole(text: string, what: string): number {
 export function driverOf(d: DriverDraft): DriverChoice | undefined {
   if (d.via === 'native') return undefined;
   if (!d.address.trim()) throw new Error('Enter host and port');
+  if (d.via === 'indi') {
+    if (!d.name.trim()) throw new Error('Enter the INDI device name');
+    return { via: d.via, address: d.address.trim(), device: d.name.trim() };
+  }
   return { via: d.via, device: { address: d.address.trim(), number: whole(d.number, 'Device number') } };
 }
 

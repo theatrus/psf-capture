@@ -87,6 +87,19 @@ jobs:
           path: ${{ runner.temp }}/sim-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: ignore
           retention-days: 7
+      - name: INDI simulators
+        if: runner.environment == 'github-hosted' && matrix.os == 'Linux ARM'
+        shell: bash
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -y --no-install-recommends install indi-bin
+          test_bin=$(cargo test --locked -p capture-driver-indi --test simulators --no-run --message-format=json |
+            jq -r 'select(.target.name=="simulators" and .executable != null) | .executable')
+          test -x "$test_bin"
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups -- python3 tools/check_indi.py "$1"
+          ' check "$test_bin"
       - name: Test the console's generated types
         run: cargo test -p capture-types --features ts --locked
       # It really installs the daemon, so nobody's own computer runs this.

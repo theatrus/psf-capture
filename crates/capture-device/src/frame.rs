@@ -68,6 +68,16 @@ pub struct Sensor {
     pub target_c: Option<f64>,
 }
 
+impl Sensor {
+    /// The first sample after shifting the CFA origin. Combined pixels lose
+    /// their original Bayer pattern.
+    pub fn bayer_at(pattern: &str, bin: u32, x: u32, y: u32) -> Option<&'static str> {
+        let patterns = ["RGGB", "GRBG", "GBRG", "BGGR"];
+        let index = patterns.iter().position(|&p| p == pattern)?;
+        (bin == 1).then_some(patterns[index ^ (x as usize & 1) ^ ((y as usize & 1) << 1)])
+    }
+}
+
 /// One exposure, as a driver took it.
 #[derive(Debug, Clone)]
 pub struct Shot {

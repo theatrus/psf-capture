@@ -1534,12 +1534,43 @@ describe('the console', () => {
       ],
     };
     const fetch = vi.fn((url: string, init?: RequestInit) => {
-      void init;
-      return Promise.resolve({ json: () => Promise.resolve({ success: true, data: answers[url] ?? [], error: null }) });
+      const data = url.endsWith('/setup/discover') && JSON.parse(init!.body as string).via === 'indi' ? [
+        { class: 'camera', name: 'CCD Simulator', driver: { via: 'indi', address: 'scope:7624', device: 'CCD Simulator' } },
+        { class: 'focuser', name: 'Other device', driver: { via: 'indi', address: 'scope:7624', device: 'Other device' } },
+      ] : answers[url] ?? [];
+      return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
     });
     vi.stubGlobal('fetch', fetch);
     return fetch;
   }
+
+  it('finds INDI cameras on the requested server and permits a manual wheel', async () => {
+    const user = userEvent.setup();
+    const fetch = stubSetup({ setup: { ...NO_SETUP, main_camera: { model: 'ASI', serial: '123', direct_usb: true } } });
+    open('/setup', []);
+    await user.selectOptions(await screen.findByLabelText('Main camera driver'), 'indi');
+    expect(screen.queryByLabelText('Main camera number')).toBeNull();
+    const find = within(screen.getByRole('group', { name: 'Main camera connection' })).getByRole('button', { name: 'Find' });
+    expect(find).toBeDisabled();
+    await user.type(screen.getByLabelText('Main camera address'), 'scope:7624');
+    await user.click(find);
+    const scan = fetch.mock.calls.find(([url]) => url.endsWith('setup/discover'))!;
+    expect(JSON.parse(scan[1]!.body as string)).toEqual({ via: 'indi', address: 'scope:7624' });
+    expect(screen.queryByText('Other device')).toBeNull();
+    await user.click(await screen.findByRole('button', { name: /CCD Simulator/ }));
+    expect(screen.getByLabelText('Main camera device')).toHaveValue('CCD Simulator');
+    await user.click(screen.getByLabelText('Filter wheel'));
+    await user.selectOptions(screen.getByLabelText('Wheel driver'), 'indi');
+    await user.type(screen.getByLabelText('Wheel address'), 'remote:7624');
+    await user.type(screen.getByLabelText('Wheel device'), 'Wheel & filters');
+    await user.click(screen.getByRole('button', { name: 'Save & connect' }));
+    const sent = fetch.mock.calls.find(([, init]) => init?.method === 'PUT')!;
+    expect(JSON.parse(sent[1]!.body as string)).toEqual({
+      ...NO_SETUP,
+      main_camera: { driver: { via: 'indi', address: 'scope:7624', device: 'CCD Simulator' }, model: 'CCD Simulator', serial: null, direct_usb: false },
+      filter_wheel: { driver: { via: 'indi', address: 'remote:7624', device: 'Wheel & filters' }, filters: [], serial: null },
+    });
+  });
 
   it('uses discovered or manual Alpaca devices without mixing in native selectors', async () => {
     const user = userEvent.setup();

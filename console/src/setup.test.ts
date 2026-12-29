@@ -86,6 +86,17 @@ describe('the setup’s form', () => {
     expect(setupOf(draft).clearance).toBeUndefined();
   });
 
+  it('retains exact INDI device names and requires an address', () => {
+    const driver = { via: 'indi' as const, address: 'rig:7624', device: 'CCD Simulator' };
+    const setup = { ...NOTHING, main_camera: { model: driver.device, driver, serial: null, direct_usb: false } };
+    const draft = draftOf(setup);
+    expect(setupOf(draft)).toEqual(setup);
+    draft.main.driver.name = '  ';
+    expect(() => setupOf(draft)).toThrow('INDI device name');
+    draft.main.driver.address = '';
+    expect(() => setupOf(draft)).toThrow('host and port');
+  });
+
   it('keeps a simulated rotator offline and rejects reversed travel bounds', () => {
     const travel = { min_degrees: 10, max_degrees: 175, reversed: true };
     const setup = { ...RIG, rotator: { travel, alpaca: { address: '127.0.0.1:11111', number: 1 } } };

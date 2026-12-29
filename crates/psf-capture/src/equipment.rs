@@ -8,6 +8,7 @@
 use anyhow::{Context, Result};
 use capture_device::{Analysts, BacklashConfig, Compensated, Images, OwnerConfig, Rig};
 use capture_device::{Driver, frame::now_ms};
+use capture_driver_indi::Indi;
 use capture_driver_regain::{
     CameraSelection, MountAddress, MountSelection, RegainCamera, RegainFilterWheel, RegainFocuser,
     RegainMount, Site, WorkerMount, Workers, state_file,
@@ -16,8 +17,8 @@ use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocus
 use capture_imaging::sky::Sky;
 use capture_store::Journal;
 use capture_types::{
-    DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver, FoundEquipment,
-    MountConnection, MountSetup, Setup, SetupState,
+    DeviceClass, DeviceId, DeviceState, Discovery, DriverChoice, FocusDirection, FoundDriver,
+    FoundEquipment, MountConnection, MountSetup, Setup, SetupState,
 };
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -296,6 +297,9 @@ impl Parts {
             let Some(camera) = camera else { continue };
             let id = regain_id(rig, id);
             let driver: Box<dyn Driver> = match &camera.driver {
+                Some(DriverChoice::Indi { address, device }) => {
+                    Box::new(Indi::new(address, device, DeviceClass::Camera, vec![])?)
+                }
                 Some(DriverChoice::Alpaca { device }) => {
                     Box::new(capture_driver_alpaca::camera(camera.model.clone(), device)?)
                 }
@@ -314,6 +318,9 @@ impl Parts {
         }
         if let Some(focuser) = &setup.focuser {
             let driver: Box<dyn Driver> = match &focuser.driver {
+                Some(DriverChoice::Indi { address, device }) => {
+                    Box::new(Indi::new(address, device, DeviceClass::Focuser, vec![])?)
+                }
                 Some(DriverChoice::Alpaca { device }) => {
                     Box::new(capture_driver_alpaca::focuser(device)?)
                 }
@@ -331,6 +338,12 @@ impl Parts {
         }
         if let Some(wheel) = &setup.filter_wheel {
             let driver: Box<dyn Driver> = match &wheel.driver {
+                Some(DriverChoice::Indi { address, device }) => Box::new(Indi::new(
+                    address,
+                    device,
+                    DeviceClass::FilterWheel,
+                    wheel.filters.clone(),
+                )?),
                 Some(DriverChoice::Alpaca { device }) => {
                     Box::new(capture_driver_alpaca::wheel(device, wheel.filters.clone())?)
                 }
@@ -587,6 +600,9 @@ impl capture_server::Equipment for RigSetup {
 
     fn discover(&self, request: Discovery) -> Result<Vec<FoundDriver>, String> {
         match request {
+            Discovery::Indi { address } => {
+                capture_driver_indi::discover(&address).map_err(|e| e.to_string())
+            }
             Discovery::Alpaca { address } => {
                 capture_driver_alpaca::discover(address.as_deref()).map_err(|e| e.to_string())
             }

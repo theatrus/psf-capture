@@ -1330,8 +1330,8 @@ impl Mcp {
         )
     }
 
-    /// Lists configured drivers for Setup. For Alpaca, supply host:port
-    /// to query one server or null to broadcast on the local subnet.
+    /// Lists INDI or Alpaca drivers at a host and port for Setup.
+    /// An empty Alpaca address broadcasts on the local subnet.
     #[tool(annotations(destructive_hint = false))]
     async fn discover_drivers(
         &self,

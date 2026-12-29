@@ -11,7 +11,7 @@ export type DeviceClass = "camera" | "mount" | "focuser" | "filter_wheel" | "rot
 /**
  * Which route reaches the device.
  */
-export type Backend = "regain" | "ascom" | "alpaca" | "simulator";
+export type Backend = "regain" | "ascom" | "alpaca" | "indi" | "simulator";
 
 /**
  * Whether the daemon can talk to the device.
@@ -56,7 +56,11 @@ export type DeviceState = { "class": "mount" } & MountState | { "class": "camera
  */
 export type FocusDirection = "inward" | "outward";
 
-export type FocuserState = { position: number, max_position: number, moving: boolean, temperature_c: number | null,
+export type FocuserState = {
+/**
+ * Some focusers must finish a move before they accept another command.
+ */
+can_abort?: boolean, position: number, max_position: number, moving: boolean, temperature_c: number | null,
 /**
  * The direction of the last move's final leg. None until a move has
  * finished since the daemon connected, or after a move failed: the
@@ -1335,9 +1339,9 @@ address: string, } | { "by": "simulated", };
 /**
  * None on a part selects its native regain driver.
  */
-export type DriverChoice = { "via": "alpaca", device: AlpacaAddress, };
+export type DriverChoice = { "via": "alpaca", device: AlpacaAddress, } | { "via": "indi", address: string, device: string, };
 
-export type Discovery = { "via": "alpaca", address: string | null, };
+export type Discovery = { "via": "alpaca", address: string | null, } | { "via": "indi", address: string, };
 
 export type FoundDriver = { class: DeviceClass, name: string, driver: DriverChoice, };
 

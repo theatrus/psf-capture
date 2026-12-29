@@ -23,6 +23,7 @@ impl<T: Connection> Focuser<T> {
             return Err(DeviceError::Failed("Check focuser position".into()));
         }
         Ok(FocuserState {
+            can_abort: None,
             position,
             max_position,
             moving,

@@ -11,12 +11,17 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DriverChoice {
     Alpaca { device: crate::AlpacaAddress },
+    Indi { address: String, device: String },
 }
 
 impl DriverChoice {
-    fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         match self {
             Self::Alpaca { device } => device.check(),
+            Self::Indi { address, device } => {
+                check_indi_address(address)?;
+                text("the INDI device name", device)
+            }
         }
     }
     fn same_device(&self, other: &Self) -> bool {
@@ -24,6 +29,17 @@ impl DriverChoice {
             (Self::Alpaca { device: a }, Self::Alpaca { device: b }) => {
                 a.number == b.number && a.address.eq_ignore_ascii_case(&b.address)
             }
+            (
+                Self::Indi {
+                    address: a,
+                    device: d,
+                },
+                Self::Indi {
+                    address: b,
+                    device: e,
+                },
+            ) => d == e && a.eq_ignore_ascii_case(b),
+            _ => false,
         }
     }
 }
@@ -34,7 +50,21 @@ impl DriverChoice {
 #[serde(tag = "via", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Discovery {
     /// No address means an explicit local subnet discovery request.
-    Alpaca { address: Option<String> },
+    Alpaca {
+        address: Option<String>,
+    },
+    Indi {
+        address: String,
+    },
+}
+
+pub fn check_indi_address(address: &str) -> Result<(), String> {
+    crate::AlpacaAddress {
+        address: address.into(),
+        number: 0,
+    }
+    .check()
+    .map_err(|_| "Enter the INDI host and port".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +484,17 @@ mod tests {
         let mut both = camera("scope:11111", 0);
         both["direct_usb"] = json!(true);
         assert!(check(json!({"main_camera":both})).is_err());
+    }
+
+    #[test]
+    fn indi_cameras_require_distinct_device_names_on_the_same_server() {
+        let camera = |address: &str, device: &str| json!({"model":"CCD","driver":{"via":"indi","address":address,"device":device}});
+        let pair = |host: &str, name: &str| json!({"main_camera":camera("Scope:7624","CCD"),"guide_camera":camera(host,name)});
+        assert!(check(pair("scope:7624", "CCD")).is_err());
+        assert!(check(pair("scope:7624", "Guide")).is_ok());
+        assert!(check(pair("other:7624", "CCD")).is_ok());
+        assert!(check(pair("http://scope:7624", "CCD")).is_err());
+        assert!(check(pair("scope:7624", " ")).is_err());
     }
 
     #[test]

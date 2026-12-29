@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; start(mode?: 'editable' | 'polar'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'polar'): Promise<void>; stop(): Promise<void> };
 
 async function port() {
   const server = createServer();
@@ -32,6 +32,7 @@ export const test = base.extend<{ simulator: Simulator }>({
     const alive = () => child && child.exitCode === null && child.signalCode === null;
     const simulator = {
       url,
+      directory: data,
       async start(mode?: 'editable' | 'polar') {
         if (alive()) throw new Error('Simulator already running');
         if (mode === 'editable') await writeFile(resolve(data, 'setup.json'), JSON.stringify({ simulate: true }));
