@@ -1242,8 +1242,10 @@ above until dawn.
   that it is not safe. If nothing watches the rig, the person who starts the
   plan says that someone stays with it.
 - **PSF Guard's limits.** Its program has no altitude floor for a project of
-  its own. The rig's holds for all of them. A rejected frame stays among
-  those that wait to be judged, so no program asks for another in its place.
+  its own. The rig's holds for all of them. The pinned Guard planner treats
+  a rejected light as pending. The [grading patch](../director-matrix.md#test-a-guard-server)
+  joins the imported FITS capture ID with the same rig and goal's saved
+  receipt. Only Guard can issue the replacement.
 - **Still to do:** starting by itself each night, rotation, readout modes and binning, horizon
   profiles in the flip, filter offsets, waiting for a cold sensor, and
   PSF Guard's own `PG` keywords.
@@ -1724,7 +1726,7 @@ outdoor site can operate without a roof. No retry opens one.
   [built](#agents-the-mcp-server-as-built).
 - **Command line.** `psf-capture status`, `devices --running` and `doctor`
   share `GET /api/v1/report` with the console. View access is enough.
-  `op run` remains planned.
+  [`op run`](https://github.com/theatrus/psf-capture/issues/41) remains planned.
 - **Reaching a rig.** On the local network, open the daemon's address.
   From elsewhere, [Guard Live](../live.md) tunnels to the rig through a
   relay beside PSF Guard and the optional Live panel link. The
@@ -2225,7 +2227,7 @@ The issues below link back to the design. Proposals still need a decision.
 
 | Area | Work |
 |---|---|
-| [Run](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Arun) | [Plan pause](https://github.com/theatrus/psf-capture/issues/5) · [Queued actions](https://github.com/theatrus/psf-capture/issues/6) · [Saved runs](https://github.com/theatrus/psf-capture/issues/7) · [End limits](https://github.com/theatrus/psf-capture/issues/8) · [Drift correction](https://github.com/theatrus/psf-capture/issues/9) |
+| [Run](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Arun) | [Plan pause](https://github.com/theatrus/psf-capture/issues/5) · [Queued actions](https://github.com/theatrus/psf-capture/issues/6) · [Saved runs](https://github.com/theatrus/psf-capture/issues/7) · [Check and step](https://github.com/theatrus/psf-capture/issues/41) · [End limits](https://github.com/theatrus/psf-capture/issues/8) · [Drift correction](https://github.com/theatrus/psf-capture/issues/9) |
 | [Cameras](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [INDI](https://github.com/theatrus/psf-capture/issues/1) · [Alpaca](https://github.com/theatrus/psf-capture/issues/12) · [ASCOM COM](https://github.com/theatrus/psf-capture/issues/13) · [Step settings](https://github.com/theatrus/psf-capture/issues/14) · [Cooling](https://github.com/theatrus/psf-capture/issues/15) |
 | [Mount](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aequipment) | [Polar alignment](https://github.com/theatrus/psf-capture/issues/16) · [Motion limits](https://github.com/theatrus/psf-capture/issues/17) · [Flip rehearsal](https://github.com/theatrus/psf-capture/issues/18) · [Rotation](https://github.com/theatrus/psf-capture/issues/19) |
 | [Focus](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Afocus) | [Off-axis guiding](https://github.com/theatrus/psf-capture/issues/20) · [Filter offsets](https://github.com/theatrus/psf-capture/issues/21) · [Sweep replay](https://github.com/theatrus/psf-capture/issues/22) |
@@ -2233,7 +2235,7 @@ The issues below link back to the design. Proposals still need a decision.
 | [Imaging](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aimaging) | [Full resolution](https://github.com/theatrus/psf-capture/issues/10) · [Frame history](https://github.com/theatrus/psf-capture/issues/11) · [Flats](https://github.com/theatrus/psf-capture/issues/24) · [Write recovery](https://github.com/theatrus/psf-capture/issues/25) · [FITS headers](https://github.com/theatrus/psf-capture/issues/26) |
 | [Safety](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Asafety) | [Source limits](https://github.com/theatrus/psf-capture/issues/27) · [Cloud hold](https://github.com/theatrus/psf-capture/issues/28) |
 | [Remote](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Aconsole) | [Rig check](https://github.com/theatrus/psf-capture/issues/39) · [Live tunnel](https://github.com/theatrus/psf-capture/issues/29) · [Session access](https://github.com/theatrus/psf-capture/issues/30) |
-| [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) |
+| [Validation](https://github.com/theatrus/psf-capture/issues?q=is%3Aissue+is%3Aopen+label%3Avalidation) | [Browser tests](https://github.com/theatrus/psf-capture/issues/31) · [Bench checks](https://github.com/theatrus/psf-capture/issues/32) · [Fault tests](https://github.com/theatrus/psf-capture/issues/33) · [Director scenarios](https://github.com/theatrus/psf-capture/issues/34) · [Guard grades](https://github.com/theatrus/psf-capture/issues/40) |
 
 ### Phase 0: foundations and spikes
 

@@ -362,6 +362,7 @@ Run `python tools/check_nights.py` for a [72-hour simulated soak](docs/fault-tes
 Use `--short` for the one-day CI exercise and `--seed` to replay a fault order.
 
 Run `python tools/check_director.py` for the [13 Director cases](docs/director-matrix.md).
+Use the [Guard server check](docs/director-matrix.md#test-a-guard-server) to verify uploads, grades and reconnection.
 It checks simulated FITS uploads against the journal and coordinator receipts.
 
 Run the browser checks from a checkout with the console built. Each test
@@ -716,8 +717,10 @@ rig with it on the Plan page:
   someone stays with the rig, each night anew.
 - The rig tells PSF Guard of each frame, and sends it there once uploads are
   turned on in the rig's setup, under **Plugins**.
-- A frame you reject in PSF Guard is not taken again. PSF Guard goes on
-  counting it as one that waits to be judged.
+- After rejecting a frame, check **Plan → Refresh**. The pinned Guard
+  planner counts rejected lights as pending. The [Guard grading patch](docs/director-matrix.md#test-a-guard-server)
+  lets Guard request a replacement when the rejected FITS matches a
+  saved capture. Apply it to Guard before importing the frames.
 - A clock difference of more than 30 seconds on a status check blocks the
   plan. Check the clocks on both computers and press **Refresh**. A restart
   or outage cannot clear a known mismatch.

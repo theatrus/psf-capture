@@ -1,0 +1,581 @@
+"""Exercise a real Guard server and a temporary simulated rig over loopback.
+
+Use Python 3.11+, a local psf-guard-cli and the debug binaries listed in
+docs/director-matrix.md. All server state, catalog, credentials and images
+live in a new temporary directory. There is no mode for a live observatory.
+"""
+
+import argparse
+import hashlib
+import json
+import platform
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+from contextlib import ExitStack, contextmanager
+from http.cookiejar import CookieJar
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "target" / "debug"
+SUFFIX = ".exe" if platform.system() == "Windows" else ""
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def until(observe, condition, label, seconds=90):
+    deadline = time.monotonic() + seconds
+    while True:
+        last = observe()
+        if condition(last):
+            return last
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{label}: {str(last)[:400]}")
+        time.sleep(0.4)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Api:
+    def __init__(self, port, prefix):
+        self.address = f"127.0.0.1:{port}"
+        self.origin = f"http://{self.address}"
+        self.base = self.origin + prefix
+        self.client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+
+    def __call__(self, path, data=None, method=None):
+        url = self.origin + path if path.startswith("/api/") else self.base + path
+        headers = {"Origin": self.origin, "Content-Type": "application/json"}
+        body = None if data is None else json.dumps(data).encode()
+        try:
+            with self.client.open(
+                Request(url, body, headers, method=method), timeout=20
+            ) as reply:
+                envelope = json.load(reply)
+        except HTTPError as e:
+            raise RuntimeError(f"{path} {e.code}: {e.read()[:500]}") from None
+        if not envelope.get("success"):
+            raise RuntimeError(f"{path} failed: {envelope.get('error')}")
+        return envelope.get("data")
+
+    def ready(self, path, process):
+        for _ in range(250):
+            if process.poll() is not None:
+                raise RuntimeError(f"Server stopped with {process.returncode}")
+            try:
+                self(path)
+                return
+            except URLError:
+                time.sleep(0.1)
+        raise TimeoutError(path)
+
+
+@contextmanager
+def server(binary, args, cwd):
+    with (cwd / "server.log").open("ab") as log:
+        p = subprocess.Popen(
+            [binary, *args],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            yield p
+        finally:
+            stop(p)
+
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=10)
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+@contextmanager
+def isolated_folder(parent):
+    # The Windows watchdog can briefly hold the daemon's log after exit.
+    directory = tempfile.TemporaryDirectory(prefix="guard-plan-", dir=parent)
+    try:
+        yield Path(directory.name)
+    finally:
+        for attempt in range(101):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if not SUFFIX or attempt == 100:
+                    raise
+                time.sleep(0.1)
+
+
+def guard_fixture(tmp, stack, binary):
+    work = tmp / "guard"
+    work.mkdir()
+    images = work / "images"
+    images.mkdir()
+    cache = work / "cache"
+    cache.mkdir()
+    registry = work / "bench.json"
+    catalog = work / "Dome.sqlite"
+    user = "observer"
+    secret = work / "login"
+    password = secrets.token_hex(30)
+    options = {"cwd": work, "stdout": subprocess.DEVNULL}
+    subprocess.run(
+        [binary, "create-db", "--no-register", catalog, images], check=True, **options
+    )
+    secret.write_text(password, encoding="utf-8")
+    subprocess.run(
+        [
+            binary,
+            "users",
+            "add",
+            user,
+            "--role",
+            "read-write",
+            "--password-file",
+            secret,
+            "--registry",
+            registry,
+        ],
+        check=True,
+        **options,
+    )
+    secret.unlink()
+    port = free_port()
+    g = Api(port, "/api/director/v1")
+    args = [
+        "server",
+        "--allow-database-management",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--registry",
+        registry,
+        "--cache-dir",
+        cache,
+        catalog,
+        images,
+    ]
+
+    def launch():
+        process = stack.enter_context(server(binary, args, work))
+        g.ready("/api/auth/status", process)
+        g("/api/auth/login", {"username": user, "password": password})
+        return process
+
+    process = launch()
+    [db] = g("/api/databases")
+    require(Path(db["database_path"]).resolve() == catalog, "Unexpected catalog")
+    g(
+        "/api/databases/" + db["id"],
+        {
+            "remote_image_upload": {
+                "enabled": True,
+                "image_directory": str(images),
+                "placement": "flat",
+            }
+        },
+        "PUT",
+    )
+    return g, process, launch, "/api/db/" + db["id"] + "/images", images
+
+
+def rig_fixture(tmp, stack, binary, sky, longitude):
+    work = tmp / "capture"
+    work.mkdir()
+    catalogs = work / "sky"
+    subprocess.run([sky, catalogs, "--plan"], cwd=work, check=True)
+    c = Api(free_port(), "/api/v1")
+    args = [
+        "run",
+        "--simulate",
+        "--regain-mount",
+        "ioptron",
+        "--mount-simulate",
+        f"--site=40,{longitude}",
+        "--listen",
+        c.address,
+        "--data-dir",
+        work,
+        "--catalogs",
+        catalogs,
+    ]
+
+    def launch():
+        process = stack.enter_context(server(binary, args, work))
+        c.ready("/devices", process)
+        require(
+            process.poll() is None
+            and all(d["backend"] == "simulator" for d in c("/report")["devices"]),
+            "Expected only simulator drivers",
+        )
+        until(
+            lambda: c("/devices"),
+            lambda ds: (
+                len(ds) == 5
+                and all(d["connection"]["state"] == "connected" for d in ds)
+            ),
+            "Simulators offline",
+        )
+        return process
+
+    return c, launch(), launch
+
+
+def manual(**value):
+    return {"source": {"kind": "manual"}, "value": value}
+
+
+def activate(g, c, longitude):
+    g("/plans")
+    [status] = g("/rigs/status")
+    rid = status["rig"]["id"]
+    root = "/catalogs/" + status["catalog_slug"]
+    info = g(root + "/rig/plugin")
+    issued = g(
+        f"/rigs/{rid}/pairing-token",
+        {k: info[k] for k in ["coordinator_instance_id", "catalog_id"]},
+    )
+    c("/director/pair", {"address": g.address, "code": issued["pairing_token"]})
+    settings = c("/director")["settings"]
+    c("/director/settings", dict(settings, center_seconds=0.2), "PUT")
+    profile = g(root + "/rig/profile")["profile"]
+    g(
+        root + "/rig/profile",
+        {
+            "expected_revision": profile["revision"],
+            "optics": manual(
+                sensor_width_px=800,
+                sensor_height_px=600,
+                pixel_size_um=3.76,
+                focal_length_mm=310.2,
+                aperture_mm=None,
+                rotation={"mode": "fixed", "angle_degrees": 0},
+            ),
+            "site": manual(
+                latitude_degrees=40, longitude_degrees=longitude, elevation_meters=1000
+            ),
+            "horizon": None,
+            "sky_quality": None,
+            "limits": manual(
+                minimum_altitude_degrees=20,
+                maximum_altitude_degrees=90,
+                meridian_exclusion={"before_ms": 0, "after_ms": 0},
+            ),
+        },
+        "PUT",
+    )
+    project, objective = new_id(), new_id()
+    g("/projects", {"id": project, "name": "Capture test"})
+    path = f"/projects/{project}"
+    draft = {"project_id": project, "revision": 0, "updated_at_ms": 0}
+    g(
+        path + "/framing",
+        dict(
+            **draft,
+            target_name="Test field",
+            center={"ra_degrees": 160, "dec_degrees": 77},
+            position_angle_degrees=0,
+            mosaic={"rows": 1, "columns": 1, "overlap_percent": 0},
+            panel_rig_id=rid,
+            panel={"width_degrees": 0.5556, "height_degrees": 0.4167},
+            shown_rig_ids=[],
+            survey_id="dss2_color",
+            view_fov_degrees=3,
+        ),
+        "PUT",
+    )
+    template = {
+        "template_guid": new_id(),
+        "template_id": None,
+        "name": "L 2",
+        "filter_name": "L",
+        "gain": 100,
+        "offset": 30,
+        "bin": 1,
+        "readout_mode": 0,
+    }
+    g(
+        path + "/plan",
+        dict(
+            **draft,
+            objectives=[
+                {
+                    "id": objective,
+                    "bandpass_id": "luminance",
+                    "purpose": "faint_detail",
+                    "goal": {"kind": "frames", "value": 3},
+                    "priority": 1,
+                }
+            ],
+            contributions=[
+                {
+                    "id": new_id(),
+                    "objective_id": objective,
+                    "rig_id": rid,
+                    "template": template,
+                    "exposure_seconds": 2,
+                    "panel_ids": [],
+                    "enabled": True,
+                }
+            ],
+        ),
+        "PUT",
+    )
+    preview = g(path + "/activation/preview", {})
+    g(path + "/activation/apply", {"preview_digest": preview["preview_digest"]})
+    c("/director/refresh", {})
+    plan = c("/director")
+    require(plan["plan"], plan.get("no_plan") or "Missing plan")
+    [goal] = plan["plan"]["goals"]
+    require(goal["wanted"] == 3 and not goal["problem"], "Inactive test goal")
+    return path + "/plan/progress", goal["id"]
+
+
+def grade(g, endpoint, records, rejected=None):
+    updates = [
+        {
+            "image_id": r["id"],
+            "status": "rejected" if r["id"] == rejected else "accepted",
+        }
+        for r in records
+        if not r["grading_status"]
+    ]
+    result = g(endpoint + "/grade", {"updates": updates})
+    require(result["updated"] == len(updates), "Grade update lost")
+
+
+def progress(g, path, acquired, accepted, rejected):
+    expected = {
+        "desired": 3,
+        "acquired": acquired,
+        "accepted": accepted,
+        "rejected": rejected,
+    }
+    [rig] = g(path)["rigs"]
+    [objective] = rig["objectives"]
+    require(
+        objective["frames"] == rig["total"] == expected,
+        f"Wrong objective totals {rig['total']}",
+    )
+    return expected
+
+
+def check_frames(c, records, goal_id, images, expected):
+    # Guard has already read the FITS header through Seiza. Capture's
+    # preview verifies the whole file against its journal before decoding.
+    entries = [entry["record"] for entry in c("/journal?limit=500")]
+    shots = [entry for entry in entries if entry["kind"] == "plan_frame"]
+    saves = [entry for entry in entries if entry["kind"] == "frame_saved"]
+    require(
+        len(shots) == len(saves) == len(records) == expected, "Unexpected frame count"
+    )
+    files = sorted(p.name for p in images.rglob("*.fits"))
+    require(files == sorted(Path(s["file"]).name for s in shots), "Upload mismatch")
+    frames = []
+    for image in records:
+        metadata = image["metadata"]
+        cid = metadata.get("PGCAPID")
+        require(cid, "Missing PGCAPID in Guard. Check the grading patch.")
+        [shot] = [s for s in shots if s["capture_id"] == cid]
+        [saved] = [s for s in saves if s["frame"]["plan_capture_id"] == cid]
+        require(
+            shot["goal_id"] == goal_id and saved["file"] == shot["file"],
+            "Wrong goal or file",
+        )
+        received = Path(metadata["FileName"]).resolve(strict=True)
+        require(
+            received.is_relative_to(images.resolve())
+            and received.name == Path(shot["file"]).name,
+            "Different file in Guard",
+        )
+        with received.open("rb") as file:
+            require(
+                hashlib.file_digest(file, "sha256").hexdigest() == saved["sha256"]
+                and received.stat().st_size == saved["bytes"],
+                "Transferred bytes changed",
+            )
+        issued = saved["issued"]
+        require(saved["frame"]["capture_id"] == issued, "Wrong exposure ID")
+        with c.client.open(
+            f"{c.base}/captures/{issued}/preview", timeout=20
+        ) as response:
+            require(
+                response.headers.get_content_type() == "image/jpeg" and response.read(),
+                "Capture could not verify its FITS file",
+            )
+        frames.append(
+            {
+                "capture_id": cid,
+                "command": issued,
+                "image_id": image["id"],
+                "grade": ["pending", "accepted", "rejected"][image["grading_status"]],
+                "sha256": saved["sha256"],
+                "bytes": saved["bytes"],
+            }
+        )
+    for key in ["capture_id", "image_id", "command", "sha256"]:
+        require(len({f[key] for f in frames}) == expected, f"Duplicate {key}")
+    return sorted(frames, key=lambda f: f["command"])
+
+
+def stage(state):
+    return (state.get("run") or {}).get("stage", {}).get("stage")
+
+
+def check_pause(c):
+    state = until(lambda: c("/director"), lambda s: stage(s) == "paused", "Pause lost")
+    require(state["run"]["taken"] == 3, "Paused count changed")
+    return state["run"]["started_at_ms"]
+
+
+def delivered(c, sent):
+    def ready():
+        state = c("/director")
+        return (state["run"] or {}).get("stage"), state["uploads"]
+
+    def done(pair):
+        _, queue = pair
+        require(not queue["refused"], "Guard refused a FITS file")
+        require(queue["sent"] <= sent, "Unexpected extra upload")
+        return queue["sent"] == sent and not queue["waiting"]
+
+    until(ready, done, "Plan upload")
+
+
+def check(tmp, stack, guard, capture, sky):
+    # Local midnight at this synthetic longitude. No dependency on the
+    # operator's timezone, the season, an installed catalog or a live rig.
+    longitude = round((180.0 - time.time() / 240) % 360 - 180, 4)
+    g, gs, restart_guard, endpoint, images = guard_fixture(tmp, stack, guard)
+    c, cs, restart_rig = rig_fixture(tmp, stack, capture, sky, longitude)
+    path, goal = activate(g, c, longitude)
+    c("/director/start", {"attended": True})
+    delivered(c, 3)
+    progress(g, path, 3, 0, 0)
+    first = check_frames(c, g(endpoint), goal, images, 3)
+    print("Three lights saved, uploaded and pending")
+
+    c("/director/pause", {})
+    started = check_pause(c)
+    stop(cs)
+    stop(gs)
+    gs = restart_guard()
+    restart_rig()
+    require(check_pause(c) == started, "Different run after restart")
+    c("/director/refresh", {})
+    require(
+        first == check_frames(c, g(endpoint), goal, images, 3),
+        "Changed after reconnect",
+    )
+    progress(g, path, 3, 0, 0)
+    print("Same run paused after restarting both servers")
+
+    grade(g, endpoint, g(endpoint), rejected=first[-1]["image_id"])
+    partial = progress(g, path, 3, 2, 1)
+    c("/director/refresh", {})
+    [updated] = c("/director")["plan"]["goals"]
+    require(
+        updated["id"] == goal and updated["accepted"] == 2 and updated["pending"] == 0,
+        "Rejected image still counted as pending",
+    )
+    c("/director/resume", {})
+    delivered(c, 1)
+    progress(g, path, 4, 2, 1)
+    grade(g, endpoint, g(endpoint))
+    complete = progress(g, path, 4, 3, 1)
+    c("/director/refresh", {})
+    final = check_frames(c, g(endpoint), goal, images, 4)
+    require(
+        [f["grade"] for f in final] == ["accepted", "accepted", "rejected", "accepted"],
+        "Wrong grades by capture ID",
+    )
+    print("One replacement saved and accepted")
+
+    stop(gs)
+    restart_guard()
+    c("/director/refresh", {})
+    after = c("/director")
+    require(
+        after["plan"] is None
+        and after["run"]["taken"] == 4
+        and after["link"]["problem"] is None
+        and "finished goal" in (after["no_plan"] or ""),
+        "Guard did not confirm completion",
+    )
+    c("/director/stop", {})
+    until(
+        lambda: c("/director"), lambda s: stage(s) in ["done", "stopped"], "Stop plan"
+    )
+    delivered(c, 1)
+    progress(g, path, 4, 3, 1)
+    require(
+        final == check_frames(c, g(endpoint), goal, images, 4),
+        "Changed after completion",
+    )
+    return {
+        "goal": goal,
+        "after_grading": partial,
+        "after_reconnect": complete,
+        "frames": final,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--guard", type=Path, required=True, help="Path to the patched psf-guard-cli"
+    )
+    parser.add_argument("--bin", type=Path, default=BIN, help="Capture build directory")
+    parser.add_argument("--out", type=Path, help="New JSON file for the results")
+    args = parser.parse_args()
+    capture = (args.bin / ("psf-capture" + SUFFIX)).resolve(strict=True)
+    sky = (args.bin / "examples" / ("polar_sky" + SUFFIX)).resolve(strict=True)
+    guard = args.guard.resolve(strict=True)
+    (args.bin / ("regain-device" + SUFFIX)).resolve(strict=True)
+    versions = [
+        subprocess.check_output([binary, "--version"], text=True).strip()
+        for binary in [guard, capture]
+    ]
+    print(*versions, sep=" · ")
+    with isolated_folder(args.bin.resolve()) as folder, ExitStack() as stack:
+        result = check(folder, stack, guard, capture, sky)
+    report = dict(
+        simulated=True,
+        versions=versions,
+        system=platform.system(),
+        arch=platform.machine(),
+        **result,
+    )
+    if args.out:
+        with args.out.open("x", encoding="utf-8") as out:
+            json.dump(report, out, indent=2)
+            out.write("\n")
+    print("Verified 4 unique captures. Accepted 3, rejected 1.")
+
+
+if __name__ == "__main__":
+    main()
