@@ -74,6 +74,23 @@ pub(crate) struct Hold {
     pub end: EndClaim,
 }
 
+/// A motion can outlast the command. A cancellation racing its reply may
+/// already have sent an abort and observed the mount stationary.
+#[derive(Debug)]
+pub struct MotionFailure {
+    pub error: DeviceError,
+    pub stopped: bool,
+}
+
+impl From<DeviceError> for MotionFailure {
+    fn from(error: DeviceError) -> Self {
+        Self {
+            error,
+            stopped: false,
+        }
+    }
+}
+
 /// Devices held for one operation. Dropping it lets them go.
 pub struct Claim {
     rig: Arc<Rig>,
@@ -147,6 +164,26 @@ impl Claim {
     pub async fn command(&self, id: &DeviceId, command: DeviceCommand) -> Result<(), DeviceError> {
         self.run(id, command, Ending::Cancelled, FocusMove::Normal)
             .await
+    }
+
+    /// Start a slew, distinguishing a confirmed cancellation during
+    /// dispatch from a movement that the caller still needs to stop.
+    pub async fn slew(
+        &self,
+        id: &DeviceId,
+        ra_hours: f64,
+        dec_degrees: f64,
+    ) -> Result<(), MotionFailure> {
+        self.dispatch(
+            id,
+            DeviceCommand::Slew {
+                ra_hours,
+                dec_degrees,
+            },
+            Ending::Cancelled,
+            FocusMove::Normal,
+        )
+        .await
     }
 
     /// Recheck telemetry and safety before correcting a verified focus.
@@ -261,26 +298,48 @@ impl Claim {
         ends_at: Ending,
         focus: FocusMove,
     ) -> Result<(), DeviceError> {
+        self.dispatch(id, command, ends_at, focus)
+            .await
+            .map_err(|e| e.error)
+    }
+
+    async fn dispatch(
+        &self,
+        id: &DeviceId,
+        command: DeviceCommand,
+        ends_at: Ending,
+        focus: FocusMove,
+    ) -> Result<(), MotionFailure> {
         debug_assert!(self.devices.contains(id), "{id} is not held");
         if self.ending() >= ends_at {
-            return Err(ended());
+            return Err(ended().into());
         }
         let device = self.device(id)?;
         let running = device.run_held(command, self.folder.clone(), focus);
         tokio::pin!(running);
         tokio::select! {
-            result = &mut running => result,
+            // The first poll queues the command. Never let cancellation
+            // enqueue its abort ahead of that command. A completed reply
+            // also wins the tie, leaving motion cleanup to the caller.
+            biased;
+            result = &mut running => result.map_err(Into::into),
             () = self.end.reached(ends_at) => {
-                // the abort may have been another device's
+                // The abort may have been another device's.
+                let before = std::time::Instant::now();
                 let (aborted, result) = tokio::join!(
                     device.run(DeviceCommand::Abort {}, None),
                     &mut running,
                 );
-                match (aborted, result) {
-                    // it is not known to have stopped
-                    (_, Err(e @ (DeviceError::Uncertain(_) | DeviceError::Lost(_)))) => Err(e),
-                    _ => Err(ended()),
+                if let Err(e @ (DeviceError::Uncertain(_) | DeviceError::Lost(_))) = result {
+                    return Err(e.into());
                 }
+                // The device owner refreshes telemetry before replying.
+                // A missed or rejected abort cannot discharge the caller.
+                let s = device.snapshot();
+                let stopped = aborted.is_ok() && s.connection == capture_types::Connection::Connected &&
+                    s.read_at.is_some_and(|at|at >= before) && !s.motion_blocked &&
+                    matches!(s.state, Some(capture_types::DeviceState::Mount(m)) if !m.slewing && m.fault.is_none());
+                Err(MotionFailure {error:ended(),stopped})
             }
         }
     }

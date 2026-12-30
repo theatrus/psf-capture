@@ -22,6 +22,8 @@ struct Told {
     clock: Option<(u64, PierSide)>,
     slews: Vec<(f64, f64)>,
     aborts: usize,
+    stall_slew_reply: bool,
+    ignore_first_abort: bool,
     /// How long a slew takes.
     slew_time: Duration,
     /// It goes this part of the way, and says so.
@@ -61,7 +63,7 @@ impl Driver for Mount {
         }
         Ok(DeviceState::Mount(self.state.clone()))
     }
-    fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+    fn command(&mut self, command: &DeviceCommand, stop: &Interrupt) -> Result<(), DeviceError> {
         let mut told = self.told.lock().unwrap();
         match *command {
             DeviceCommand::Slew {
@@ -71,9 +73,22 @@ impl Driver for Mount {
                 told.slews.push((ra_hours, dec_degrees));
                 self.slew = Some(((ra_hours, dec_degrees), Instant::now() + told.slew_time));
                 self.state.slewing = true;
+                if told.stall_slew_reply {
+                    drop(told);
+                    let limit = Instant::now() + Duration::from_secs(5);
+                    while !stop.is_raised() {
+                        if Instant::now() > limit {
+                            return Err(DeviceError::Failed("No cancellation".into()));
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
             }
             DeviceCommand::Abort {} => {
                 told.aborts += 1;
+                if told.aborts == 1 && told.ignore_first_abort {
+                    return Ok(());
+                }
                 self.slew = None;
                 self.state.slewing = false;
             }
@@ -157,6 +172,8 @@ async fn with_motor(
         clock: None,
         slews: Vec::new(),
         aborts: 0,
+        stall_slew_reply: false,
+        ignore_first_abort: false,
         slew_time: Duration::from_millis(40),
         part: 1.0,
         tracks: true,
@@ -488,6 +505,32 @@ async fn what_cannot_work_is_refused_before_anything_moves() {
     start(&|_| {}).unwrap();
     refused(start(&|_| {}), "already");
     bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_during_slew_dispatch_checks_the_first_abort_before_stopping_again() {
+    for ignored in [false, true] {
+        let bench = bench(out).await;
+        {
+            let mut told = bench.told.lock().unwrap();
+            told.slew_time = Duration::from_secs(60);
+            told.stall_slew_reply = true;
+            told.ignore_first_abort = ignored;
+        }
+        let ended = bench
+            .center_but(
+                |b| b.slews() != 0,
+                async || assert!(bench.pointing.cancel()),
+            )
+            .await;
+        assert_eq!(ended.stage, CenteringStage::Cancelled {});
+        assert_eq!(
+            bench.told.lock().unwrap().aborts,
+            if ignored { 2 } else { 1 }
+        );
+        assert!(!bench.mount().slewing);
+        bench.rig.shutdown(Duration::from_secs(5));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -662,13 +662,12 @@ impl Work {
             aim
         };
         let (ra_hours, dec_degrees) = apparent(aim, now_ms());
-        let slew = DeviceCommand::Slew {
-            ra_hours,
-            dec_degrees,
-        };
         self.moving = true;
         let began = Instant::now();
-        self.claim.command(&id, slew).await?;
+        if let Err(failure) = self.claim.slew(&id, ra_hours, dec_degrees).await {
+            self.moving = !failure.stopped;
+            return Err(failure.error);
+        }
         let there = arrived(self.mount(), self.patience, (ra_hours, dec_degrees));
         self.claim.wait(there).await??;
         self.moving = false;
