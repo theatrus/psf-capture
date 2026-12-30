@@ -10,6 +10,7 @@
 //! that write them.
 
 mod checkpoint;
+mod retention;
 mod service;
 mod uploads;
 pub use checkpoint::CheckpointFile;
@@ -141,6 +142,10 @@ impl Journal {
                  WHERE kind='plan_frame';
              CREATE UNIQUE INDEX IF NOT EXISTS frame_upload ON journal(json_extract(record,'$.issued'))
                  WHERE kind='frame_uploaded';
+             CREATE INDEX IF NOT EXISTS copy_change ON journal(json_extract(record,'$.issued'),seq)
+                 WHERE kind='local_copy';
+             CREATE INDEX IF NOT EXISTS upload_by_device ON journal(device,seq)
+                 WHERE kind='frame_uploaded';
              CREATE TABLE IF NOT EXISTS frame_findings (
                  issued INTEGER PRIMARY KEY,
                  analysis TEXT,
@@ -211,7 +216,11 @@ impl Journal {
              AND json_extract(record,'$.issued') NOT IN (
                 SELECT gone.value FROM journal j, json_each(j.record,'$.change.removed') gone
                 WHERE j.kind='focus_files' AND gone.type='integer'
-             ) ORDER BY seq DESC LIMIT ?3",
+             )
+             AND NOT EXISTS (SELECT 1 FROM journal AS c WHERE c.kind='local_copy'
+                AND json_extract(c.record,'$.issued')=json_extract(journal.record,'$.issued')
+                AND json_extract(c.record,'$.action') IN ('removed','missing'))
+             ORDER BY seq DESC LIMIT ?3",
             params![
                 camera.map(|c| &c.0),
                 before.unwrap_or(i64::MAX as u64).min(i64::MAX as u64) as i64,
@@ -581,6 +590,14 @@ impl Journal {
 
     fn read(&self, query: &str, with: impl Params) -> Result<Vec<JournalEntry>, StoreError> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Self::read_on(&db, query, with)
+    }
+
+    fn read_on(
+        db: &Connection,
+        query: &str,
+        with: impl Params,
+    ) -> Result<Vec<JournalEntry>, StoreError> {
         let mut statement = db.prepare_cached(query)?;
         let rows = statement.query_map(with, |r| {
             Ok((

@@ -77,6 +77,12 @@ cargo build --locked -p psf-capture --example polar_sky
 python tools/check_guard_plan.py --guard /path/to/psf-guard-cli --out target/guard-plan.json
 ```
 
+Add `--storage` to exercise [local copy retention](recovery.md#local-copies).
+The fixture ages its own four receipts and injects failed commits on either
+side of removal. It checks the offline recovery record, reopens Capture,
+restores an original from Guard, and verifies that the two remaining local
+files and all four Guard originals are intact. The host clock stays unchanged.
+
 Add `--browsers` with the console's Playwright dependencies and browsers
 installed. Desktop and phone checks queue Skip target, reload the console,
 cancel Skip, queue Recenter and remove it. Each leaves the original run paused.

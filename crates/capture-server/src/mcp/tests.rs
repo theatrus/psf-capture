@@ -204,7 +204,10 @@ fn tool_for(route: &str) -> &'static str {
 }
 
 /// A person signs in and out, and pairs a phone. A program has its token.
-const FOR_PEOPLE: [&str; 17] = [
+const FOR_PEOPLE: [&str; 19] = [
+    // Local copy review and removal require a configure session at the rig.
+    "GET /storage",
+    "POST /storage",
     // Weather and physical clearance need an operator on site.
     "POST /safety/follow/check",
     "POST /safety/follow",

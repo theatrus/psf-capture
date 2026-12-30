@@ -324,6 +324,11 @@ pub struct RecoveryReport {
     #[serde(default)]
     pub runs: Vec<RunMark>,
     pub receipts: Vec<LastReceipt>,
+    /// An acknowledged copy with a durable removal intent but no result.
+    /// Only an operator can determine what happened. No deletion is replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub interrupted_copy: Option<CopyMark>,
     pub phase: RecoveryPhase,
     pub checked_at_ms: Option<u64>,
     pub notes: Vec<String>,
@@ -332,6 +337,13 @@ pub struct RecoveryReport {
     pub actions: Vec<ProtectiveAction>,
     pub review: Option<String>,
     pub accepted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CopyMark {
+    pub issued: u64,
+    pub at_ms: u64,
 }
 
 /// Bind a retained Regain setting to the exact device identity from the

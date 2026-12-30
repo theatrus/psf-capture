@@ -416,6 +416,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
 /// A read-only view for a technician, even when the daemon is down.
 /// The heartbeat is evidence at its timestamp. The journal can be newer.
 pub struct CheckpointFile {
+    pub interrupted_copy: Option<capture_types::CopyMark>,
     pub current: RigCheckpoint,
     pub pending: Option<RecoveryPoint>,
     /// Startup or setup transitions after the last installed sample.
@@ -510,6 +511,7 @@ impl Journal {
         let truncated = unfinished.len() > MAX_UNFINISHED;
         unfinished.truncate(MAX_UNFINISHED);
         Ok(Some(CheckpointFile {
+            interrupted_copy: Self::interrupted_copy_on(&tx)?,
             starts_without_sample,
             last_start,
             current,

@@ -465,6 +465,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Plan frame · ${record.target} · ${record.file}`);
     case 'frame_uploaded':
       return line(`Guard upload · #${record.issued} · ${record.file}`);
+    case 'upload_retention':
+      return line(`Local copies · ${record.keep_days ? record.keep_days + ' days' : 'Keep all'}`);
+    case 'local_copy':
+      return line(`Local copy · #${record.issued} · ${record.action}`, record.action === 'missing');
     case 'upload_refused':
       return line(`PSF Guard rejected ${record.file}. ${record.reason}`, true);
     case 'mount_limit':

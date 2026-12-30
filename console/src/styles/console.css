@@ -3134,3 +3134,34 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
   padding: .65rem 0;
 }
 .matched-devices[open] summary { border-bottom: 1px solid var(--color-border-primary); }
+
+.copy-alert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  align-items: center;
+  padding-top: .5rem;
+  color: var(--color-text-strong);
+}
+.copy-alert a { font-weight: 600; }
+.upload-storage { min-width: 0; }
+.upload-storage > summary { cursor: pointer; font-weight: 600; }
+.copy-controls { display: grid; min-width: 0; gap: .75rem; }
+.copy-controls > .row { align-items: end; }
+.copy-controls .copy-review .row { align-items: center; }
+.copy-controls :is(p, h3) { margin: 0; }
+.copy-controls .copy-review { display: grid; min-width: 0; gap: .5rem; }
+.copy-controls .copy-file {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: .7rem;
+  padding-block: .65rem;
+  border-top: 1px solid var(--color-border-secondary);
+  overflow-wrap: anywhere;
+}
+.copy-file > span { color: var(--color-text-primary); font-size: .875rem; }
+.copy-file small { display: block; margin-top: .2rem; color: var(--color-text-secondary); font-size: .8rem; }
+.copy-controls .copy-file > input { margin: 0; width: 1.2rem; height: 1.2rem; }
+.copy-controls .copy-file:has(input:enabled) { cursor: pointer; }
+.copy-controls .storage-preview { display: grid; gap: .65rem; }

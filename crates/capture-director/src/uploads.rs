@@ -3,7 +3,7 @@
 
 use crate::Shared;
 use crate::client::Trouble;
-use crate::kept::Upload;
+use crate::kept::{Pairing, Upload};
 use capture_types::{EventKind, JournalRecord, UploadDestination};
 use reqwest::StatusCode;
 use std::sync::Arc;
@@ -19,6 +19,54 @@ enum Next {
     Another,
     /// There is none, or it has to wait.
     Wait(Duration),
+}
+
+fn destination(pair: &Pairing, profile: uuid::Uuid) -> UploadDestination {
+    UploadDestination {
+        coordinator: pair.coordinator_instance_id.to_string(),
+        catalog: pair.catalog_id.to_string(),
+        rig: pair.rig_id.to_string(),
+        profile: profile.to_string(),
+    }
+}
+
+impl crate::Director {
+    /// Exact active Guard identity without revealing its URL or credentials.
+    pub fn upload_destination(&self) -> Option<UploadDestination> {
+        let now = self.shared.lock();
+        Some(destination(
+            now.kept.pairing.as_ref()?,
+            now.kept.profile_id?,
+        ))
+    }
+
+    /// Fence pairing changes and queue edits across the final filesystem
+    /// operation. Never hold the lock while reading or hashing image data.
+    pub fn while_uploads_idle<T>(
+        &self,
+        target: &UploadDestination,
+        work: impl FnOnce() -> T,
+    ) -> Result<T, capture_device::DeviceError> {
+        let now = self.shared.lock();
+        let active = now
+            .kept
+            .pairing
+            .as_ref()
+            .zip(now.kept.profile_id)
+            .map(|(pair, id)| destination(pair, id));
+        if active.as_ref() != Some(target) {
+            return Err(crate::rejected("Check Guard pairing"));
+        }
+        if !now.kept.uploads.is_empty() {
+            return Err(crate::rejected("Finish uploads first"));
+        }
+        if now.kept.running.is_some() || now.run.as_ref().is_some_and(|r| !r.stage.ended()) {
+            return Err(crate::rejected("Stop the plan first"));
+        }
+        let value = work();
+        drop(now);
+        Ok(value)
+    }
 }
 
 impl Shared {
@@ -102,12 +150,7 @@ impl Shared {
                 // An interrupted queue rewrite may send the same file twice.
                 // Keep the original confirmation and retry on journal failure.
                 if let Some(bytes) = verified {
-                    let destination = UploadDestination {
-                        coordinator: pairing.coordinator_instance_id.to_string(),
-                        catalog: pairing.catalog_id.to_string(),
-                        rig: pairing.rig_id.to_string(),
-                        profile: profile.to_string(),
-                    };
+                    let destination = destination(&pairing, profile);
                     match self.rig.journal().confirm_upload(
                         &first.file,
                         bytes,

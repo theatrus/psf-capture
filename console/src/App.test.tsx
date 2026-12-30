@@ -2347,6 +2347,53 @@ describe('the console', () => {
     expect(JSON.parse(update![1]!.body as string)).toEqual({ client_id: access.client_id, users: [] });
   });
 
+  it('keeps Guard uploads until a separate confirmation and handles a lost removal reply', async () => {
+    const user = userEvent.setup();
+    const policy = { keep_days: null as null | number, entries: [] };
+    const item = { issued: 31, file: 'night/LIGHT/31.fits', bytes: 16384, uploaded_at_ms: 1700000000000, problem: null };
+    const interrupted = { issued: 31, ticket: 'attempt', at_ms: 1701000000000 };
+    const sent: unknown[] = [];
+    let pending = false;
+    const answer = (data: unknown) => ({ json: async () => ({ success: true, data }) });
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === 'api/v1/session') return answer(role('configure'));
+      if (url !== 'api/v1/storage') return answer([]);
+      if (!init?.body) return answer({ ...policy, interrupted: pending ? interrupted : null });
+      const command = JSON.parse(String(init.body));
+      sent.push(command);
+      if (command.action === 'policy') policy.keep_days = command.days;
+      if (command.action === 'review') return answer({ ...policy, review: 'once',
+        entries: [item, { ...item, issued: 32, problem: 'File changed' }] });
+      if (command.action === 'remove') {
+        pending = true;
+        throw new Error('lost reply');
+      }
+      if (command.action === 'recheck') return answer({ ...policy, outcome: 'kept' });
+      return answer(policy);
+    }));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    await user.click(await screen.findByText('Local copies'));
+    const keep = await screen.findByRole('combobox', { name: 'Keep' });
+    expect(keep).toHaveValue('0');
+    expect(sent).toHaveLength(0);
+    await user.selectOptions(keep, '30');
+    await user.click(await screen.findByRole('button', { name: 'Review' }));
+    expect(await screen.findByRole('checkbox', { name: 'Select #32' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Select all' }));
+    await user.click(screen.getByRole('button', { name: 'Remove selected' }));
+    expect(screen.getByRole('heading', { name: 'Remove 1 frame · 16 KiB?' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(sent).toEqual([{ action: 'policy', days: 30 }, { action: 'review', after: 0 }]);
+    await user.click(screen.getByRole('button', { name: 'Remove selected' }));
+    await user.click(screen.getByRole('button', { name: 'Remove local' }));
+    expect(await screen.findByText('Check removal · #31')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove local' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Recheck' }));
+    expect(await screen.findByText('File kept')).toBeInTheDocument();
+    expect(sent.slice(2)).toEqual([{ action: 'remove', review: 'once', issued: [31] }, { action: 'recheck', ticket: 'attempt' }]);
+  });
+
   it('sets the gain for plans, and asks before it unpairs', async () => {
     const user = userEvent.setup();
     const fetch = stubFetch(role('configure'));

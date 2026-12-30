@@ -1144,6 +1144,9 @@ rig with it on the Plan page:
   **History → Guard · Uploaded** shows when Guard confirmed the saved
   light's checksum and byte count. Retries keep the first confirmation time.
   Grading is separate. A rejected light can still have a confirmed upload.
+  To review older local copies, open **Setup → Plan → Local copies**.
+  **Keep all** is the default. [Check a removal](docs/recovery.md#local-copies)
+  after a restart.
 - After rejecting a frame, check **Plan → Refresh**. The pinned Guard
   planner counts rejected lights as pending. The [Guard grading patch](docs/director-matrix.md#test-a-guard-server)
   lets Guard request a replacement when the rejected FITS matches a

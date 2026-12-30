@@ -125,6 +125,8 @@
 //! | `PUT /api/v1/safety/settings` | Change them; needs the configure role |
 //! | `POST /api/v1/safety/test` | Ask a source once, which counts for nothing; needs the configure role |
 //! | `POST /api/v1/stop` | Abort what every mount, focuser and camera is doing, and stop a roof that is being closed |
+//! | `GET /api/v1/storage` | Local Guard retention and interrupted cleanup |
+//! | `POST /api/v1/storage` | Set the age, review, remove confirmed copies or recheck a prior attempt at the rig |
 //! | `GET /api/v1/captures?camera=&before=&limit=` | Saved frames, newest first |
 //! | `GET /api/v1/captures/{id}` | A saved frame and its measurements by exposure command ID |
 //! | `GET /api/v1/captures/{id}/stack` | Register matching saved lights through this exposure |
@@ -203,6 +205,7 @@ mod mcp;
 mod preview;
 mod profiles;
 mod report;
+mod storage;
 
 /// The most journal entries one request returns.
 pub const JOURNAL_PAGE_MAX: usize = 1000;
@@ -260,6 +263,7 @@ pub struct AppState {
     checkpoints: Option<Checkpoints>,
     previews: preview::Pool,
     stacks: captures::stack::Cache,
+    retention: storage::Reviews,
     reviewed: Arc<tokio::sync::Mutex<Option<(u64, capture_device::Frame)>>>,
     focus: Arc<Autofocus>,
     pointing: Arc<Pointing>,
@@ -308,6 +312,7 @@ impl AppState {
             checkpoints: None,
             previews: preview::Pool::new(None),
             stacks: captures::stack::Cache::default(),
+            retention: storage::Reviews::default(),
             reviewed: Arc::default(),
             log: Log::default(),
             stopping: Arc::new(watch::channel(false).0),
@@ -474,6 +479,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/alerts/test", post(alerts::test))
         .route("/report", get(report::inspect))
         .route("/timings", get(timings))
+        .route("/storage", get(storage::status).post(storage::edit))
         .route("/captures", get(captures::list))
         .route("/captures/{id}", get(captures::details))
         .route("/captures/{id}/check", get(captures::check))
@@ -3414,6 +3420,13 @@ mod tests {
             let account = Account::new(name, role, password).unwrap();
             accounts.add(account).unwrap();
         }
+        accounts
+            .add(Account::new("tech", Role::Configure, password).unwrap())
+            .unwrap();
+        let tech = accounts
+            .add_token("tech", "maintenance", None, None)
+            .unwrap()
+            .1;
         let token = accounts.add_token("ada", "robot", None, None).unwrap().1;
         accounts.save(&folder.path().join(accounts::FILE)).unwrap();
         let access = Access::new(folder.path(), "0.0.0.0:7340".parse().unwrap()).unwrap();
@@ -3457,6 +3470,8 @@ mod tests {
             ("PUT", "/autofocus/triggers"),
             ("GET", "/autofocus/files"),
             ("POST", "/autofocus/files"),
+            ("GET", "/storage"),
+            ("POST", "/storage"),
             ("POST", "/autofocus/offsets"),
             ("GET", "/targets?name=M42"),
             ("GET", "/centering"),
@@ -3547,6 +3562,31 @@ mod tests {
             app.clone().oneshot(sent).await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
+        for method in ["GET", "POST"] {
+            let sent = Request::builder()
+                .method(method)
+                .uri("/api/v1/storage")
+                .header("authorization", format!("Bearer {tech}"))
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"action":"policy","days":7}"#))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(sent).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        let (_, local, _) = send(
+            "POST",
+            "/session",
+            "",
+            Some(json!({"name":"tech","password":password})),
+        )
+        .await;
+        assert_eq!(
+            send("GET", "/storage", &local.unwrap(), None).await.0,
+            StatusCode::OK
+        );
         let wrong = json!({"name": "ada", "password": "a cloudy night"});
         let (status, cookie, _) = send("POST", "/session", "", Some(wrong)).await;
         assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None));
@@ -3592,6 +3632,8 @@ mod tests {
                 ("POST", "/safety/follow/clear"),
                 ("POST", "/safety/open/check"),
                 ("POST", "/safety/open"),
+                ("GET", "/storage"),
+                ("POST", "/storage"),
                 ("GET", "/setup/profiles"),
                 ("PUT", "/setup/profiles"),
                 ("POST", "/setup/switch"),

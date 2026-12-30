@@ -597,6 +597,18 @@ pub struct UploadDestination {
     pub profile: String,
 }
 
+/// A removal is attempted only after the intent has been committed.
+/// The daemon never repeats the filesystem operation on startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CopyAction {
+    Removing,
+    Removed,
+    Kept,
+    Missing,
+}
+
 /// A frame a camera took.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1111,6 +1123,21 @@ pub enum JournalRecord {
         bytes: u64,
         sha256: String,
         destination: Box<UploadDestination>,
+    },
+    /// Age applies only to the confirmed local copies on this volume.
+    UploadRetention {
+        destination: Box<UploadDestination>,
+        folder: String,
+        keep_days: Option<u16>,
+        actor: CommandActor,
+    },
+    /// A local copy's original save and Guard receipt are never changed.
+    LocalCopy {
+        issued: u64,
+        folder: String,
+        ticket: String,
+        action: CopyAction,
+        actor: CommandActor,
     },
     /// PSF Guard did not want a frame. It stays where it is.
     UploadRefused {

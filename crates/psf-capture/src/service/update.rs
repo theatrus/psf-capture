@@ -182,6 +182,7 @@ fn idle(file: &capture_store::CheckpointFile) -> bool {
         && p.runs.is_empty()
         && p.plan.is_none()
         && file.pending.is_none()
+        && file.interrupted_copy.is_none()
         && file.unfinished.is_empty()
         && !file.truncated
         && file.tasks.is_empty()
@@ -401,6 +402,7 @@ mod tests {
             plan: None,
         };
         let mut f = capture_store::CheckpointFile {
+            interrupted_copy: None,
             starts_without_sample: 0,
             last_start: None,
             current: sample.clone(),
@@ -412,6 +414,12 @@ mod tests {
             truncated: false,
         };
         assert!(idle(&f));
+        f.interrupted_copy = Some(capture_types::CopyMark {
+            issued: 7,
+            at_ms: 100,
+        });
+        assert!(!idle(&f));
+        f.interrupted_copy = None;
         f.starts_without_sample = 1;
         assert!(!idle(&f));
         f.starts_without_sample = 0;

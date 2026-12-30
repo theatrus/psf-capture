@@ -810,8 +810,11 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   the stretch and debayer; the tiling is new.
 - **Uploads** to PSF Guard run from a durable queue with retry and a
   bandwidth limit. An outage never blocks capture.
-- **Disk.** Each exposure checks a free-space floor first. Retention of
-  uploaded frames is a rig setting; nothing is deleted by default.
+- **Disk.** Each exposure checks a free-space floor first. The rig keeps
+  all local uploads by default. **Plan → Local copies** offers a review of
+  older, confirmed Guard lights. Removal needs a separate confirmation.
+  An interrupted removal stays in [restart checks](../recovery.md#local-copies)
+  until a local operator checks the outcome.
 
 ### Guiding
 

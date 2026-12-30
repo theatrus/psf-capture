@@ -11,13 +11,15 @@ import json
 import os
 import platform
 import secrets
+import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -599,7 +601,164 @@ def check_restart(c, started, browsers):
     return {"phase": report["phase"], "changes": notes}
 
 
-def check(tmp, stack, guard, capture, sky, browsers=False):
+
+def storage_check(tmp, c, process, restart, frames, guard_images, browsers):
+    """Only this fixture's simulated, complete and independently verified plan."""
+    root = (tmp / "capture" / "images").resolve(strict=True)
+    db = (tmp / "capture" / "journal.sqlite").resolve(strict=True)
+    require(root.is_relative_to(tmp) and db.is_relative_to(tmp), "Test storage only")
+    require(all(d["backend"] == "simulator" for d in c("/report")["devices"]), "Simulators only")
+    shots = [f["command"] for f in frames]
+    require(len(shots) == 4, "Expected the four fixture lights")
+    files = {r["record"]["issued"]: (root / r["record"]["file"]).resolve(strict=True)
+             for r in c("/captures")}
+    require(set(shots) == files.keys() and all(p.is_relative_to(root) for p in files.values()), "Test originals only")
+    first, second, third, newest = shots
+
+    def copies(action=None, **args):
+        return c("/storage", None if action is None else dict(action=action, **args), console=True)
+
+    def denied(text, action, **args):
+        try:
+            copies(action, **args)
+        except RuntimeError as e:
+            require(text.lower() in str(e).lower(), str(e))
+            return
+        raise AssertionError(f"Allowed {action}")
+
+    def sql(query, args=()):
+        # The rig has its own private throwaway database. Inject a failed
+        # journal commit on either side of the filesystem operation.
+        with closing(sqlite3.connect(db, timeout=10)) as connection, connection:
+            return connection.execute(query, args).rowcount
+
+    def boot():
+        current = restart()
+        read = lambda: c("/recovery", console=True)
+        report = until(read, lambda r: r["phase"] != "checking", "Equipment still checking", 45)
+        if report["phase"] == "review":
+            denied("review", "review", after=0)
+            c("/recovery/confirm", {k: report[k] for k in ("session", "review")}, console=True)
+            report = until(read, lambda r: r["phase"] != "checking", "Confirm equipment", 45)
+        require(report["phase"] in ["verified", "ready"], f"Restart blocked {report['phase']}")
+        return current
+
+    require(copies()["keep_days"] is None, "Retention must default to Keep all")
+    denied("age", "review", after=0)
+    denied("listed", "policy", days=1)
+    denied("unknown field", "policy", days=7, path="other")
+    copies("policy", days=7)
+    require(not copies("review", after=0)["entries"], "Fresh uploads offered for removal")
+    stop(process)
+    # Age the confirmation timestamps, never the system clock or real files.
+    require(sql("UPDATE journal SET at_ms=at_ms-? WHERE kind='frame_uploaded'", (10 * 86_400_000,)) == 4,
+            "Expected four upload receipts")
+    process = boot()
+    require(copies()["keep_days"] == 7, "Missing local policy on restart")
+    review = copies("review", after=0)
+    require([r["issued"] for r in review["entries"]] == shots[:3] and review["review"],
+            f"Protected frame or bad verification {review}")
+    denied("review again", "remove", review=review["review"], issued=[first, newest])
+    require(all(p.is_file() for p in files.values()), "Changed the originals")
+    if browsers:
+        subprocess.run(
+            ["node", "node_modules/@playwright/test/cli.js", "test", "guard-storage.spec.ts",
+             "--workers=1", "--reporter=line"],
+            env={**os.environ, "PSF_TEST_STORAGE_URL": c.origin, "PSF_TEST_STORAGE_IDS": json.dumps(shots)},
+            cwd=ROOT / "console", check=True,
+        )
+        require(all(p.is_file() for p in files.values()), "Review removed a file")
+
+    ticket = copies("review", after=0)["review"]
+    copies("policy", days=0)
+    denied("review again", "remove", review=ticket, issued=[first])
+    copies("policy", days=7)
+    ticket = copies("review", after=0)["review"]
+    link = tmp / "extra-link"
+    os.link(files[first], link)
+    denied("linked", "remove", review=ticket, issued=[first])
+    require(files[first].exists() and link.samefile(files[first]), "Removed a linked image")
+    link.unlink()
+    ticket = copies("review", after=0)["review"]
+    with files[first].open("ab") as image:
+        image.write(b"damaged")
+    denied("changed", "remove", review=ticket, issued=[first])
+    damaged = copies("review", after=0)
+    require(damaged["entries"][0]["problem"], "Damaged original was offered")
+    with files[first].open("r+b") as image:
+        image.truncate(frames[0]["bytes"])
+
+    def fail_at(action):
+        sql("""CREATE TRIGGER fail_cleanup BEFORE INSERT ON journal
+              WHEN NEW.kind='local_copy' AND json_extract(NEW.record,'$.action')='""" + action + """'
+              BEGIN SELECT RAISE(ABORT, 'simulated journal fault'); END""")
+
+    fail_at("removing")
+    try:
+        denied("500", "remove", review=copies("review", after=0)["review"], issued=[first])
+    finally:
+        sql("DROP TRIGGER fail_cleanup")
+    require(files[first].exists() and not copies()["interrupted"], "Uncommitted removal intent")
+    print("Kept current, unreviewed, changed and linked files through restart")
+
+    fail_at("removed")
+    ticket = copies("review", after=0)["review"]
+    try:
+        denied("500", "remove", review=ticket, issued=[first, second])
+    finally:
+        sql("DROP TRIGGER fail_cleanup")
+    pending = copies()["interrupted"]
+    require(pending["issued"] == first and not files[first].exists(), "Missing interrupted intent")
+    stop(process)
+    offline = json.loads(subprocess.check_output([
+        process.args[0], "recovery", "--data-dir", tmp / "capture", "--json"
+    ]))
+    point = {k: pending[k] for k in ("issued", "at_ms")}
+    require(offline["interrupted_copy"] == point, "Missing cleanup in offline recovery")
+    boot()
+    require(c("/recovery").get("interrupted_copy") == point, "Missing cleanup in restart report")
+    require(copies()["interrupted"] == pending and files[second].exists(), "Cleanup continued on restart")
+    denied("check removal", "review", after=0)
+    if browsers:
+        subprocess.run(
+            ["node", "node_modules/@playwright/test/cli.js", "test", "guard-storage.spec.ts",
+             "--workers=1", "--reporter=line"],
+            env={**os.environ, "PSF_TEST_STORAGE_URL": c.origin, "PSF_TEST_STORAGE_IDS": json.dumps(shots),
+                 "PSF_TEST_STORAGE_PENDING": "1"},
+            cwd=ROOT / "console", check=True,
+        )
+    denied("refresh", "recheck", ticket="wrong")
+    require(copies("recheck", ticket=pending["ticket"])["outcome"] == "missing", "Expected missing copy")
+    require(not c("/recovery").get("interrupted_copy"), "Copy alert still present")
+    denied("review again", "remove", review=ticket, issued=[second])
+
+    # Recover a second interrupted operation by restoring the exact original
+    # from the independent fixture archive. Seiza must verify it as kept.
+    fail_at("removed")
+    try:
+        denied("500", "remove", review=copies("review", after=0)["review"], issued=[third])
+    finally:
+        sql("DROP TRIGGER fail_cleanup")
+    pending = copies()["interrupted"]
+    require(pending["issued"] == third and not files[third].exists(), "Expected one interrupted copy")
+    [source] = list(guard_images.rglob(files[third].name))
+    with source.open("rb") as original, files[third].open("xb") as recovered:
+        shutil.copyfileobj(original, recovered)
+    require(copies("recheck", ticket=pending["ticket"])["outcome"] == "kept", "Restored image lost")
+    require(not copies()["interrupted"] and files[third].exists(), "Unresolved restored copy")
+    ticket = copies("review", after=0)["review"]
+    result = copies("remove", review=ticket, issued=[second])
+    require(result["removed"] == 1 and result["bytes"] == frames[1]["bytes"], "Wrong result")
+    denied("review again", "remove", review=ticket, issued=[third])
+    require({r["record"]["issued"] for r in c("/captures")} == {third, newest}, "Wrong History")
+    require(not files[second].exists() and files[third].is_file() and files[newest].is_file(), "Wrong files kept")
+    require(len(list(guard_images.rglob("*.fits"))) == 4, "Lost a Guard original")
+    require(all(c(f"/captures/{i}")["uploaded_at_ms"] for i in shots), "Lost audit receipts")
+    print("Interrupted cleanup rechecked. Two local copies remain. All four Guard files retained.")
+    return {"confirmed": 4, "local": 2, "rechecked": first, "removed": second}
+
+
+def check(tmp, stack, guard, capture, sky, browsers=False, storage=False):
     # Local midnight at this synthetic longitude. No dependency on the
     # operator's timezone, the season, an installed catalog or a live rig.
     longitude = round((180.0 - time.time() / 240) % 360 - 180, 4)
@@ -614,6 +773,13 @@ def check(tmp, stack, guard, capture, sky, browsers=False):
 
     c("/director/pause", {})
     started = check_pause(c)
+    if storage:
+        try:
+            c("/storage", {"action": "review", "after": 0}, console=True)
+        except RuntimeError as e:
+            require("Stop the plan" in str(e), str(e))
+        else:
+            raise AssertionError("Review allowed while paused")
     if browsers:
         check_console(c, started)
     change = {"action": "recenter"}
@@ -624,7 +790,7 @@ def check(tmp, stack, guard, capture, sky, browsers=False):
     stop(cs)
     stop(gs)
     gs = restart_guard()
-    restart_rig()
+    cs = restart_rig()
     require(check_pause(c) == started, "Different run after restart")
     recovery = check_restart(c, started, browsers)
     require(c("/director")["run"].get("action_next") == change, "Lost queued recenter")
@@ -681,7 +847,9 @@ def check(tmp, stack, guard, capture, sky, browsers=False):
         final == check_frames(c, g(endpoint), goal, images, 4),
         "Changed after completion",
     )
+    copies = storage_check(tmp, c, cs, restart_rig, final, images, browsers) if storage else None
     return {
+        "storage": copies,
         "goal": goal,
         "after_grading": partial,
         "after_reconnect": complete,
@@ -698,6 +866,7 @@ def main():
     parser.add_argument("--bin", type=Path, default=BIN, help="Capture build directory")
     parser.add_argument("--out", type=Path, help="New JSON file for the results")
     parser.add_argument("--browsers", action="store_true", help="Exercise the paused plan on desktop and phone with Playwright")
+    parser.add_argument("--storage", action="store_true", help="Test retention with the temporary simulator files")
     args = parser.parse_args()
     capture = (args.bin / ("psf-capture" + SUFFIX)).resolve(strict=True)
     sky = (args.bin / "examples" / ("polar_sky" + SUFFIX)).resolve(strict=True)
@@ -709,7 +878,7 @@ def main():
     ]
     print(*versions, sep=" · ")
     with isolated_folder(args.bin.resolve()) as folder, ExitStack() as stack:
-        result = check(folder, stack, guard, capture, sky, args.browsers)
+        result = check(folder, stack, guard, capture, sky, args.browsers, args.storage)
     report = dict(
         simulated=True,
         versions=versions,

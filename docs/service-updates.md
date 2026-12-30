@@ -7,7 +7,8 @@ Keep any required SDKs and catalogs available to the service account.
 ## Stop
 
 Finish the run. Stop tracking and motion, switch the panel off, and check
-the roof and mount at the rig. Resolve any [restart hold](recovery.md).
+the roof and mount at the rig. Resolve any [restart hold](recovery.md)
+and [check interrupted removals](recovery.md#local-copies).
 Stop the installed service and back up the data folder, including the
 SQLite journal and its companion files. Keep your image backup separate.
 

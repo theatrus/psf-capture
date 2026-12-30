@@ -14,6 +14,7 @@ import { guideCameras, pulseMount } from '../guide';
 import { useMayConfigure, useMayOperate, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import LiveAccessPanel from '../components/LiveAccessPanel';
+import UploadStorage from '../components/UploadStorage';
 import { hasWheel, planDraft, planEnded, plannedCamera, planSettings, progressOf, targetsOf, NO_FLIP } from '../plan';
 import { Trouble, RunPart } from '../components/PlanRun';
 
@@ -317,6 +318,12 @@ export default function PlanPage() {
   const mayConfigure = useMayConfigure();
   if (!director || !loaded) return <p className="empty">Connecting…</p>;
   const { link, plan, no_plan: why, settings } = director;
+  if (params.get('view') === 'copies' && mayConfigure) return (
+    <div className="workspace director">
+      <Link className="tool-link" to="/run">Run</Link>
+      <UploadStorage director={director} expanded />
+    </div>
+  );
   if (params.get('view') === 'routines') return <Routines camera={params.get('camera')} />;
   return (
     <div className="workspace director">
@@ -328,6 +335,7 @@ export default function PlanPage() {
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
           <LinkPart link={link} />
           {mayConfigure && <LiveAccessPanel key={link.address} />}
+          {mayConfigure && <UploadStorage key={`copies-${link.address}`} director={director} />}
           {mayConfigure && (
             <details className="panel plan-settings">
               <summary>Settings</summary>

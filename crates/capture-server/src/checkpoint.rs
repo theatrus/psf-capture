@@ -175,6 +175,19 @@ impl Checkpoints {
         Box::new(report)
     }
 
+    pub(super) fn update_copy(&self, app: &AppState, pending: Option<capture_types::CopyMark>) {
+        let mut state = self.lock();
+        let Some(report) = &mut state.report else {
+            return;
+        };
+        if report.interrupted_copy == pending {
+            return;
+        }
+        report.interrupted_copy = pending;
+        drop(state);
+        self.publish(app);
+    }
+
     fn publish(&self, app: &AppState) {
         app.rig.bus().publish(capture_types::EventKind::Recovery {
             report: self.snapshot(),
@@ -340,6 +353,7 @@ impl AppState {
             origin,
             runs: first.runs.clone(),
             receipts,
+            interrupted_copy: db.interrupted_copy()?,
             phase,
             checked_at_ms: None,
             notes: vec![],

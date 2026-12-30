@@ -1,5 +1,6 @@
 import type {
   AlertStatus,
+  CopyAction,
   RecoveryReport,
   AutomationState,
   PausePolicy, ReleasePolicy, PolicyHold, ReserveDevice, ReleaseDevice, DeviceReservation,
@@ -211,6 +212,29 @@ export const measureBacklash = (wanted: BacklashRequest) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(wanted),
   });
+
+export interface LocalCopies {
+  keep_days: number | null;
+  interrupted: { issued: number; ticket: string; at_ms: number } | null;
+  entries: { issued: number; file: string; bytes: number; uploaded_at_ms: number; problem: string | null }[];
+  next: number | null;
+  review: string | null;
+  removed: number;
+  bytes: number;
+  outcome: CopyAction | null;
+}
+
+export type CopyCommand =
+  | { action: 'policy'; days: number }
+  | { action: 'review'; after: number }
+  | { action: 'remove'; review: string; issued: number[] }
+  | { action: 'recheck'; ticket: string };
+
+export const localCopies = (command?: CopyCommand) =>
+  request<LocalCopies>('/storage', command ? {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(command),
+  } : { cache: 'no-store' });
 
 export const focusFiles = (before?: number) =>
   request<FocusFilePage>(before == null ? '/autofocus/files' : `/autofocus/files?before=${before}`);

@@ -417,6 +417,12 @@ uploaded_at_ms?: number, };
 export type UploadDestination = { coordinator: string, catalog: string, rig: string, profile: string, };
 
 /**
+ * A removal is attempted only after the intent has been committed.
+ * The daemon never repeats the filesystem operation on startup.
+ */
+export type CopyAction = "removing" | "removed" | "kept" | "missing";
+
+/**
  * A fresh disk check, independent of the live or saved preview.
  */
 export type CaptureCheck = { id: number, camera: DeviceId,
@@ -631,7 +637,7 @@ seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "k
 /**
  * Match the configured controller without disclosing its address.
  */
-controller: string, phase: DomePhase, actor: CommandActor, problem: string | null, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "frame_uploaded", issued: number, capture_id: string, file: string, bytes: number, sha256: string, destination: UploadDestination, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+controller: string, phase: DomePhase, actor: CommandActor, problem: string | null, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "frame_uploaded", issued: number, capture_id: string, file: string, bytes: number, sha256: string, destination: UploadDestination, } | { "kind": "upload_retention", destination: UploadDestination, folder: string, keep_days: number | null, actor: CommandActor, } | { "kind": "local_copy", issued: number, folder: string, ticket: string, action: CopyAction, actor: CommandActor, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -2776,6 +2782,8 @@ export type ProtectiveAction = { device: DeviceId, action: RigAction, at_ms: num
 
 export type LastReceipt = { camera: DeviceId, issued: number, at_ms: number, };
 
+export type CopyMark = { issued: number, at_ms: number, };
+
 /**
  * Only the decision and human-readable reasons are journalled. A review
  * token cannot be recovered from the log or reused after a restart.
@@ -2787,7 +2795,12 @@ export type RecoveryReport = { session: string, started_ms: number, checkpoint_a
  * Unfinished runs as rebuilt at startup, including receipts committed
  * after the last sample. Keep this separate from the original evidence.
  */
-runs: Array<RunMark>, receipts: Array<LastReceipt>, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
+runs: Array<RunMark>, receipts: Array<LastReceipt>,
+/**
+ * An acknowledged copy with a durable removal intent but no result.
+ * Only an operator can determine what happened. No deletion is replayed.
+ */
+interrupted_copy?: CopyMark, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
 
 /**
  * Integrated following belongs to the controller. Capture never

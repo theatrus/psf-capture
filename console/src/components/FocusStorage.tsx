@@ -3,16 +3,7 @@ import { focusFiles, manageFocusFiles } from '../api/client';
 import type { FocusCleanup, FocusFilePage } from '../api/types';
 import { useMayConfigure } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
-
-const size = (bytes: number) => {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  const unit = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log2(bytes) / 10)));
-  return `${Number((bytes / 1024 ** unit).toFixed(1))} ${units[unit]}`;
-};
-
-const count = (n: number) => `${n} frame${n === 1 ? '' : 's'}`;
-const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+import { count, size, when } from '../storageFormat';
 
 export default function FocusStorage() {
   const mayChange = useMayConfigure();

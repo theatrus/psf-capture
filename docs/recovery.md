@@ -125,6 +125,36 @@ On the next successful boot, choose **Run → Review → Incomplete start** to
 open the journal entry. The earlier readings keep their original times.
 Repeated starts require review. Finish it before a [service update](service-updates.md).
 
+## Local copies
+
+**Setup → Plan → Local copies** defaults to **Keep all**. Choose 7, 30,
+90 or 365 days since Guard first confirmed the exact size and SHA-256.
+This only changes which files appear for review. Capture never removes
+copies on a timer or to make room for a light.
+
+1. Confirm your backup. A receipt proves Guard received the light at the
+   time shown. Guard may have since moved or deleted its copy.
+2. End the run and finish uploads. Choose **Review**. Each page shows up
+   to 12 older lights, oldest confirmations first. Check the dates, names
+   and sizes. **Select all** applies to this page.
+3. Select the files, then **Remove selected**. Check the list and total.
+   **Remove local** permanently deletes those copies. **Cancel** keeps them.
+   Reviews expire in two minutes and work once.
+
+Only a configure session at the rig console can do this. The policy is
+tied to the Guard destination and the image folder. Capture protects
+the latest upload on each camera, current restart frames, local runs
+and files without a matching Guard receipt. It checks the actual FITS
+with Seiza, the original metadata, size, digest and file identity again
+before removal. Linked and changed files stay in place.
+
+If the process stops between the recorded intent and its result, follow
+**Run → Check copy → Recheck**. Confirm the image drive is present first.
+Capture verifies that copy or records its absence. It never repeats a
+deletion after a restart. The journal keeps the original save, upload
+and cleanup events. History omits confirmed removals and missing copies
+after review.
+
 ## Inspect the record
 
 ```sh

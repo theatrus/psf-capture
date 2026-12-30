@@ -116,6 +116,16 @@ fn unsettled(items: &[Unfinished]) {
     }
 }
 
+fn removed_light(pending: Option<&capture_types::CopyMark>) {
+    if let Some(copy) = pending {
+        println!(
+            "Check local copy  #{}  {}  Plan > Local copies > Recheck",
+            copy.issued,
+            time(copy.at_ms)
+        );
+    }
+}
+
 impl Inspect {
     pub fn show(self) -> Result<()> {
         if let Some(dir) = self.data_dir {
@@ -126,6 +136,7 @@ impl Inspect {
             if self.query.json {
                 let value = serde_json::json!({
                     "current":file.current,"pending":file.pending,"last_write":file.last_write,
+                    "interrupted_copy":file.interrupted_copy,
                     "starts_without_sample":file.starts_without_sample,"last_start":file.last_start,
                     "through":file.through,"unfinished":file.unfinished,"tasks":file.tasks,"truncated":file.truncated,
                 });
@@ -139,6 +150,7 @@ impl Inspect {
                         file.starts_without_sample
                     );
                 }
+                removed_light(file.interrupted_copy.as_ref());
                 sample("Checkpoint", &file.current);
                 if let Some(pending) = &file.pending {
                     sample("Pending review", &pending.previous);
@@ -168,6 +180,7 @@ impl Inspect {
             time(report.started_ms),
             time(report.checkpoint_at_ms.unwrap_or_default())
         );
+        removed_light(report.interrupted_copy.as_ref());
         if let Some(fault) = &report.fault {
             println!("  {fault}");
         }
