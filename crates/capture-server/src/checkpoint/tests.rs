@@ -250,3 +250,65 @@ async fn an_unknown_model_needs_an_explicit_decision_on_unchanged_readings() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     app.rig.shutdown(Duration::from_secs(2));
 }
+
+#[tokio::test]
+async fn an_open_task_matters_even_when_no_device_command_is_pending() {
+    use capture_types::{FlipStage, InterruptedTask, PolarStage, RecoveryTask, SurveyStage};
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(&mut app, &Setup::default());
+    let mut live = book.sample(&app).unwrap();
+    live.devices.clear();
+    for (task, expected) in [
+        (
+            RecoveryTask::Autofocus {
+                start_position: 1234,
+            },
+            Some("Check focus"),
+        ),
+        (
+            RecoveryTask::Polar {
+                stage: PolarStage::Adjusting {},
+            },
+            Some("Check alignment"),
+        ),
+        (RecoveryTask::Centering {}, Some("Check pointing")),
+        (
+            RecoveryTask::Survey {
+                stage: SurveyStage::Solving { point: 3 },
+            },
+            Some("Check survey position"),
+        ),
+        (
+            RecoveryTask::Flip {
+                stage: FlipStage::Centering,
+            },
+            Some("Check pier side"),
+        ),
+        (RecoveryTask::Guiding {}, None),
+    ] {
+        let mut r = api::report(&book);
+        let origin = r.origin.as_mut().unwrap();
+        origin.previous.devices.clear();
+        origin.previous.clean = true;
+        origin.interrupted.clear();
+        assert!(!assess::needs_check(origin, &live));
+        origin.tasks.push(InterruptedTask {
+            seq: 7,
+            at_ms: origin.previous.at_ms,
+            started_at_ms: origin.previous.started_ms,
+            camera: DeviceId::new("main"),
+            device: DeviceId::new("other"),
+            task,
+        });
+        assert!(assess::needs_check(origin, &live));
+        assess::assess(&mut r, &live);
+        if let Some(note) = expected {
+            assert_eq!(r.notes, [note]);
+            assert_eq!(assess::verdict(&r), RecoveryPhase::Review);
+        } else {
+            assert_eq!(assess::verdict(&r), RecoveryPhase::Verified);
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.rig.shutdown(Duration::from_secs(2));
+}

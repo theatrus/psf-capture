@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
-import { Check, RefreshCw } from 'lucide-react';
+import { Check, ChevronRight, RefreshCw } from 'lucide-react';
 import { checkRecovery, getRecovery, liveRig } from '../api/client';
-import type { EquipmentMark, EquipmentReading, RecoveryReport, RigAction } from '../api/types';
+import type { EquipmentMark, EquipmentReading, RecoveryReport, RecoveryTask, RigAction } from '../api/types';
 import { useMayConfigure, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { when } from '../recoveryTime';
@@ -58,13 +58,30 @@ function Shutter({ value }: { value?: RecoveryReport['shutters'][number] }) {
   </div>;
 }
 
+function taskLabel(task: RecoveryTask) {
+  switch (task.kind) {
+    case 'autofocus': return 'Autofocus · From ' + task.start_position;
+    case 'guiding': return 'Guiding';
+    case 'centering': return 'Centering';
+    case 'flip': return 'Flip rehearsal · ' + task.stage;
+    case 'survey':
+    case 'polar': {
+      const title = task.kind === 'survey' ? 'Survey' : 'Polar alignment';
+      const step = task.stage;
+      return title + ' · ' + step.stage + ('point' in step ? ' #' + step.point : '');
+    }
+  }
+}
+
 function Equipment({ report }: { report: RecoveryReport }) {
   const before = report.origin?.previous;
   const current = report.devices;
   const removed = before?.devices.filter(d => !current.some(c => c.current.id === d.id)) ?? [];
   if (report.phase === 'checking' && !current.length) return <span role="status">Reading equipment…</span>;
   if (report.phase === 'ready') return <p>Clean shutdown</p>;
-  const changed = current.filter(c => c.blocked || c.notes.length || report.origin?.interrupted.some(i => i.device === c.current.id));
+  const changed = current.filter(c => c.blocked || c.notes.length ||
+    report.origin?.interrupted.some(i => i.device === c.current.id) ||
+    report.origin?.tasks?.some(t => t.device === c.current.id || t.camera === c.current.id));
   const same = current.filter(d => !changed.includes(d));
   const rows = (items: typeof current) => items.map(({ current: device, notes, blocked }) => (
     <div className="recovery-device" key={device.id}>
@@ -131,8 +148,15 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
       {report.receipts.length > 1 && report.receipts.map(r => <Link key={r.camera} to={'/run' + (devices.some(d => d.id === r.camera) ? '/' + encodeURIComponent(r.camera) : '') + '?capture=' + r.issued}>
         {name(r.camera)} · Saved #{r.issued} · {when(r.at_ms)}
       </Link>)}
-      {origin?.interrupted.map(i => <Link key={i.issued} to={'/journal?entry=' + i.issued}>
-        Interrupted · {action[i.action]} · {name(i.device)} · {when(i.at_ms)}
+      {origin?.tasks?.map(t => <Link className="recovery-event" key={t.seq} to={'/journal?entry=' + t.seq}>
+        <strong>Interrupted · {taskLabel(t.task)}</strong>
+        <small>{name(t.device)} · {name(t.camera)} · {when(t.at_ms)}</small>
+        <ChevronRight size={18} aria-hidden="true" />
+      </Link>)}
+      {origin?.interrupted.map(i => <Link className="recovery-event" key={i.issued} to={'/journal?entry=' + i.issued}>
+        <strong>Interrupted · {action[i.action]}</strong>
+        <small>{name(i.device)} · {when(i.at_ms)}</small>
+        <ChevronRight size={18} aria-hidden="true" />
       </Link>)}
       {report.actions.map(a => <span key={a.device}>
         {name(a.device)} · {a.problem ?? (a.action === 'lamp' ? 'Lamp off' : 'Stopped')} · {when(a.at_ms)}

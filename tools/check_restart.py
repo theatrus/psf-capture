@@ -1,4 +1,4 @@
-"""Kill isolated simulators during a light and a survey. Check restart evidence."""
+"""Kill isolated simulators during a light, autofocus and a survey. Check restart evidence."""
 from argparse import ArgumentParser
 from contextlib import closing, contextmanager
 import json
@@ -258,6 +258,45 @@ def test(rig):
         print("Clock rollback held the rig without any automatic command", flush=True)
 
 
+def test_focus(rig):
+    def commands():
+        return rig.rows("""SELECT seq, device, json_extract(record,'$.command.command')
+                           FROM journal WHERE kind='command_issued' ORDER BY seq""")
+
+    with rig.daemon():
+        focus = rig.call("/autofocus", {"camera": "main-camera", "step": 80, "seconds": 4, "save": False})
+        # The first frame is at the start position. Wait until the focuser
+        # has moved and the camera is exposing at a different position.
+        def stepped():
+            seqs = commands()
+            return seqs if (any(row[2] == "move_focuser" for row in seqs)
+                            and seqs[-1][2] == "expose") else None
+
+        before = until(stepped, "no exposure after a focus move", 45)
+        rig.crash()
+        entry, at = rig.rows("SELECT seq, at_ms FROM journal WHERE kind='autofocus_started'")[0]
+        assert not rig.rows("SELECT seq FROM journal WHERE kind='autofocus_finished'")
+        offline = rig.inspect()
+        task = {"seq": entry, "at_ms": at, "started_at_ms": at, "camera": "main-camera",
+                "device": "focuser", "task": {"kind": "autofocus", "start_position": focus["start_position"]}}
+        assert offline["tasks"] == [task], offline
+        assert all(i["device"] != "focuser" for i in offline["unfinished"])
+
+    with rig.daemon():
+        review = rig.checked("review")
+        assert review["origin"]["tasks"] == [task] and "Check focus" in review["notes"]
+        assert commands() == before
+        rig.crash()
+    with rig.daemon():
+        again = rig.checked("review")
+        assert again["origin"]["tasks"] == [task] and again["origin"]["restarts"] == 2
+        assert rig.inspect(online=True)["origin"]["tasks"] == rig.inspect()["tasks"] == [task]
+        rig.confirm(again, console=True)
+        assert rig.checked("verified")["accepted"]
+        assert commands() == before and not rig.inspect()["tasks"]
+        print("Two restarts retained the focus origin and time without moving the focuser", flush=True)
+
+
 def test_survey(rig):
     # A simulated 10Micron and a fictitious site near local midnight.
     longitude = (180 - (time.time() % 86400) / 240 + 360) % 360 - 180
@@ -297,6 +336,10 @@ def test_survey(rig):
         assert [c[-1] for c in before] == ["slew", "slew", "expose"], before
     with rig.daemon(survey_site=site):
         until(lambda: rig.call("/recovery")["phase"] != "checking", "equipment checks", 45)
+        recovery = rig.call("/recovery")
+        item, = recovery["origin"]["tasks"]
+        assert item["task"] == {"kind": "survey", "stage": stage} and item["at_ms"] == at
+        assert "Check survey position" in recovery["notes"]
         report = rig.call("/survey")
         assert report["id"] == grid["id"] and report["stage"]["stage"] == "failed", report["stage"]
         assert report["interrupted"] == {"stage": stage, "at_ms": at}
@@ -313,4 +356,5 @@ if __name__ == "__main__":
     target = Path(__file__).resolve().parents[1] / "target"
     target.mkdir(exist_ok=True)
     test(Rig(target, args.binary.resolve()))
+    test_focus(Rig(target, args.binary.resolve()))
     test_survey(Rig(target, args.binary.resolve()))

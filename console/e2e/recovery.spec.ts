@@ -67,3 +67,35 @@ test('review a hard restart, inspect the saved light and resume deliberately', a
   await expect(button('Pause')).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test('identify an interrupted focus sweep before resuming', async ({ page, simulator, request }) => {
+  const api = simulator.url + '/api/v1';
+  const start = await request.post(api + '/autofocus', {
+    data: { camera: 'main-camera', step: 80, seconds: 10, save: false },
+  });
+  expect(start.ok()).toBe(true);
+  const position = (await start.json()).data.start_position;
+  await expect.poll(async () => {
+    const devices: DeviceSummary[] = (await (await request.get(api + '/devices')).json()).data;
+    return devices.find(d => d.id === 'main-camera')?.running?.command;
+  }).toEqual('expose');
+  await simulator.stop();
+  await simulator.start();
+  await page.goto(simulator.url + '/#/run');
+  const restart = page.getByRole('region', { name: 'Restart' });
+  await expect(restart).toContainText('Review equipment');
+  await expect(restart).toContainText('Check focus');
+  await restart.getByRole('button', { name: 'Review', exact: true }).click();
+  const af = restart.getByRole('link', { name: /Interrupted · Autofocus/ });
+  await expect(af).toContainText('From ' + position);
+  const report: RecoveryReport = (await (await request.get(api + '/recovery')).json()).data;
+  const task = report.origin!.tasks![0];
+  expect(task.task).toEqual({ kind: 'autofocus', start_position: position });
+  await expect(af.locator('time')).toHaveAttribute('datetime', new Date(task.at_ms).toISOString());
+  await expect(af).toHaveAttribute('href', '#/journal?entry=' + task.seq);
+  await expect(restart.getByRole('link', { name: 'Simulated focuser', exact: true })).toBeVisible();
+  await expect(restart.getByRole('button', { name: 'Use current' })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await af.click();
+  await expect(page).toHaveURL(simulator.url + '/#/journal?entry=' + task.seq);
+});

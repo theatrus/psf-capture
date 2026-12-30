@@ -314,6 +314,8 @@ fn the_consoles_declarations_match_the_types() {
             PlanMark,
             RigCheckpoint,
             Unfinished,
+            RecoveryTask,
+            InterruptedTask,
             RecoveryPoint,
             RecoveryPhase,
             EquipmentCheck,

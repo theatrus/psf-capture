@@ -2,7 +2,7 @@
 use super::inspect::Query;
 use anyhow::{Context, Result};
 use capture_store::Journal;
-use capture_types::{RecoveryReport, RigCheckpoint, Unfinished};
+use capture_types::{InterruptedTask, RecoveryReport, RecoveryTask, RigCheckpoint, Unfinished};
 use std::path::PathBuf;
 
 #[derive(clap::Args)]
@@ -70,6 +70,29 @@ fn sample(title: &str, p: &RigCheckpoint) {
     }
 }
 
+fn tasks(items: &[InterruptedTask]) {
+    for i in items {
+        let title = match &i.task {
+            RecoveryTask::Autofocus { start_position } => {
+                format!("Autofocus from {start_position}")
+            }
+            RecoveryTask::Centering {} => "Centering".to_owned(),
+            RecoveryTask::Guiding {} => "Guiding".to_owned(),
+            RecoveryTask::Polar { stage } => format!("Polar alignment {stage:?}"),
+            RecoveryTask::Survey { stage } => format!("Survey {stage:?}"),
+            RecoveryTask::Flip { stage } => format!("Flip rehearsal {stage:?}"),
+        };
+        println!(
+            "  #{}  {}  {title}  {}  {}  started {}  unfinished",
+            i.seq,
+            time(i.at_ms),
+            i.camera.0,
+            i.device.0,
+            time(i.started_at_ms)
+        );
+    }
+}
+
 fn unsettled(items: &[Unfinished]) {
     for i in items {
         println!(
@@ -92,7 +115,7 @@ impl Inspect {
             if self.query.json {
                 let value = serde_json::json!({
                     "current":file.current,"pending":file.pending,
-                    "through":file.through,"unfinished":file.unfinished,"truncated":file.truncated,
+                    "through":file.through,"unfinished":file.unfinished,"tasks":file.tasks,"truncated":file.truncated,
                 });
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
@@ -102,6 +125,7 @@ impl Inspect {
                     println!("  {} restarts", pending.restarts);
                 }
                 println!("Journal through #{}", file.through);
+                tasks(&file.tasks);
                 unsettled(&file.unfinished);
                 if file.truncated {
                     println!("Earlier commands omitted");
@@ -128,6 +152,7 @@ impl Inspect {
         }
         if let Some(origin) = &report.origin {
             sample("Previous", &origin.previous);
+            tasks(&origin.tasks);
             unsettled(&origin.interrupted);
         }
         for run in report.runs {

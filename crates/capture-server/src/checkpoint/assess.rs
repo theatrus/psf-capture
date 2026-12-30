@@ -20,6 +20,7 @@ pub(super) fn needs_check(origin: &RecoveryPoint, start: &RigCheckpoint) -> bool
     let p = &origin.previous;
     !p.clean
         || !origin.interrupted.is_empty()
+        || !origin.tasks.is_empty()
         || !p.runs.is_empty()
         || !start.runs.is_empty()
         || p.plan.is_some()
@@ -336,6 +337,20 @@ pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
         if !live.devices.iter().any(|m| m.id == prev.id) {
             report.notes.push(format!("{} removed", prev.name));
         }
+    }
+    for task in &origin.tasks {
+        use capture_types::RecoveryTask;
+        let note = match task.task {
+            RecoveryTask::Autofocus { .. } => "Check focus",
+            RecoveryTask::Centering {} => "Check pointing",
+            RecoveryTask::Polar { .. } => "Check alignment",
+            RecoveryTask::Survey { .. } => "Check survey position",
+            RecoveryTask::Flip { .. } => "Check pier side",
+            // Guiding always acquires and settles a fresh star. A lost
+            // pulse command or suspect position has its own check.
+            RecoveryTask::Guiding {} => continue,
+        };
+        report.notes.push(note.into());
     }
     for pending in &origin.interrupted {
         if pending.action == RigAction::OpenRoof {

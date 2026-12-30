@@ -4,8 +4,8 @@
 
 use super::{Journal, StoreError};
 use capture_types::{
-    JournalEntry, JournalRecord, RecoveryDecision, RecoveryPhase, RecoveryPoint, RigAction,
-    RigCheckpoint, Unfinished,
+    InterruptedTask, JournalEntry, JournalRecord, RecoveryDecision, RecoveryPhase, RecoveryPoint,
+    RecoveryTask, RigAction, RigCheckpoint, Unfinished,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -119,6 +119,99 @@ fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished
     Ok(actions)
 }
 
+/// The control services allow a single task of each kind. Use the indexed
+/// tail of each stream in the original session. A startup that reports a
+/// failed task or is itself interrupted cannot change its last known step.
+fn tasks(db: &Connection, first: u64, before: u64) -> Result<Vec<InterruptedTask>, StoreError> {
+    if first == 0 {
+        return Ok(Vec::new());
+    }
+    let end = db.query_row(
+        "SELECT COALESCE(MIN(seq), ?2) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
+        params![first as i64, before as i64],
+        |r| r.get::<_, i64>(0),
+    )?;
+    let mut last = db.prepare(
+        "SELECT i.seq, i.at_ms, i.record FROM journal i
+         WHERE i.seq = (SELECT MAX(seq) FROM journal WHERE kind=?1 AND seq>=?3 AND seq<?4)
+         AND NOT EXISTS (SELECT 1 FROM journal f WHERE f.kind=?2 AND f.seq>i.seq AND f.seq<?4)",
+    )?;
+    let mut open = Vec::new();
+    for (kind, finished) in [
+        ("autofocus_started", Some("autofocus_finished")),
+        ("guiding_started", Some("guiding_finished")),
+        ("centering_started", Some("centering_finished")),
+        ("polar_alignment", None),
+        ("pointing_survey", None),
+        ("flip_rehearsal", None),
+    ] {
+        let mut rows = last.query(params![kind, finished, first as i64, end])?;
+        let Some(row) = rows.next()? else { continue };
+        let seq = row.get::<_, i64>(0)? as u64;
+        let at_ms = row.get::<_, i64>(1)? as u64;
+        let text: String = row.get(2)?;
+        let record =
+            serde_json::from_str(&text).map_err(|source| StoreError::Decode { seq, source })?;
+        let (camera, device, task, started_at_ms) = match record {
+            JournalRecord::AutofocusStarted {
+                request,
+                focuser,
+                position,
+                ..
+            } => (
+                request.camera,
+                focuser,
+                RecoveryTask::Autofocus {
+                    start_position: position,
+                },
+                at_ms,
+            ),
+            JournalRecord::GuidingStarted { request, mount } => (
+                request.settings.camera,
+                mount,
+                RecoveryTask::Guiding {},
+                at_ms,
+            ),
+            JournalRecord::CenteringStarted { request, mount } => {
+                (request.camera, mount, RecoveryTask::Centering {}, at_ms)
+            }
+            JournalRecord::PolarAlignment { polar } if !polar.stage.ended() => (
+                polar.request.camera,
+                polar.mount,
+                RecoveryTask::Polar { stage: polar.stage },
+                polar.started_at_ms,
+            ),
+            JournalRecord::PointingSurvey { survey } if survey.stage.active() => (
+                survey.request.camera,
+                survey.mount,
+                RecoveryTask::Survey {
+                    stage: survey.stage,
+                },
+                survey.started_at_ms.unwrap_or(at_ms),
+            ),
+            JournalRecord::FlipRehearsal { report } if report.active() => (
+                report.request.camera,
+                report.mount,
+                RecoveryTask::Flip {
+                    stage: report.stage,
+                },
+                report.started_at_ms,
+            ),
+            _ => continue,
+        };
+        open.push(InterruptedTask {
+            seq,
+            at_ms,
+            camera,
+            device,
+            task,
+            started_at_ms,
+        });
+    }
+    open.sort_by_key(|item| std::cmp::Reverse(item.seq));
+    Ok(open)
+}
+
 fn newer(raw: &str, key: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(raw)
         .ok()
@@ -193,6 +286,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
                 previous,
                 restarts: 0,
                 interrupted: Vec::new(),
+                tasks: Vec::new(),
                 incomplete: false,
             })
         });
@@ -204,6 +298,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             previous,
             restarts: 0,
             interrupted: Vec::new(),
+            tasks: Vec::new(),
             incomplete: true,
         });
     }
@@ -224,6 +319,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             previous,
             restarts: 0,
             interrupted: Vec::new(),
+            tasks: Vec::new(),
             incomplete: true,
         });
     }
@@ -240,6 +336,9 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
     missed.truncate(MAX_UNFINISHED);
     point.interrupted = missed;
+    if point.tasks.is_empty() {
+        point.tasks = tasks(db, point.previous.first_seq, sample.first_seq)?;
+    }
     Ok(Some(point))
 }
 
@@ -250,6 +349,7 @@ pub struct CheckpointFile {
     pub pending: Option<RecoveryPoint>,
     pub through: u64,
     pub unfinished: Vec<Unfinished>,
+    pub tasks: Vec<InterruptedTask>,
     pub truncated: bool,
 }
 
@@ -312,6 +412,10 @@ impl Journal {
             .as_ref()
             .map_or(current.first_seq, |p| p.previous.first_seq);
         let mut unfinished = unfinished(&tx, first, before)?;
+        let tasks = match pending.as_ref().map(|p| &p.tasks) {
+            Some(items) if !items.is_empty() => items.clone(),
+            _ => tasks(&tx, first, before)?,
+        };
         let truncated = unfinished.len() > MAX_UNFINISHED;
         unfinished.truncate(MAX_UNFINISHED);
         Ok(Some(CheckpointFile {
@@ -319,6 +423,7 @@ impl Journal {
             pending,
             through,
             unfinished,
+            tasks,
             truncated,
         }))
     }
@@ -499,6 +604,169 @@ mod tests {
         )
         .unwrap()
         .seq
+    }
+
+    #[test]
+    fn between_commands_the_last_open_task_stays_with_the_original_session() {
+        use capture_types::{
+            AutofocusRequest, GuideRequest, GuideSettings, PolarAlignment, PolarRequest, PolarStage,
+        };
+        let db = Journal::in_memory().unwrap();
+        let mut one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        let focus = db
+            .append(
+                None,
+                JournalRecord::AutofocusStarted {
+                    backlash: None,
+                    reason: None,
+                    focuser: DeviceId::new("focus"),
+                    position: 7341,
+                    request: AutofocusRequest {
+                        camera: DeviceId::new("main"),
+                        seconds: 1.,
+                        step: 60,
+                        side: 4,
+                        save: false,
+                    },
+                },
+            )
+            .unwrap();
+        let guide = db
+            .append(
+                None,
+                JournalRecord::GuidingStarted {
+                    request: GuideRequest {
+                        settings: GuideSettings::new(DeviceId::new("guide"), 1.),
+                        recalibrate: false,
+                    },
+                    mount: DeviceId::new("mount"),
+                },
+            )
+            .unwrap();
+        let polar = |stage| {
+            db.append(
+                None,
+                JournalRecord::PolarAlignment {
+                    polar: Box::new(PolarAlignment {
+                        request: PolarRequest {
+                            camera: DeviceId::new("main"),
+                            seconds: 2.,
+                            step_degrees: 5.,
+                        },
+                        mount: DeviceId::new("mount"),
+                        started_at_ms: guide.at_ms,
+                        measured_at_ms: None,
+                        stage,
+                        solves: 0,
+                        before: None,
+                        current: None,
+                    }),
+                },
+            )
+            .unwrap()
+        };
+        polar(PolarStage::Slewing { point: 2 });
+        let latest = polar(PolarStage::Solving { point: 2 });
+        // An idle device and a clean shutdown cannot close an open task.
+        one.clean = true;
+        db.save_checkpoint(&one, false).unwrap();
+        let two = start(&db);
+        // Startup reports the abandoned task before it loads the checkpoint.
+        polar(PolarStage::Failed {
+            reason: "Daemon stopped".into(),
+        });
+        let incident = db.begin_checkpoint(&two).unwrap().unwrap();
+        assert!(incident.interrupted.is_empty());
+        let items = incident.tasks;
+        assert_eq!(
+            items.iter().map(|t| t.seq).collect::<Vec<_>>(),
+            [latest.seq, guide.seq, focus.seq]
+        );
+        assert_eq!(items[0].started_at_ms, guide.at_ms);
+        assert_eq!(items[0].at_ms, latest.at_ms);
+        assert_eq!(items[1].camera.0, "guide");
+        assert_eq!(
+            items[2].task,
+            RecoveryTask::Autofocus {
+                start_position: 7341
+            }
+        );
+        let three = start(&db);
+        let again = db.begin_checkpoint(&three).unwrap().unwrap();
+        assert_eq!(again.tasks, items);
+        db.save_checkpoint(&three, true).unwrap();
+        let four = start(&db);
+        assert!(
+            db.begin_checkpoint(&four)
+                .unwrap()
+                .unwrap()
+                .tasks
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_finished_task_and_a_closed_polar_report_do_not_reopen_review() {
+        use capture_types::{
+            Centering, CenteringRequest, CenteringStage, PolarAlignment, PolarRequest, PolarStage,
+        };
+        let db = Journal::in_memory().unwrap();
+        let one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        let request: CenteringRequest = serde_json::from_str(
+            r#"{"camera":"main","on":{"ra_hours":1,"dec_degrees":3,"seconds":1}}"#,
+        )
+        .unwrap();
+        let mount = DeviceId::new("mount");
+        let at = db
+            .append(
+                None,
+                JournalRecord::CenteringStarted {
+                    request: request.clone(),
+                    mount: mount.clone(),
+                },
+            )
+            .unwrap();
+        let open = tasks(&db.db.lock().unwrap(), one.first_seq, at.seq + 1).unwrap();
+        assert_eq!(open[0].task, RecoveryTask::Centering {});
+        db.append(
+            None,
+            JournalRecord::CenteringFinished {
+                centering: Box::new(Centering {
+                    request,
+                    mount: mount.clone(),
+                    started_at_ms: at.at_ms,
+                    looks: vec![],
+                    stage: CenteringStage::Failed {
+                        reason: "No solution".into(),
+                    },
+                }),
+            },
+        )
+        .unwrap();
+        db.append(
+            None,
+            JournalRecord::PolarAlignment {
+                polar: Box::new(PolarAlignment {
+                    request: PolarRequest {
+                        camera: DeviceId::new("main"),
+                        seconds: 2.,
+                        step_degrees: 5.,
+                    },
+                    mount,
+                    started_at_ms: at.at_ms,
+                    measured_at_ms: None,
+                    stage: PolarStage::Stopped {},
+                    solves: 0,
+                    before: None,
+                    current: None,
+                }),
+            },
+        )
+        .unwrap();
+        let two = start(&db);
+        assert!(db.begin_checkpoint(&two).unwrap().unwrap().tasks.is_empty());
     }
 
     #[test]

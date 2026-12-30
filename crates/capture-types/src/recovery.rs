@@ -201,6 +201,32 @@ pub struct Unfinished {
     pub action: RigAction,
 }
 
+/// A task can be between successful commands when the process stops.
+/// Its last recorded step is evidence, never an instruction to repeat it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecoveryTask {
+    Autofocus { start_position: i32 },
+    Centering {},
+    Guiding {},
+    Polar { stage: crate::PolarStage },
+    Survey { stage: crate::SurveyStage },
+    Flip { stage: crate::FlipStage },
+}
+
+/// Start and latest step use journal time, independent of the heartbeat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InterruptedTask {
+    pub seq: u64,
+    pub at_ms: u64,
+    pub started_at_ms: u64,
+    pub camera: DeviceId,
+    pub device: DeviceId,
+    pub task: RecoveryTask,
+}
+
 /// The last unresolved checkpoint survives another process loss.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -210,6 +236,9 @@ pub struct RecoveryPoint {
     /// A missing or unreadable sample cannot establish equipment identity.
     pub incomplete: bool,
     pub interrupted: Vec<Unfinished>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<InterruptedTask>>", optional))]
+    pub tasks: Vec<InterruptedTask>,
 }
 
 /// Blocked requires a correction. Review requires acceptance of fresh

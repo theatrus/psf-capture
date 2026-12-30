@@ -48,7 +48,7 @@ function Restart({ report }: { report: RecoveryReport }) {
           <strong role="status"><Icon size={17} aria-hidden="true" /> {caption}</strong>
           {(held || report.fault) && reason && <span className="recovery-reason">{reason}</span>}
         </div>
-        {prior && <span className="recovery-seen">Last seen · {when(prior.at_ms)}{prior.at_ms > 0 && report.started_ms >= prior.at_ms ? ' · ' + downtime(prior.at_ms, report.started_ms) + ' gap' : ''}</span>}
+        {prior && <span className="recovery-seen">Last seen · {when(prior.at_ms)}{prior.at_ms > 0 && report.started_ms >= prior.at_ms ? ' · ' + downtime(prior.at_ms, report.started_ms) + '\u00a0gap' : ''}</span>}
         {last && <Link to={'/run?capture=' + last.issued}>Last frame</Link>}
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Collapse' : held ? 'Review' : 'Details'} <ChevronDown size={15} aria-hidden="true" />

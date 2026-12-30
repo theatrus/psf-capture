@@ -367,6 +367,16 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
             run.stage.ended() || matches!(run.stage, capture_types::ExposureStage::Paused { .. })
         }
         JournalRecord::Automation { .. }
+        | JournalRecord::ConnectionChanged { .. }
+        | JournalRecord::AutofocusStarted { .. }
+        | JournalRecord::AutofocusFinished { .. }
+        | JournalRecord::CenteringStarted { .. }
+        | JournalRecord::CenteringFinished { .. }
+        | JournalRecord::GuidingStarted { .. }
+        | JournalRecord::GuidingFinished { .. }
+        | JournalRecord::PolarAlignment { .. }
+        | JournalRecord::PointingSurvey { .. }
+        | JournalRecord::FlipRehearsal { .. }
         | JournalRecord::DeviceReserved { .. }
         | JournalRecord::DeviceReleased { .. }
         | JournalRecord::PlanPaused { .. }

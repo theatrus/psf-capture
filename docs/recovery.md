@@ -35,6 +35,15 @@ Closing the tab, signing out and restarting Capture leave the hold in place.
   one-minute delay if **Resume after restart** is enabled and all checks
   pass. A failed check or a review pauses it. Stop the plan before servicing
   the rig. The [night and restart limits](design/psf-capture.md) still apply.
+- Interrupted autofocus, centering, polar alignment, surveys and flip
+  rehearsals require review, even between commands. Select the interruption
+  to see its journal entry. Verify focus against the starting position and
+  check the mount reference and pier side before choosing **Use current**.
+  Restart the task explicitly if still needed. Capture never moves back to
+  the previous focus position on its own during recovery.
+- A guiding interruption alone can pass the equipment checks. A managed
+  session that needs guiding must acquire a star and settle again. Check
+  any unconfirmed pulse or suspect mount position first.
 - Safety, automation holds and mount limits apply independently. Reservations,
   overrides and temporary rule pauses expire. An accepted restart does
   not authorize a roof opening or clear a lost mount position.
@@ -89,9 +98,10 @@ equipment identities and sky coordinates.
 The journal commits commands and receipts independently. A single transaction
 replaces the rig sample when new journal activity is observed, normally
 within a second, and at least every 15 seconds while idle. Pauses, ends,
-equipment holds, reservations and selected safety events request an
-immediate sample. A failed boot before the first sample still counts as a
-restart once the journal records startup. Only a completed
+device connection changes, task starts and finishes, equipment holds,
+reservations and selected safety events request an immediate sample. A
+failed boot before the first sample still counts as a restart once the
+journal records startup. Only a completed
 shutdown with released devices marks a session clean. A restart preserves
 the original evidence until the decision and new baseline commit together.
 Capture retains damaged samples separately and refuses newer formats.
@@ -107,6 +117,6 @@ failed checkpoint with the browser closed.
 
 Run `python tools/check_restart.py --binary target/debug/psf-capture`
 after building. The test uses a disposable simulator folder and kills the
-daemon twice. It checks receipts, offline inspection, stale decisions,
+daemon twice. It checks receipts, an autofocus move, a survey step, offline inspection, stale decisions,
 manual resume, a 16-minute gap and a backward clock. For a host reboot, use the
 [attended bench checklist](bench.md#restart).

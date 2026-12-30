@@ -1309,6 +1309,9 @@ Every run follows the loop above until dawn.
 - **A restart.** The plan in `director.json` keeps its start, night and
   site. An active plan can continue after a minute if the
   [restart checks](../recovery.md) and the usual start checks pass.
+  An interrupted focus sweep, centering, alignment, survey or flip rehearsal
+  requires review, including the interval between commands. The journal
+  retains the interrupted task and its time through repeated restarts.
   A restart that needs review pauses the plan. Accepting current readings
   leaves that pause in place. Frames saved before the crash count once.
   - Up to an hour after dawn it sees the plan to its end, which parks the

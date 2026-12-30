@@ -2719,13 +2719,24 @@ export type RigCheckpoint = { version: number, session: string, setup: string, f
 export type Unfinished = { issued: number, at_ms: number, device: string, action: RigAction, };
 
 /**
+ * A task can be between successful commands when the process stops.
+ * Its last recorded step is evidence, never an instruction to repeat it.
+ */
+export type RecoveryTask = { "kind": "autofocus", start_position: number, } | { "kind": "centering", } | { "kind": "guiding", } | { "kind": "polar", stage: PolarStage, } | { "kind": "survey", stage: SurveyStage, } | { "kind": "flip", stage: FlipStage, };
+
+/**
+ * Start and latest step use journal time, independent of the heartbeat.
+ */
+export type InterruptedTask = { seq: number, at_ms: number, started_at_ms: number, camera: DeviceId, device: DeviceId, task: RecoveryTask, };
+
+/**
  * The last unresolved checkpoint survives another process loss.
  */
 export type RecoveryPoint = { previous: RigCheckpoint, restarts: number,
 /**
  * A missing or unreadable sample cannot establish equipment identity.
  */
-incomplete: boolean, interrupted: Array<Unfinished>, };
+incomplete: boolean, interrupted: Array<Unfinished>, tasks?: Array<InterruptedTask>, };
 
 /**
  * Blocked requires a correction. Review requires acceptance of fresh
