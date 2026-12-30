@@ -156,3 +156,6 @@ seiza-core.opt-level = 3
 seiza-fits.opt-level = 3
 # Registration runs on the separate, low-priority preview worker.
 seiza-stacking.opt-level = 3
+# Camera and guide thumbnails have fixed render deadlines even in dev.
+seiza-stretch.opt-level = 3
+image.opt-level = 3

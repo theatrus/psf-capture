@@ -1692,3 +1692,41 @@ test('retry a failed XISF save while paused and resume with one receipt', async 
   expect(files[1].record.issued).toBe(saved.record.issued);
   expect(files[0].record.frame.run_frame[1]).toBe(2);
 });
+
+test('retry the guide image without another exposure or pulse', async ({ page, simulator, request }) => {
+  const api = simulator.url + '/api/v1';
+  const viewer = page.getByRole('region', { name: 'Guide frame' });
+  const image = viewer.getByRole('img', { name: /^Guide frame #/ });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const camera = async () => (await (await request.get(api + '/devices/guide-camera')).json()).data.state;
+  const sent: string[] = [];
+  page.on('request', r => { if (r.method() === 'POST') sent.push(r.url()); });
+  let failing = false;
+  const failure = { success: false, data: null, error: 'The image worker did not finish within 10 s', code: 'internal' };
+  await page.route('**/api/v1/guiding/star/*', route => failing ?
+    route.fulfill({ status: 500, json: failure }) : route.continue());
+  await page.goto(simulator.url + '/#/guiding');
+  await page.getByLabel('Guide exposure (s)').fill('0.5');
+  await button('Loop').click();
+  await expect(viewer.getByText('Candidate', { exact: true })).toBeVisible({ timeout: 30_000 });
+  failing = true;
+  await expect(viewer.getByText('Preview timed out')).toBeVisible();
+  await expect(viewer.getByText('Candidate', { exact: true })).toHaveCount(0);
+  await expect(viewer.getByText('Last frame')).toBeVisible();
+  await expect(image).toBeVisible();
+  const first = (await camera()).last_frame.sequence;
+  await expect.poll(async () => (await camera()).last_frame.sequence).toBeGreaterThan(first);
+  await button('End loop').click();
+  await expect(button('Loop')).toBeEnabled();
+  const last = (await camera()).last_frame.sequence;
+  const count = sent.length;
+  await expect(viewer.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  failing = false;
+  await viewer.getByRole('button', { name: 'Retry' }).click();
+  await expect(image).toHaveAttribute('alt', 'Guide frame #' + last);
+  await expect(viewer.getByText('Candidate', { exact: true })).toBeVisible();
+  await expect(viewer.getByText('Preview timed out')).toHaveCount(0);
+  expect((await camera()).last_frame.sequence).toBe(last);
+  expect(sent).toHaveLength(count);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

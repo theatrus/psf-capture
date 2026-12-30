@@ -1832,6 +1832,29 @@ button.run-access {
 }
 .guiding .guide-form .row:has(.primary) button { flex: 1 0 auto; }
 .guiding .star-panel { overflow: hidden; display: grid; gap: .8rem; container-type: inline-size; }
+.star-display { position: relative; }
+.star-display > .guide-failure {
+  position: absolute;
+  z-index: 1;
+  bottom: .5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 1rem);
+  background: var(--color-bg-secondary);
+}
+.guide-failure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-inline: .6rem;
+  gap: .5rem;
+  color: var(--color-primary);
+  background: var(--color-primary-alpha-10);
+  border-radius: .35rem;
+  overflow-wrap: anywhere;
+}
 .star-title, .star-profile > div {
   display: flex;
   gap: .45rem;

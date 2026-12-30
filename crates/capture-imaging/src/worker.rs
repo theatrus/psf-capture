@@ -88,12 +88,19 @@ enum Request {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Analyse,
+    Preview,
+    Stack,
+}
+
 /// Measures and solves frames in a worker process.
 pub struct Worker {
     program: PathBuf,
     arguments: Vec<OsString>,
     deadline: Deadline,
-    stacking: bool,
+    work: Work,
     running: Option<Running>,
     scale: Option<MeasuredScale>,
 }
@@ -112,9 +119,18 @@ impl Worker {
             program,
             arguments,
             deadline,
-            stacking: false,
+            work: Work::Analyse,
             running: None,
             scale: None,
+        }
+    }
+
+    /// A renderer owns a small pool. Two simultaneous preview requests
+    /// should not each start a thread per core on top of analysis.
+    pub fn for_preview(program: PathBuf) -> Self {
+        Self {
+            work: Work::Preview,
+            ..Self::new(program, vec!["worker".into()], Deadline::default())
         }
     }
 
@@ -122,7 +138,7 @@ impl Worker {
     /// can run alongside guiding, focus and the regular preview workers.
     pub fn for_stack(program: PathBuf) -> Self {
         Self {
-            stacking: true,
+            work: Work::Stack,
             ..Self::new(program, vec!["worker".into()], Deadline::default())
         }
     }
@@ -135,7 +151,7 @@ impl Worker {
 
     fn start(&self) -> Result<Running> {
         let mut command = Command::new(&self.program);
-        if self.stacking {
+        if self.work != Work::Analyse {
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
             let threads = std::env::var("RAYON_NUM_THREADS")
                 .ok()
@@ -246,7 +262,7 @@ impl Worker {
                 self.running = Some(running);
                 result
             }
-            _ if late && self.stacking => {
+            _ if late && self.work == Work::Stack => {
                 tracing::warn!(seconds = within.as_secs_f64(), "Stack worker timed out");
                 Err("Stack timed out".into())
             }
@@ -284,7 +300,7 @@ impl Worker {
         // The first reference includes the cold start of a low-priority
         // child and its thread pool. Bound it separately from later frames.
         let mut within = self.within(frame);
-        if self.stacking && expected == 0 {
+        if self.work == Work::Stack && expected == 0 {
             within += self.deadline.base;
         }
         self.ask(running, &request, &frame.pixels, within, reply)

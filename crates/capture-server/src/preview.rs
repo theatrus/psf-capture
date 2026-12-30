@@ -3,7 +3,7 @@
 
 use capture_device::Frame;
 pub use capture_imaging::preview::{MAX_SIDE, View};
-use capture_imaging::worker::{Deadline, Worker};
+use capture_imaging::worker::Worker;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -15,9 +15,7 @@ pub struct Renderer(Option<Worker>);
 impl Pool {
     pub fn new(program: Option<PathBuf>) -> Self {
         Self(std::array::from_fn(|_| {
-            let worker = program
-                .as_ref()
-                .map(|path| Worker::new(path.clone(), vec!["worker".into()], Deadline::default()));
+            let worker = program.clone().map(Worker::for_preview);
             Arc::new(Mutex::new(Renderer(worker)))
         }))
     }

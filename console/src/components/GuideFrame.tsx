@@ -14,6 +14,7 @@ const labels: Record<StarSource, string> = {
 function useGuideView(camera: string, version: string) {
   const [view, setView] = useState<GuideView>();
   const [failure, setFailure] = useState('');
+  const [waiting, setWaiting] = useState(false);
   const refresh = useRef<() => void>(() => {});
   useEffect(() => {
     const controller = new AbortController();
@@ -27,15 +28,36 @@ function useGuideView(camera: string, version: string) {
       const read = async () => {
         do {
           again = false;
-          try {
-            const next = await guideView(camera, signal);
-            if (!signal.aborted && next.camera === camera && next.frame.sequence >= previous) {
-              previous = next.frame.sequence;
-              setView(next);
-              setFailure('');
+          // The daemon bounds rendering. A dropped HTTP reply must also
+          // release the viewer so it can request a newer frame.
+          const request = new AbortController();
+          const cancel = () => request.abort();
+          signal.addEventListener('abort', cancel, { once: true });
+          const deadline = window.setTimeout(cancel, 60_000);
+          const slow = window.setTimeout(() => {
+            if (!signal.aborted) {
+              setFailure('Preview delayed');
+              setWaiting(true);
             }
+          }, 2000);
+          try {
+            const next = await guideView(camera, request.signal);
+            if (signal.aborted) return;
+            if (next.camera !== camera || next.frame.sequence < previous) throw Error('Preview unavailable');
+            previous = next.frame.sequence;
+            setView(next);
+            setFailure('');
           } catch (e) {
-            if (!signal.aborted) setFailure(e instanceof Error ? e.message : 'Preview unavailable');
+            if (!signal.aborted) {
+              const message = e instanceof Error ? e.message : 'Preview unavailable';
+              setFailure(request.signal.aborted || /timed out|did not finish within/i.test(message)
+                ? 'Preview timed out' : message);
+            }
+          } finally {
+            signal.removeEventListener('abort', cancel);
+            window.clearTimeout(deadline);
+            window.clearTimeout(slow);
+            if (!signal.aborted) setWaiting(false);
           }
         } while (again && !signal.aborted);
         reading = false;
@@ -45,7 +67,7 @@ function useGuideView(camera: string, version: string) {
     return () => controller.abort();
   }, [camera]);
   useEffect(() => { refresh.current(); }, [camera, version]);
-  return { view, failure };
+  return { view, failure, waiting, retry: () => { setWaiting(true); refresh.current(); } };
 }
 
 function Profile({ star }: { star: GuideStar }) {
@@ -80,18 +102,25 @@ function Profile({ star }: { star: GuideStar }) {
 }
 
 function Image({ camera, version }: { camera: string; version: string }) {
-  const { view, failure } = useGuideView(camera, version);
-  if (failure || !view) return <p className="empty">{failure || 'Loading…'}</p>;
+  const { view, failure, waiting, retry } = useGuideView(camera, version);
+  const problem = failure && <div className="guide-failure">
+    <span role="status">{failure}</span>
+    <button type="button" onClick={retry} disabled={waiting}>Retry</button>
+  </div>;
+  if (!view) return <div className="star-empty">{problem || 'Loading…'}</div>;
   const { frame, source, star } = view;
   return (
     <>
       <div className="star-title">
-        <strong className={source === 'lost' || star?.saturated ? 'attention' : ''}>
-          {source === 'candidate' && !star ? 'No star' : labels[source]}{star?.saturated && ' · Saturated'}
-        </strong>
+        {failure ? <strong className="attention">Last frame</strong> : (
+          <strong className={source === 'lost' || star?.saturated ? 'attention' : ''}>
+            {source === 'candidate' && !star ? 'No star' : labels[source]}{star?.saturated && ' · Saturated'}
+          </strong>
+        )}
         <span>#{frame.sequence} · {frame.exposure_seconds} s · {new Date(frame.started_at_ms).toLocaleTimeString()}</span>
       </div>
       <div className="star-display">
+        {problem}
         <div className="guide-view" style={{ width: `min(100%, ${40 * frame.width / frame.height}dvh)` }}>
           <img src={`data:image/jpeg;base64,${view.image}`} alt={`Guide frame #${frame.sequence}`}
             width={frame.width} height={frame.height} />

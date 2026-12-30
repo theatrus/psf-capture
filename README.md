@@ -956,6 +956,9 @@ curl -X POST http://127.0.0.1:7340/api/v1/guiding/stop
 - Use [Guiding Assistant](docs/guide-assistant.md) from pause to
   measure drift, fast motion and optional Dec backlash. A two-minute
   sample adds suggested settings. Review them before making changes.
+- **Last frame** marks an older guide preview when rendering is delayed.
+  **Retry** reads the latest available image without taking an exposure
+  or sending a pulse. A fresh preview restores the current star status.
 - To correct hot pixels, [build guide darks](docs/guide-darks.md).
   Cover the guide camera, take the stack, then uncover it. Review the
   master and choose **Dark** or **Defects**. New masters start **Off**.
