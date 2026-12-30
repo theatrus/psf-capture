@@ -1279,6 +1279,31 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeEnabled();
   });
 
+  it('keeps a partial controller setup visible in Run with only stops on Mount', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const reason = 'Mount setup interrupted. Reconnect with tracking stopped';
+    const stuck = (slewing: boolean): DeviceSummary => ({ ...mount, backend: 'regain',
+      connection: { state: 'faulted', reason },
+      state: { ...mount.state, position_state: 'unknown', fault: reason, tracking: true,
+        slewing, sidereal_zero_ms: null } as DeviceSummary['state'] });
+    open('/run', [main, stuck(true)]);
+    const link = screen.getByRole('link', { name: 'Check mount' });
+    expect(link.closest('.run-status')).toHaveTextContent('Mount fault');
+    await userEvent.click(link);
+    const card = within(await screen.findByRole('region', { name: 'The mount' }));
+    expect(card.getByText(reason)).toBeInTheDocument();
+    expect(card.getByRole('status')).not.toHaveTextContent('Homing');
+    expect(screen.queryByRole('button', { name: /Find home|Slew|Confirm position|Park/ })).toBeNull();
+    await userEvent.click(card.getByRole('button', { name: 'Abort' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"abort"}' }));
+    send({ type: 'device', device: stuck(false) });
+    await userEvent.click(card.getByRole('button', { name: 'Stop tracking' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"tracking","enabled":false}' }));
+  });
+
   it('shows a bridge interruption in Run and confirms it only after three stopped samples', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

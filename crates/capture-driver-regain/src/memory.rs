@@ -174,3 +174,84 @@ impl Memory {
         Ok(())
     }
 }
+
+// This records a successful response to both commands. It is not an
+// independent measurement of controller time. An incomplete pair must
+// survive a lost worker, daemon or computer.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct SetupStamp {
+    profile: String,
+    latitude: f64,
+    longitude: f64,
+    at_ms: u64,
+    accepted: bool,
+}
+
+impl Memory {
+    fn site_path(&self) -> PathBuf {
+        let mut name = self.state.as_os_str().to_owned();
+        name.push(".site");
+        name.into()
+    }
+
+    fn setup(&self) -> Result<Option<SetupStamp>> {
+        let path = self.site_path();
+        if !regular(&path)? {
+            return Ok(None);
+        }
+        let saved: SetupStamp =
+            serde_json::from_slice(&fs::read(path)?).context("Check the mount site file")?;
+        ensure!(
+            saved.profile == self.profile,
+            "Mount site belongs to another connection"
+        );
+        ensure!(
+            saved.at_ms <= capture_device::frame::now_ms(),
+            "Check the computer clock"
+        );
+        Ok(Some(saved))
+    }
+
+    pub(crate) fn check_setup(&self, site: regain_mount::Site) -> Result<()> {
+        let saved = self
+            .setup()?
+            .context("Set mount site and time with tracking stopped")?;
+        ensure!(
+            saved.accepted,
+            "Mount setup interrupted. Reconnect with tracking stopped"
+        );
+        ensure!(
+            (saved.latitude - site.latitude).abs() < 1e-9
+                && (saved.longitude - site.longitude).abs() < 1e-9,
+            "Site changed. Reconnect with tracking stopped"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn record_setup(&self, site: regain_mount::Site, accepted: bool) -> Result<()> {
+        self.check_binding()?;
+        self.setup()?;
+        let path = self.site_path();
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(
+            &mut temp,
+            &SetupStamp {
+                profile: self.profile.clone(),
+                at_ms: capture_device::frame::now_ms(),
+                latitude: site.latitude,
+                longitude: site.longitude,
+                accepted,
+            },
+        )?;
+        temp.as_file().sync_all()?;
+        temp.persist(&path).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+}

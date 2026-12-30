@@ -295,10 +295,20 @@ impl Parts {
             rig.set_mount_profile(&mount_profile(mount)?);
             let driver: Box<dyn Driver> = match &mount.connection {
                 MountConnection::Driver { driver } => bridge_mount(driver, mount)?,
-                _ => Box::new(WorkerMount::new(
-                    workers.as_ref().context("Missing mount worker")?,
-                    mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
-                )),
+                _ => Box::new(
+                    WorkerMount::new(
+                        workers.as_ref().context("Missing mount worker")?,
+                        mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
+                    )
+                    .with_clock_floor(
+                        self.journal
+                            .mount_clock_floor()
+                            .map_err(|e| {
+                                tracing::error!(%e, "cannot verify clock before mount setup");
+                            })
+                            .ok(),
+                    ),
+                ),
             };
             let network = match &mount.connection {
                 MountConnection::Driver { driver } => driver.network(),

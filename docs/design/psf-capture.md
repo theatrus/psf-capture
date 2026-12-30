@@ -405,6 +405,10 @@ slewing together for over an hour.
   tracking, check the physical position and confirm after three consistent
   readings. Confirmation reads the controller again without changing it.
   The watchdog checks this record and the home record before using park.
+- [Native position memory and controller setup](../mount-drivers.md#mount-memory)
+  belong to a single connection. The daemon and watchdog keep stop
+  commands available through a failed site or time setup. An unconfirmed
+  change blocks recovery motion and park until a successful idle setup.
 - Mount health is healthy, unhealthy or unknown, from three samples a
   second apart. Unknown is not treated as either of the others.
 - A sync comes only from a solve, within a bound. **Center** corrects by

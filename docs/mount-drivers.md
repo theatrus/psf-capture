@@ -27,7 +27,8 @@ different file. Verify the mount again if you replace the controller at
 the same address.
 
 - Keep `mount-<make>-<connection>.json` and the adjacent `.connection`
-  file together. Older `mount-<make>.json` files stay untouched.
+  file together. Keep the `.site` record with them where present. Older
+  `mount-<make>.json` files stay untouched.
 - Start with **Find home** on a sensor-equipped mount or check the
   physical position independently before **Confirm position**. A new or
   missing file starts at **Unknown** unless the mount reports absolute
@@ -39,6 +40,27 @@ the same address.
 - `--mount-state FILE` selects a dedicated file. Use a fresh path for a
   different mount, an unbound older file or a simulator. A simulated
   mount uses no file by default.
+
+## Site and clock
+
+Native controllers that accept both site and time receive the configured
+site and computer time while stopped. Capture saves the pending change
+before sending either command. The adjacent `.site` file records the
+connection, location, time and whether both commands were acknowledged.
+An acknowledgement alone cannot measure the controller's clock error.
+
+* Capture leaves a moving or tracking controller alone. A matching,
+  completed setup is required to keep using it.
+* A computer clock behind the restart record, a failed journal read or
+  two failed setup attempts can leave the mount on hold. Use **Run →
+  Check mount**. Choose **Abort** for a slew, then **Stop tracking**.
+  Check the controller, site, computer clock and data disk. Reconnect
+  with the mount stopped and review the restart before continuing.
+* A watchdog connection never sets the clock. It checks the same site
+  record before using park. A stop on a broken link uses this path too.
+
+Self-timed mounts such as 10Micron keep their own site and time. ASCOM
+and INDI also leave these settings to their driver.
 
 ## Verify position
 

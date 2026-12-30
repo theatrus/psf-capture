@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { DeviceSummary, MountState } from '../api/types';
 import { useCommand } from '../hooks/useCommand';
-import { homeBlocked } from '../home';
+import { homeBlocked, mountFault } from '../home';
 import CommandError from './CommandError';
 
 type Way = 'find_home' | 'set_home' | 'confirm_position';
@@ -45,6 +45,14 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
     setAsked(null);
     void send({ command });
   };
+  if (mountFault(device)) {
+    return <>
+      {state.tracking && state.controls?.track !== false &&
+        <button type="button" disabled={busy || slewing}
+          onClick={() => void send({ command: 'tracking', enabled: false })}>Stop tracking</button>}
+      <CommandError failure={failure} />
+    </>;
+  }
   if (device.position_check) {
     const ready = device.position_check.readings === 3 && !slewing && !state.tracking
       && device.connection.state === 'connected' && !checking && !busy;

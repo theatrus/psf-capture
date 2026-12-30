@@ -646,6 +646,30 @@ impl Journal {
         .transpose()
     }
 
+    /// Earliest plausible host time before a newly opened mount can be
+    /// given the clock. The previous checkpoint can be newer than any
+    /// journal entry. Include late writes and any unresolved earlier boot.
+    pub fn mount_clock_floor(&self) -> Result<u64, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let ceiling: i64 = db.query_row(
+            "WITH sample AS (
+                 SELECT current, pending FROM rig_checkpoint WHERE id = 1
+             )
+             SELECT max(
+                 coalesce((SELECT json_extract(current, '$.at_ms') FROM sample), 0),
+                 coalesce((SELECT json_extract(pending, '$.previous.at_ms') FROM sample), 0),
+                 coalesce((SELECT json_extract(pending, '$.last_write.latest_ms') FROM sample), 0),
+                 coalesce((SELECT json_extract(pending, '$.last_write.at_ms') FROM sample), 0),
+                 coalesce((SELECT json_extract(pending, '$.interrupted_start.latest_ms') FROM sample), 0),
+                 coalesce((SELECT max(at_ms) FROM journal WHERE seq >= coalesce(
+                     (SELECT json_extract(current, '$.through') FROM sample), 0)), 0)
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(ceiling as u64)
+    }
+
     /// For local diagnostics. Read the current heartbeat without opening
     /// a new session or acknowledging an interrupted operation.
     pub fn last_checkpoint(&self) -> Result<Option<RigCheckpoint>, StoreError> {
@@ -690,6 +714,30 @@ mod tests {
             runs: vec![],
             plan: None,
         }
+    }
+
+    #[test]
+    fn a_mount_cannot_take_a_clock_earlier_than_a_sample_or_late_event() {
+        let db = Journal::in_memory().unwrap();
+        assert_eq!(db.mount_clock_floor().unwrap(), 0);
+        let mut sample = start(&db);
+        let later = sample.at_ms + 60_000;
+        sample.at_ms = later;
+        db.begin_checkpoint(&sample).unwrap();
+        assert_eq!(db.mount_clock_floor().unwrap(), later);
+        let issued = issue(&db, &DeviceId::new("camera"));
+        db.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE journal SET at_ms=?1 WHERE seq=?2",
+                [(later + 10) as i64, issued as i64],
+            )
+            .unwrap();
+        let another = start(&db);
+        assert_eq!(db.mount_clock_floor().unwrap(), later + 10);
+        db.begin_checkpoint(&another).unwrap();
+        assert_eq!(db.mount_clock_floor().unwrap(), later + 10);
     }
 
     fn issue(db: &Journal, camera: &DeviceId) -> u64 {

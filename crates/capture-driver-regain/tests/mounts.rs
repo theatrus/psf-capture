@@ -19,6 +19,10 @@ const HERE: Site = Site {
 };
 
 fn rig_with(selection: MountSelection) -> Rig {
+    rig_with_time(selection, Some(0))
+}
+
+fn rig_with_time(selection: MountSelection, floor: Option<u64>) -> Rig {
     let backend = match selection.address {
         MountAddress::Simulation => capture_types::Backend::Simulator,
         _ => capture_types::Backend::Regain,
@@ -28,7 +32,7 @@ fn rig_with(selection: MountSelection) -> Rig {
     let mut rig = Rig::in_memory().unwrap();
     rig.add(
         DeviceId::new("mount"),
-        Box::new(WorkerMount::new(&workers, selection)),
+        Box::new(WorkerMount::new(&workers, selection).with_clock_floor(floor)),
         OwnerConfig {
             poll_interval: Duration::from_millis(50),
             command_deadline: Duration::from_secs(30),
@@ -40,13 +44,17 @@ fn rig_with(selection: MountSelection) -> Rig {
 }
 
 fn over_tcp(fake: &FakeMount, state: &Path) -> Rig {
-    rig_with(MountSelection {
+    rig_with(tcp(fake, state))
+}
+
+fn tcp(fake: &FakeMount, state: &Path) -> MountSelection {
+    MountSelection {
         make: MountMake::Ioptron,
         address: MountAddress::Tcp(fake.address.to_string()),
         baud: None,
         site: HERE,
         state: Some(state.into()),
-    })
+    }
 }
 
 fn connection(rig: &Rig) -> Connection {
@@ -353,4 +361,108 @@ async fn a_different_mount_or_damaged_record_allows_only_stops() {
     })
     .await;
     assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+fn no_setup(heard: Vec<String>) {
+    assert!(
+        !heard.iter().any(|cmd| [":SLO", ":SLA", ":SUT", ":SG"]
+            .iter()
+            .any(|prefix| cmd.starts_with(prefix))),
+        "{heard:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn partial_site_setup_survives_a_worker_restart_and_watchdog() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("mount.json");
+    let site = folder.path().join("mount.json.site");
+    let accepted = || {
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&site).unwrap()).unwrap()["accepted"].as_bool().unwrap()
+    };
+    let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    // Establish a valid reference and setting before the interruption.
+    let rig = over_tcp(&fake, &state);
+    until(&rig, "first", |_| true).await;
+    send(&rig, DeviceCommand::ConfirmPosition {}).await.unwrap();
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert!(accepted());
+    fake.heard();
+
+    fake.refuse_time(true);
+    let rig = over_tcp(&fake, &state);
+    held(&rig, "Site or time failed").await;
+    assert_eq!(
+        fake.heard()
+            .iter()
+            .filter(|c| c.starts_with(":SUT"))
+            .count(),
+        2
+    );
+    stops_only(&rig).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert!(!accepted());
+
+    // The watchdog opens a read/stop link. A known axis position by
+    // itself cannot stand in for an acknowledged controller setup.
+    let selected = tcp(&fake, &state);
+    tokio::task::spawn_blocking(move || {
+        use capture_device::{Driver, Interrupt};
+        let worker = Path::new(env!("CARGO_BIN_EXE_regain-device"));
+        let workers = Workers::new(worker.parent().unwrap(), false).unwrap();
+        let mut mount = capture_driver_regain::recovery_mount(&workers, &selected).unwrap();
+        let DeviceState::Mount(snapshot) = mount.state().unwrap() else {
+            panic!()
+        };
+        assert_eq!(snapshot.position_state, PositionState::Unknown);
+        assert!(snapshot.fault.unwrap().contains("setup interrupted"));
+        let stop = Interrupt::default();
+        assert!(mount.command(&DeviceCommand::Park {}, &stop).is_err());
+        mount.command(&DeviceCommand::Abort {}, &stop).unwrap();
+        mount.close();
+    })
+    .await
+    .unwrap();
+    no_setup(fake.heard());
+
+    fake.refuse_time(false);
+    fake.mount(|m| m.tracking = true);
+    let rig = over_tcp(&fake, &state);
+    held(&rig, "setup interrupted").await;
+    stops_only(&rig).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    no_setup(fake.heard());
+    assert!(!accepted());
+    let rig = over_tcp(&fake, &state);
+    until(&rig, "complete setup", |m| {
+        m.position_state == PositionState::Assumed
+    })
+    .await;
+    assert!(accepted());
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    fake.heard();
+
+    // A new location invalidates this proof while the controller tracks.
+    let mut changed = tcp(&fake, &state);
+    changed.site.longitude += 1.0;
+    fake.mount(|m| m.tracking = true);
+    let rig = rig_with(changed);
+    held(&rig, "Site changed").await;
+    stops_only(&rig).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    no_setup(fake.heard());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clock_rollback_prevents_any_site_or_time_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mount.json");
+    let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    for floor in [None, Some(capture_device::frame::now_ms() + 60_000)] {
+        let rig = rig_with_time(tcp(&fake, &path), floor);
+        held(&rig, "Check computer clock").await;
+        stops_only(&rig).await;
+        assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+        no_setup(fake.heard());
+    }
 }

@@ -12,6 +12,7 @@
 //! no command is ever sent twice, except a stop.
 
 use crate::Workers;
+use crate::memory::Memory;
 use crate::mount::RegainMount;
 use crate::worker::{Retry, start};
 use anyhow::{Context, Result};
@@ -33,8 +34,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request may take. regain ends an exchange with the mount
 /// after 3 s at most, and a request has a few.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-/// How often a mount may refuse the site and time before it is used
-/// without them.
+/// How often to try before keeping a stop-only connection.
 const REFUSALS: u32 = 2;
 /// regain's simulated mounts start at this sidereal time, whatever the
 /// clock says. The Sky-Watcher's goes by the clock.
@@ -296,28 +296,64 @@ impl Mount for Remote {
     }
 }
 
-/// Tells a mount where it stands and what time it is.
-///
-/// Only one that needs both: a mount that keeps its own clock (10Micron)
-/// keeps its own site too, and may hold a pointing model made with it. And
-/// only one that stands still, since a new time shifts the right ascension
-/// it reports, under a run or guiding that goes on.
-fn tell_site_and_time(mount: &mut Remote, site: Site) -> Result<()> {
+/// Only controllers that take both values. A self-timed mount with a
+/// pointing model keeps its reference. Never shift coordinates during
+/// motion. Keep a stop-only link when a moving controller cannot be
+/// matched to a completed site and time update.
+fn needs_setup(mount: &Remote) -> bool {
     let can = mount.capabilities();
-    if !(can.set_site && can.set_time) {
-        return Ok(());
+    can.set_site && can.set_time
+}
+
+fn tell_site_and_time(
+    mount: &mut Remote,
+    site: Site,
+    file: Option<&Memory>,
+    floor_ms: Option<u64>,
+) -> Result<Option<String>> {
+    if !needs_setup(mount) {
+        return Ok(None);
+    }
+    let at_ms = capture_device::frame::now_ms();
+    if floor_ms.is_none_or(|minimum| at_ms < minimum) {
+        return Ok(Some("Check computer clock and journal. Reconnect".into()));
     }
     let now = mount.status()?;
     if now.tracking || now.slewing {
-        tracing::info!("the mount is moving, so it keeps the site and time it has");
-        return Ok(());
+        if let Some(file) = file
+            && let Err(e) = file.check_setup(site)
+        {
+            return Ok(Some(format!("{e:#}")));
+        }
+        return Ok(None);
+    }
+    if let Some(file) = file {
+        file.record_setup(site, false)?;
     }
     mount.set_site(site)?;
-    // it takes whole seconds, and half of one is 7.5" of right ascension
+    // The controller accepts whole seconds. Align the write with a second
+    // boundary, but check motion again before trying to adjust its clock.
+    let now = mount.status()?;
+    if now.tracking || now.slewing {
+        return Ok(Some(
+            "Mount moved during setup. Stop tracking and reconnect".into(),
+        ));
+    }
     let next = since_1970().as_secs() + 1;
-    std::thread::sleep(Duration::from_secs(next).saturating_sub(since_1970()));
+    let wait = Duration::from_secs(next).saturating_sub(since_1970());
+    anyhow::ensure!(wait <= Duration::from_secs(1), "Check computer clock");
+    std::thread::sleep(wait);
+    let actual = since_1970().as_secs();
+    anyhow::ensure!(
+        actual == next && capture_device::frame::now_ms() >= at_ms,
+        "Check computer clock"
+    );
     let offset = f64::from(chrono::Local::now().offset().local_minus_utc()) / 3600.0;
-    mount.set_time(i64::try_from(next)?, offset)
+    mount.set_time(i64::try_from(actual)?, offset)?;
+    if let Some(file) = file {
+        file.record_setup(site, true)?;
+    }
+    Ok(None)
 }
 
 /// An inaccessible or mismatched file cannot disable stops. Keep it out
@@ -325,7 +361,7 @@ fn tell_site_and_time(mount: &mut Remote, site: Site) -> Result<()> {
 fn guarded_link(
     workers: &Workers,
     selection: &MountSelection,
-) -> Result<(Remote, Result<Option<crate::memory::Memory>>)> {
+) -> Result<(Remote, Result<Option<Memory>>)> {
     let memory = selection.bind().context("Check mount memory");
     let mut connection = selection.clone();
     if memory.is_err() {
@@ -338,6 +374,14 @@ fn guarded_link(
 /// One connection, no retries or motion at open.
 pub fn recovery_mount(workers: &Workers, selection: &MountSelection) -> Result<RegainMount> {
     let (mount, memory) = guarded_link(workers, selection)?;
+    let memory = memory.and_then(|file| {
+        if needs_setup(&mount)
+            && let Some(memory) = &file
+        {
+            memory.check_setup(selection.site)?;
+        }
+        Ok(file)
+    });
     Ok(RegainMount::over(name(selection.make), Box::new(mount)).checked(memory))
 }
 
@@ -350,6 +394,7 @@ pub struct WorkerMount {
     retry: Retry,
     /// How often the mount has refused its site and time in a row.
     refused: u32,
+    clock_floor_ms: Option<u64>,
 }
 
 impl WorkerMount {
@@ -361,30 +406,49 @@ impl WorkerMount {
             connected: None,
             retry: Retry::new("the mount"),
             refused: 0,
+            clock_floor_ms: Some(0),
         }
+    }
+
+    /// Read before opening equipment. A journal error or clock rollback
+    /// must not be propagated to a controller during daemon startup.
+    pub fn with_clock_floor(mut self, floor_ms: Option<u64>) -> Self {
+        self.clock_floor_ms = floor_ms;
+        self
     }
 
     fn open(&mut self) -> Result<RegainMount> {
         let (mut remote, memory) = guarded_link(&self.workers, &self.selection)?;
-        if memory.is_err() {
-            return Ok(
-                RegainMount::over(name(self.selection.make), Box::new(remote)).checked(memory),
-            );
+        let name = name(self.selection.make);
+        let file = match memory {
+            Ok(file) => file,
+            Err(e) => {
+                return Ok(RegainMount::over(name, Box::new(remote)).stop_only(format!("{e:#}")));
+            }
+        };
+        if self.refused >= REFUSALS {
+            return Ok(RegainMount::over(name, Box::new(remote))
+                .stop_only("Site or time failed. Check controller and reconnect".into()));
         }
-        if self.refused < REFUSALS {
-            if let Err(e) = tell_site_and_time(&mut remote, self.selection.site) {
+        match tell_site_and_time(
+            &mut remote,
+            self.selection.site,
+            file.as_ref(),
+            self.clock_floor_ms,
+        ) {
+            Err(e) => {
                 self.refused += 1;
-                // an answer it did not expect ends regain's session as well
+                // A failed exchange can end Regain's session too.
                 return Err(e.context("The mount did not take its site and time"));
             }
-            self.refused = 0;
-        } else {
-            tracing::warn!("the mount refuses its site and time, so it is used without them");
+            Ok(Some(reason)) => {
+                return Ok(RegainMount::over(name, Box::new(remote)).stop_only(reason));
+            }
+            Ok(None) => self.refused = 0,
         }
-        let name = name(self.selection.make);
         let hours = self.selection.sidereal_time();
         Ok(RegainMount::over(name, Box::new(remote))
-            .checked(memory)
+            .checked(Ok(file))
             .with_sidereal_time(hours))
     }
 
@@ -402,27 +466,42 @@ impl WorkerMount {
     /// Ends the worker, so that the next look starts another.
     fn retire(&mut self, reason: String) -> DeviceError {
         self.connected = None;
+        self.refused = 0;
         self.retry.gone(reason)
     }
 
     /// Stops the mount, over a new link if this one is dead. A stop is the
     /// one command that may be sent again.
-    fn stop(&mut self, interrupt: &Interrupt) -> Result<(), DeviceError> {
+    fn stop(&mut self, command: &DeviceCommand, interrupt: &Interrupt) -> Result<(), DeviceError> {
         if let Some(mount) = &mut self.connected {
-            match stop_and_hear(mount, interrupt) {
+            match stop_and_hear(mount, command, interrupt) {
                 Ok(()) => return Ok(()),
                 Err(e) => self.retire(e.to_string()),
             };
         }
-        stop_and_hear(self.connect()?, interrupt)
+        // A stop on a dead link must never first set the site or
+        // clock. A later regular connection will do the full check.
+        let mut mount =
+            recovery_mount(&self.workers, &self.selection).map_err(|e| self.retry.failed(&e))?;
+        stop_and_hear(&mut mount, command, interrupt)
     }
 }
 
 /// Mounts do not answer a stop, and one that went into a dead link looks
 /// like any other. So the mount has to say something after it.
-fn stop_and_hear(mount: &mut RegainMount, interrupt: &Interrupt) -> Result<(), DeviceError> {
-    mount.command(&DeviceCommand::Abort {}, interrupt)?;
-    mount.state().map(|_| ())
+fn stop_and_hear(
+    mount: &mut RegainMount,
+    command: &DeviceCommand,
+    interrupt: &Interrupt,
+) -> Result<(), DeviceError> {
+    mount.command(command, interrupt)?;
+    let state = mount.state()?;
+    if matches!(command, DeviceCommand::Tracking { enabled: false })
+        && matches!(state, DeviceState::Mount(m) if m.tracking)
+    {
+        return Err(DeviceError::Uncertain("Tracking has not stopped".into()));
+    }
+    Ok(())
 }
 
 impl Driver for WorkerMount {
@@ -455,8 +534,11 @@ impl Driver for WorkerMount {
         command: &DeviceCommand,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
-        if matches!(command, DeviceCommand::Abort {}) {
-            return self.stop(interrupt);
+        if matches!(
+            command,
+            DeviceCommand::Abort {} | DeviceCommand::Tracking { enabled: false }
+        ) {
+            return self.stop(command, interrupt);
         }
         match &mut self.connected {
             Some(mount) => mount.command(command, interrupt),

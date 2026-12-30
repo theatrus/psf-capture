@@ -6,7 +6,7 @@ import DeviceCard from '../components/DeviceCard';
 import { FlipCheck, FlipResult } from '../components/FlipCheck';
 import HomeControls from '../components/HomeControls';
 import HomeEvidence from '../components/HomeEvidence';
-import { homeBlocked, findingHome } from '../home';
+import { homeBlocked, findingHome, mountFault } from '../home';
 import TargetFields from '../components/TargetFields';
 import { Survey } from '../components/PointingSurvey';
 import { PolarAlign } from '../components/PolarAlign';
@@ -164,7 +164,7 @@ export default function MountPage() {
   const aligning = polarActive(polar) || !!surveying;
   const mayOperate = useMayOperate();
   const lost = devices.filter((d) => d.class === 'mount' && (homeBlocked(d) || (d.state?.class === 'mount' && d.state.position_state === 'unknown')));
-  const recovery = lost.some(homeBlocked);
+  const recovery = lost.some(d => homeBlocked(d) || mountFault(d));
   const mounts = devices.filter((d) => d.class === 'mount');
   const available = [...mounts.filter((d) => !lost.includes(d)), ...devices.filter((d) => d.class === 'rotator')];
   const cameras = devices.filter((d) => d.class === 'camera' && mounts.some((m) => d.looks_through.includes(m.id)));
@@ -184,7 +184,8 @@ export default function MountPage() {
         {!aligning && safety?.rehearsal && <FlipResult report={safety.rehearsal} />}
         {lost.map((mount) => (
           <section key={mount.id} className="panel controls lost-mount" aria-label={mount.name}>
-            {homeBlocked(mount) ? <HomeEvidence device={mount} /> : mount.state?.class === 'mount' && mount.state.slewing ? (
+            {mountFault(mount) ? <p className="notice notice-error" role="status">{mount.name} · Mount fault</p>
+              : homeBlocked(mount) ? <HomeEvidence device={mount} /> : mount.state?.class === 'mount' && mount.state.slewing ? (
               <p className="notice focus-stage" role="status">
                 {mount.name} · Homing
               </p>

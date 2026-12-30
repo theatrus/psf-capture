@@ -8,7 +8,7 @@ import AbortControl from './AbortControl';
 import CommandError from './CommandError';
 import ExposeControl from './ExposeControl';
 import HomeControls from './HomeControls';
-import { homeBlocked, findingHome } from '../home';
+import { homeBlocked, findingHome, mountFault } from '../home';
 
 /** A field's number, or null while it holds none. */
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
@@ -24,7 +24,7 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
   const needsTracking = controls?.track_before_slew && !state.tracking;
   const needsHome = homeBlocked(device);
   if (findingHome(device)) return <AbortControl device={device} />;
-  if (device.position_check) return (
+  if (device.position_check || mountFault(device)) return (
     <div className="controls">
       <HomeControls device={device} state={state} />
       <AbortControl device={device} />

@@ -88,6 +88,11 @@ cannot unlock the mount. For a native mount, check [Regain's position
 record](mount-drivers.md#mount-memory). A new controller address or a
 missing file can require a fresh reference.
 
+A [partial site or clock update](mount-drivers.md#site-and-clock)
+can hold the mount independently. Capture compares the host clock
+with the saved sample, later journal times and any unresolved restart
+before applying these settings.
+
 ## What Capture may do
 
 Automatic recovery requires a recent checkpoint on the same setup with a

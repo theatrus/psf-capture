@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 struct Inside {
     simulation: Simulation,
     plugged: bool,
+    refuse_time: bool,
     client: Option<TcpStream>,
 }
 
@@ -48,6 +49,7 @@ impl FakeMount {
             inside: Arc::new(Mutex::new(Inside {
                 simulation,
                 plugged: true,
+                refuse_time: false,
                 client: None,
             })),
         };
@@ -89,6 +91,11 @@ impl FakeMount {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn refuse_time(&self, refuse: bool) {
+        self.lock().refuse_time = refuse;
+    }
+
     fn serve(&self, mut stream: TcpStream) {
         {
             let mut inside = self.lock();
@@ -109,6 +116,9 @@ impl FakeMount {
             let answer = self.lock().simulation.exchange(&command, shape);
             // a real one says nothing to what it does not know
             let mut answer = answer.unwrap_or_default();
+            if command.starts_with(":SUT") && self.lock().refuse_time {
+                answer = "0".to_owned();
+            }
             if shape == Reply::Hash {
                 answer.push('#');
             }

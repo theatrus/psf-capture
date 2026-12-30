@@ -69,6 +69,12 @@ impl RegainMount {
         self
     }
 
+    pub(crate) fn stop_only(mut self, reason: String) -> Self {
+        self.hold = Some(reason);
+        self.sidereal_zero_ms = None;
+        self
+    }
+
     pub(crate) fn model(&self) -> String {
         let identity = self.mount.identity();
         format!("{}, firmware {}", identity.model, identity.firmware)
