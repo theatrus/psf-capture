@@ -5,7 +5,7 @@ import { startPlan } from '../api/client';
 import type { DirectorState } from '../api/types';
 import { isTimed } from '../flip';
 import { duration } from '../format';
-import { useMayOperate, useRig } from '../hooks/useRig';
+import { useMayOperate, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import PlanControls from './PlanControls';
 import { planEnded, plannedCamera, planStage, uploadsText, NO_FLIP } from '../plan';
@@ -20,6 +20,7 @@ export function Trouble({ error }: { error: string | null }) {
 
 /** The plan being carried out, or how that ended. */
 export function RunPart({ director, toolbar = false }: { director: DirectorState; toolbar?: boolean }) {
+  const recovering = useRecoveryHold();
   const { devices, safety, automationHold } = useRig();
   const timed = devices.some(isTimed);
   const taken = reserved(devices, director.camera, director.settings.guide?.settings.camera);
@@ -88,7 +89,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               <button
                 type="button"
                 className="primary"
-                disabled={sending || taken || !!automationHold || !!blocked || (unwatched && !attended)}
+                disabled={sending || recovering || taken || !!automationHold || !!blocked || (unwatched && !attended)}
                 onClick={() =>
                   void send(async () => {
                     await startPlan({ attended: unwatched && attended });

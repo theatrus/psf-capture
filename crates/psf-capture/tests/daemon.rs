@@ -514,6 +514,23 @@ fn a_crash_during_a_light_keeps_only_saved_frames_until_manual_resume() {
             .iter()
             .all(|d| d["running"].is_null() && d["held_by"].is_null())
     );
+    wait(
+        "read equipment after restart",
+        Duration::from_secs(30),
+        || daemon.call("GET", "/recovery", None)["phase"] != "checking",
+    );
+    let report = daemon.call("GET", "/recovery", None);
+    assert_eq!(report["phase"], "verified", "{report}");
+    assert_eq!(report["runs"][0]["saved"], 1);
+    assert_eq!(report["runs"][0]["next_step"], 2);
+    assert_eq!(
+        report["receipts"][0]["issued"],
+        first[0]["record"]["issued"]
+    );
+    assert_eq!(
+        daemon.call("GET", "/exposures", None)[0]["stage"]["stage"],
+        "paused"
+    );
     daemon.call("POST", "/exposures/main-camera/resume", None);
     wait("finish after restart", Duration::from_secs(60), || {
         daemon.call("GET", "/exposures", None)[0]["stage"]["stage"] == "done"

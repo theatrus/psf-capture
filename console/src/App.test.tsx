@@ -2460,7 +2460,7 @@ describe('the console', () => {
     const banner = screen.getByRole('status', { name: 'Safety' });
     expect(banner).toHaveTextContent(`Unsafe. Weather: ${why}.`);
     await user.click(within(banner).getByRole('link', { name: 'Review' }));
-    const now = screen.getByRole('region', { name: 'Safety now' });
+    const now = await screen.findByRole('region', { name: 'Safety now' });
     expect(within(now).getByText(why)).toBeInTheDocument();
     expect(screen.queryByText('Settings')).toBeNull();
 

@@ -2574,6 +2574,10 @@ pub enum EventKind {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional))]
         automation_hold: Option<AutomationHold>,
+        /// The current startup decision, without an operator token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        recovery: Option<Box<RecoveryReport>>,
         /// Manual actions, outstanding reviews and work in progress on reconnect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -2590,6 +2594,10 @@ pub enum EventKind {
         safety: Box<SafetyState>,
         sequences: Vec<SavedSequence>,
         site_configured: bool,
+    },
+    /// The startup check changed or the heartbeat failed.
+    Recovery {
+        report: Box<RecoveryReport>,
     },
     /// The barrier to new automatic work changed.
     Automation {

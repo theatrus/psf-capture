@@ -103,6 +103,13 @@ test('intervene between lights and recover the paused run after a restart', asyn
   await expect(page.getByText(/Connection lost/)).toBeVisible();
   await simulator.start();
   await expect(page.getByText(/Connection lost/)).toHaveCount(0);
+  const restart = page.getByRole('region', { name: 'Restart' });
+  await expect(restart).toContainText('Gain changed');
+  await expect(button('Resume')).toBeDisabled();
+  await button('Review').click();
+  await expect(restart).toContainText('Gain 42');
+  await button('Use current').click();
+  await expect(restart).toContainText('Equipment accepted');
   await expect(button('Resume')).toBeEnabled();
   await expect(progress).toHaveJSProperty('value', 1);
   await expect(page.getByText('AF queued')).toBeVisible();
@@ -197,7 +204,7 @@ test('keep flat probes out of History', async ({ page, simulator }) => {
 });
 
 test('save and switch named setups around a reservation and restart', async ({ page, simulator, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const url = simulator.url + '/#/setup';
   const api = simulator.url + '/api/v1';
@@ -261,7 +268,7 @@ test('save and switch named setups around a reservation and restart', async ({ p
 });
 
 test('set mount limits and verify rotator travel', async ({ page, simulator }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   await page.goto(simulator.url + '/#/setup');
   const field = (name: string) => page.getByLabel(name, { exact: true });
@@ -310,7 +317,7 @@ test('set mount limits and verify rotator travel', async ({ page, simulator }) =
 
 test('solve three polar fields and finish from the phone', async ({ page, request, simulator }) => {
   test.setTimeout(180_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('polar');
   const api = simulator.url + '/api/v1';
   const command = async (device: string, data: object) => {
@@ -627,6 +634,7 @@ test('measure guide calibration and restore it after restart', async ({ page, si
   await page.goto('about:blank');
   await simulator.stop();
   await simulator.start();
+  await expect.poll(async () => (await (await request.get(api + '/recovery')).json()).data.phase).not.toBe('checking');
   await prepare();
   await expect(policy).toHaveValue('hold');
   await expect(ra).toHaveValue('predictive');
@@ -1098,7 +1106,7 @@ test('review routines, cancel a manual wait and recover after restart', async ({
 
 test('preview a pointing survey and measure the simulated sky', async ({ page, request, simulator }) => {
   test.setTimeout(300_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('survey');
   const api = simulator.url + '/api/v1';
   const mount = async () => {
@@ -1269,7 +1277,7 @@ test('protect focus files and remove only a reviewed simulator sweep', async ({ 
 
 test('stop and verify home without resuming a paused run', async ({ page, simulator, request }) => {
   test.setTimeout(120_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('home');
   const api = simulator.url + '/api/v1';
   const device = async () => (await (await request.get(api + '/devices/mount')).json()).data;
@@ -1365,7 +1373,7 @@ test('deliver alerts and open the finished frames from the bell', async ({ page,
 
 test('select a moving target, cancel, then reload the sequence for a fresh solve', async ({ page, simulator, request }) => {
   test.setTimeout(150_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('moving');
   const api = simulator.url + '/api/v1';
   const get = async (path: string) => (await (await request.get(api + path)).json()).data;
@@ -1433,7 +1441,7 @@ test('select a moving target, cancel, then reload the sequence for a fresh solve
 
 test('switch local files and review both XISF and FITS after restart', async ({ page, simulator, request }) => {
   test.setTimeout(90_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const format = page.getByRole('combobox', { name: 'Local files', exact: true });
@@ -1566,7 +1574,7 @@ test('switch local files and review both XISF and FITS after restart', async ({ 
 
 test('retry a failed XISF save while paused and resume with one receipt', async ({ page, simulator, request }) => {
   test.setTimeout(90_000);
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const captures = async () => (await (await request.get(simulator.url + '/api/v1/captures')).json()).data;

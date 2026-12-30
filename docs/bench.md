@@ -76,6 +76,30 @@ known limits and a working stop. Skip unsafe steps. Keep failed captures.
   Compare grades and goal counts before and after a reconnect. Check
   for duplicates. Keep rejected and replacement IDs distinct.
 
+## Restart
+
+Use an attended rig with clearance, an independent stop and no scheduled
+work. Disable automatic plan resume. Record process loss and host reboot
+as separate trials. Start with the simulator. Avoid an abrupt power cut
+to a live rig.
+
+- [ ] Save one frame, then interrupt the daemon during the next exposure.
+      Record UTC time, last receipt, gain, cooling target, tracking and park.
+- [ ] Read `psf-capture recovery --data-dir PATH --json` before restarting.
+      Confirm that inspection leaves the original record intact.
+- [ ] Start the same rig. Compare **Last seen**, **Previous** and **Checked**
+      with an independent observation. Check the camera, mount, focus, filter,
+      rotator, lamp, power outputs, roof and safety inputs present.
+- [ ] With a changed gain, confirm that review holds new work. Restart again
+      during review. Check the original evidence, then correct and recheck.
+- [ ] Verify the mount reference and clearance. Resume manually. Check that
+      the first receipt counts once and the next frame has a separate file.
+- [ ] Repeat with a controlled computer restart. Record whether the service
+      returned on its own, which devices kept power and any manual actions.
+
+Keep the private [recovery record](recovery.md) local. Share the backend,
+times, checks and redacted bench report with issue #32.
+
 ## Cover and lamp
 
 - [ ] Follow the [panel checks](flat-panel.md#attended-checks). Record

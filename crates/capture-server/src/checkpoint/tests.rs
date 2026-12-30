@@ -197,3 +197,56 @@ async fn require_recent_identity_and_an_interruption_even_to_stop_a_busy_device(
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     app.rig.shutdown(Duration::from_secs(2));
 }
+
+#[tokio::test]
+async fn extinguish_only_the_matching_lamp_claimed_for_automatic_flats() {
+    use capture_types::{CoverPosition, LampState};
+    let (mut app, _) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(&mut app, &Setup::default());
+    let live = book.sample(&app).unwrap();
+    let mut origin = api::report(&book).origin.unwrap();
+    origin.interrupted.clear();
+    let panel = |brightness| EquipmentReading::CoverCalibrator {
+        cover: CoverPosition::Closed,
+        lamp: LampState::Ready,
+        brightness: Some(brightness),
+    };
+    let mut current = live.devices[0].clone();
+    current.class = DeviceClass::CoverCalibrator;
+    current.reading = Some(panel(1200));
+    origin.previous.devices = vec![current.clone()];
+    assert!(reconcile::protect(&origin, &live, &current).is_none());
+    origin.previous.devices[0].owner = Some(capture_session::AUTOMATIC_FLATS.into());
+    assert_eq!(
+        reconcile::protect(&origin, &live, &current),
+        Some(DeviceCommand::Lamp { brightness: 0 })
+    );
+    current.reading = Some(panel(1201));
+    assert!(reconcile::protect(&origin, &live, &current).is_none());
+    app.rig.shutdown(Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn an_unknown_model_needs_an_explicit_decision_on_unchanged_readings() {
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(&mut app, &Setup::default());
+    let mut report = api::report(&book);
+    let mut live = book.sample(&app).unwrap();
+    let d = &mut live.devices[0];
+    if let Some(EquipmentReading::Camera { model, busy, .. }) = &mut d.reading {
+        *model = None;
+        *busy = Some(false);
+    }
+    report.origin.as_mut().unwrap().previous.devices[0] = d.clone();
+    assert!(!assess::same_device(d, d));
+    assess::assess(&mut report, &live);
+    assert_eq!(assess::verdict(&report), RecoveryPhase::Review);
+    assert!(assess::unchanged(&report, &report));
+    let mut changed = report.clone();
+    if let Some(EquipmentReading::Camera { model, .. }) = &mut changed.devices[0].current.reading {
+        *model = Some("Another model".into());
+    }
+    assert!(!assess::unchanged(&report, &changed));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.rig.shutdown(Duration::from_secs(2));
+}

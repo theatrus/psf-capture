@@ -49,7 +49,7 @@ test('Guard Live follows the local grant and survives an outage during a paused 
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    await simulator.stop();
+    await simulator.shutdown();
     await writeFile(resolve(simulator.directory, 'director.json'), guard.file);
     await simulator.start();
     await page.goto(simulator.url + '/#/plan');

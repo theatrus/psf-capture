@@ -11,6 +11,8 @@ export default function DevicesPage() {
   const mayConfigure = useMayConfigure();
   const [params, setParams] = useSearchParams();
   const view = params.get('view');
+  const selected = devices.find(d => d.id === params.get('device'));
+  const ordered = selected ? [selected, ...devices.filter(d => d !== selected)] : devices;
   const chosen = Number(params.get('setup'));
   const setup = Number.isSafeInteger(chosen) && chosen > 0 ? chosen : undefined;
   const setView = (view?: string, setup?: number) => setParams(view
@@ -45,7 +47,7 @@ export default function DevicesPage() {
       {view === 'timings' && <Timings key={setup ?? 'current'} setup={setup} select={s => setView('timings', s)} />}
       {devices.length ? (
         <div className="device-grid">
-          {devices.map((device) => (
+          {ordered.map((device) => (
             <DeviceCard key={device.id} device={device} />
           ))}
         </div>

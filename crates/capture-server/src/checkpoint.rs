@@ -123,6 +123,64 @@ struct Review {
 }
 
 impl Checkpoints {
+    /// Evidence for an existing Regain preference, never a new target.
+    /// A clean setup switch can keep a camera on the same serial.
+    pub fn cooling_window(
+        db: &Journal,
+        setup: &Setup,
+        camera: &capture_types::DeviceId,
+    ) -> Option<capture_types::CoolingEvidence> {
+        let p = db.cooling_baseline().ok()??;
+        let now = now_ms();
+        if p.started_ms == 0
+            || p.started_ms > p.at_ms
+            || p.at_ms > now
+            || now - p.at_ms > assess::MAX_GAP_MS
+            || (!p.clean && identity(setup) != p.setup)
+        {
+            return None;
+        }
+        let old = p.devices.iter().find(|m| {
+            &m.id == camera && m.connected && m.backend == capture_types::Backend::Regain
+        })?;
+        if old
+            .observed_ms
+            .is_none_or(|at| at > p.at_ms || p.at_ms - at > assess::MAX_GAP_MS)
+            || matches!(
+                old.operation,
+                Some(capture_types::RigAction::Cool | capture_types::RigAction::CoolerOff)
+            )
+        {
+            return None;
+        }
+        let EquipmentReading::Camera {
+            model: Some(model),
+            target_c: Some(target),
+            ..
+        } = old.reading.as_ref()?
+        else {
+            return None;
+        };
+        Some(capture_types::CoolingEvidence {
+            model: model.clone(),
+            target_c: *target,
+            from_ms: p.at_ms,
+            until_ms: p.at_ms.saturating_add(assess::MAX_GAP_MS),
+        })
+    }
+
+    pub(super) fn snapshot(&self) -> Box<RecoveryReport> {
+        let mut report = api::report(self);
+        report.review = None;
+        Box::new(report)
+    }
+
+    fn publish(&self, app: &AppState) {
+        app.rig.bus().publish(capture_types::EventKind::Recovery {
+            report: self.snapshot(),
+        });
+    }
+
     fn lock(&self) -> MutexGuard<'_, Latest> {
         self.0.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -197,7 +255,10 @@ impl Checkpoints {
         app.rig.journal().save_checkpoint(&point, false)?;
         let mut latest = self.lock();
         latest.point = Some(point);
-        latest.fault = None;
+        if latest.fault.take().is_some() {
+            drop(latest);
+            self.publish(app);
+        }
         Ok(())
     }
 
@@ -216,6 +277,10 @@ impl Checkpoints {
     }
 }
 
+fn identity(setup: &Setup) -> String {
+    crate::access::sha256(&serde_json::to_string(setup).expect("setup serializes"))
+}
+
 impl AppState {
     /// Call once for each configured rig, after image reconciliation and
     /// before serving commands, resuming a plan or starting a schedule.
@@ -225,10 +290,9 @@ impl AppState {
         first_seq: u64,
         started_ms: u64,
     ) -> Result<Checkpoints, StoreError> {
-        let identity = serde_json::to_string(setup).expect("setup serializes");
         let book = Checkpoints(Arc::new(Recorder {
             session: uuid::Uuid::new_v4().to_string(),
-            setup: crate::access::sha256(&identity),
+            setup: identity(setup),
             first_seq,
             started_ms,
             latest: Mutex::default(),
@@ -272,6 +336,7 @@ impl AppState {
             checkpoint_at_ms: Some(first.at_ms),
             fault: None,
             origin,
+            runs: first.runs.clone(),
             receipts,
             phase,
             checked_at_ms: None,
@@ -292,22 +357,50 @@ impl AppState {
     }
 }
 
+/// Pause can immediately be followed by disconnecting a laptop. Capture
+/// the released equipment (including the final lamp state) without waiting
+/// for the next tick. The command journal is still the commit boundary.
+fn checkpoint_now(record: &JournalRecord) -> bool {
+    match record {
+        JournalRecord::ExposureRun { run } => {
+            run.stage.ended() || matches!(run.stage, capture_types::ExposureStage::Paused { .. })
+        }
+        JournalRecord::PlanPaused { .. }
+        | JournalRecord::PlanEnded { .. }
+        | JournalRecord::SafetyActed { .. }
+        | JournalRecord::RoofChecked { .. } => true,
+        _ => false,
+    }
+}
+
 /// Bound disk traffic during rapid capture. Every journaled operation
 /// has its own synchronous commit and does not wait on this sampler.
 pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
     let book = app.checkpoints.clone()?;
+    let mut events = app.rig.bus().subscribe(None).receiver;
     let app = app.clone();
     Some(tokio::spawn(async move {
         let mut ending = app.stopping.subscribe();
         let mut last = Instant::now();
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + CHECK, CHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let finish = tokio::select! {
-                _ = ending.wait_for(|stopping| *stopping) => true,
-                () = tokio::time::sleep(CHECK) => false,
+            let (finish, transition) = tokio::select! {
+                biased;
+                _ = ending.wait_for(|stopping| *stopping) => (true,false),
+                _ = tick.tick() => (false,false),
+                event=events.recv()=>match event {
+                    Ok(e)=>match &e.kind {
+                        capture_types::EventKind::Journal{entry} if checkpoint_now(&entry.record)=>(false,true),
+                        _=>continue,
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>(false,true),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>(true,false),
+                },
             };
             let rig = app.clone();
             let current = book.clone();
-            let due = finish || last.elapsed() >= HEARTBEAT;
+            let due = finish || transition || last.elapsed() >= HEARTBEAT;
             let saved = tokio::task::spawn_blocking(move || {
                 if !due {
                     let seq = rig.rig.journal().last_seq()?;
@@ -333,8 +426,10 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
                 let mut latest = book.lock();
                 if latest.fault.as_ref() != Some(&why) {
                     tracing::error!(why, "rig checkpoint failed");
+                    latest.fault = Some(why);
+                    drop(latest);
+                    book.publish(&app);
                 }
-                latest.fault = Some(why);
             }
             if finish {
                 return;

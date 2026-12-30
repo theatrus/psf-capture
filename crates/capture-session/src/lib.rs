@@ -56,6 +56,7 @@ mod check;
 mod drift;
 pub use drift::Drift;
 mod flats;
+pub use flats::AUTOMATIC_FLATS;
 mod limits;
 mod looping;
 mod meridian;

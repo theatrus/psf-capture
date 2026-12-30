@@ -1740,6 +1740,10 @@ centering: Centering | null, polar: PolarAlignment | null, survey?: PointingSurv
  */
 exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold,
 /**
+ * The current startup decision, without an operator token.
+ */
+recovery?: RecoveryReport,
+/**
  * Manual actions, outstanding reviews and work in progress on reconnect.
  */
 routines?: RoutineState, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
@@ -1754,7 +1758,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "automation", hold: AutomationHold | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "pointing_survey", survey: PointingSurvey, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "guide_darks", library: GuideDarks, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "recovery", report: RecoveryReport, } | { "type": "automation", hold: AutomationHold | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "pointing_survey", survey: PointingSurvey, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "guide_darks", library: GuideDarks, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, });
 
 export type EventKind = { "type": "snapshot", devices: Array<DeviceSummary>,
 /**
@@ -1774,6 +1778,10 @@ centering: Centering | null, polar: PolarAlignment | null, survey?: PointingSurv
  */
 exposure_runs: Array<ExposureRun>, automation_hold?: AutomationHold,
 /**
+ * The current startup decision, without an operator token.
+ */
+recovery?: RecoveryReport,
+/**
  * Manual actions, outstanding reviews and work in progress on reconnect.
  */
 routines?: RoutineState, camera_loops: Array<CameraLoop>, guide_darks: GuideDarks,
@@ -1788,7 +1796,7 @@ director: DirectorState,
 /**
  * What watches the weather and the roof, and what it says.
  */
-safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "automation", hold: AutomationHold | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "pointing_survey", survey: PointingSurvey, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "guide_darks", library: GuideDarks, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
+safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, } | { "type": "recovery", report: RecoveryReport, } | { "type": "automation", hold: AutomationHold | null, } | { "type": "device", device: DeviceSummary, } | { "type": "journal", entry: JournalEntry, } | { "type": "autofocus", run: AutofocusRun, } | { "type": "autofocus_triggers", triggers: Array<AutofocusTriggers>, } | { "type": "centering", centering: Centering, } | { "type": "polar_alignment", polar: PolarAlignment, } | { "type": "pointing_survey", survey: PointingSurvey, } | { "type": "camera_loop", preview: CameraLoop, } | { "type": "guide_darks", library: GuideDarks, } | { "type": "exposure_run", run: ExposureRun, } | { "type": "sequences", sequences: Array<SavedSequence>, } | { "type": "guiding", guiding: Guiding, } | { "type": "director", director: DirectorState, } | { "type": "safety", safety: SafetyState, } | { "type": "guide_step", step: GuideStep, rms: GuideRms | null, };
 
 /**
  * The daemon's health.
@@ -2680,7 +2688,12 @@ export type LastReceipt = { camera: DeviceId, issued: number, at_ms: number, };
  */
 export type RecoveryDecision = { session: string, previous_at_ms: number, phase: RecoveryPhase, notes: Array<string>, actor: CommandActor | null, accepted: boolean, };
 
-export type RecoveryReport = { session: string, started_ms: number, checkpoint_at_ms: number | null, fault: string | null, origin: RecoveryPoint | null, receipts: Array<LastReceipt>, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
+export type RecoveryReport = { session: string, started_ms: number, checkpoint_at_ms: number | null, fault: string | null, origin: RecoveryPoint | null,
+/**
+ * Unfinished runs as rebuilt at startup, including receipts committed
+ * after the last sample. Keep this separate from the original evidence.
+ */
+runs: Array<RunMark>, receipts: Array<LastReceipt>, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
 
 /**
  * Has a source count as unsafe until the rig has done what it asks for.

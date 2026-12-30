@@ -9,6 +9,9 @@ use std::sync::Arc;
 
 const MAX_TRIALS: u32 = 8;
 
+/// Claim name retained in a checkpoint so recovery can identify this lamp.
+pub const AUTOMATIC_FLATS: &str = "Automatic flats";
+
 pub(super) fn check(rig: &Rig, camera: &DeviceId, step: &ExposureStep) -> Result<(), DeviceError> {
     let Some(config) = step.auto_flat else {
         return Ok(());
@@ -135,7 +138,7 @@ impl Worker {
             .flatten()
             .map(|d| d.id().clone())
             .collect();
-        let claim = Claim::take(self.rig.clone(), devices, "Automatic flats")?;
+        let claim = Claim::take(self.rig.clone(), devices, AUTOMATIC_FLATS)?;
         if self.ops.camera().stops() != self.ops.stops {
             return Err(Miss::Pause("Check equipment after Stop".into()));
         }

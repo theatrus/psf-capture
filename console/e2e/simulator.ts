@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home' | 'moving'): Promise<void>; stop(): Promise<void> };
+type Simulator = { url: string; directory: string; start(mode?: 'editable' | 'saved' | 'polar' | 'survey' | 'home' | 'moving'): Promise<void>; shutdown(): Promise<void>; stop(): Promise<void> };
 
 export async function port() {
   const server = createServer();
@@ -32,6 +32,7 @@ export const test = base.extend<{ simulator: Simulator }>({
     const url = 'http://' + address;
     const data = await mkdtemp(resolve(tmpdir(), 'psf-browser-'));
     const log: Buffer[] = [];
+    const quit = resolve(data, 'shutdown');
     let child: ChildProcess | undefined;
     const alive = () => child && child.exitCode === null && child.signalCode === null;
     const simulator = {
@@ -54,7 +55,7 @@ export const test = base.extend<{ simulator: Simulator }>({
         }
         child = spawn(captureExecutable(), [
           // Keep this independent of any installed star catalogue.
-          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), ...survey, '--listen', address, '--data-dir', mode === 'moving' ? catalogs : data, '--catalogs', catalogs,
+          'run', ...(mode === 'editable' || mode === 'saved' ? [] : ['--simulate']), ...survey, '--listen', address, '--quit-file', quit, '--data-dir', mode === 'moving' ? catalogs : data, '--catalogs', catalogs,
         ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         child.stdout?.on('data', (chunk: Buffer) => log.push(chunk));
         child.stderr?.on('data', (chunk: Buffer) => log.push(chunk));
@@ -68,6 +69,15 @@ export const test = base.extend<{ simulator: Simulator }>({
             return false;
           }
         }).toBeTruthy();
+      },
+      // Fixture configuration is a clean setup change. Restart tests
+      // use stop() below to keep exercising a real process loss.
+      async shutdown() {
+        if (!child || !alive()) return;
+        const exited = once(child, 'exit');
+        await writeFile(quit, '');
+        const [code] = await exited;
+        expect(code).toBe(0);
       },
       async stop() {
         if (!child || !alive()) return;

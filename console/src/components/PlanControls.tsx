@@ -5,10 +5,11 @@ import type { PlanRun } from '../api/types';
 import EquipmentHold from './EquipmentHold';
 import { panelBlock } from '../rig';
 import { reserved } from '../reservations';
-import { useRig } from '../hooks/useRig';
+import { useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
 export default function PlanControls({ run, busy = false, children, onPanel }: { run: PlanRun; busy?: boolean; onPanel?: () => void; children?: ReactNode }) {
+  const recovering = useRecoveryHold();
   const { link, safety, automationHold, devices, director } = useRig();
   const taken = reserved(devices, director?.camera, director?.settings.guide?.settings.camera);
   const { sending, send, error } = useSend();
@@ -19,7 +20,7 @@ export default function PlanControls({ run, busy = false, children, onPanel }: {
     <div className="controls run-actions">
       <div className="row">
         {stage === 'paused' && automationHold ? <EquipmentHold toolbar /> : stage === 'paused' ? (
-          <button type="button" className="primary" disabled={blocked || taken || busy || !!panel || safety?.acting}
+          <button type="button" className="primary" disabled={blocked || recovering || taken || busy || !!panel || safety?.acting}
             onClick={() => void send(resumePlan)}>
             <Play size={16} /> Resume
           </button>

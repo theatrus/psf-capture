@@ -441,15 +441,20 @@ impl Parts {
                 Some(DriverChoice::Alpaca { device }) => {
                     Box::new(capture_driver_alpaca::camera(camera.model.clone(), device)?)
                 }
-                None => Box::new(RegainCamera::new(
-                    native()?,
-                    CameraSelection {
-                        name: camera.model.clone(),
-                        serial: camera.serial.clone(),
-                        direct: camera.direct_usb,
-                        settings: self.settings(&id),
-                    },
-                )),
+                None => Box::new(
+                    RegainCamera::new(
+                        native()?,
+                        CameraSelection {
+                            name: camera.model.clone(),
+                            serial: camera.serial.clone(),
+                            direct: camera.direct_usb,
+                            settings: self.settings(&id),
+                        },
+                    )
+                    .with_cooling_evidence(
+                        capture_server::Checkpoints::cooling_window(rig.journal(), setup, &id),
+                    ),
+                ),
             };
             rig.set_camera_profile(
                 id.clone(),

@@ -5,6 +5,7 @@ mod ephemeris;
 mod equipment;
 mod inspect;
 mod op;
+mod recovery;
 mod service;
 mod watchdog;
 
@@ -157,6 +158,8 @@ enum Command {
     Op(op::Operations),
     /// Show the running daemon, active runs and saved counts.
     Status(inspect::Query),
+    /// Show restart evidence from the daemon or a local journal.
+    Recovery(recovery::Inspect),
     /// Check the running rig without touching hardware.
     Doctor(inspect::Query),
     /// Check saved files and report rig details without operating equipment.
@@ -1004,6 +1007,7 @@ fn main() -> Result<()> {
         | Command::Op(_)
         | Command::Bench(_)
         | Command::Doctor(_)
+        | Command::Recovery(_)
         | Command::Status(_)
         | Command::Devices { .. } => subscriber
             .with(lines.with_ansi(false).with_writer(std::io::stderr))
@@ -1144,6 +1148,7 @@ fn main() -> Result<()> {
         }
         Command::Op(ops) => ops.execute(),
         Command::Status(query) => query.show(inspect::View::Status),
+        Command::Recovery(inspect) => inspect.show(),
         Command::Doctor(query) => query.show(inspect::View::Doctor),
         Command::Bench(bench) => bench.show(),
         Command::Ports => {

@@ -69,6 +69,8 @@ impl CameraSelection {
 struct Settings {
     /// Whose these are. Another camera in its place starts with its own.
     model: String,
+    #[serde(default)]
+    serial: Option<String>,
     gain: Option<i32>,
     offset: Option<i32>,
     cool_to_c: Option<i32>,
@@ -112,6 +114,7 @@ pub struct RegainCamera {
     workers: Workers,
     camera: CameraSelection,
     settings: Settings,
+    cooling_window: Option<(u64, u64)>,
     /// None until the camera has been there for the first time.
     open: Option<Open>,
     retry: Retry,
@@ -254,6 +257,7 @@ impl RegainCamera {
         Self {
             workers: workers.clone(),
             settings: Settings::read(camera.settings.as_deref(), &camera.name),
+            cooling_window: None,
             camera,
             open: None,
             retry: Retry::new("the camera"),
@@ -267,7 +271,28 @@ impl RegainCamera {
         self.open.as_ref()?.session.snapshot().process_id
     }
 
-    fn connect(&self) -> Result<Open> {
+    /// The daemon supplies the time window of a matching, resolved
+    /// checkpoint. Never transfer a cooler setting across an unknown gap.
+    pub fn with_cooling_evidence(
+        mut self,
+        evidence: Option<capture_types::CoolingEvidence>,
+    ) -> Self {
+        match evidence {
+            Some(e)
+                if Some(e.target_c) == self.settings.cool_to_c
+                    && self.settings.serial.as_ref().is_some_and(|serial| {
+                        !serial.trim().is_empty()
+                            && e.model == format!("{}, serial {serial}", self.settings.model)
+                    }) =>
+            {
+                self.cooling_window = Some((e.from_ms, e.until_ms));
+            }
+            _ => self.settings.cool_to_c = None,
+        }
+        self
+    }
+
+    fn connect(&mut self) -> Result<Open> {
         let camera = &self.camera;
         let connected = self.workers.connected()?;
         let runtime = runtime()?;
@@ -303,10 +328,28 @@ impl RegainCamera {
             runtime,
             _connected: connected,
         };
+        let serial = open
+            .session
+            .snapshot()
+            .serial
+            .filter(|s| !s.trim().is_empty());
+        if serial.is_none() || serial != self.settings.serial {
+            self.settings = Settings {
+                model: camera.name.clone(),
+                serial,
+                ..Default::default()
+            };
+        }
+        if let Some((from, until)) = self.cooling_window
+            && !(from..=until).contains(&frame::now_ms())
+        {
+            self.settings.cool_to_c = None;
+        }
         if let Err(e) = open.restore(&self.settings) {
             open.runtime.block_on(open.session.close());
             return Err(anyhow::anyhow!("Its settings were not restored: {e}"));
         }
+        self.cooling_window = None;
         tracing::info!(name = camera.name, "the camera is connected");
         Ok(open)
     }

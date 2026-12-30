@@ -167,6 +167,20 @@ metadata, request failures and empty selections return a nonzero exit
 code. The rig snapshot describes the current setup. Each new receipt
 records its original backend. Older receipts can show **Unknown**.
 
+### Recover a run
+
+After a crash or reboot, restart Capture with the same data folder.
+[Start with the computer](#start-with-the-computer) can do this for you.
+
+1. Open **Run → Review**. Check **Last seen**, **Last frame** and the next step.
+2. Compare **Previous** with **Checked**. Select a device to fix it. Choose **Recheck**.
+3. Choose **Use current** only if you verified the changes. Choose **Resume**
+   separately to continue a local run.
+
+Use `psf-capture recovery` to inspect the rig. With the daemon down, use
+`psf-capture recovery --data-dir PATH`. See [Restart checks](docs/recovery.md)
+for automatic actions, managed plans and the offline record.
+
 ### Control a sequence
 
 Use `op` with a running daemon. `run` on its own starts the daemon.
@@ -328,9 +342,10 @@ psf-capture run --regain-camera "ZWO ASI2600MM Pro" \
   `"cooling":{"target_c":-10,"tolerance_c":1,"settle_seconds":10,"within_seconds":1200}`
   to a run request. A timeout pauses the run. Check power and the sensor
   reading, then **Resume**. Without this option, capture starts immediately.
-- Gain and offset persist between restarts. After a crash the camera cools
-  again to its last target. Stopping the daemon directly turns cooling off
-  immediately. Use **End night** first for a gradual warm-up.
+- Regain keeps gain and offset for the same camera serial. Restoring cooling
+  requires a matching, recent [checkpoint](docs/recovery.md). Stopping the
+  daemon directly turns cooling off immediately. Use **End night** first
+  for a gradual warm-up.
 - Any of these may be off when the daemon starts, or go away. The daemon
   connects them when they answer, and a run goes on.
 - QHY cameras go through the same options, but have been tried even less.
@@ -1135,9 +1150,10 @@ rig with it on the Plan page:
 - **Stop plan** lets the frame under way finish, and leaves the mount
   where it is. **Stop** ends everything at once, and the plan too.
 - **After a crash or a restart** a paused plan stays paused with its focus
-  request. An active plan continues after a minute and may move the mount.
-  Stop the plan before servicing the rig. If the mount lost its position meanwhile, it does not move until it is
-  found again. **Resume after restart**, under **Settings**, turns this off.
+  request. With **Resume after restart** on, an active plan can move the
+  mount after a minute and successful [restart checks](docs/recovery.md).
+  A review leaves it paused. Stop the plan before servicing the rig.
+  Verify the mount position if it lost its reference.
   See [starting with the computer](#start-with-the-computer).
 - While a plan runs, it owns the camera. A change to the site, horizon or
   meridian limits stops the plan, even offline. Check the rig and restart

@@ -46,6 +46,26 @@ pub(super) fn protect(
     {
         return None;
     }
+    // The lamp-on command can have finished before an interrupted flat.
+    // Extinguish only the same lit panel held for this automatic sequence.
+    if old.owner.as_deref() == Some(capture_session::AUTOMATIC_FLATS)
+        && let (
+            Some(R::CoverCalibrator {
+                lamp: LampState::Ready,
+                brightness: Some(a),
+                ..
+            }),
+            Some(R::CoverCalibrator {
+                lamp: LampState::Ready,
+                brightness: Some(b),
+                ..
+            }),
+        ) = (&old.reading, &device.reading)
+        && a == b
+        && *a > 0
+    {
+        return Some(DeviceCommand::Lamp { brightness: 0 });
+    }
     let interrupted = origin
         .interrupted
         .iter()
@@ -342,6 +362,7 @@ fn finish(
         app.safety
             .set_restart((!released).then_some(RestartHold::Review));
     }
+    book.publish(app);
     app.rig.bus().publish(EventKind::Journal { entry });
     Ok(())
 }
@@ -360,6 +381,8 @@ fn failed(app: &AppState, book: &Checkpoints, why: String) {
         report.review = None;
     }
     app.safety.set_restart(Some(RestartHold::Review));
+    drop(latest);
+    book.publish(app);
 }
 
 pub(crate) fn verify(app: &AppState) -> Option<JoinHandle<()>> {

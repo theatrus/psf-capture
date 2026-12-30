@@ -268,6 +268,10 @@ pub struct RecoveryReport {
     pub checkpoint_at_ms: Option<u64>,
     pub fault: Option<String>,
     pub origin: Option<RecoveryPoint>,
+    /// Unfinished runs as rebuilt at startup, including receipts committed
+    /// after the last sample. Keep this separate from the original evidence.
+    #[serde(default)]
+    pub runs: Vec<RunMark>,
     pub receipts: Vec<LastReceipt>,
     pub phase: RecoveryPhase,
     pub checked_at_ms: Option<u64>,
@@ -277,4 +281,14 @@ pub struct RecoveryReport {
     pub actions: Vec<ProtectiveAction>,
     pub review: Option<String>,
     pub accepted: bool,
+}
+
+/// Bind a retained Regain setting to the exact device identity from the
+/// previous session. This stays in memory and is never a camera command.
+#[derive(Debug, Clone)]
+pub struct CoolingEvidence {
+    pub model: String,
+    pub target_c: i32,
+    pub from_ms: u64,
+    pub until_ms: u64,
 }

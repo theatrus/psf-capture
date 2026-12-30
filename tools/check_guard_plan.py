@@ -59,9 +59,11 @@ class Api:
         self.base = self.origin + prefix
         self.client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
 
-    def __call__(self, path, data=None, method=None):
+    def __call__(self, path, data=None, method=None, *, console=False):
         url = self.origin + path if path.startswith("/api/") else self.base + path
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
+        if console:
+            headers["Sec-Fetch-Site"] = "same-origin"
         body = None if data is None else json.dumps(data).encode()
         try:
             with self.client.open(
@@ -532,7 +534,7 @@ def check_console(c, started):
             thread.join()
 
 
-def check_pages(c, started):
+def check_pages(c, started, recovery=False):
     console = ROOT / "console"
     subprocess.run(
         [
@@ -547,11 +549,38 @@ def check_pages(c, started):
             **os.environ,
             "PSF_TEST_PLAN_URL": c.origin,
             "PSF_TEST_PLAN_STARTED": str(started),
+            "PSF_TEST_PLAN_RECOVERY": "1" if recovery else "",
         },
         cwd=console,
         check=True,
     )
     require(check_pause(c) == started, "Console left the paused run")
+
+
+def check_restart(c, started, browsers):
+    require(all(d["backend"] == "simulator" for d in c("/report")["devices"]), "Test rig only")
+    read = lambda: c("/recovery", console=True)
+    report = until(read, lambda r: r["phase"] != "checking", "Check equipment", 40)
+    notes = [*report["notes"], *(n for d in report["devices"] for n in d["notes"])]
+    print(f"After restart: {report['phase']} {notes}")
+    require(report["phase"] in ("review", "verified"), "Restart could not verify equipment")
+    require(not report["actions"], "Unexpected automatic stop")
+    require(check_pause(c) == started, "Plan continued during recovery")
+    if report["phase"] == "review":
+        try:
+            c("/director/resume", {})
+        except RuntimeError as e:
+            require("Review equipment" in str(e), str(e))
+        else:
+            raise AssertionError("Resumed a plan before checking equipment")
+        if browsers:
+            check_pages(c, started, recovery=True)
+        else:
+            c("/recovery/confirm", {k: report[k] for k in ("session", "review")}, console=True)
+        checked = until(read, lambda r: r["phase"] != "checking", "Check after review", 40)
+        require(checked["phase"] == "verified" and checked["accepted"], f"Review failed: {checked['notes']}")
+        require(check_pause(c) == started, "Accepting the rig resumed the plan")
+    return {"phase": report["phase"], "changes": notes}
 
 
 def check(tmp, stack, guard, capture, sky, browsers=False):
@@ -581,6 +610,7 @@ def check(tmp, stack, guard, capture, sky, browsers=False):
     gs = restart_guard()
     restart_rig()
     require(check_pause(c) == started, "Different run after restart")
+    recovery = check_restart(c, started, browsers)
     require(c("/director")["run"].get("action_next") == change, "Lost queued recenter")
     require(all(f.exists() for f in old_files), "Paused ledger discarded")
     c("/director/refresh", {})
@@ -639,6 +669,7 @@ def check(tmp, stack, guard, capture, sky, browsers=False):
         "goal": goal,
         "after_grading": partial,
         "after_reconnect": complete,
+        "restart": recovery,
         "frames": final,
     }
 

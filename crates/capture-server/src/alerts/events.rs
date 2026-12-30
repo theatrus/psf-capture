@@ -52,6 +52,7 @@ enum Subject {
     Safety,
     Device(DeviceId),
     Automation,
+    Recovery,
 }
 
 impl Edges {
@@ -203,6 +204,29 @@ impl Edges {
                     return None;
                 };
                 self.edge(Subject::Safety, 0, Some(change), None)
+            }
+            EventKind::Recovery { report } => {
+                use capture_types::RecoveryPhase;
+                let attention = if report.fault.is_some() {
+                    Some(notice(Fault, "Checkpoint failed", "Check storage", "run"))
+                } else {
+                    match report.phase {
+                        RecoveryPhase::Checking => return None,
+                        RecoveryPhase::Review => {
+                            Some(notice(Hold, "Restart review", "Check equipment", "run"))
+                        }
+                        RecoveryPhase::Blocked => {
+                            Some(notice(Fault, "Recovery blocked", "Check equipment", "run"))
+                        }
+                        _ => None,
+                    }
+                };
+                self.edge(
+                    Subject::Recovery,
+                    report.started_ms,
+                    attention,
+                    Some(notice(Clear, "Recovery checked", "Check run", "run")),
+                )
             }
             EventKind::Automation { hold } => self.edge(
                 Subject::Automation,

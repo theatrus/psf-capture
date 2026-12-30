@@ -10,6 +10,7 @@
 //! that write them.
 
 mod checkpoint;
+pub use checkpoint::CheckpointFile;
 
 use capture_types::{DeviceId, FrameAnalysis, FrameSolve, JournalEntry, JournalRecord};
 use rusqlite::{Connection, OptionalExtension, Params, params};

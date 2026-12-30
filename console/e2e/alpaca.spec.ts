@@ -54,7 +54,7 @@ async function alpaca() {
 test('select an Alpaca camera, preview a test frame and save a light', async ({ page, simulator }) => {
   const fixture = await alpaca();
   try {
-    await simulator.stop();
+    await simulator.shutdown();
     await simulator.start('editable');
     await page.goto(simulator.url + '/#/setup');
     await page.getByRole('combobox', { name: 'Rig', exact: true }).selectOption('real');

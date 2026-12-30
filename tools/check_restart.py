@@ -97,6 +97,12 @@ class Rig:
         latest, pending = self.rows("SELECT current, pending FROM rig_checkpoint")[0]
         return json.loads(latest), json.loads(pending) if pending else None
 
+    def inspect(self, *, online=False):
+        source = ["--url", self.url] if online else ["--data-dir", self.home]
+        reply = subprocess.run([self.binary, "recovery", *source, "--json"],
+                               cwd=self.home, check=True, capture_output=True, timeout=15)
+        return json.loads(reply.stdout)
+
     def run(self):
         return next(r for r in self.call("/exposures") if r["request"]["camera"] == "main-camera")
 
@@ -135,6 +141,12 @@ def test(rig):
         first = rig.receipts()[0]
         rig.crash()
         assert not rig.points()[0]["clean"]
+        snapshot = rig.points()
+        offline = rig.inspect()
+        assert offline["current"]["session"] == original["session"]
+        assert offline["unfinished"][0]["action"] == "expose"
+        assert offline["unfinished"][0]["device"] == "main-camera"
+        assert rig.points() == snapshot
         print("Killed during light 2. Last device evidence", original["at_ms"], flush=True)
 
     with rig.daemon():
@@ -147,7 +159,7 @@ def test(rig):
         assert rig.run()["taken"] == [1, 0]
         assert rig.receipts() == [first]
         rig.crash()
-        print("Interrupted again before review", flush=True)
+        print("Offline inspection preserved the checkpoint. Interrupted again before review", flush=True)
 
     with rig.daemon():
         _, pending = rig.points()
@@ -155,6 +167,9 @@ def test(rig):
         assert lost[0] in pending["interrupted"]
         assert rig.run()["stage"]["stage"] == "paused"
         review = rig.checked("review")
+        assert rig.inspect()["pending"]["previous"]["session"] == original["session"]
+        public = rig.inspect(online=True)
+        assert public["session"] == review["session"] and not public["review"]
         assert review["origin"]["restarts"] == 2 and review["receipts"][0]["issued"] == first[0]
         assert review["review"] and not rig.call("/recovery")["review"]
         assert rig.confirm(review, refused=True)

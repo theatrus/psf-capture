@@ -6,7 +6,7 @@ const fits = async (page: Page) => {
 };
 
 test('intervene with the panel between lights, take a flat and resume', async ({ simulator, page, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const api = simulator.url + '/api/v1';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -90,7 +90,7 @@ test('intervene with the panel between lights, take a flat and resume', async ({
 });
 
 test('Stop extinguishes the panel and reports a cover halted mid-travel', async ({ simulator, page, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const api = simulator.url + '/api/v1';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -128,7 +128,7 @@ test('Stop extinguishes the panel and reports a cover halted mid-travel', async 
 });
 
 test('restore automatic panel flats across restart and keep one XISF per accepted frame', async ({ simulator, page, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const api = simulator.url + '/api/v1';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -176,6 +176,12 @@ test('restore automatic panel flats across restart and keep one XISF per accepte
   await button('Pause').click();
   await expect(current).toContainText('Paused');
   expect((await state('panel')).brightness).toBe(0);
+  // Pause flushes the final lamp state before the periodic sample is due.
+  const journal = (await (await request.get(api + '/journal?limit=80')).json()).data;
+  const pause = journal.find((e: { record: { kind: string } }) => e.record.kind === 'exposure_run');
+  expect(pause.record.run.stage.stage).toBe('paused');
+  await expect.poll(async () => (await (await request.get(api + '/recovery')).json()).data.checkpoint_at_ms)
+    .toBeGreaterThanOrEqual(pause.at_ms);
 
   await simulator.stop();
   await expect(page.getByText(/Connection lost/)).toBeVisible();
@@ -188,8 +194,14 @@ test('restore automatic panel flats across restart and keep one XISF per accepte
   await button('Panel controls').click();
   await expect(page.locator('.optical-panel')).toBeFocused();
   await expect(button('Close cover')).toBeInViewport({ ratio: 1 });
+  const restart = page.getByRole('region', { name: 'Restart' });
+  await expect(restart).toContainText('Review equipment');
   await park();
   await button('Close cover').click();
+  await expect(button('Open cover')).toBeVisible();
+  await restart.getByRole('button', { name: 'Review' }).click();
+  await button('Recheck').click();
+  await expect(restart).toContainText('Rig checked');
   await button('Resume').click();
   await expect(current).toHaveText('Run complete', { timeout: 45_000 });
   expect((await state('panel')).brightness).toBe(0);

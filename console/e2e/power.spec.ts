@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { test } from './simulator';
 
 test('approve an outlet and confirm a power change between lights', async ({ simulator, page, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   await simulator.start('editable');
   const path = '/api/v1/devices/power/commands';
   const fan = async () => (await (await request.get(simulator.url + '/api/v1/devices/power')).json()).data.state.channels[0];

@@ -910,6 +910,7 @@ fn snapshot(s: &AppState, version: u64) -> RigEvent {
             survey: s.pointing.survey().map(Box::new),
             exposure_runs: s.exposures.latest(),
             automation_hold: s.exposures.automation_hold(),
+            recovery: s.checkpoints.as_ref().map(Checkpoints::snapshot),
             routines: s.exposures.routines().ok().map(Box::new),
             camera_loops: s.exposures.camera_loops(),
             guide_darks: Box::new(s.guider.darks()),

@@ -399,6 +399,61 @@ async fn a_cameras_settings_are_checked_and_outlive_a_crash() {
             .await
     );
     assert_eq!(is(&camera(&second)), (120, 30, Some(-15)));
+    // A daemon that has a checkpoint also requires a matching target,
+    // time window and serial. Work on a separate copy of the preference.
+    let prefs: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(prefs["serial"].is_string());
+    let original_target = start.cooler.unwrap().target_c;
+    assert_ne!(original_target, Some(-15));
+    let previous = camera(&first).model.unwrap();
+    let prior = |target_c, until_ms| capture_types::CoolingEvidence {
+        model: previous.clone(),
+        target_c,
+        from_ms: 0,
+        until_ms,
+    };
+    for (serial_ok, evidence, expected) in [
+        (
+            true,
+            Some(capture_types::CoolingEvidence {
+                model: "same name, other camera".into(),
+                ..prior(-15, u64::MAX)
+            }),
+            (120, 30, original_target),
+        ),
+        (true, Some(prior(-15, u64::MAX)), (120, 30, Some(-15))),
+        (true, Some(prior(-15, 1)), (120, 30, original_target)),
+        (true, Some(prior(-6, u64::MAX)), (120, 30, original_target)),
+        (true, None, (120, 30, original_target)),
+        (
+            false,
+            Some(prior(-15, u64::MAX)),
+            (100, start.offset.unwrap().value, original_target),
+        ),
+    ] {
+        let mut info = prefs.clone();
+        if !serial_ok {
+            info["serial"] = "another".into();
+        }
+        let path = folder.path().join("check.json");
+        std::fs::write(&path, info.to_string()).unwrap();
+        let mut selection = CameraSelection::simulated();
+        selection.settings = Some(path);
+        let driver = RegainCamera::new(&workers, selection).with_cooling_evidence(evidence);
+        let mut trial = Rig::in_memory().unwrap();
+        trial
+            .add(DeviceId::new("camera"), Box::new(driver), config())
+            .unwrap();
+        assert!(
+            trial
+                .get("camera")
+                .unwrap()
+                .settled(Duration::from_secs(10))
+                .await
+        );
+        assert_eq!(is(&camera(&trial)), expected);
+        assert!(trial.shutdown(Duration::from_secs(10)).is_empty());
+    }
     // one that ends in good order leaves the cooler off, and the gain
     assert!(first.shutdown(Duration::from_secs(10)).is_empty());
     let kept = std::fs::read_to_string(&file).unwrap();

@@ -15,6 +15,11 @@ export const useMayOperate = () => useRig().session?.role !== 'view';
 /** Whether to offer a change of the equipment. */
 export const useMayConfigure = () => useRig().session?.role === 'configure';
 
+export function useRecoveryHold() {
+  const phase = useRig().recovery?.phase;
+  return phase === 'checking' || phase === 'review' || phase === 'blocked';
+}
+
 export function useRig(): RigState {
   const store = useRigStore();
   return useSyncExternalStore(store.subscribe, store.getState);

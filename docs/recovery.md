@@ -1,0 +1,107 @@
+# Restart checks
+
+Use the same data folder after a daemon crash, reboot or power cut. Start
+Capture or use [the installed service](../README.md#start-with-the-computer).
+Leave the journal and image folders in place. If the rig lost power,
+check clearance and verify the mount reference before moving anything.
+
+## Run
+
+| Run shows | Action |
+| --- | --- |
+| **Checking rig** | Wait for two fresh readings. Stop remains available. |
+| **Recovery blocked** | Choose **Review**. Reconnect or stop the named device, verify the mount, switch off the lamp or check Safety. Choose **Recheck**. |
+| **Review equipment** | Compare **Previous** with **Checked**. Select a device to correct it, then **Recheck**. Choose **Use current** only after verifying the new readings. |
+| **Rig checked** | Inspect **Last frame** and **Next**. Choose **Resume** or **Step** for a paused run. |
+
+**Last seen** is the last saved sample. The gap includes any time between
+that sample and the crash. The console uses local time. Select an interrupted
+command to see its journal entry. Expand **matched** to inspect the other
+devices. **Rig check** opens the live equipment report.
+
+**Use current** checks the devices again. A changed result requires another
+review. Only a Configure session in the rig console can accept it. The
+decision expires after two minutes and works once. Recheck to renew it.
+Closing the tab, signing out and restarting Capture leave the hold in place.
+
+## What continues
+
+- A local sequence returns paused with its tracking requirement. Only
+  contiguous verified frame receipts advance the count. An unfinished
+  exposure stays next. An interrupted write can count if Capture recovers
+  the completed file and its receipt. Check a doubtful file in
+  **Run → History → Check file**.
+- A paused plan stays paused. An active Guard plan can continue after its
+  one-minute delay if **Resume after restart** is enabled and all checks
+  pass. A failed check or a review pauses it. Stop the plan before servicing
+  the rig. The [night and restart limits](design/psf-capture.md) still apply.
+- Safety, automation holds and mount limits apply independently. Reservations,
+  overrides and temporary rule pauses expire. An accepted restart does
+  not authorize a roof opening or clear a lost mount position.
+
+## What Capture may do
+
+Automatic recovery requires a recent checkpoint on the same setup with a
+plausible clock. A gap over 15 minutes, a second interrupted recovery,
+unconfirmed commands, incomplete evidence or a settings change can require
+review. Correct a clock that runs behind the saved time. A fresh equipment
+reading may be at most five seconds old. A roof reading may be at most
+30 seconds old.
+
+- For a matching interrupted operation, Capture may try once to stop a
+  busy camera, slew, home search, focus move or rotation. It can switch
+  off an interrupted lamp or a matching lit panel held for automatic flats.
+  It checks again after the attempt. A lost reply needs review. A busy
+  device blocks acceptance. Recheck only reads equipment.
+- Capture compares gain, offset, cooling target, sensor temperature,
+  tracking, park, position trust, pointing, focus, angle, filter, cover,
+  light and outputs. It flags changes over 5 °C in sensor temperature or
+  0.25° in pointing components or rotator angle. These are review thresholds.
+  A run can require tighter limits.
+- Regain restores gain and offset for a matching model and serial. Older
+  preferences without a serial are ignored. To restore cooling it also
+  needs a recent matching checkpoint, target and identity, with no pending
+  recovery or later cooling or power command. A clean setup switch may
+  keep that same camera cold.
+- Startup never replays a slew, home, unpark, tracking request, power
+  switch or roof opening from a checkpoint. Safety and the independent
+  mount watchdog can still act. Neither can run on a powered-off host.
+
+## Inspect the record
+
+```sh
+psf-capture recovery
+psf-capture recovery --url http://127.0.0.1:7340 --json
+psf-capture recovery --data-dir PATH --json
+```
+
+The first two read the daemon. A View token suffices on signed-in rigs.
+The last reads `journal.sqlite` directly without starting a daemon, opening
+equipment or acknowledging a check. It shows the current checkpoint,
+pending original, latest journal sequence, unfinished commands and whether
+the list was truncated. **Last active** can also mean a running daemon.
+Times in the text report are UTC. Keep JSON private. It can include
+equipment identities and sky coordinates.
+
+The journal commits commands and receipts independently. A single transaction
+replaces the rig sample when new journal activity is observed, normally
+within a second, and at least every 15 seconds while idle. Pauses, ends
+and selected safety events request an immediate sample. Only a completed
+shutdown with released devices marks a session clean. A restart preserves
+the original evidence until the decision and new baseline commit together.
+Capture retains damaged samples separately and refuses newer formats.
+
+`GET /api/v1/recovery` and MCP `get_recovery` expose the report. The rig
+console sends `session` to `POST /api/v1/recovery/check` and adds the
+one-use `review` value for `POST /api/v1/recovery/confirm`. Live, MCP,
+the event stream and API tokens cannot confirm. The journal retains the
+decision and actor. [Rig alerts](alerts.md) can announce a review or
+failed checkpoint with the browser closed.
+
+## Reproduce
+
+Run `python tools/check_restart.py --binary target/debug/psf-capture`
+after building. The test uses a disposable simulator folder and kills the
+daemon twice. It checks receipts, offline inspection, stale decisions,
+manual resume and a backward clock. For a host reboot, use the
+[attended bench checklist](bench.md#restart).

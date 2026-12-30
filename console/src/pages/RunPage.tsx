@@ -90,6 +90,9 @@ function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
   const action = routine ?? review;
   const routineControl = action && mayOperate ? <RoutineAction run={action} /> : null;
   const held = rig.automationHold && !preview && !survey;
+  const checking = rig.recovery?.phase === 'checking';
+  const recovery = checking ? 'Checking rig' : !busy && mode === 'idle' &&
+    (rig.recovery?.phase === 'review' || rig.recovery?.phase === 'blocked') ? 'Review needed' : null;
   const reservation = !held && !preview && !busy && (paused || mode === 'idle') &&
     equipment(rig.devices, camera.id, guide?.settings.camera).find(d => d.reservation);
   const saved = !held && next === null && showRun && run && runEnded(run.stage) ? runTaken(run) : null;
@@ -108,7 +111,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
             {paused && busy && now !== 'Paused' ? 'Now · Paused' : 'Now'}
             {clock && <span className="exposure-clock" role="timer" aria-label="Exposure left">{clock.text}</span>}
           </span>
-          <strong className={held && !busy && mode !== 'active' ? 'paused' : tone ?? mode} role="status">{held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now}</strong>
+          <strong className={recovery || (held && !busy && mode !== 'active') ? 'paused' : tone ?? mode} role="status">{recovery ?? (held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now)}</strong>
         </div>
         {reservation ? <ReservationLink device={reservation} /> : <div className="run-next">
           <span>{saved === null ? 'Next' : 'Saved'}</span>
@@ -122,7 +125,7 @@ function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
         {preview && mayOperate && <LoopControls camera={camera} preview={preview} />}
         {!preview && routineControl && mode === 'idle' && <div className="controls run-actions"><div className="row">{routineControl}</div></div>}
         {!preview && !survey && !aligning && !action && mode === 'idle' && selected === 'sequence' && mayOperate && camera.state?.class === 'camera' && !focusing && (
-          <TestFrame key={camera.id} camera={camera} blocked={busy} onPanel={onPanel} />
+          <TestFrame key={camera.id} camera={camera} blocked={busy || checking} onPanel={onPanel} />
         )}
         {!preview && !survey && plan && !planEnded(plan.stage) && mayOperate && <PlanControls run={plan} busy={busy || !!review} onPanel={onPanel}>{routineControl}</PlanControls>}
         {!preview && !survey && active && mayOperate && (

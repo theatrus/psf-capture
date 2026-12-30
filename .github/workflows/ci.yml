@@ -190,6 +190,8 @@ jobs:
       - run: npm ci && npm run build
         working-directory: console
       - run: cargo build -p psf-capture -p capture-driver-regain --locked --bin psf-capture --bin regain-device --example polar_sky
+      - name: Check recovery after hard stops
+        run: python3 tools/check_restart.py --binary target/debug/psf-capture
       # Keep the browser build in sync with console/package-lock.json.
       # A fresh apt install has sometimes taken over 25 minutes by itself.
       - name: Run desktop and phone checks

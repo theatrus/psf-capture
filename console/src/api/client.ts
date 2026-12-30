@@ -1,5 +1,6 @@
 import type {
   AlertStatus,
+  RecoveryReport,
   AutomationState,
   PausePolicy, ReleasePolicy, PolicyHold, ReserveDevice, ReleaseDevice, DeviceReservation,
   AutofocusRequest,
@@ -171,6 +172,12 @@ export const signIn = (who: SignIn) =>
 export const makePairingCode = () => request<PairingCode>(`${SESSION}/pairing`, { method: 'POST' });
 
 export const signOut = () => request<null>(SESSION, { method: 'DELETE' });
+
+export const getRecovery = (signal?: AbortSignal) => request<RecoveryReport>('/recovery', { signal, cache: 'no-store' });
+export const checkRecovery = (session: string, review?: string) =>
+  request<RecoveryReport>(review ? '/recovery/confirm' : '/recovery/check', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session, review }),
+  });
 
 export const getAlertStatus = () => request<AlertStatus>('/alerts');
 export const sendTestAlert = () => request<AlertStatus>('/alerts/test', { method: 'POST' });

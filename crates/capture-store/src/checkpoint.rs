@@ -141,15 +141,28 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
         }
         let current_point = serde_json::from_str::<RigCheckpoint>(&current)
             .ok()
-            .filter(|p| p.session == session && p.version == VERSION && p.first_seq <= p.through);
+            .filter(|p| {
+                p.session == session
+                    && p.version == VERSION
+                    && p.first_seq != 0
+                    && p.first_seq <= p.through
+            });
         if let Some(point) = &current_point
             && (point.first_seq >= sample.first_seq || session == sample.session)
         {
             return Err(StoreError::StaleSession);
         }
+        let current_point = current_point.filter(|p| p.through <= sample.through);
         let old = prior
             .as_ref()
-            .and_then(|p| serde_json::from_str::<RecoveryPoint>(p).ok());
+            .and_then(|p| serde_json::from_str::<RecoveryPoint>(p).ok())
+            .filter(|p| {
+                let prev = &p.previous;
+                (prev.first_seq != 0 || (prev.version == 0 && p.incomplete))
+                    && prev.first_seq <= prev.through
+                    && prev.through <= sample.through
+                    && prev.session != sample.session
+            });
         damaged = current_point.is_none() || (prior.is_some() && old.is_none());
         if damaged {
             db.execute(
@@ -200,6 +213,11 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     let Some(mut point) = incident else {
         return Ok(None);
     };
+    // A legacy 'stopping' row is not evidence that a damaged checkpoint
+    // was idle. Preserve the incident even after an otherwise clean stop.
+    if damaged {
+        point.previous.clean = false;
+    }
     point.restarts = point.restarts.saturating_add(1);
     let mut missed = unfinished(db, point.previous.first_seq, sample.first_seq)?;
     point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
@@ -208,7 +226,86 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     Ok(Some(point))
 }
 
+/// A read-only view for a technician, even when the daemon is down.
+/// The heartbeat is evidence at its timestamp. The journal can be newer.
+pub struct CheckpointFile {
+    pub current: RigCheckpoint,
+    pub pending: Option<RecoveryPoint>,
+    pub through: u64,
+    pub unfinished: Vec<Unfinished>,
+    pub truncated: bool,
+}
+
 impl Journal {
+    /// Do not create, migrate or rotate the journal. All queries use the
+    /// same read transaction, including the search for late receipts.
+    pub fn inspect_checkpoint(
+        path: &std::path::Path,
+    ) -> Result<Option<CheckpointFile>, StoreError> {
+        let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let through = tx.query_row("SELECT COALESCE(max(seq),0) FROM journal", [], |r| {
+            r.get::<_, i64>(0)
+        })? as u64;
+        let before = through.saturating_add(1);
+        let table:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rig_checkpoint')",[],|r|r.get(0))?;
+        let raw: Option<Stored> = if table {
+            tx.query_row(
+                "SELECT session,current,pending FROM rig_checkpoint WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let (current, pending) = if let Some((session, raw, prior)) = raw {
+            if newer(&raw, "/version")
+                || prior
+                    .as_deref()
+                    .is_some_and(|r| newer(r, "/previous/version"))
+            {
+                return Err(StoreError::NewerCheckpoint);
+            }
+            let sample: RigCheckpoint =
+                serde_json::from_str(&raw).map_err(|source| StoreError::Decode {
+                    seq: through,
+                    source,
+                })?;
+            if sample.session != session
+                || sample.first_seq > sample.through
+                || sample.through > through
+            {
+                return Err(StoreError::StaleSession);
+            }
+            let pending = prior
+                .map(|s| serde_json::from_str::<RecoveryPoint>(&s))
+                .transpose()
+                .map_err(|source| StoreError::Decode {
+                    seq: through,
+                    source,
+                })?;
+            (sample, pending)
+        } else if let Some(p) = legacy(&tx, before)? {
+            (p, None)
+        } else {
+            return Ok(None);
+        };
+        let first = pending
+            .as_ref()
+            .map_or(current.first_seq, |p| p.previous.first_seq);
+        let mut unfinished = unfinished(&tx, first, before)?;
+        let truncated = unfinished.len() > MAX_UNFINISHED;
+        unfinished.truncate(MAX_UNFINISHED);
+        Ok(Some(CheckpointFile {
+            current,
+            pending,
+            through,
+            unfinished,
+            truncated,
+        }))
+    }
+
     /// Read the last session and reserve a new one in the same commit.
     /// `first_seq` is the startup or setup boundary before device commands.
     pub fn begin_checkpoint(
@@ -302,6 +399,27 @@ impl Journal {
             return Err(StoreError::StaleSession);
         }
         Ok(())
+    }
+
+    /// Read before constructing owners. Do not restore active cooling during
+    /// another interrupted review, or across a newer power/cooler instruction.
+    pub fn cooling_baseline(&self) -> Result<Option<RigCheckpoint>, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let data: Option<String> = db
+            .query_row(
+                "SELECT current FROM rig_checkpoint r WHERE id=1 AND pending IS NULL
+             AND session=json_extract(current,'$.session') AND json_extract(current,'$.version')=?1
+             AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='command_issued'
+                AND seq>json_extract(r.current,'$.through')
+                AND json_extract(record,'$.command.command') IN ('cool','cooler_off','power'))",
+                [VERSION],
+                |r| r.get(0),
+            )
+            .optional()?;
+        data.map(|data| {
+            serde_json::from_str(&data).map_err(|source| StoreError::Decode { seq: 0, source })
+        })
+        .transpose()
     }
 
     /// For local diagnostics. Read the current heartbeat without opening
@@ -407,6 +525,28 @@ mod tests {
         assert!(clean.interrupted.is_empty());
         assert_eq!(clean.restarts, 1);
         assert_eq!(db.last_checkpoint().unwrap(), Some(four));
+    }
+
+    #[test]
+    fn an_unresolved_restart_or_later_cooler_instruction_invalidates_cooling() {
+        let db = Journal::in_memory().unwrap();
+        let one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        assert_eq!(db.cooling_baseline().unwrap(), Some(one));
+        let two = start(&db);
+        db.begin_checkpoint(&two).unwrap();
+        assert!(db.cooling_baseline().unwrap().is_none());
+        db.save_checkpoint(&two, true).unwrap();
+        assert_eq!(db.cooling_baseline().unwrap(), Some(two));
+        db.append(
+            Some(&DeviceId::new("main")),
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::CoolerOff {},
+                actor: None,
+            },
+        )
+        .unwrap();
+        assert!(db.cooling_baseline().unwrap().is_none());
     }
 
     #[test]
@@ -564,8 +704,11 @@ mod tests {
             .unwrap()
             .execute("UPDATE rig_checkpoint SET current='broken'", [])
             .unwrap();
+        db.append(None, JournalRecord::Stopping {}).unwrap();
         let second = start(&db);
-        assert!(db.begin_checkpoint(&second).unwrap().unwrap().incomplete);
+        let incident = db.begin_checkpoint(&second).unwrap().unwrap();
+        assert!(incident.incomplete);
+        assert!(!incident.previous.clean, "a damaged sample requires review");
         let count: i64 = db
             .db
             .lock()

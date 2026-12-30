@@ -6,7 +6,7 @@ import { test } from './simulator';
 if (process.platform === 'win32' && process.env.PSF_TEST_ASCOM === '1') {
   test('select the Windows ASCOM simulator, capture and read a saved light', async ({ page, request, simulator }, info) => {
     const bits = info.project.name.includes('phone') ? 32 : 64;
-    await simulator.stop();
+    await simulator.shutdown();
     await simulator.start('editable');
     await page.goto(simulator.url + '/#/setup');
     await page.getByRole('combobox', { name: 'Rig', exact: true }).selectOption('real');

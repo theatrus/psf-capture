@@ -4,7 +4,8 @@ import { expect, test } from '@playwright/test';
 // pauses a fresh simulated rig after three exposures. Never resume it here.
 const url = process.env.PSF_TEST_PLAN_URL;
 if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
-  test('intervene in the paused Guard plan', async ({ page, request }) => {
+  const recovery = process.env.PSF_TEST_PLAN_RECOVERY === '1';
+  test(recovery ? 'keep Guard paused after restart review' : 'intervene in the paused Guard plan', async ({ page, request }) => {
     const api = url + '/api/v1';
     const devices = (await (await request.get(api + '/report')).json()).data.devices;
     expect(devices.map((d: { backend: string }) => d.backend)).toEqual(Array(5).fill('simulator'));
@@ -15,9 +16,24 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
       stage: { stage: 'paused' },
       taken: 3,
     });
-    expect(before.action_next).toBeUndefined();
     await page.goto(url);
     const button = (name: string) => page.getByRole('button', { name, exact: true });
+    if (recovery) {
+      expect(before.action_next).toEqual({ action: 'recenter' });
+      const restart = page.getByRole('region', { name: 'Restart' });
+      const report = (await (await request.get(api + '/recovery')).json()).data;
+      if (report.phase === 'review') {
+        await expect(button('Resume')).toBeDisabled();
+        await restart.getByRole('button', { name: 'Review', exact: true }).click();
+        await restart.getByRole('button', { name: 'Use current' }).click();
+      }
+      await expect(restart).toContainText('Equipment accepted');
+      await expect(button('Resume')).toBeEnabled();
+      await expect(button('Remove recenter')).toBeEnabled();
+      expect(await run()).toEqual(before);
+      return;
+    }
+    expect(before.action_next).toBeUndefined();
     await expect(button('Resume')).toBeEnabled();
     await expect(button('Focus next')).toBeEnabled();
     await expect(button('Skip target')).toHaveAttribute('title', `Skip ${before.target.name} once`);

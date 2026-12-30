@@ -35,6 +35,19 @@ fn model_matches(backend: Backend, before: &Option<String>, after: &Option<Strin
 }
 
 pub(super) fn same_device(old: &EquipmentMark, live: &EquipmentMark) -> bool {
+    compare_device(old, live, true)
+}
+
+// Unknown models never trigger automatic action or approval. An operator
+// may accept two consistent, complete sets of live readings explicitly.
+fn compare_device(old: &EquipmentMark, live: &EquipmentMark, automatic: bool) -> bool {
+    let matches = |a: &Option<String>, b: &Option<String>| {
+        if automatic {
+            model_matches(old.backend, a, b)
+        } else {
+            a == b
+        }
+    };
     if !old.connected
         || !live.connected
         || live.id != old.id
@@ -58,10 +71,8 @@ pub(super) fn same_device(old: &EquipmentMark, live: &EquipmentMark) -> bool {
                 height: y,
                 ..
             }),
-        ) => (w, h) == (x, y) && *x != 0 && *y != 0 && model_matches(old.backend, a, b),
-        (Some(R::Mount { model: a, .. }), Some(R::Mount { model: b, .. })) => {
-            model_matches(old.backend, a, b)
-        }
+        ) => (w, h) == (x, y) && *x != 0 && *y != 0 && matches(a, b),
+        (Some(R::Mount { model: a, .. }), Some(R::Mount { model: b, .. })) => matches(a, b),
         (Some(a), Some(b)) => std::mem::discriminant(a) == std::mem::discriminant(b),
         _ => false,
     }
@@ -241,7 +252,16 @@ pub(super) fn inspect(origin: &RecoveryPoint, current: EquipmentMark, now: u64) 
             Some(old) if !old.connected || old.reading.is_none() => {
                 notes.push("No prior reading".into())
             }
-            Some(old) if !same_device(old, &current) => notes.push("Identity changed".into()),
+            Some(old) if !same_device(old, &current) => {
+                notes.push(
+                    if compare_device(old, &current, false) {
+                        "Verify identity"
+                    } else {
+                        "Identity changed"
+                    }
+                    .into(),
+                );
+            }
             Some(old) => {
                 if old.observed_ms.is_none_or(|at| {
                     at > origin.previous.at_ms
@@ -388,7 +408,7 @@ pub(super) fn unchanged(last: &RecoveryReport, now: &RecoveryReport) -> bool {
                 let (x, y) = (&a.current, &b.current);
                 a.notes == b.notes
                     && !b.blocked
-                    && same_device(x, y)
+                    && compare_device(x, y, false)
                     && x.reading
                         .as_ref()
                         .zip(y.reading.as_ref())

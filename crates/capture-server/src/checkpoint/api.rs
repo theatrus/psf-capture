@@ -21,7 +21,7 @@ fn checkpoints(state: &AppState) -> Result<&Checkpoints, ApiError> {
 pub(in crate::checkpoint) fn report(book: &Checkpoints) -> RecoveryReport {
     let latest = book.lock();
     let mut report = latest.report.clone().expect("initialized");
-    report.fault = latest.fault.clone();
+    report.fault = latest.fault.as_ref().map(|_| "Check storage".into());
     report.checkpoint_at_ms = latest.point.as_ref().map(|p| p.at_ms);
     if latest.reviewed.is_none_or(|at| at.elapsed() > REVIEW_LIMIT) {
         report.review = None;
@@ -86,6 +86,7 @@ fn request(
     latest.reviewed = None;
     latest.request = Some(work);
     drop(latest);
+    book.publish(state);
     book.0.wake.notify_one();
     Ok(ok(report(book)))
 }

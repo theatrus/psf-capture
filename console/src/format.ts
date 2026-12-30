@@ -291,6 +291,7 @@ export function runStage(at: ExposureStage): { text: string; tone?: 'good' | 'wa
     case 'awaiting_flip':
       return { text: `Meridian flip at ${new Date(at.at_ms).toLocaleTimeString()}` };
     case 'paused':
+      if (at.reason === 'The daemon stopped during the run') return { text: 'Paused · Restart', tone: 'warning' };
       return at.reason === null ? { text: 'Paused' } : { text: `Paused. ${at.reason}`, tone: 'warning' };
     case 'done':
       return { text: 'Run complete', tone: 'good' };

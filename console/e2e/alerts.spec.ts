@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { test } from './simulator';
 
 test('deliver run alerts to a local receiver while the console is closed', async ({ page, simulator, request }) => {
-  await simulator.stop();
+  await simulator.shutdown();
   const seen: { title: string; id: string; rig: string; level: string }[] = [];
   const server = createServer((req, res) => {
     if (req.method !== 'POST' || req.url !== '/private-path' || req.headers.authorization !== 'Bearer private-token') {
@@ -60,6 +60,20 @@ test('deliver run alerts to a local receiver while the console is closed', async
     expect(await status.text()).not.toContain('private');
     expect(seen).toHaveLength(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+
+    await page.goto('about:blank');
+    const api = simulator.url + '/api/v1';
+    const changed = Date.now();
+    expect((await request.post(api + '/devices/main-camera/commands', {
+      data: { command: 'set_camera', gain: 144, offset: null },
+    })).ok()).toBe(true);
+    await expect.poll(async () => (await (await request.get(api + '/recovery')).json()).data.checkpoint_at_ms)
+      .toBeGreaterThan(changed);
+    await simulator.stop();
+    await simulator.start();
+    await expect.poll(() => seen.map(s => s.title)).toEqual(['Test alert', 'Run complete', 'Restart review']);
+    expect(seen[2].level).toBe('hold');
+    expect(JSON.stringify(seen[2])).not.toMatch(/private|gain|main-camera|144\s*°/i);
   } finally {
     server.close();
     server.closeAllConnections();

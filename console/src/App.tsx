@@ -11,9 +11,10 @@ import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
 import RunPage from './pages/RunPage';
 import PairPage from './pages/PairPage';
-import SafetyPage from './pages/SafetyPage';
 import SignInPage from './pages/SignInPage';
 
+const Recovery = lazy(() => import('./components/Recovery'));
+const SafetyPage = lazy(() => import('./pages/SafetyPage'));
 const PlanPage = lazy(() => import('./pages/PlanPage'));
 const DevicesPage = lazy(() => import('./pages/DevicesPage'));
 const FocusPage = lazy(() => import('./pages/FocusPage'));
@@ -90,7 +91,7 @@ function RunDraftProvider({ children }: { children: ReactNode }) {
 }
 
 function Console() {
-  const { link, loaded, session, run, liveError, automationHold } = useRig();
+  const { link, loaded, session, run, liveError, automationHold, recovery } = useRig();
   const mayOperate = useMayOperate();
   const { pathname, search } = useLocation();
   const page = pathname.split('/')[1];
@@ -165,6 +166,9 @@ function Console() {
               <Crashed what="This page" error={error} action="Retry" onAction={retry} />
             )}
           >
+            {recovery && (recovery.phase !== 'ready' || recovery.fault || page === 'journal') && (
+              <Suspense fallback={null}><Recovery page={page} /></Suspense>
+            )}
             <Suspense fallback={<p className="empty">Loading…</p>}>
               <Routes>
                 <Route path="/devices" element={<DevicesPage />} />

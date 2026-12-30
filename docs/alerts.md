@@ -60,9 +60,9 @@ payload.
 
 | Level | Examples |
 | --- | --- |
-| `fault` | Unsafe rig, lost device, failed focus, missing command confirmation |
-| `hold` | Run needs attention, cloud hold, equipment hold, monitor off |
-| `clear` | Reconnected device, cleared safety state, resumed exposure run |
+| `fault` | Unsafe rig, lost device, failed focus, missing command confirmation, checkpoint failed, recovery blocked |
+| `hold` | Run needs attention, cloud hold, equipment hold, monitor off, restart review |
+| `clear` | Reconnected device, cleared safety state, resumed exposure run, recovery checked |
 | `done` | Run or plan complete |
 | `test` | A person chose **Send test** |
 

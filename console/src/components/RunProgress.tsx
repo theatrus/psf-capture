@@ -6,7 +6,7 @@ import { panelBlock } from '../rig';
 import { duration, nextStep, runEnded, runLeft, runStage, runTaken } from '../format';
 import EquipmentHold from './EquipmentHold';
 import { reserved } from '../reservations';
-import { useRig } from '../hooks/useRig';
+import { useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { hasFailedSave } from '../runState';
 
@@ -14,6 +14,7 @@ export function RunControls({ run, busy, children, onPanel }: { run: ExposureRun
   const { sending, error, send } = useSend();
   const { devices, automationHold } = useRig();
   const held = !!automationHold;
+  const recovering = useRecoveryHold();
   const taken = reserved(devices, run.request.camera, run.request.guide?.settings.camera);
   const { camera } = run.request;
   const { stage } = run.stage;
@@ -36,7 +37,7 @@ export function RunControls({ run, busy, children, onPanel }: { run: ExposureRun
           <button
             type="button"
             className={stage === 'paused' && !retrySave ? 'primary' : undefined}
-            disabled={sending || held || taken || !!panel || (stage === 'paused' && busy)}
+            disabled={sending || recovering || held || taken || !!panel || (stage === 'paused' && busy)}
             onClick={() => void send(() => resumeExposures(camera))}
           >
             {stage === 'paused' && <Play size={16} aria-hidden="true" />}{resume}
@@ -46,7 +47,7 @@ export function RunControls({ run, busy, children, onPanel }: { run: ExposureRun
           <button
             type="button"
             title="Take one frame and pause"
-            disabled={sending || taken || busy || !!panel}
+            disabled={sending || recovering || taken || busy || !!panel}
             onClick={() => void send(() => stepExposure(camera))}
           >
             <StepForward size={16} aria-hidden="true" /> Step

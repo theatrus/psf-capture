@@ -1301,11 +1301,11 @@ Every run follows the loop above until dawn.
 - **The end.** At dawn the rig parks, and releases the work. A plan that is
   stopped keeps it for the next start. If a flip is set, the mount is still
   stopped at its limit.
-- **A restart.** The run is in `director.json`: when it began, its night and
-  the site. A daemon that finds one waits a minute, for the devices to
-  connect and for a person to stop it, and goes on. What a person's start
-  checks is checked again then, and tried again until it holds. A frame that
-  was saved while the daemon went down is found in the journal, and counts.
+- **A restart.** The plan in `director.json` keeps its start, night and
+  site. An active plan can continue after a minute if the
+  [restart checks](../recovery.md) and the usual start checks pass.
+  A restart that needs review pauses the plan. Accepting current readings
+  leaves that pause in place. Frames saved before the crash count once.
   - Up to an hour after dawn it sees the plan to its end, which parks the
     mount. Later than that nothing moves, as someone may be at the rig.
   - After five restarts without a frame in between it stops, since the plan
@@ -1434,8 +1434,10 @@ operations.
   cancels pauses the run. Autofocus comes after it, on the target's own
   stars, so a rig far out of focus has to be focused by hand first.
 - **A restart leaves a local run paused.** The run keeps its tracking
-  requirement. A stopped mount cannot silently turn a tracked sequence
-  into untracked lights. Plans have a separate restart policy.
+  requirement. [Restart checks](../recovery.md) compare the last rig
+  checkpoint with two fresh equipment polls. Run shows the gap, last frame,
+  interrupted commands and next step. A second crash retains the original
+  evidence until a decision commits. Plans have a separate restart policy.
 - **Tried on the simulated rig only.** A run of 12 frames was interrupted
   by a killed daemon and by Stop, resumed after each, and left 12 files.
 - **Run controls.** Named sequences support time, altitude and dawn limits.
@@ -1923,7 +1925,7 @@ again when it ends without being told to.
 | USB or network device disconnects | Device lost; failed call | Hold operations that claim it. Reconnect with backoff, restore desired state, resume. regain can also reset the USB device after repeated failures. |
 | An exposure never returns | Deadline of exposure time plus the measured readout time | Abort and recover the device. regain rereads a frame the camera still holds. A lost long exposure goes back to the session. |
 | A frame arrives short or corrupt | Size, dimensions and checksum checks | Discard and retake. Nothing is saved as a light. |
-| The daemon crashes | The service manager | Restart, read the journal, and classify the operation that was running: an exposure in flight is uncertain. Open fresh device sessions and restore desired state. The watchdog covers the time the daemon is down. |
+| The daemon crashes | The service manager | Reconcile saves and [check equipment](../recovery.md). An interrupted exposure is uncertain until a saved receipt proves completion. The independent mount watchdog can act while the host stays up. |
 | The computer reboots or loses power | Start-up finds an unclean journal | Reconnect devices. The mount's pointing is not trusted until it is homed or a solve confirms it. Cooling resumes on its ramp. Automation resumes only when the rig's start-up routine passes. |
 | PSF Guard is unreachable | Failed requests | Keep working inside the cached program's limits. Queue check-ins and uploads. Start nothing new after the authorization expires. |
 | The disk is full or slow | Free-space floor before each exposure; write deadline | Hold and alert. |
