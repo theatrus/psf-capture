@@ -15,7 +15,10 @@ check clearance and verify the mount reference before moving anything.
 | **Rig checked** | Inspect **Last frame** and **Next**. Choose **Resume** or **Step** for a paused run. |
 
 **Last seen** is the last saved sample. The gap includes any time between
-that sample and the crash. The console uses local time. Select an interrupted
+that sample and the crash. **Last event** links to the final journal write
+if one followed the sample. **Latest time** appears when an earlier write
+after the sample has a later timestamp. Correct the clock if needed, then
+choose **Recheck**. The console uses local time. Select an interrupted
 command to see its journal entry. Expand **matched** to inspect the other
 devices. **Rig check** opens the live equipment report.
 

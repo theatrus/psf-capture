@@ -2,7 +2,9 @@
 use super::inspect::Query;
 use anyhow::{Context, Result};
 use capture_store::Journal;
-use capture_types::{InterruptedTask, RecoveryReport, RecoveryTask, RigCheckpoint, Unfinished};
+use capture_types::{
+    InterruptedTask, RecoveryEvent, RecoveryReport, RecoveryTask, RigCheckpoint, Unfinished,
+};
 use std::path::PathBuf;
 
 #[derive(clap::Args)]
@@ -70,6 +72,15 @@ fn sample(title: &str, p: &RigCheckpoint) {
     }
 }
 
+fn last_write(entry: Option<&RecoveryEvent>) {
+    if let Some(e) = entry {
+        println!("  last event #{}  {}", e.seq, time(e.at_ms));
+        if e.latest_ms > e.at_ms {
+            println!("  latest clock reading  {}", time(e.latest_ms));
+        }
+    }
+}
+
 fn tasks(items: &[InterruptedTask]) {
     for i in items {
         let title = match &i.task {
@@ -114,7 +125,7 @@ impl Inspect {
                 .context("No prior session in the journal")?;
             if self.query.json {
                 let value = serde_json::json!({
-                    "current":file.current,"pending":file.pending,
+                    "current":file.current,"pending":file.pending,"last_write":file.last_write,
                     "through":file.through,"unfinished":file.unfinished,"tasks":file.tasks,"truncated":file.truncated,
                 });
                 println!("{}", serde_json::to_string_pretty(&value)?);
@@ -125,6 +136,7 @@ impl Inspect {
                     println!("  {} restarts", pending.restarts);
                 }
                 println!("Journal through #{}", file.through);
+                last_write(file.last_write.as_ref());
                 tasks(&file.tasks);
                 unsettled(&file.unfinished);
                 if file.truncated {
@@ -152,6 +164,7 @@ impl Inspect {
         }
         if let Some(origin) = &report.origin {
             sample("Previous", &origin.previous);
+            last_write(origin.last_write.as_ref());
             tasks(&origin.tasks);
             unsettled(&origin.interrupted);
         }

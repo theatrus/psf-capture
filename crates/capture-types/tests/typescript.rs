@@ -316,6 +316,7 @@ fn the_consoles_declarations_match_the_types() {
             Unfinished,
             RecoveryTask,
             InterruptedTask,
+            RecoveryEvent,
             RecoveryPoint,
             RecoveryPhase,
             EquipmentCheck,

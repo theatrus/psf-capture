@@ -148,6 +148,13 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
       {report.receipts.length > 1 && report.receipts.map(r => <Link key={r.camera} to={'/run' + (devices.some(d => d.id === r.camera) ? '/' + encodeURIComponent(r.camera) : '') + '?capture=' + r.issued}>
         {name(r.camera)} · Saved #{r.issued} · {when(r.at_ms)}
       </Link>)}
+      {origin?.last_write && <Link className="recovery-event" to={'/journal?entry=' + origin.last_write.seq}>
+        <strong>Last event · #{origin.last_write.seq}</strong>
+        <small>{when(origin.last_write.at_ms)}</small>
+        <ChevronRight size={18} aria-hidden="true" />
+      </Link>}
+      {origin?.last_write && origin.last_write.latest_ms > origin.last_write.at_ms &&
+        <span className="attention">Latest time · {when(origin.last_write.latest_ms)}</span>}
       {origin?.tasks?.map(t => <Link className="recovery-event" key={t.seq} to={'/journal?entry=' + t.seq}>
         <strong>Interrupted · {taskLabel(t.task)}</strong>
         <small>{name(t.device)} · {name(t.camera)} · {when(t.at_ms)}</small>

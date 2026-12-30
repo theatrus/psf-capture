@@ -16,9 +16,21 @@ pub(super) fn recent(previous: &RigCheckpoint, now: &RigCheckpoint) -> bool {
         && now.at_ms.saturating_sub(previous.at_ms) <= MAX_GAP_MS
 }
 
+/// A command, a task or any journal commit after the heartbeat can
+/// reveal a backward clock. Do not change the age of the readings.
+pub(super) fn newest_evidence(origin: &RecoveryPoint) -> u64 {
+    std::iter::once(origin.previous.at_ms)
+        .chain(origin.last_write.iter().map(|e| e.at_ms.max(e.latest_ms)))
+        .chain(origin.interrupted.iter().map(|i| i.at_ms))
+        .chain(origin.tasks.iter().map(|t| t.started_at_ms.max(t.at_ms)))
+        .max()
+        .unwrap_or_default()
+}
+
 pub(super) fn needs_check(origin: &RecoveryPoint, start: &RigCheckpoint) -> bool {
     let p = &origin.previous;
     !p.clean
+        || newest_evidence(origin) > start.started_ms
         || !origin.interrupted.is_empty()
         || !origin.tasks.is_empty()
         || !p.runs.is_empty()
@@ -327,9 +339,10 @@ pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
         report.notes.push("Restarted during review".into());
     }
     let mut blocked = false;
-    if p.at_ms > live.started_ms || live.at_ms < live.started_ms || p.started_ms > p.at_ms {
+    let newest = newest_evidence(origin);
+    if newest > live.started_ms || live.at_ms < live.started_ms || p.started_ms > p.at_ms {
         report.notes.push("Check system clock".into());
-        blocked = live.at_ms < p.at_ms || live.at_ms < live.started_ms;
+        blocked = live.at_ms < newest || live.at_ms < live.started_ms;
     } else if !recent(p, live) {
         report.notes.push("Old checkpoint".into());
     }

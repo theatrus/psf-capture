@@ -29,6 +29,7 @@ pub(super) fn protect(
         || origin.incomplete
         || p.clean
         || p.setup != live.setup
+        || assess::newest_evidence(origin) > live.started_ms
         || !assess::recent(p, live)
         || !device.connected
         || device.operation.is_some()

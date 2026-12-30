@@ -4,8 +4,8 @@
 
 use super::{Journal, StoreError};
 use capture_types::{
-    InterruptedTask, JournalEntry, JournalRecord, RecoveryDecision, RecoveryPhase, RecoveryPoint,
-    RecoveryTask, RigAction, RigCheckpoint, Unfinished,
+    InterruptedTask, JournalEntry, JournalRecord, RecoveryDecision, RecoveryEvent, RecoveryPhase,
+    RecoveryPoint, RecoveryTask, RigAction, RigCheckpoint, Unfinished,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -119,6 +119,43 @@ fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished
     Ok(actions)
 }
 
+/// Keep startup diagnostics and recovered receipts from aging the last
+/// activity of the stopped daemon forward.
+fn session_end(db: &Connection, first: u64, before: u64) -> Result<i64, StoreError> {
+    Ok(db.query_row(
+        "SELECT COALESCE(MIN(seq), ?2) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
+        params![first as i64, before as i64],
+        |r| r.get(0),
+    )?)
+}
+
+fn last_write(
+    db: &Connection,
+    sample: &RigCheckpoint,
+    before: u64,
+) -> Result<Option<RecoveryEvent>, StoreError> {
+    if sample.first_seq == 0 || sample.through >= before.saturating_sub(1) {
+        return Ok(None);
+    }
+    let end = session_end(db, sample.first_seq, before)?;
+    // The last write need not have the highest timestamp after clock
+    // corrections. Keep the clock check independent from display order.
+    Ok(db
+        .query_row(
+            "SELECT seq, at_ms, (SELECT MAX(at_ms) FROM journal WHERE seq>?1 AND seq<?2)
+         FROM journal WHERE seq>?1 AND seq<?2 ORDER BY seq DESC LIMIT 1",
+            params![sample.through as i64, end],
+            |r| {
+                Ok(RecoveryEvent {
+                    seq: r.get::<_, i64>(0)? as u64,
+                    at_ms: r.get::<_, i64>(1)? as u64,
+                    latest_ms: r.get::<_, i64>(2)? as u64,
+                })
+            },
+        )
+        .optional()?)
+}
+
 /// The control services allow a single task of each kind. Use the indexed
 /// tail of each stream in the original session. A startup that reports a
 /// failed task or is itself interrupted cannot change its last known step.
@@ -126,11 +163,7 @@ fn tasks(db: &Connection, first: u64, before: u64) -> Result<Vec<InterruptedTask
     if first == 0 {
         return Ok(Vec::new());
     }
-    let end = db.query_row(
-        "SELECT COALESCE(MIN(seq), ?2) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
-        params![first as i64, before as i64],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let end = session_end(db, first, before)?;
     let mut last = db.prepare(
         "SELECT i.seq, i.at_ms, i.record FROM journal i
          WHERE i.seq = (SELECT MAX(seq) FROM journal WHERE kind=?1 AND seq>=?3 AND seq<?4)
@@ -287,6 +320,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
                 restarts: 0,
                 interrupted: Vec::new(),
                 tasks: Vec::new(),
+                last_write: None,
                 incomplete: false,
             })
         });
@@ -299,6 +333,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             restarts: 0,
             interrupted: Vec::new(),
             tasks: Vec::new(),
+            last_write: None,
             incomplete: true,
         });
     }
@@ -320,6 +355,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             restarts: 0,
             interrupted: Vec::new(),
             tasks: Vec::new(),
+            last_write: None,
             incomplete: true,
         });
     }
@@ -336,6 +372,9 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
     missed.truncate(MAX_UNFINISHED);
     point.interrupted = missed;
+    if point.last_write.is_none() {
+        point.last_write = last_write(db, &point.previous, sample.first_seq)?;
+    }
     if point.tasks.is_empty() {
         point.tasks = tasks(db, point.previous.first_seq, sample.first_seq)?;
     }
@@ -350,6 +389,7 @@ pub struct CheckpointFile {
     pub through: u64,
     pub unfinished: Vec<Unfinished>,
     pub tasks: Vec<InterruptedTask>,
+    pub last_write: Option<RecoveryEvent>,
     pub truncated: bool,
 }
 
@@ -416,6 +456,11 @@ impl Journal {
             Some(items) if !items.is_empty() => items.clone(),
             _ => tasks(&tx, first, before)?,
         };
+        let last_write = match &pending {
+            Some(point) if point.last_write.is_some() => point.last_write.clone(),
+            Some(point) => last_write(&tx, &point.previous, before)?,
+            None => last_write(&tx, &current, before)?,
+        };
         let truncated = unfinished.len() > MAX_UNFINISHED;
         unfinished.truncate(MAX_UNFINISHED);
         Ok(Some(CheckpointFile {
@@ -424,6 +469,7 @@ impl Journal {
             through,
             unfinished,
             tasks,
+            last_write,
             truncated,
         }))
     }
@@ -535,10 +581,12 @@ impl Journal {
              AND json_extract(current,'$.through') <= (SELECT max(seq) FROM journal)
              AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='started'
                 AND seq>json_extract(r.current,'$.through') LIMIT 1 OFFSET 1)
+             AND NOT EXISTS (SELECT 1 FROM journal WHERE seq>json_extract(r.current,'$.through')
+                AND at_ms>?2)
              AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='command_issued'
                 AND seq>json_extract(r.current,'$.through')
                 AND json_extract(record,'$.command.command') IN ('cool','cooler_off','power'))",
-                [VERSION],
+                params![VERSION, super::now_ms() as i64],
                 |r| r.get(0),
             )
             .optional()?;
@@ -836,6 +884,35 @@ mod tests {
         )
         .unwrap();
         assert!(db.cooling_baseline().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_last_write_is_separate_from_clock_order_and_recovery_traffic() {
+        let db = Journal::in_memory().unwrap();
+        let one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        let camera = DeviceId::new("camera");
+        let intent = issue(&db, &camera);
+        let future = one.at_ms + 300_000;
+        db.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE journal SET at_ms=?1 WHERE seq=?2",
+                params![future as i64, intent as i64],
+            )
+            .unwrap();
+        let later = issue(&db, &camera);
+        let two = start(&db);
+        assert!(db.cooling_baseline().unwrap().is_none());
+        let _new_intent = issue(&db, &camera);
+        let origin = db.begin_checkpoint(&two).unwrap().unwrap();
+        let last = origin.last_write.unwrap();
+        assert_eq!(last.seq, later);
+        assert_eq!(last.latest_ms, future);
+        assert!(last.at_ms < future);
+        let next = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert_eq!(next.last_write, Some(last));
     }
 
     #[test]

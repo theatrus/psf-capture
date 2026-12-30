@@ -258,6 +258,36 @@ def test(rig):
         print("Clock rollback held the rig without any automatic command", flush=True)
 
 
+def test_newer_write(rig):
+    with rig.daemon():
+        rig.call("/devices/main-camera/commands", {"command": "set_camera", "gain": 100, "offset": None})
+        rig.crash()
+    # Simulate the clock jumping ahead for one successful command and
+    # correcting before its completion and the next rig heartbeat.
+    current, _ = rig.points()
+    issued, = rig.rows("SELECT seq FROM journal WHERE kind='command_issued' ORDER BY seq DESC LIMIT 1")[0]
+    seq, last = rig.rows("SELECT seq,at_ms FROM journal ORDER BY seq DESC LIMIT 1")[0]
+    assert seq > issued > current["first_seq"]
+    current["through"] = min(current["through"], issued - 1)
+    future = int(time.time() * 1000) + 10 * 60_000
+    with closing(sqlite3.connect(rig.journal)) as db:
+        db.execute("UPDATE journal SET at_ms=? WHERE seq=?", (future, issued))
+        db.execute("UPDATE rig_checkpoint SET current=? WHERE id=1", (json.dumps(current),))
+        db.commit()
+    tail = {"seq": seq, "at_ms": last, "latest_ms": future}
+    assert rig.inspect()["last_write"] == tail
+    for restarts in (1, 2):
+        with rig.daemon():
+            report = rig.checked("blocked")
+            assert "Check system clock" in report["notes"] and report["actions"] == []
+            assert report["origin"]["last_write"] == tail
+            assert report["origin"]["restarts"] == restarts
+            assert not report["review"] and not report["origin"]["interrupted"]
+            assert rig.inspect()["last_write"] == tail
+            rig.crash()
+    print("A future command before a newer journal entry held both restarts", flush=True)
+
+
 def test_focus(rig):
     def commands():
         return rig.rows("""SELECT seq, device, json_extract(record,'$.command.command')
@@ -356,5 +386,6 @@ if __name__ == "__main__":
     target = Path(__file__).resolve().parents[1] / "target"
     target.mkdir(exist_ok=True)
     test(Rig(target, args.binary.resolve()))
+    test_newer_write(Rig(target, args.binary.resolve()))
     test_focus(Rig(target, args.binary.resolve()))
     test_survey(Rig(target, args.binary.resolve()))

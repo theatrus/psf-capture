@@ -840,18 +840,21 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     }
     let (journal_path, journal) = open_journal(&folder)?;
     tracing::info!(journal = %journal_path.display(), "journal");
-    let images = images.open(&folder)?;
-    tracing::info!(folder = %images.folder().display(), "images");
-    let journal = Arc::new(journal);
-    if let Err(error) = capture_device::images::reconcile(&journal, &images) {
-        tracing::error!(%error, "saved frames need review");
-    }
+    // Mark this boot before opening the image root or recovering any
+    // receipts. Recovery writes can complete older intents, but cannot
+    // advance the last event of the process that lost them.
     let boot = journal.append(
         None,
         JournalRecord::Started {
             version: VERSION.into(),
         },
     )?;
+    let images = images.open(&folder)?;
+    tracing::info!(folder = %images.folder().display(), "images");
+    let journal = Arc::new(journal);
+    if let Err(error) = capture_device::images::reconcile(&journal, &images) {
+        tracing::error!(%error, "saved frames need review");
+    }
     let keeper = Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
     let mut boundary = (boot.seq, boot.at_ms);
     let parts = Parts {

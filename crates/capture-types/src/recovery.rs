@@ -227,6 +227,17 @@ pub struct InterruptedTask {
     pub task: RecoveryTask,
 }
 
+/// The final journal commit beyond the last sample can be newer than
+/// the device readings. Sequence, not wall time, orders commits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecoveryEvent {
+    pub seq: u64,
+    pub at_ms: u64,
+    /// Highest clock reading among events beyond the sample.
+    pub latest_ms: u64,
+}
+
 /// The last unresolved checkpoint survives another process loss.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -239,6 +250,9 @@ pub struct RecoveryPoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<InterruptedTask>>", optional))]
     pub tasks: Vec<InterruptedTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last_write: Option<RecoveryEvent>,
 }
 
 /// Blocked requires a correction. Review requires acceptance of fresh

@@ -182,6 +182,23 @@ async fn require_recent_identity_and_an_interruption_even_to_stop_a_busy_device(
     backward.previous.at_ms = live.started_ms + 1;
     assert!(!assess::recent(&backward.previous, &live));
     assert_eq!(stop(&backward), None);
+    let mut later_write = original.clone();
+    later_write.last_write = Some(capture_types::RecoveryEvent {
+        seq: original.previous.through + 1,
+        at_ms: live.started_ms,
+        latest_ms: live.started_ms + 1,
+    });
+    assert_eq!(stop(&later_write), None);
+    let mut future_task = original.clone();
+    future_task.tasks.push(capture_types::InterruptedTask {
+        seq: original.previous.through,
+        at_ms: live.started_ms,
+        started_at_ms: live.started_ms + 1,
+        device: DeviceId::new("mount"),
+        camera: DeviceId::new("guide"),
+        task: capture_types::RecoveryTask::Guiding {},
+    });
+    assert_eq!(stop(&future_task), None);
     let mut newer = original.clone();
     newer.restarts = 2;
     assert_eq!(stop(&newer), None);

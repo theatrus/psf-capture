@@ -2730,13 +2730,23 @@ export type RecoveryTask = { "kind": "autofocus", start_position: number, } | { 
 export type InterruptedTask = { seq: number, at_ms: number, started_at_ms: number, camera: DeviceId, device: DeviceId, task: RecoveryTask, };
 
 /**
+ * The final journal commit beyond the last sample can be newer than
+ * the device readings. Sequence, not wall time, orders commits.
+ */
+export type RecoveryEvent = { seq: number, at_ms: number,
+/**
+ * Highest clock reading among events beyond the sample.
+ */
+latest_ms: number, };
+
+/**
  * The last unresolved checkpoint survives another process loss.
  */
 export type RecoveryPoint = { previous: RigCheckpoint, restarts: number,
 /**
  * A missing or unreadable sample cannot establish equipment identity.
  */
-incomplete: boolean, interrupted: Array<Unfinished>, tasks?: Array<InterruptedTask>, };
+incomplete: boolean, interrupted: Array<Unfinished>, tasks?: Array<InterruptedTask>, last_write?: RecoveryEvent, };
 
 /**
  * Blocked requires a correction. Review requires acceptance of fresh
