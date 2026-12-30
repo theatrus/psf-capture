@@ -246,6 +246,10 @@ impl Worker {
                 self.running = Some(running);
                 result
             }
+            _ if late && self.stacking => {
+                tracing::warn!(seconds = within.as_secs_f64(), "Stack worker timed out");
+                Err("Stack timed out".into())
+            }
             _ if late => Err(format!(
                 "The image worker did not finish within {:.0} s",
                 within.as_secs_f64()
@@ -277,7 +281,13 @@ impl Worker {
             bayer: frame.sensor.bayer.is_some(),
             expected,
         };
-        self.ask(running, &request, &frame.pixels, self.within(frame), reply)
+        // The first reference includes the cold start of a low-priority
+        // child and its thread pool. Bound it separately from later frames.
+        let mut within = self.within(frame);
+        if self.stacking && expected == 0 {
+            within += self.deadline.base;
+        }
+        self.ask(running, &request, &frame.pixels, within, reply)
     }
 
     pub fn stack_preview(&mut self, expected: u32) -> std::result::Result<Vec<u8>, String> {
@@ -520,6 +530,30 @@ fn read_json<T: DeserializeOwned>(input: &mut impl Read) -> Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_stack_is_killed_and_discarded() {
+        #[cfg(windows)]
+        let (sleeper, args) = (
+            "powershell.exe",
+            vec![
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ],
+        );
+        #[cfg(not(windows))]
+        let (sleeper, args) = ("sleep", vec!["60"]);
+        let mut worker = Worker::for_stack(sleeper.into());
+        worker.arguments = args.into_iter().map(OsString::from).collect();
+        worker.deadline.base = Duration::from_millis(250);
+        let started = std::time::Instant::now();
+        assert_eq!(worker.stack_preview(1).unwrap_err(), "Stack timed out");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(worker.running.is_none());
+    }
 
     #[test]
     fn truncated_and_oversized_preview_replies_are_rejected() {

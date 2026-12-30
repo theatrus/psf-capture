@@ -26,7 +26,9 @@ Missing or changed files, mount movement, guide loss and registration
 failures add to the skipped count. If the newest light was skipped, the
 preview still shows the earlier integration. Restore missing originals
 and use **Check file** to verify them. **Retry** tries an unsuccessful
-request again. A light already considered stays in the count until a
+request again without taking another exposure. On a timeout, **Showing #**
+identifies the last successful preview in the same group. Jumping to an
+earlier frame hides any later stack. A light already considered stays in the count until a
 rebuild.
 
 ## Limits
@@ -40,7 +42,10 @@ Reopening the same stack does not add a light twice.
 
 The stack worker bins to at most 1280 pixels on the long side, using whole
 color cells for Bayer data. Seiza handles image I/O, alignment, stacking
-and display stretch. Original FITS and XISF files retain their resolution.
+and display stretch. The low-priority worker gets 20 seconds for the first
+reference and 10 for later lights, plus one second per megapixel. On a
+timeout Capture stops the worker. The next request rebuilds from disk.
+Original FITS and XISF files retain their resolution.
 
 `GET /api/v1/captures/{id}/stack` returns the preview and counts for a
 saved light. MCP exposes the same view with `get_stack`. Use the saved

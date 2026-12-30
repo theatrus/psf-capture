@@ -1602,7 +1602,20 @@ button.run-access {
 .stack-controls { justify-content: space-between; }
 .stack-counts { flex: 1; min-width: 8rem; font-size: .875rem; overflow-wrap: anywhere; }
 .stack-counts strong { color: var(--color-primary); }
-.stack-error { padding: .5rem; justify-content: center; }
+.stack-error {
+  position: relative;
+  z-index: 1;
+  align-self: end;
+  justify-content: center;
+  padding: .5rem .7rem;
+  margin: .5rem;
+  border-radius: .45rem;
+  background: var(--color-bg-secondary);
+  color: var(--color-primary);
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+}
+.stack-error [role="alert"] { max-width: 100%; }
 
 .viewer-controls,
 .zoom-controls {

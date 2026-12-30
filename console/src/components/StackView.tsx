@@ -26,33 +26,35 @@ export default function StackView({ id, camera, caption, single }: {
       setDone(wanted);
     }).catch(e => {
       if (signal.aborted) return;
-      setStack(undefined);
-      setError(e.message);
+      // Keep the last successful preview for this camera and group.
+      setError(e instanceof Error ? e.message : 'Stack unavailable');
       setDone(wanted);
     });
     return () => controller.abort();
   }, [camera, wanted, attempt]);
   const busy = id !== done;
+  // A backward jump in History must never show a later exposure.
+  const shown = stack && stack.id <= id ? stack : undefined;
   return (
     <section className="frame-viewer" aria-label="Stack preview">
       {caption}
       <div className="stack-image" aria-busy={busy}>
-        {stack && <img src={'data:image/jpeg;base64,' + stack.jpeg} alt={`Stack of ${stack.accepted} ${stack.accepted === 1 ? 'light' : 'lights'}`} />}
+        {shown && <img src={'data:image/jpeg;base64,' + shown.jpeg} alt={`Stack of ${shown.accepted} ${shown.accepted === 1 ? 'light' : 'lights'}`} />}
         {busy && <span className="frame-note" role="status">Stacking…</span>}
         {!busy && error && <div className="stack-error">
-          <span role="alert">{error}</span>
+          <span role="alert">{error}{shown && ` · Showing #${shown.id}`}</span>
           <button type="button" onClick={() => { setDone(undefined); retry(n => n + 1); }}>Retry</button>
         </div>}
       </div>
       <div className="stack-controls">
         <div className="stack-counts" role="status">
           <Layers size={16} aria-hidden="true" />
-          {stack ? <>
-            <strong>{stack.accepted} {stack.accepted === 1 ? 'light' : 'lights'}</strong>
-            <span>{exposureTime(stack.exposure_seconds)}</span>
-            {stack.filter && <span>{stack.filter}</span>}
-            {stack.skipped > 0 && <span className="attention">
-              {stack.skipped} skipped{!stack.latest_accepted && ' incl. latest'}
+          {shown ? <>
+            <strong>{shown.accepted} {shown.accepted === 1 ? 'light' : 'lights'}</strong>
+            <span>{exposureTime(shown.exposure_seconds)}</span>
+            {shown.filter && <span>{shown.filter}</span>}
+            {shown.skipped > 0 && <span className="attention">
+              {shown.skipped} skipped{!shown.latest_accepted && ' incl. latest'}
             </span>}
           </> : <strong>Stack</strong>}
         </div>

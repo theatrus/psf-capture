@@ -154,3 +154,5 @@ tomoshibi-synth.opt-level = 3
 seiza.opt-level = 3
 seiza-core.opt-level = 3
 seiza-fits.opt-level = 3
+# Registration runs on the separate, low-priority preview worker.
+seiza-stacking.opt-level = 3

@@ -26,11 +26,22 @@ test('stack through a pause, change filters and recover a missing light', async 
   await expect(button('Step')).toBeEnabled();
   await expect.poll(async () => (await captures()).length).toBe(1);
   await button('Stack').click();
-  await expect(counts).toContainText('1 light');
+  await expect(counts).toContainText('1 light', { timeout: 30_000 });
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   await expect(button('Resume')).toBeEnabled();
   await fits();
+  const firstId = (await captures())[0].record.issued;
+  await page.route('**/api/v1/captures/*/stack', route => route.fulfill({
+    status: 500, json: { success: false, data: null, error: 'Stack timed out', code: 'internal' },
+  }), { times: 1 });
   await button('Step').click();
+  await expect(page.locator('.stack-error')).toContainText('Stack timed out · Showing #' + firstId);
+  await expect(image).toHaveJSProperty('naturalWidth', 800);
+  await expect(counts).toContainText('1 light');
+  await expect(button('Resume')).toBeEnabled();
+  await fits();
+  await button('Retry').click();
+  await expect(page.locator('.stack-error')).toHaveCount(0);
   await expect(counts).toContainText('2 lights');
   await expect(counts).toContainText('4 s');
   await expect(page.getByRole('progressbar', { name: 'Frames taken' })).toHaveJSProperty('value', 2);
@@ -38,7 +49,7 @@ test('stack through a pause, change filters and recover a missing light', async 
   await fits();
   await button('Resume').click();
   await expect(page.locator('.run-now strong')).toHaveText('Run complete');
-  await expect(counts).toContainText('1 light');
+  await expect(counts).toContainText('1 light', { timeout: 30_000 });
   await expect(counts).toContainText('R');
   await button('Single').click();
   await expect(page.getByRole('img', { name: /^Frame / })).toHaveJSProperty('naturalWidth', 800);
@@ -65,7 +76,7 @@ test('stack through a pause, change filters and recover a missing light', async 
   await page.goto(simulator.url + '/#/run?capture=' + light.issued);
   await expect(page.getByText('Saved #' + light.issued)).toBeVisible();
   await button('Stack').click();
-  await expect(counts).toContainText('1 light');
+  await expect(counts).toContainText('1 light', { timeout: 30_000 });
   await expect(counts).toContainText('1 skipped');
   await expect(image).toHaveJSProperty('naturalWidth', 800);
   expect((await captures()).length).toBe(3);
