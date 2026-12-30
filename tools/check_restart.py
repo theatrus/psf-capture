@@ -32,29 +32,37 @@ class Rig:
         self.child = None
         print("Evidence in", self.home, flush=True)
 
-    def call(self, path, data=None):
+    def call(self, path, data=None, *, console=False, refused=False):
         body = None if data is None else json.dumps(data).encode()
         req = Request(self.url + "/api/v1" + path, data=body,
                       headers={"Content-Type": "application/json"})
+        if console:
+            req.add_header("Sec-Fetch-Site", "same-origin")
+            req.add_header("Origin", self.url)
         try:
             with urlopen(req, timeout=10) as response:
+                assert not refused, f"{path} should have been rejected"
                 return json.load(response)["data"]
         except HTTPError as e:
+            if refused and 400 <= e.code < 500:
+                return e.read()
             raise AssertionError(f"{path} {e.code} {e.read()}") from e
 
     def ready(self):
         if self.child.poll() is not None:
             raise RuntimeError(f"Daemon exited. See {self.home / 'server.log'}")
         try:
-            return self.call("/devices")
-        except URLError:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=0.05):
+                return self.call("/devices")
+        except (URLError, OSError):
             return False
 
     @contextmanager
     def daemon(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
-            address = "127.0.0.1:" + str(sock.getsockname()[1])
+            self.port = sock.getsockname()[1]
+            address = "127.0.0.1:" + str(self.port)
         self.url = "http://" + address
         args = [self.binary, "run", "--simulate", "--listen", address,
                 "--data-dir", self.home, "--catalogs", self.home, "--quit-file", self.quit]
@@ -91,6 +99,18 @@ class Rig:
 
     def run(self):
         return next(r for r in self.call("/exposures") if r["request"]["camera"] == "main-camera")
+
+    def checked(self, phase):
+        def finished():
+            report = self.call("/recovery", console=True)
+            return report if report["phase"] != "checking" else None
+        report = until(finished, "restart checks did not finish", 45)
+        assert report["phase"] == phase, report
+        return report
+
+    def confirm(self, report, **opts):
+        body = {k: report[k] for k in ("session", "review")}
+        return self.call("/recovery/confirm", body, **opts)
 
     def receipts(self):
         return self.rows("""SELECT json_extract(record,'$.issued'),json_extract(record,'$.file'),
@@ -134,6 +154,29 @@ def test(rig):
         assert pending["restarts"] == 2 and pending["previous"]["session"] == original["session"]
         assert lost[0] in pending["interrupted"]
         assert rig.run()["stage"]["stage"] == "paused"
+        review = rig.checked("review")
+        assert review["origin"]["restarts"] == 2 and review["receipts"][0]["issued"] == first[0]
+        assert review["review"] and not rig.call("/recovery")["review"]
+        assert rig.confirm(review, refused=True)
+        assert rig.call("/exposures/main-camera/resume", {}, refused=True)
+        assert rig.call("/exposures/main-camera/step", {}, refused=True)
+        # Change a setting after review. The old acceptance is no longer sufficient.
+        rig.call("/devices/main-camera/commands", {"command": "set_camera", "gain": 120, "offset": None})
+        rig.confirm(review, console=True)
+        updated = rig.checked("review")
+        assert any("Gain changed" in d["notes"] for d in updated["devices"])
+        assert review["review"] != updated["review"]
+        assert rig.confirm(review, console=True, refused=True)
+        assert rig.call("/exposures/main-camera/resume", {}, refused=True)
+        rig.confirm(updated, console=True)
+        assert rig.checked("verified")["accepted"]
+        assert rig.confirm(updated, console=True, refused=True)
+        assert rig.points()[1] is None
+        assert rig.run()["stage"]["stage"] == "paused"
+        accepted = rig.rows("""SELECT json_extract(record,'$.decision.actor.source') FROM journal
+                             WHERE kind='recovery' AND json_extract(record,'$.decision.accepted')=1""")
+        assert accepted == [("console",)], accepted
+        print("Refused API confirmation, changed readings and repeat confirmation", flush=True)
         rig.call("/exposures/main-camera/resume", {})
         until(lambda: rig.run()["stage"]["stage"] == "done", "run did not finish")
         saved = rig.receipts()
@@ -141,6 +184,39 @@ def test(rig):
         assert saved[1][0] != lost[0]["issued"]
         print("Explicit resume. Receipt positions 1 and 2, original frame retained", flush=True)
     assert rig.points()[0]["clean"]
+    with rig.daemon():
+        ready = rig.checked("ready")
+        assert ready["origin"]["previous"]["clean"] and rig.points()[1] is None
+        assert rig.receipts() == saved
+        print("Clean shutdown and fresh session verified", flush=True)
+        rig.call("/devices/main-camera/commands", {"command": "set_camera", "gain": 100, "offset": None})
+
+        def settled():
+            current, _ = rig.points()
+            return current if all(d["connected"] and not d["operation"] for d in current["devices"]) else None
+        until(settled, "device readings missing")
+        rig.crash()
+    with rig.daemon():
+        verified = rig.checked("verified")
+        assert not verified["accepted"] and not verified["actions"]
+        assert rig.points()[1] is None and rig.receipts() == saved
+        print("An unchanged rig passed without intervention", flush=True)
+
+    # Only modify the stopped, disposable simulator. Test a system clock behind
+    # the saved checkpoint without changing the workstation clock.
+    with closing(sqlite3.connect(rig.journal)) as db:
+        point = rig.points()[0]
+        point["at_ms"] += 3600000
+        point["clean"] = False
+        db.execute("UPDATE rig_checkpoint SET current=?", (json.dumps(point),))
+        db.commit()
+    with rig.daemon():
+        blocked = rig.checked("blocked")
+        assert "Check system clock" in blocked["notes"] and blocked["review"] is None
+        assert rig.confirm(blocked, console=True, refused=True)
+        assert rig.points()[1]["previous"]["session"] == point["session"]
+        assert not blocked["actions"]
+        print("Clock rollback held the rig without any automatic command", flush=True)
 
 
 if __name__ == "__main__":

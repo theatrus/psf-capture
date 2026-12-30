@@ -407,6 +407,12 @@ export function describe(record: JournalRecord): { text: string; attention: bool
     }
     case 'safety_drilled':
       return line(`Drill · ${record.source} marked unsafe`);
+    case 'recovery': {
+      const { phase, actor, notes, accepted } = record.decision;
+      const label = phase === 'verified' ? (accepted ? 'Equipment accepted' : 'Equipment checked')
+        : phase === 'blocked' ? 'Recovery blocked' : 'Review equipment';
+      return line([label, actor?.account, ...notes].filter(Boolean).join(' · '), phase !== 'verified');
+    }
     case 'roof_opening':
       return line(`Open requested · ${record.roof} · ${record.actor.account ?? 'Rig console'}`);
     case 'roof_checked':

@@ -122,6 +122,37 @@ enum Job {
     Open(Box<opening::Open>),
 }
 
+/// A startup hold is independent of weather. It cannot be overridden by
+/// accepting conditions or ending a drill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartHold {
+    Checking,
+    Review,
+}
+
+impl RestartHold {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking equipment after restart",
+            Self::Review => "Review equipment in Run",
+        }
+    }
+
+    fn allows(self, command: &DeviceCommand) -> bool {
+        use DeviceCommand::*;
+        match command {
+            Abort {}
+            | Park {}
+            | Tracking { enabled: false }
+            | Lamp { brightness: 0 }
+            | CoolerOff {} => true,
+            Expose { save: true, .. } => false,
+            // Let a person make corrections while automatic work stays held.
+            _ => self == Self::Review,
+        }
+    }
+}
+
 /// The rig's safety.
 #[derive(Clone)]
 pub struct Safety {
@@ -252,6 +283,7 @@ impl Drop for Watched {
 }
 
 struct Now {
+    restart: Option<RestartHold>,
     folder: Option<PathBuf>,
     /// Why nobody knows what should watch the rig.
     unreadable: Option<String>,
@@ -630,6 +662,9 @@ struct UnderRoof(Weak<Shared>);
 impl Guard for UnderRoof {
     fn may_adjust_focus(&self) -> Result<(), String> {
         let shared = self.0.upgrade().ok_or("Safety unavailable")?;
+        if let Some(hold @ RestartHold::Checking) = shared.lock().restart {
+            return Err(hold.reason().into());
+        }
         let state = shared.look();
         if let Some(reason) = state.mount_limit {
             return Err(reason);
@@ -644,6 +679,11 @@ impl Guard for UnderRoof {
         command: &DeviceCommand,
     ) -> Result<(), String> {
         if let Some(shared) = self.0.upgrade() {
+            if let Some(hold) = shared.lock().restart
+                && !hold.allows(command)
+            {
+                return Err(hold.reason().into());
+            }
             if matches!(command, DeviceCommand::Power { .. }) {
                 let state = shared.look();
                 if state.acting
@@ -854,6 +894,7 @@ impl Safety {
             pace,
             began: Instant::now(),
             now: Mutex::new(Now {
+                restart: None,
                 folder: None,
                 unreadable: None,
                 settings: SafetySettings::default(),
@@ -956,6 +997,22 @@ impl Safety {
 
     pub fn state(&self) -> SafetyState {
         self.shared.look()
+    }
+
+    /// Only the daemon's checkpoint verifier changes this hold.
+    pub fn set_restart(&self, hold: Option<RestartHold>) {
+        self.shared.lock().restart = hold;
+    }
+
+    pub fn restart(&self) -> Option<RestartHold> {
+        self.shared.lock().restart
+    }
+
+    pub fn check_restart(&self) -> Result<(), DeviceError> {
+        match self.restart() {
+            Some(hold) => Err(rejected(hold.reason())),
+            None => Ok(()),
+        }
     }
 
     pub fn settings(&self) -> SafetySettings {

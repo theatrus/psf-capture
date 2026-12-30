@@ -271,6 +271,11 @@ region?: Region, };
 
 export type CameraState = {
 /**
+ * The driver reports an exposure or readout already in progress. While
+ * a local command owns the camera, its running command takes precedence.
+ */
+busy?: boolean,
+/**
  * Some shutters cannot interrupt a light. Older drivers can abort.
  */
 can_abort?: boolean, modes: CameraModes,
@@ -605,7 +610,7 @@ export type CommandActor = { source: CommandSource, account: string | null,
  */
 token_label: string | null, };
 
-export type JournalRecord = { "kind": "device_reserved", reservation: DeviceReservation, } | { "kind": "device_ready", id: string, } | { "kind": "device_released", id: string, actor: CommandActor, expired: boolean, } | { "kind": "policy_paused", run: PolicyRun, hold: PolicyHold, } | { "kind": "policy_resumed", run: PolicyRun, policy: RunPolicy, expired: boolean, actor: CommandActor, } | { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
+export type JournalRecord = { "kind": "recovery", decision: RecoveryDecision, } | { "kind": "device_reserved", reservation: DeviceReservation, } | { "kind": "device_ready", id: string, } | { "kind": "device_released", id: string, actor: CommandActor, expired: boolean, } | { "kind": "policy_paused", run: PolicyRun, hold: PolicyHold, } | { "kind": "policy_resumed", run: PolicyRun, policy: RunPolicy, expired: boolean, actor: CommandActor, } | { "kind": "cloud_changed", camera: DeviceId, run_started_at_ms: number, night: number, remaining_ms: number, hold: CloudHold | null, } | { "kind": "flat_trial", camera: DeviceId, filter: string | null, seconds: number, reading: FlatReading, } | { "kind": "mount_limit", reason: string, } | { "kind": "started", version: string, } | { "kind": "stopping", } | { "kind": "setup_changed", } | { "kind": "safety_changed", } | { "kind": "source_safe", source: string, } | { "kind": "source_unsafe", source: string, reason: string, response: SafetyResponse, } | { "kind": "safety_acted", action: SafetyAction,
 /**
  * What did not work of it.
  */
@@ -2625,7 +2630,7 @@ export type OutputReading = { id: number, name: string, value: number | null, en
  * Only readings that matter when identifying or checking a device.
  * No credentials, power revisions, lease owners or cached pixels.
  */
-export type EquipmentReading = { "class": "camera", model: string | null, gain: number | null, offset: number | null, temperature_c: number | null, target_c: number | null, } | { "class": "mount", model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, tracking: boolean, parked: boolean, slewing: boolean, } | { "class": "focuser", position: number, moving: boolean, } | { "class": "filter_wheel", slot: number | null, filter: string | null, moving: boolean, } | { "class": "rotator", degrees: number, moving: boolean, } | { "class": "cover_calibrator", cover: CoverPosition, lamp: LampState, brightness: number | null, } | { "class": "switch", channels: Array<OutputReading>, };
+export type EquipmentReading = { "class": "camera", model: string | null, width: number, height: number, busy: boolean | null, can_abort: boolean | null, temperature_at_ms: number | null, gain: number | null, offset: number | null, temperature_c: number | null, target_c: number | null, } | { "class": "mount", model: string | null, ra_hours: number, dec_degrees: number, position_state: PositionState, tracking: boolean, parked: boolean, slewing: boolean, } | { "class": "focuser", position: number, moving: boolean, } | { "class": "filter_wheel", slot: number | null, filter: string | null, moving: boolean, } | { "class": "rotator", degrees: number, moving: boolean, } | { "class": "cover_calibrator", cover: CoverPosition, lamp: LampState, brightness: number | null, } | { "class": "switch", channels: Array<OutputReading>, };
 
 export type EquipmentMark = { id: DeviceId, name: string, class: DeviceClass, backend: Backend, connected: boolean, observed_ms: number | null, reading: EquipmentReading | null, operation: RigAction | null, owner: string | null, since_ms: number | null, };
 
@@ -2653,6 +2658,29 @@ export type RecoveryPoint = { previous: RigCheckpoint, restarts: number,
  * A missing or unreadable sample cannot establish equipment identity.
  */
 incomplete: boolean, interrupted: Array<Unfinished>, };
+
+/**
+ * Blocked requires a correction. Review requires acceptance of fresh
+ * readings. Neither permits a plan, a saved frame or a scheduled start.
+ */
+export type RecoveryPhase = "ready" | "checking" | "blocked" | "review" | "verified";
+
+export type EquipmentCheck = { current: EquipmentMark, blocked: boolean, notes: Array<string>, };
+
+/**
+ * A protective command sent once. Verification always uses later polls.
+ */
+export type ProtectiveAction = { device: DeviceId, action: RigAction, at_ms: number, problem: string | null, };
+
+export type LastReceipt = { camera: DeviceId, issued: number, at_ms: number, };
+
+/**
+ * Only the decision and human-readable reasons are journalled. A review
+ * token cannot be recovered from the log or reused after a restart.
+ */
+export type RecoveryDecision = { session: string, previous_at_ms: number, phase: RecoveryPhase, notes: Array<string>, actor: CommandActor | null, accepted: boolean, };
+
+export type RecoveryReport = { session: string, started_ms: number, checkpoint_at_ms: number | null, fault: string | null, origin: RecoveryPoint | null, receipts: Array<LastReceipt>, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
 
 /**
  * Has a source count as unsafe until the rig has done what it asks for.

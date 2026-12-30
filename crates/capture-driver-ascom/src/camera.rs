@@ -20,6 +20,7 @@ pub struct Camera<T> {
     frame: Option<Frame>,
     // Never start a second light while the first has an unknown outcome.
     started: bool,
+    observed_busy: Option<u64>,
     generation: u64,
     verified: Verified,
     restore_error: Option<DeviceError>,
@@ -153,18 +154,24 @@ impl<T: Connection> Camera<T> {
             chip: None,
             frame: None,
             started: false,
+            observed_busy: None,
             generation: 0,
             verified: Verified::default(),
             restore_error: None,
         }
     }
 
-    fn current(&mut self) -> Result<CameraState> {
+    fn current(&mut self, observing: bool) -> Result<CameraState> {
+        self.observed_busy = None;
         self.api.connect()?;
-        if self.api.get::<u32>("camerastate")? != 0 {
-            return Err(invalid("busy or in error"));
+        let busy = match self.api.get::<u32>("camerastate")? {
+            0 => false,
+            1..=4 if observing => true,
+            _ => return Err(invalid("busy or in error")),
+        };
+        if !busy {
+            self.started = false;
         }
-        self.started = false;
         let generation = self.api.generation();
         let changed = self.generation != generation;
         if changed || self.chip.is_none() {
@@ -178,6 +185,14 @@ impl<T: Connection> Camera<T> {
                 return Err(DeviceError::Rejected("Camera changed. Check Setup".into()));
             }
             self.chip = Some(chip);
+        }
+        if busy {
+            // A survivor may be exposing or downloading a frame from the
+            // last daemon. Only read identity and settings until it is idle.
+            let mut state = self.read_settings()?;
+            state.busy = Some(true);
+            self.observed_busy = Some(generation);
+            return Ok(state);
         }
         if changed {
             let state = self.read_settings()?;
@@ -205,6 +220,7 @@ impl<T: Connection> Camera<T> {
     fn read_settings(&mut self) -> Result<CameraState> {
         let chip = self.chip.as_ref().unwrap();
         let mut s = chip.state.clone();
+        s.busy = Some(false);
         for (key, setting) in [("gain", &mut s.gain), ("offset", &mut s.offset)] {
             if let Some(setting) = setting {
                 setting.value = self.api.get(key)?;
@@ -294,6 +310,10 @@ impl<T: Connection> Camera<T> {
         if !self.started {
             return Ok(());
         }
+        self.abort_active()
+    }
+
+    fn abort_active(&mut self) -> Result<()> {
         if self.api.get::<u32>("camerastate").map_err(uncertain)? != 0 {
             if !self
                 .api
@@ -457,7 +477,7 @@ impl<T: Connection> Driver for Camera<T> {
         }
     }
     fn state(&mut self) -> Result<DeviceState> {
-        let state = self.current();
+        let state = self.current(true);
         if state.is_err() && self.generation == 0 {
             self.chip = None;
         }
@@ -465,10 +485,15 @@ impl<T: Connection> Driver for Camera<T> {
     }
     fn command(&mut self, command: &DeviceCommand, stop: &Interrupt) -> Result<()> {
         if matches!(command, DeviceCommand::Abort {}) {
+            // An explicit Stop can also end a surviving exposure we
+            // observed on this connection. Disconnect never claims one.
+            if self.observed_busy.take() == Some(self.api.generation()) {
+                return self.abort_active();
+            }
             return self.halt();
         }
         stop.check()?;
-        let state = self.current()?;
+        let state = self.current(false)?;
         stop.check()?;
         match *command {
             DeviceCommand::Expose {

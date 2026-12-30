@@ -521,7 +521,30 @@ impl Session {
 
     /// Does the next thing. None to go on after it.
     async fn turn(&mut self) -> Result<Option<End>, Miss> {
+        if let Some(hold) = self.ops.safety().restart() {
+            match hold {
+                capture_safety::RestartHold::Checking => {
+                    self.stage(PlanStage::Waiting {
+                        reason: hold.reason().into(),
+                        until_ms: None,
+                    });
+                    if self.ops.wait(PAUSE).await.is_err() {
+                        // An automatic quiesce may stop a surviving exposure.
+                        // recover() still refuses a person's Stop.
+                        self.ops.recover().await?;
+                    }
+                }
+                capture_safety::RestartHold::Review => {
+                    self.shared.pause_for(Some(hold.reason().into()))?;
+                }
+            }
+            return Ok(None);
+        }
         if std::mem::take(&mut self.returns) {
+            if self.ops.check().is_err() {
+                self.ops.recover().await?;
+            }
+            self.shared.record(JournalRecord::PlanResumed {});
             self.come_back().await?;
             return Ok(None);
         }

@@ -2,15 +2,24 @@
 //! image records. There is a single writer per live rig. Only the daemon
 //! that has joined its device owners may finish its session as clean.
 
+mod api;
+mod assess;
+mod reconcile;
+
+pub(super) use api::{check, confirm, status};
+pub(super) use reconcile::verify;
+
 use crate::AppState;
+use capture_safety::RestartHold;
 use capture_store::{Journal, StoreError, now_ms};
 use capture_types::{
-    Connection, DeviceState, DeviceSummary, EquipmentMark, EquipmentReading, OutputReading,
-    PlanMark, RecoveryPoint, RigCheckpoint, RunMark, SafetyKind, Setup, ShutterMark,
+    CommandActor, Connection, DeviceClass, DeviceState, DeviceSummary, EquipmentMark,
+    EquipmentReading, JournalRecord, LastReceipt, OutputReading, PlanMark, RecoveryPhase,
+    RecoveryReport, RigCheckpoint, RunMark, SafetyKind, Setup, ShutterMark,
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::task::JoinHandle;
+use tokio::{sync::Notify, task::JoinHandle};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(1);
@@ -19,6 +28,11 @@ fn reading(state: DeviceState) -> EquipmentReading {
     match state {
         DeviceState::Camera(c) => EquipmentReading::Camera {
             model: c.model,
+            width: c.width,
+            height: c.height,
+            busy: c.busy,
+            can_abort: c.can_abort,
+            temperature_at_ms: c.temperature_at_ms,
             gain: c.gain.map(|g| g.value),
             offset: c.offset.map(|o| o.value),
             temperature_c: c.temperature_c.filter(|v| v.is_finite()),
@@ -90,13 +104,22 @@ struct Recorder {
     first_seq: u64,
     started_ms: u64,
     latest: Mutex<Latest>,
+    wake: Notify,
+    writing: Mutex<()>,
 }
 
 #[derive(Default)]
 struct Latest {
     point: Option<RigCheckpoint>,
-    review: Option<RecoveryPoint>,
+    report: Option<RecoveryReport>,
+    request: Option<Review>,
+    reviewed: Option<Instant>,
     fault: Option<String>,
+}
+
+struct Review {
+    actor: CommandActor,
+    accept: Option<RecoveryReport>,
 }
 
 impl Checkpoints {
@@ -168,14 +191,12 @@ impl Checkpoints {
         })
     }
 
-    fn write(&self, app: &AppState, resolve: bool) -> Result<(), StoreError> {
+    fn write(&self, app: &AppState) -> Result<(), StoreError> {
+        let _writer = self.0.writing.lock().unwrap_or_else(|e| e.into_inner());
         let point = self.sample(app)?;
+        app.rig.journal().save_checkpoint(&point, false)?;
         let mut latest = self.lock();
-        app.rig.journal().save_checkpoint(&point, resolve)?;
         latest.point = Some(point);
-        if resolve {
-            latest.review = None;
-        }
         latest.fault = None;
         Ok(())
     }
@@ -211,13 +232,60 @@ impl AppState {
             first_seq,
             started_ms,
             latest: Mutex::default(),
+            wake: Notify::new(),
+            writing: Mutex::default(),
         }));
         let first = book.sample(self)?;
-        let review = self.rig.journal().begin_checkpoint(&first)?;
+        let db = self.rig.journal();
+        let origin = db.begin_checkpoint(&first)?;
+        let mut phase = RecoveryPhase::Ready;
+        let mut receipts = vec![];
+        if let Some(incident) = &origin {
+            if assess::needs_check(incident, &first) {
+                phase = RecoveryPhase::Checking;
+                self.safety.set_restart(Some(RestartHold::Checking));
+            } else {
+                db.save_checkpoint(&first, true)?;
+            }
+            let cameras = first
+                .devices
+                .iter()
+                .chain(&incident.previous.devices)
+                .filter(|m| m.class == DeviceClass::Camera)
+                .map(|m| &m.id)
+                .collect::<std::collections::BTreeSet<_>>();
+            for camera in cameras {
+                if let Some(last) = db.captures(Some(camera), None, 1)?.pop()
+                    && let JournalRecord::FrameSaved { issued, .. } = last.record
+                {
+                    receipts.push(LastReceipt {
+                        camera: camera.clone(),
+                        issued,
+                        at_ms: last.at_ms,
+                    });
+                }
+            }
+        }
+        let report = RecoveryReport {
+            session: first.session.clone(),
+            started_ms: first.started_ms,
+            checkpoint_at_ms: Some(first.at_ms),
+            fault: None,
+            origin,
+            receipts,
+            phase,
+            checked_at_ms: None,
+            notes: vec![],
+            devices: vec![],
+            shutters: vec![],
+            actions: vec![],
+            review: None,
+            accepted: false,
+        };
         *book.lock() = Latest {
             point: Some(first),
-            review,
-            fault: None,
+            report: Some(report),
+            ..Default::default()
         };
         self.checkpoints = Some(book.clone());
         Ok(book)
@@ -248,7 +316,7 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
                         return Ok(false);
                     }
                 }
-                current.write(&rig, false)?;
+                current.write(&rig)?;
                 Ok::<_, StoreError>(true)
             })
             .await;
@@ -274,3 +342,6 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
         }
     }))
 }
+
+#[cfg(test)]
+mod tests;

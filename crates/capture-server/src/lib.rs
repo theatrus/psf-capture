@@ -80,6 +80,9 @@
 //! | `POST /api/v1/exposures/{camera}/resume` | Go on with it |
 //! | `POST /api/v1/exposures/{camera}/step` | Take one frame from pause |
 //! | `POST /api/v1/exposures/{camera}/end` | End it after the frame under way |
+//! | `GET /api/v1/recovery` | Checkpoints, last receipts and restart checks |
+//! | `POST /api/v1/recovery/check` | Read equipment again from the rig console |
+//! | `POST /api/v1/recovery/confirm` | Accept unchanged, verified readings from the rig console |
 //! | `GET /api/v1/alerts` | Delivery health without credentials or network addresses |
 //! | `POST /api/v1/alerts/test` | Queue one test alert from a configure session on the console |
 //! | `GET /api/v1/setup` | Which equipment the rig has; needs the configure role |
@@ -459,6 +462,9 @@ type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 fn rig_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/recovery", get(checkpoint::status))
+        .route("/recovery/check", post(checkpoint::check))
+        .route("/recovery/confirm", post(checkpoint::confirm))
         .route("/alerts", get(alerts::status))
         .route("/alerts/test", post(alerts::test))
         .route("/report", get(report::inspect))
@@ -622,7 +628,9 @@ async fn allowed_only(State(s): State<AppState>, request: Request, next: Next) -
         Err(e) => return e.into_response(),
     };
     if read_only {
-        return next.run(request).await;
+        // Some read-only views include a one-use operator control for
+        // this origin. Keep token, MCP, Live and console readers distinct.
+        return capture_device::operator::run(actor, next.run(request)).await;
     }
     let method = request.method().to_string();
     let answer = capture_device::operator::run(actor.clone(), next.run(request)).await;
@@ -2132,6 +2140,7 @@ pub async fn serve(
     exposures.watch_safety_hooks();
     safety.begin();
     director.begin();
+    let verifier = checkpoint::verify(&state);
     let _live = live::start(state.clone());
     axum::serve(Lasting(listener), router(state))
         .with_graceful_shutdown(async move {
@@ -2147,6 +2156,9 @@ pub async fn serve(
             safety.finish_opening().await;
         })
         .await?;
+    if let Some(worker) = verifier {
+        worker.await.map_err(std::io::Error::other)?;
+    }
     if let Some(sampler) = checkpoints {
         sampler.await.map_err(std::io::Error::other)?;
     }

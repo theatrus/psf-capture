@@ -698,6 +698,12 @@ impl Mcp {
         self.get(&context, &path).await
     }
 
+    /// Inspect the previous session, saved frames, interruptions and recovery checks.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_recovery(&self, context: RequestContext<RoleServer>) -> Answer {
+        self.get(&context, "/recovery").await
+    }
+
     /// Check rig alert delivery health and counters. Excludes receiver details.
     #[tool(annotations(read_only_hint = true))]
     async fn get_alerts(&self, context: RequestContext<RoleServer>) -> Answer {

@@ -870,9 +870,6 @@ impl Shared {
         now.keep(|kept| kept.running = Some(running))
             .map_err(|e| format!("The plan's restart could not be kept: {e}"))?;
         drop(now);
-        if !paused {
-            self.record(JournalRecord::PlanResumed {});
-        }
         self.carry_out(Session::new(
             self.clone(),
             ops,

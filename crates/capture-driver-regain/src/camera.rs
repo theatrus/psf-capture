@@ -658,6 +658,9 @@ impl Driver for RegainCamera {
         };
         let cooler = open.limits(COOLER_ON).and(open.limits(TARGET_TEMPERATURE));
         Ok(DeviceState::Camera(CameraState {
+            // A fresh exclusive session has no pending request. The owner
+            // cannot poll this driver while its exposure is outstanding.
+            busy: Some(false),
             model: Some(match &status.serial {
                 Some(serial) => format!("{name}, serial {serial}"),
                 None => name,

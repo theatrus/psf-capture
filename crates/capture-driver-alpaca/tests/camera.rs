@@ -160,6 +160,7 @@ async fn cameras_abort_recover_and_keep_only_a_complete_frame() {
             assert!(state.offset.is_none());
             assert_eq!(state.modes.bins, [1, 2]);
             assert_eq!(state.can_abort, Some(true));
+            assert_eq!(state.busy, Some(false));
             assert_eq!(state.cooler.unwrap().power_percent, Some(58));
             camera
                 .command(&DeviceCommand::Cool { target_c: -10 }, &idle)
@@ -225,7 +226,31 @@ async fn cameras_abort_recover_and_keep_only_a_complete_frame() {
             assert_eq!(shared.lock().unwrap().starts, 5);
             camera.command(&DeviceCommand::Abort {}, &idle).unwrap();
             assert_eq!(shared.lock().unwrap().aborts, 2);
+            // The previous daemon disappeared without disconnecting.
+            shared.lock().unwrap().props["camerastate"] = json!(2);
+            let DeviceState::Camera(busy) = camera.state().unwrap() else {
+                panic!()
+            };
+            assert_eq!(busy.busy, Some(true));
             camera.close();
+            assert_eq!(shared.lock().unwrap().aborts, 2);
+            let mut next = capture_driver_alpaca::camera("Camera".into(), &address).unwrap();
+            if modern && matches!(next.state(), Err(DeviceError::Lost(_))) {
+                assert_eq!(shared.lock().unwrap().aborts, 2);
+            }
+            let DeviceState::Camera(busy) = next.state().unwrap() else {
+                panic!()
+            };
+            assert_eq!(busy.busy, Some(true));
+            assert_eq!(busy.model, state.model);
+            next.command(&DeviceCommand::Abort {}, &idle).unwrap();
+            let DeviceState::Camera(idle_again) = next.state().unwrap() else {
+                panic!()
+            };
+            assert_eq!(idle_again.busy, Some(false));
+            assert_eq!(shared.lock().unwrap().aborts, 3);
+            assert_eq!(shared.lock().unwrap().starts, 5);
+            next.close();
             assert_eq!(shared.lock().unwrap().props["connected"], false);
         })
         .await

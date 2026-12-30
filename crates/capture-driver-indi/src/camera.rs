@@ -95,7 +95,9 @@ pub fn state(link: &Link, device: &str, last: Option<&Frame>) -> Result<CameraSt
             min_height: limits(link, FRAME, "HEIGHT").map_or(1, |(n, _)| n.max(1) as u32),
             ..Default::default()
         });
+    let exposure = link.prop(EXPOSURE)?;
     Ok(CameraState {
+        busy: (!exposure.alert()).then(|| exposure.busy()),
         model: Some(device.into()),
         width,
         height,

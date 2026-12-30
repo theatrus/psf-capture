@@ -52,6 +52,9 @@ impl Now {
         name: &str,
         moving: bool,
     ) -> Result<&SafetySource, String> {
+        if let Some(hold) = self.restart {
+            return Err(hold.reason().into());
+        }
         if self.unreadable.is_some()
             || self.closing
             || self.owed().is_some()

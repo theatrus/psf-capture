@@ -1362,6 +1362,33 @@ async fn a_restart_finds_it_paused_where_it_was() {
     // closed. The on-disk receipts are authoritative.
     assert!((left.taken[0]..=left.taken[0] + 1).contains(&run.taken[0]));
     assert_eq!(run.taken[0] as usize, bench.files().len());
+    for gate in [
+        capture_safety::RestartHold::Checking,
+        capture_safety::RestartHold::Review,
+    ] {
+        bench.safety.set_restart(Some(gate));
+        let camera = bench.rig.get("camera").unwrap();
+        assert!(camera.may(&DeviceCommand::Abort {}).is_ok());
+        assert_eq!(
+            camera.may(&DeviceCommand::look(0.2)).is_ok(),
+            gate == capture_safety::RestartHold::Review
+        );
+        let mut save = DeviceCommand::look(0.2);
+        if let DeviceCommand::Expose { save, .. } = &mut save {
+            *save = true;
+        }
+        assert!(camera.may(&save).is_err());
+        assert!(bench.runs.resume(&id("camera")).is_err());
+        assert!(bench.runs.step(&id("camera")).is_err());
+        assert!(
+            bench
+                .runs
+                .start(request(vec![step(None, 0.2, 1)], 1))
+                .is_err()
+        );
+        assert_eq!(bench.run("camera").unwrap().taken, run.taken);
+    }
+    bench.safety.set_restart(None);
     bench.runs.resume(&id("camera")).unwrap();
     let run = bench.until(|run| run.stage.ended()).await;
     assert_eq!((run.stage, run.taken), (ExposureStage::Done {}, vec![4]));

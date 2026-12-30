@@ -141,10 +141,18 @@ impl Journal {
         device: Option<&DeviceId>,
         record: JournalRecord,
     ) -> Result<JournalEntry, StoreError> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Self::append_to(&db, device, record)
+    }
+
+    fn append_to(
+        db: &Connection,
+        device: Option<&DeviceId>,
+        record: JournalRecord,
+    ) -> Result<JournalEntry, StoreError> {
         let at_ms = now_ms();
         let body = serde_json::to_string(&record).expect("journal records serialize");
         let kind = kind_of(&body);
-        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         db.execute(
             "INSERT INTO journal (at_ms, device, kind, record) VALUES (?1, ?2, ?3, ?4)",
             params![at_ms as i64, device.map(|d| d.0.as_str()), kind, body],

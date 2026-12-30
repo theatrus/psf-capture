@@ -76,6 +76,7 @@ impl ExposureRuns {
     }
 
     pub fn check_automation(&self) -> Result<(), DeviceError> {
+        self.safety.check_restart()?;
         if self.automation_hold().is_some() {
             return Err(rejected("Release the equipment hold first"));
         }

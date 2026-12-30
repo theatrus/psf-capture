@@ -371,6 +371,13 @@ impl Director {
         Ok(self.state())
     }
 
+    /// Persist the hold before publishing an operator review. A quick
+    /// confirmation cannot race the next turn of a managed plan.
+    pub fn pause_recovery(&self) -> Result<(), DeviceError> {
+        self.shared
+            .pause_for(Some(capture_safety::RestartHold::Review.reason().into()))
+    }
+
     /// Re-enter the planner with fresh equipment and safety checks.
     pub fn resume(&self) -> Result<DirectorState, DeviceError> {
         let shared = &self.shared;

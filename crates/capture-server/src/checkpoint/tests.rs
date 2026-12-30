@@ -1,0 +1,199 @@
+use super::*;
+use crate::Access;
+use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, OwnerConfig, Rig};
+use capture_types::{Backend, CameraState, DeviceCommand, DeviceId, RigAction};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Clone, Copy, PartialEq)]
+enum ResultOfStop {
+    Idle,
+    LostReply,
+    Busy,
+}
+
+struct Survivor {
+    calls: Arc<AtomicU32>,
+    when_stopped: ResultOfStop,
+}
+impl Driver for Survivor {
+    fn info(&self) -> DriverInfo {
+        DriverInfo {
+            class: DeviceClass::Camera,
+            name: "Camera".into(),
+            backend: Backend::Alpaca,
+        }
+    }
+    fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        Ok(DeviceState::Camera(CameraState {
+            model: Some("Camera A".into()),
+            width: 100,
+            height: 75,
+            can_abort: Some(true),
+            busy: Some(
+                self.calls.load(Ordering::SeqCst) == 0 || self.when_stopped == ResultOfStop::Busy,
+            ),
+            ..Default::default()
+        }))
+    }
+    fn command(&mut self, c: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
+        assert!(matches!(c, DeviceCommand::Abort {}), "replayed {c:?}");
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.when_stopped == ResultOfStop::LostReply {
+            return Err(DeviceError::Uncertain("No reply".into()));
+        }
+        Ok(())
+    }
+}
+
+fn boot(app: &mut AppState, setup: &Setup) -> Checkpoints {
+    let entry = app
+        .rig
+        .record(JournalRecord::Started {
+            version: "test".into(),
+        })
+        .unwrap();
+    app.begin_checkpoint(setup, entry.seq, entry.at_ms).unwrap()
+}
+
+async fn interrupted(result: ResultOfStop) -> (AppState, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut rig = Rig::in_memory().unwrap();
+    let id = DeviceId::new("camera");
+    rig.add(
+        id.clone(),
+        Box::new(Survivor {
+            calls: calls.clone(),
+            when_stopped: result,
+        }),
+        OwnerConfig {
+            poll_interval: Duration::from_millis(25),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rig = Arc::new(rig);
+    assert!(
+        rig.get("camera")
+            .unwrap()
+            .settled(Duration::from_secs(2))
+            .await
+    );
+    let mut app = AppState::new(rig.clone(), "test", Access::loopback());
+    let book = boot(&mut app, &Setup::default());
+    let intent = rig
+        .journal()
+        .append(
+            Some(&id),
+            JournalRecord::CommandIssued {
+                command: DeviceCommand::look(45.),
+                actor: None,
+            },
+        )
+        .unwrap();
+    let mut before = book.sample(&app).unwrap();
+    let observed = &mut before.devices[0];
+    observed.operation = Some(RigAction::Expose);
+    observed.since_ms = Some(intent.at_ms);
+    rig.journal().save_checkpoint(&before, false).unwrap();
+    (app, calls)
+}
+
+async fn wait(app: &AppState, book: &Checkpoints) -> RecoveryReport {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let checked = api::report(book);
+            if checked.phase != RecoveryPhase::Checking {
+                return checked;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{:?} {:?}", api::report(book), app.rig.summaries()))
+}
+
+#[tokio::test]
+async fn confirm_idle_after_one_protective_command_even_if_the_response_is_lost() {
+    for (result, expected) in [
+        (ResultOfStop::Idle, RecoveryPhase::Verified),
+        (ResultOfStop::Busy, RecoveryPhase::Blocked),
+        (ResultOfStop::LostReply, RecoveryPhase::Review),
+    ] {
+        let (mut app, calls) = interrupted(result).await;
+        let book = boot(&mut app, &Setup::default());
+        assert_eq!(app.safety.restart(), Some(RestartHold::Checking));
+        let worker = verify(&app).unwrap();
+        let report = wait(&app, &book).await;
+        assert_eq!(report.phase, expected, "{report:?}");
+        assert_eq!(report.actions.len(), 1);
+        assert_eq!(
+            report.actions[0].problem.is_some(),
+            result != ResultOfStop::Idle
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            app.safety.check_restart().is_ok(),
+            result == ResultOfStop::Idle
+        );
+        assert!(app.rig.journal().last_of("recovery").unwrap().is_some());
+        app.stopping.send_replace(true);
+        worker.await.unwrap();
+        app.rig.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[tokio::test]
+async fn a_new_setup_never_stops_or_accepts_a_surviving_busy_camera() {
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(
+        &mut app,
+        &Setup {
+            simulate: true,
+            ..Default::default()
+        },
+    );
+    let worker = verify(&app).unwrap();
+    let report = wait(&app, &book).await;
+    assert_eq!(report.phase, RecoveryPhase::Blocked, "{report:?}");
+    assert!(report.notes.contains(&"Setup changed".into()));
+    assert!(report.review.is_none());
+    assert!(report.devices[0].blocked);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.stopping.send_replace(true);
+    worker.await.unwrap();
+    app.rig.shutdown(Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn require_recent_identity_and_an_interruption_even_to_stop_a_busy_device() {
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(&mut app, &Setup::default());
+    let live = book.sample(&app).unwrap();
+    let report = api::report(&book);
+    let original = report.origin.unwrap();
+    let stop = |o: &capture_types::RecoveryPoint| reconcile::protect(o, &live, &live.devices[0]);
+    assert_eq!(stop(&original), Some(DeviceCommand::Abort {}));
+    let mut stale = original.clone();
+    stale.previous.at_ms = live.started_ms - assess::MAX_GAP_MS - 1;
+    stale.previous.started_ms = stale.previous.at_ms - 1000;
+    assert!(!assess::recent(&stale.previous, &live));
+    assert_eq!(stop(&stale), None);
+    let mut backward = original.clone();
+    backward.previous.at_ms = live.started_ms + 1;
+    assert!(!assess::recent(&backward.previous, &live));
+    assert_eq!(stop(&backward), None);
+    let mut newer = original.clone();
+    newer.restarts = 2;
+    assert_eq!(stop(&newer), None);
+    let mut missing = original.clone();
+    missing.interrupted.clear();
+    assert_eq!(stop(&missing), None);
+    let mut replaced = original;
+    if let Some(EquipmentReading::Camera { model, .. }) = &mut replaced.previous.devices[0].reading
+    {
+        *model = Some("Camera B".into());
+    }
+    assert_eq!(stop(&replaced), None);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.rig.shutdown(Duration::from_secs(2));
+}

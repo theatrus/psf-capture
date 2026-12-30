@@ -3,7 +3,10 @@
 //! sample from a former owner cannot overwrite a new or closed session.
 
 use super::{Journal, StoreError};
-use capture_types::{JournalRecord, RecoveryPoint, RigAction, RigCheckpoint, Unfinished};
+use capture_types::{
+    JournalEntry, JournalRecord, RecoveryDecision, RecoveryPhase, RecoveryPoint, RigAction,
+    RigCheckpoint, Unfinished,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 const VERSION: u16 = 1;
@@ -243,8 +246,44 @@ impl Journal {
     /// Replace a heartbeat from this session. Acknowledging a restart and
     /// recording the checked equipment always succeed or fail together.
     pub fn save_checkpoint(&self, point: &RigCheckpoint, resolved: bool) -> Result<(), StoreError> {
-        let data = encode(point)?;
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        Self::replace(&db, point, resolved)
+    }
+
+    /// No journal entry may report a verified restart if retaining the
+    /// equipment baseline failed (or vice versa).
+    pub fn decide_recovery(
+        &self,
+        point: &RigCheckpoint,
+        decision: RecoveryDecision,
+    ) -> Result<JournalEntry, StoreError> {
+        let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if decision.session != point.session
+            || point.clean
+            || !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rig_checkpoint WHERE id=1 AND pending IS NOT NULL)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(StoreError::StaleSession);
+        }
+        let resolved = decision.phase == RecoveryPhase::Verified;
+        let entry = Self::append_to(
+            &tx,
+            None,
+            JournalRecord::Recovery {
+                decision: Box::new(decision),
+            },
+        )?;
+        Self::replace(&tx, point, resolved)?;
+        tx.commit()?;
+        Ok(entry)
+    }
+
+    fn replace(db: &Connection, point: &RigCheckpoint, resolved: bool) -> Result<(), StoreError> {
+        let data = encode(point)?;
         let changed = db.execute(
             "UPDATE rig_checkpoint SET current=?1,
                     pending=CASE WHEN ?2 THEN NULL ELSE pending END
@@ -368,6 +407,45 @@ mod tests {
         assert!(clean.interrupted.is_empty());
         assert_eq!(clean.restarts, 1);
         assert_eq!(db.last_checkpoint().unwrap(), Some(four));
+    }
+
+    #[test]
+    fn a_failed_commit_cannot_claim_to_have_verified_equipment() {
+        let db = Journal::in_memory().unwrap();
+        let original = start(&db);
+        db.begin_checkpoint(&original).unwrap();
+        let next = start(&db);
+        db.begin_checkpoint(&next).unwrap();
+        let decision = RecoveryDecision {
+            session: next.session.clone(),
+            previous_at_ms: original.at_ms,
+            phase: RecoveryPhase::Verified,
+            notes: vec![],
+            actor: None,
+            accepted: false,
+        };
+        db.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_update BEFORE UPDATE ON rig_checkpoint
+             BEGIN SELECT RAISE(ABORT,'write failed'); END;",
+            )
+            .unwrap();
+        assert!(db.decide_recovery(&next, decision.clone()).is_err());
+        assert!(db.last_of("recovery").unwrap().is_none());
+        db.db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_update")
+            .unwrap();
+        let entry = db.decide_recovery(&next, decision.clone()).unwrap();
+        assert_eq!(db.last_of("recovery").unwrap(), Some(entry));
+        assert!(db.decide_recovery(&next, decision).is_err());
+        assert_eq!(
+            db.begin_checkpoint(&start(&db)).unwrap().unwrap().previous,
+            next
+        );
     }
 
     #[test]

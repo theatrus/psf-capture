@@ -919,6 +919,43 @@ fn stopped_as(run: &PlanRun, why: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn equipment_review_holds_a_returning_plan_until_deliberate_resume() {
+    use capture_safety::RestartHold;
+    let mut bench = under_way(all_night()).await;
+    let safety = bench.safety.clone();
+    bench
+        .restart_with(all_night(), |_| {
+            safety.set_restart(Some(RestartHold::Checking))
+        })
+        .await;
+    let waiting = bench.until(|r| matches!(&r.stage, PlanStage::Waiting { reason, .. } if reason==RestartHold::Checking.reason())).await;
+    bench.rig.get("camera").unwrap().halt().await.unwrap();
+    let resumed = || {
+        bench
+            .story()
+            .iter()
+            .any(|r| matches!(r, JournalRecord::PlanResumed {}))
+    };
+    assert!(!resumed());
+    safety.set_restart(Some(RestartHold::Review));
+    let held = bench.until(|r| matches!(&r.stage,PlanStage::Paused {reason} if reason.as_deref()==Some(RestartHold::Review.reason()))).await;
+    assert_eq!(held.taken, waiting.taken);
+    assert!(!resumed());
+    assert!(bench.director.resume().is_err());
+    safety.set_restart(None);
+    assert!(matches!(
+        bench.run().unwrap().stage,
+        PlanStage::Paused { .. }
+    ));
+    bench.director.resume().unwrap();
+    bench.until(waits_for_judgement).await;
+    assert!(resumed());
+    bench.director.stop().unwrap();
+    bench.until(|r| r.stage.ended()).await;
+    bench.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_goes_on_when_the_daemon_is_back() {
     let mut bench = under_way(all_night()).await;
     let started_at_ms = bench.run().unwrap().started_at_ms;

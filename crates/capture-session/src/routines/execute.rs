@@ -351,6 +351,7 @@ async fn execute(
 
 impl ExposureRuns {
     pub fn run_routine(&self, request: InvokeRoutine) -> ResultOf<RoutineRun> {
+        self.safety.check_restart()?;
         let runs = lock(&self.runs);
         self.check_manual_test(runs.values().map(|k| &k.run.stage))?;
         self.check_loops()?;
@@ -520,6 +521,11 @@ impl ExposureRuns {
                     }
                     SafetyVerdict::Unwatched {} => unsafe_now = false,
                     _ => {}
+                }
+                if tools.safety.restart().is_some() {
+                    // A transition during startup must not queue a routine for later.
+                    pending.clear();
+                    continue;
                 }
                 if state.acting || pending.is_empty() || tools.safety.state().acting {
                     continue;

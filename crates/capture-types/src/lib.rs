@@ -403,6 +403,11 @@ pub struct MountState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CameraState {
+    /// The driver reports an exposure or readout already in progress. While
+    /// a local command owns the camera, its running command takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub busy: Option<bool>,
     /// Some shutters cannot interrupt a light. Older drivers can abort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -935,6 +940,9 @@ pub enum MountMotion {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JournalRecord {
+    Recovery {
+        decision: Box<RecoveryDecision>,
+    },
     DeviceReserved {
         reservation: DeviceReservation,
     },

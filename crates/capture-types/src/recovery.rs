@@ -14,6 +14,16 @@ use serde::{Deserialize, Serialize};
 pub enum EquipmentReading {
     Camera {
         model: Option<String>,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        busy: Option<bool>,
+        #[serde(default)]
+        can_abort: Option<bool>,
+        #[serde(default)]
+        temperature_at_ms: Option<u64>,
         gain: Option<i32>,
         offset: Option<i32>,
         temperature_c: Option<f64>,
@@ -196,4 +206,75 @@ pub struct RecoveryPoint {
     /// A missing or unreadable sample cannot establish equipment identity.
     pub incomplete: bool,
     pub interrupted: Vec<Unfinished>,
+}
+
+/// Blocked requires a correction. Review requires acceptance of fresh
+/// readings. Neither permits a plan, a saved frame or a scheduled start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryPhase {
+    Ready,
+    Checking,
+    Blocked,
+    Review,
+    Verified,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EquipmentCheck {
+    pub current: EquipmentMark,
+    pub blocked: bool,
+    pub notes: Vec<String>,
+}
+
+/// A protective command sent once. Verification always uses later polls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ProtectiveAction {
+    pub device: DeviceId,
+    pub action: RigAction,
+    pub at_ms: u64,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LastReceipt {
+    pub camera: DeviceId,
+    pub issued: u64,
+    pub at_ms: u64,
+}
+
+/// Only the decision and human-readable reasons are journalled. A review
+/// token cannot be recovered from the log or reused after a restart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecoveryDecision {
+    pub session: String,
+    pub previous_at_ms: u64,
+    pub phase: RecoveryPhase,
+    pub notes: Vec<String>,
+    pub actor: Option<crate::CommandActor>,
+    pub accepted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RecoveryReport {
+    pub session: String,
+    pub started_ms: u64,
+    pub checkpoint_at_ms: Option<u64>,
+    pub fault: Option<String>,
+    pub origin: Option<RecoveryPoint>,
+    pub receipts: Vec<LastReceipt>,
+    pub phase: RecoveryPhase,
+    pub checked_at_ms: Option<u64>,
+    pub notes: Vec<String>,
+    pub devices: Vec<EquipmentCheck>,
+    pub shutters: Vec<ShutterMark>,
+    pub actions: Vec<ProtectiveAction>,
+    pub review: Option<String>,
+    pub accepted: bool,
 }

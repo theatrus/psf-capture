@@ -377,6 +377,7 @@ impl Driver for SimCamera {
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
         let cooler = self.thermal.as_mut().map(SensorTemperature::sample);
         Ok(DeviceState::Camera(CameraState {
+            busy: Some(false),
             cooler,
             temperature_at_ms: self.thermal.as_ref().map(|t| t.read_at_ms),
             temperature_c: self
