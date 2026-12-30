@@ -155,6 +155,10 @@ pub struct PlanMark {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RigCheckpoint {
+    /// Whole seconds from the OS. Old journals and unsupported hosts omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub uptime_seconds: Option<u64>,
     pub version: u16,
     pub session: String,
     pub setup: String,
@@ -167,6 +171,48 @@ pub struct RigCheckpoint {
     pub shutters: Vec<ShutterMark>,
     pub runs: Vec<RunMark>,
     pub plan: Option<PlanMark>,
+}
+
+/// How the OS clock and the sample times fit together. This says nothing
+/// about power to a camera or whether a mount still has a reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RestartKind {
+    SameBoot,
+    LikelyReboot,
+    ClockMismatch,
+}
+
+impl RigCheckpoint {
+    /// A reboot must fall *after* the saved sample. A change in estimated
+    /// boot time alone can be a clock correction on the same computer.
+    pub fn restart(&self, at_ms: u64, uptime_seconds: Option<u64>) -> Option<RestartKind> {
+        let before = self.uptime_seconds?.checked_mul(1000)?;
+        let after = uptime_seconds?.checked_mul(1000)?;
+        if before == 0 || after == 0 || self.at_ms == 0 {
+            return None;
+        }
+        let Some(gap) = at_ms.checked_sub(self.at_ms) else {
+            return Some(RestartKind::ClockMismatch);
+        };
+        // OS samples are rounded down to seconds. Allow for both reads
+        // and small scheduling delays, never a missing minute.
+        const TOLERANCE_MS: u64 = 3_000;
+        Some(
+            if after >= before && (after - before).abs_diff(gap) <= TOLERANCE_MS {
+                RestartKind::SameBoot
+            } else if after <= gap.saturating_add(TOLERANCE_MS) {
+                RestartKind::LikelyReboot
+            } else {
+                RestartKind::ClockMismatch
+            },
+        )
+    }
+
+    pub fn compared_with(&self, now: &Self) -> Option<RestartKind> {
+        self.restart(now.at_ms, now.uptime_seconds)
+    }
 }
 
 /// A description only. Arguments and permissions never survive as commands.
@@ -349,6 +395,10 @@ pub struct RecoveryDecision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RecoveryReport {
+    /// Comparison at startup, kept separate from later rechecks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub restart: Option<RestartKind>,
     pub session: String,
     pub started_ms: u64,
     pub checkpoint_at_ms: Option<u64>,

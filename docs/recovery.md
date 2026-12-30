@@ -40,6 +40,21 @@ choose **Recheck**. The console uses local time. Select an interrupted
 command to see its journal entry. Expand **matched** to inspect the other
 devices. **Rig check** opens the live equipment report.
 
+Capture compares computer uptime with the time between samples. This
+estimates what restarted. It cannot tell which devices lost power.
+
+| Restart details | What to check |
+| --- | --- |
+| **Capture restart** | Both clocks agree with the computer staying up. Check the recovered frame and device readings. |
+| **Reboot likely** | The new boot fits inside the gap. Verify the mount reference and equipment before accepting an interrupted session. |
+| **Clock mismatch** | The dates and uptime disagree. Check the computer clock and the data folder. **Recheck** after correction. |
+
+An old record or unavailable uptime leaves the estimate blank. The
+read-only `psf-capture recovery --data-dir PATH` command compares a
+pending review with the latest sample in the file. It ignores the
+computer running the command. Online recovery keeps the comparison made
+at startup, even after a recheck.
+
 **Next** in the review shows the frame due when Capture reopened the
 sequence. Check the target, frame number, type, requested filter and
 duration. **Auto** means Capture will measure the duration again. **Queued**
@@ -123,16 +138,21 @@ missing file can require a fresh reference.
 A [partial site or clock update](mount-drivers.md#site-and-clock)
 can hold the mount independently. Capture compares the host clock
 with the saved sample, later journal times and any unresolved restart
-before applying these settings.
+before applying these settings. If a recent sample conflicts with
+computer uptime, the native mount cannot take the host clock on that
+launch. Correct the clock and restart Capture to retry setup.
 
 ## What Capture may do
 
 Automatic recovery requires a recent checkpoint on the same setup with a
-plausible clock. A gap over 15 minutes, a second interrupted recovery,
+plausible clock. A likely reboot during an interruption, a gap over
+15 minutes, a second interrupted recovery,
 unconfirmed commands, incomplete evidence or a settings change can require
 review. Correct a clock that runs behind the saved time. A fresh equipment
 reading may be at most five seconds old. A roof reading may be at most
-30 seconds old.
+30 seconds old. A clock mismatch suppresses automatic cooling restoration
+and restart commands. A likely reboot with a consistent clock still
+allows the limited protective actions below.
 
 - For a matching interrupted operation, Capture may try once to stop a
   busy camera, slew, home search, focus move or rotation. It can switch

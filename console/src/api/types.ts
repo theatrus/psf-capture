@@ -2818,7 +2818,17 @@ export type PlanMark = { work?: WorkMark, started_at_ms: number, stage: PlanStag
 /**
  * One coherent, bounded sample. The journal may be ahead of this sample.
  */
-export type RigCheckpoint = { version: number, session: string, setup: string, first_seq: number, started_ms: number, through: number, at_ms: number, clean: boolean, devices: Array<EquipmentMark>, shutters: Array<ShutterMark>, runs: Array<RunMark>, plan: PlanMark | null, };
+export type RigCheckpoint = {
+/**
+ * Whole seconds from the OS. Old journals and unsupported hosts omit it.
+ */
+uptime_seconds?: number, version: number, session: string, setup: string, first_seq: number, started_ms: number, through: number, at_ms: number, clean: boolean, devices: Array<EquipmentMark>, shutters: Array<ShutterMark>, runs: Array<RunMark>, plan: PlanMark | null, };
+
+/**
+ * How the OS clock and the sample times fit together. This says nothing
+ * about power to a camera or whether a mount still has a reference.
+ */
+export type RestartKind = "same_boot" | "likely_reboot" | "clock_mismatch";
 
 /**
  * An issued operation without conclusive completion evidence.
@@ -2882,7 +2892,11 @@ export type CopyMark = { issued: number, at_ms: number, };
  */
 export type RecoveryDecision = { session: string, previous_at_ms: number, phase: RecoveryPhase, notes: Array<string>, actor: CommandActor | null, accepted: boolean, };
 
-export type RecoveryReport = { session: string, started_ms: number, checkpoint_at_ms: number | null, fault: string | null, origin: RecoveryPoint | null,
+export type RecoveryReport = {
+/**
+ * Comparison at startup, kept separate from later rechecks.
+ */
+restart?: RestartKind, session: string, started_ms: number, checkpoint_at_ms: number | null, fault: string | null, origin: RecoveryPoint | null,
 /**
  * Unfinished runs as rebuilt at startup, including receipts committed
  * after the last sample. Keep this separate from the original evidence.

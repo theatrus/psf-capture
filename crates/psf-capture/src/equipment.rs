@@ -301,12 +301,12 @@ impl Parts {
                         mount_selection(mount, self.folder.as_deref(), self.mount_state.clone())?,
                     )
                     .with_clock_floor(
-                        self.journal
-                            .mount_clock_floor()
+                        capture_server::Checkpoints::mount_clock_floor(&self.journal)
                             .map_err(|e| {
                                 tracing::error!(%e, "cannot verify clock before mount setup");
                             })
-                            .ok(),
+                            .ok()
+                            .flatten(),
                     ),
                 ),
             };

@@ -7,6 +7,12 @@ import { useMayConfigure, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { when } from '../recoveryTime';
 
+const restartLabels = {
+  same_boot: 'Capture restart',
+  likely_reboot: 'Reboot likely',
+  clock_mismatch: 'Clock mismatch',
+};
+
 const action: Record<RigAction, string> = {
   dome_follow: 'Dome follow', power: 'Power', cover: 'Cover', lamp: 'Lamp', rotate: 'Rotate', slew: 'Slew', abort: 'Stop',
   tracking: 'Tracking', park: 'Park', unpark: 'Unpark', find_home: 'Find home', set_home: 'Set home',
@@ -147,6 +153,7 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
     <div className="recovery-details">
       <div className="recovery-times">
         <span>Restarted · {when(report.started_ms)}</span>
+        {report.restart && <strong title="Estimated from computer uptime">{restartLabels[report.restart]}</strong>}
         {report.checked_at_ms && <span>Checked · {when(report.checked_at_ms)}</span>}
         {origin && origin.restarts > 1 && <span>{origin.restarts} restarts</span>}
       </div>

@@ -193,6 +193,8 @@ def test(rig, tray=None):
         public = rig.inspect(online=True)
         assert public["session"] == review["session"] and not public["review"]
         assert public["runs"][0]["work"] == interrupted["work"]
+        assert review["restart"] == "same_boot" and original["uptime_seconds"] > 0
+        assert rig.inspect()["restart"] == public["restart"] == "same_boot"
         assert review["origin"]["restarts"] == 2 and review["receipts"][0]["issued"] == first[0]
         assert review["review"] and not rig.call("/recovery")["review"]
         assert rig.confirm(review, refused=True)
@@ -240,6 +242,22 @@ def test(rig, tray=None):
         assert not verified["accepted"] and not verified["actions"]
         assert rig.points()[1] is None and rig.receipts() == saved
         print("An unchanged rig passed without intervention", flush=True)
+
+    # Alter only the saved OS reading, never the host clock. Even with
+    # matching settings an impossible elapsed time needs review.
+    with closing(sqlite3.connect(rig.journal)) as db:
+        point = rig.points()[0]
+        point["uptime_seconds"] += 600
+        point["clean"] = False
+        db.execute("UPDATE rig_checkpoint SET current=?", (json.dumps(point),))
+        db.commit()
+    with rig.daemon():
+        conflict = rig.checked("review")
+        assert conflict["restart"] == "clock_mismatch"
+        assert "Check system clock" in conflict["notes"] and not conflict["actions"]
+        rig.confirm(conflict, console=True)
+        assert rig.checked("verified")["accepted"]
+        print("Uptime conflict held automatic recovery on an unchanged rig", flush=True)
 
     # Age the whole saved observation, keeping the session and equipment
     # timestamps consistent. An old matching rig still needs review.

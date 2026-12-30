@@ -48,6 +48,7 @@ test('review a hard restart, inspect the saved light and resume deliberately', a
   await expect(page.getByText(/^Saved #/)).toBeVisible();
   expect(details).toBe(false);
   await button('Review').click();
+  await expect(restart).toContainText('Capture restart');
   await expect(restart).toContainText('Gain 144');
   await expect(restart).toContainText('Gain 100');
   await expect(restart).toContainText('Interrupted · Exposure');

@@ -44,6 +44,7 @@ fn legacy(db: &Connection, before: u64) -> Result<Option<RigCheckpoint>, StoreEr
     )?;
     Ok(Some(RigCheckpoint {
         version: 0,
+        uptime_seconds: None,
         session: format!("journal-{first_seq}"),
         setup: String::new(),
         first_seq,
@@ -702,6 +703,7 @@ mod tests {
             .unwrap();
         RigCheckpoint {
             version: 1,
+            uptime_seconds: None,
             session: row.seq.to_string(),
             setup: "west".into(),
             first_seq: row.seq,

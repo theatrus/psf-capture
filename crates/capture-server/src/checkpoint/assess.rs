@@ -1,8 +1,8 @@
 //! Compare two sets of readings. A saved target or pose is never a command.
 use capture_types::{
     Backend, CoverPosition, EquipmentCheck, EquipmentMark, EquipmentReading as R, LampState,
-    PositionState, RecoveryPhase, RecoveryPoint, RecoveryReport, RigAction, RigCheckpoint,
-    RoofState,
+    PositionState, RecoveryPhase, RecoveryPoint, RecoveryReport, RestartKind, RigAction,
+    RigCheckpoint, RoofState,
 };
 
 pub(super) const MAX_GAP_MS: u64 = 15 * 60 * 1000;
@@ -14,6 +14,7 @@ pub(super) fn recent(previous: &RigCheckpoint, now: &RigCheckpoint) -> bool {
         && previous.at_ms <= now.started_ms
         && now.at_ms >= now.started_ms
         && now.at_ms.saturating_sub(previous.at_ms) <= MAX_GAP_MS
+        && previous.compared_with(now) != Some(RestartKind::ClockMismatch)
 }
 
 /// A command, a task or any journal commit after the heartbeat can
@@ -37,6 +38,8 @@ pub(super) fn needs_check(origin: &RecoveryPoint, start: &RigCheckpoint) -> bool
     let p = &origin.previous;
     !p.clean
         || newest_evidence(origin) > start.started_ms
+        || (start.at_ms.saturating_sub(p.at_ms) <= MAX_GAP_MS
+            && p.compared_with(start) == Some(RestartKind::ClockMismatch))
         || !origin.interrupted.is_empty()
         || !origin.tasks.is_empty()
         || !p.runs.is_empty()
@@ -349,8 +352,17 @@ pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
     if newest > live.started_ms || live.at_ms < live.started_ms || p.started_ms > p.at_ms {
         report.notes.push("Check system clock".into());
         blocked = live.at_ms < newest || live.at_ms < live.started_ms;
-    } else if !recent(p, live) {
+    } else if live.at_ms.saturating_sub(p.at_ms) > MAX_GAP_MS || p.started_ms == 0 {
         report.notes.push("Old checkpoint".into());
+    } else if report.restart == Some(RestartKind::ClockMismatch)
+        || p.compared_with(live) == Some(RestartKind::ClockMismatch)
+    {
+        report.notes.push("Check system clock".into());
+    } else if report.restart == Some(RestartKind::LikelyReboot)
+        || p.compared_with(live) == Some(RestartKind::LikelyReboot)
+    {
+        // Even matching values cannot prove a powered rig kept its reference.
+        report.notes.push("Verify equipment after reboot".into());
     }
     for prev in &p.devices {
         if !live.devices.iter().any(|m| m.id == prev.id) {

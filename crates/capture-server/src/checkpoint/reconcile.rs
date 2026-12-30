@@ -248,9 +248,11 @@ async fn observe(app: &AppState, book: &Checkpoints, automatic: bool) -> Result<
     let protection = app.safety.acts();
     let first = readings(app, Instant::now(), &Readings::new()).await;
     let mut actions = vec![];
+    let report = api::report(book);
     if automatic
         && app.safety.acts() == protection
-        && let Some(origin) = api::report(book).origin
+        && report.restart != Some(capture_types::RestartKind::ClockMismatch)
+        && let Some(origin) = report.origin
     {
         let live = book.sample(app).map_err(|e| e.to_string())?;
         actions = stop_once(app, &origin, &live, &first).await?;

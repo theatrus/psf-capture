@@ -398,3 +398,101 @@ fn checkpoint_labels_follow_rounds_and_distinguish_auto_flats() {
     assert_eq!(done.next_step, None);
     assert_eq!(done.work.unwrap().frame, None);
 }
+
+#[tokio::test]
+async fn reboot_estimate_requires_the_new_boot_to_fit_in_the_gap() {
+    use capture_types::RestartKind::*;
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let book = boot(&mut app, &Setup::default());
+    let mut report = api::report(&book);
+    let mut start = book.sample(&app).unwrap();
+    start.devices.clear();
+    let origin = report.origin.as_mut().unwrap();
+    origin.interrupted.clear();
+    let p = &mut origin.previous;
+    p.devices.clear();
+    p.uptime_seconds = Some(5000);
+    let when = p.at_ms + 60_000;
+    assert_eq!(p.restart(when, Some(5060)), Some(SameBoot));
+    assert_eq!(p.restart(when, Some(5063)), Some(SameBoot));
+    assert_eq!(p.restart(when, Some(5064)), Some(ClockMismatch));
+    assert_eq!(p.restart(when, Some(4900)), Some(ClockMismatch));
+    assert_eq!(p.restart(when, Some(5600)), Some(ClockMismatch));
+    assert_eq!(p.restart(p.at_ms - 1, Some(1)), Some(ClockMismatch));
+    assert_eq!(p.restart(when, None), None);
+    assert_eq!(p.restart(when, Some(0)), None);
+    assert_eq!(p.restart(when, Some(u64::MAX)), None);
+    let mut json = serde_json::to_value(&*p).unwrap();
+    json.as_object_mut().unwrap().remove("uptime_seconds");
+    let older: RigCheckpoint = serde_json::from_value(json).unwrap();
+    assert_eq!(older.restart(when, Some(5560)), None);
+
+    start.at_ms = when;
+    start.started_ms = when;
+    start.uptime_seconds = Some(20);
+    report.restart = p.compared_with(&start);
+    assert_eq!(report.restart, Some(LikelyReboot));
+    assert!(assess::recent(p, &start));
+    assess::assess(&mut report, &start);
+    assert_eq!(report.notes, ["Verify equipment after reboot"]);
+    assert_eq!(assess::verdict(&report), RecoveryPhase::Review);
+
+    // Even a correction between startup and the second poll cannot
+    // erase contradictory evidence at startup.
+    start.uptime_seconds = Some(5060);
+    report.notes.clear();
+    report.restart = Some(ClockMismatch);
+    assess::assess(&mut report, &start);
+    assert_eq!(report.notes, ["Check system clock"]);
+    assert_eq!(assess::verdict(&report), RecoveryPhase::Review);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.rig.shutdown(Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn a_recent_time_conflict_disables_automatic_device_setup_and_stops() {
+    let (mut app, calls) = interrupted(ResultOfStop::Idle).await;
+    let db = app.rig.journal();
+    let setup = Setup::default();
+    let mut p = db.last_checkpoint().unwrap().unwrap();
+    let orig = p.clone();
+    let camera = p.devices[0].id.clone();
+    p.devices[0].backend = Backend::Regain;
+    let Some(EquipmentReading::Camera {
+        model, target_c, ..
+    }) = &mut p.devices[0].reading
+    else {
+        panic!("Expected a camera");
+    };
+    *model = Some("test".into());
+    *target_c = Some(-10);
+    db.save_checkpoint(&p, false).unwrap();
+    assert!(Checkpoints::cooling_window(db, &setup, &camera).is_some());
+    assert!(Checkpoints::mount_clock_floor(db).unwrap().is_some());
+    let conflict = Some(uptime().unwrap() + 3_600);
+    p.uptime_seconds = conflict;
+    db.save_checkpoint(&p, false).unwrap();
+    assert!(Checkpoints::cooling_window(db, &setup, &camera).is_none());
+    assert_eq!(Checkpoints::mount_clock_floor(db).unwrap(), None);
+    db.save_checkpoint(
+        &RigCheckpoint {
+            uptime_seconds: conflict,
+            ..orig
+        },
+        false,
+    )
+    .unwrap();
+    let book = boot(&mut app, &setup);
+    let worker = verify(&app).unwrap();
+    let report = wait(&app, &book).await;
+    assert_eq!(
+        report.restart,
+        Some(capture_types::RestartKind::ClockMismatch)
+    );
+    assert!(report.notes.contains(&"Check system clock".into()));
+    assert_eq!(report.phase, RecoveryPhase::Blocked);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    app.stopping.send_replace(true);
+    worker.await.unwrap();
+    app.rig.shutdown(Duration::from_secs(2));
+}

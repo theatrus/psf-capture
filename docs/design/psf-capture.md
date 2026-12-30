@@ -771,7 +771,7 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
   marked as a simulator.
 - **Stop** ends the routine, and stops a roof that is closing.
 - **Shut down** ends the plan and the runs, parks, closes, and ends the
-  cooling. There is no slow warm-up yet.
+  cooling. For a gradual warm-up on a routine shutdown, use **End night**.
 - **A drill** has one source count as unsafe until its response is done. All
   of it is real. It is refused while something is unsafe or under way, and
   the source's evidence begins anew afterwards. If the daemon is killed in
@@ -897,7 +897,7 @@ With the smaller files around these, that is about 33,000 of PHD2's
 - the event server and the log uploader;
 - the drift, static and polar-drift alignment tools. PSF Capture's polar
   alignment works from plate solves;
-- adaptive optics. [Comet tracking](../moving-targets.md#follow-target) uses Tomoshibi lock shifts in a local run.
+- adaptive optics (deferred). [Comet tracking](../moving-targets.md#follow-target) uses Tomoshibi lock shifts in a local run.
 - the few files under other licences, none of them on the guiding path:
   an INDI window under LGPL 2.1 or later, a JSON parser under MIT and a
   window control under the wxWidgets licence.
@@ -1146,10 +1146,9 @@ the Telescope type that
 [Mount drivers in regain](#mount-drivers-in-regain) proposes for
 regain's Alpaca server, PHD2 could reach a regain mount the same way.
 
-**What regain needs.** Nothing new for the four mount families: each
-driver already plans pulse guiding. A mount with only an ST4 port is
-guided through the guide camera. regain's ZWO camera driver reports
-that port and sends no pulses on it, so that is new work, by demand.
+**Guide output.** Capture sends pulses through the mount driver. Camera
+ST4 relays are out of scope. A mount without pulse support can still
+track unguided.
 
 ### Managed acquisition
 
@@ -1721,9 +1720,10 @@ camera, a ZWO EAF and an EFW. Nobody has tried PSF Capture with one.
   and the wheel's were killed during a run of 16 frames, which got them back
   and finished. The guide camera's frames reach the guider, but regain's
   simulator has no stars in them, so guiding on a regain camera is unproven.
-- **Still to do:** the equipment itself; waiting for the sensor to be cold; a
-  gain for each step of a run; a slow warm-up; binning and regions; the
-  telescope's focal length for scales; white balance and USB speed.
+- **Since the trial**, Run can wait for stable cooling and set gain,
+  binning and a region per step on supporting cameras. **End night** can
+  warm the sensor gradually. Seiza can use focal length and pixel size to
+  seed the scale. Field trials, white balance and USB speed remain open.
 
 #### Setting up the rig as built
 
@@ -1769,9 +1769,9 @@ The **Equipment** page of the console, `PUT /api/v1/setup` and the agents'
   account that may change the equipment could have the daemon load any file.
 - **Tried** with regain's simulated devices behind the real workers: found,
   set up, changed, and connected again after a restart.
-- **Still to do:** real equipment; Alpaca and ASCOM devices; limits, focal
-  lengths and the policies' settings in the same file; more than one setup,
-  by name.
+- **Since the trial**, Setup supports named configurations, optics and
+  ASCOM, Alpaca and INDI connections. Real equipment validation remains
+  in [the field checklist](https://github.com/theatrus/psf-capture/issues/32).
 
 #### Finding home as built
 
@@ -1954,7 +1954,7 @@ again when it ends without being told to.
 | An exposure never returns | Deadline of exposure time plus the measured readout time | Abort and recover the device. regain rereads a frame the camera still holds. A lost long exposure goes back to the session. |
 | A frame arrives short or corrupt | Size, dimensions and checksum checks | Discard and retake. Nothing is saved as a light. |
 | The daemon crashes | The service manager | Reconcile saves and [check equipment](../recovery.md). An interrupted exposure is uncertain until a saved receipt proves completion. The independent mount watchdog can act while the host stays up. |
-| The computer reboots or loses power | Start-up finds an unclean journal | Reconnect devices. The mount's pointing is not trusted until it is homed or a solve confirms it. Cooling resumes on its ramp. Automation resumes only when the rig's start-up routine passes. |
+| The computer reboots or loses power | Compare [uptime and checkpoint time](../recovery.md#run) and inspect unresolved work. | Reconnect and poll. Any suspect position needs separate verification. A likely reboot during an interruption requires review. A recent time conflict suppresses automated stops, cooling restoration and native mount time setup. |
 | PSF Guard is unreachable | Failed requests | Keep working inside the cached program's limits. Queue check-ins and uploads. Start nothing new after the authorization expires. |
 | The disk is full or slow | Free-space floor before each exposure; write deadline | Hold and alert. |
 | A plate solve fails | Solver result | Retry with a longer exposure, then a blind solve, then skip the target as the policy says. A lone failure does not stop the night. |
@@ -3015,12 +3015,11 @@ including a forced daemon kill and a power-cycle drill.
 
 ### Phase 5: extras, in order of demand
 
-Aberration inspector and tilt, live stacking,
-coordination across rigs, an INDI client, planetary capture on
-AutoPierCam's ground, and the tray shell. For mounts: Sky-Watcher
-alt-azimuth mode, PEC and auto-home, and iOptron's oldest dialect. For
-the guider: adaptive optics, comet tracking, and ST4 pulses through a
-guide camera.
+Capture supports aberration inspection, live stacking, INDI, a local
+tray shortcut and moving-target guiding. Remaining work includes
+coordination across rigs, planetary capture on AutoPierCam's ground,
+Sky-Watcher alt-azimuth mode, PEC and auto-home, and iOptron's oldest
+dialect. Adaptive optics is deferred.
 
 Phases 2 and 3 can overlap: the session executor can be built against
 simulators while the real operations mature.
@@ -3079,8 +3078,7 @@ tested on synthetic data in parallel with the rest of the work.
    hard requirement, tested on synthetics in parallel. Still open: keep
    a small PHD2 client for comparison nights? (Recommended.) Which rigs
    can supply PHD2 guide logs and a night of recorded guide frames for
-   the corpus? Does any rig use adaptive optics, or a mount with only an
-   ST4 port? Should predictive PEC move ahead of Phase 3?
+   the corpus? Predictive PEC is available as a guide setting.
 5. **Mount order and hardware.** ZWO AM, iOptron, Sky-Watcher, then
    10Micron, with iOptron's V3 dialect first (recommended)? Which of the
    four can sit on a bench for acceptance, and which iOptron generations

@@ -25,6 +25,12 @@ use tokio::{sync::Notify, task::JoinHandle};
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(1);
 
+fn uptime() -> Option<u64> {
+    // No host name, boot identifier, or per-device serial in the API.
+    let seconds = sysinfo::System::uptime();
+    (seconds > 0).then_some(seconds)
+}
+
 // A compact review label is safe for the console and terminal. Retain
 // neither control characters nor an unbounded catalog or filter name.
 fn label(name: &str) -> String {
@@ -173,6 +179,22 @@ struct Review {
 }
 
 impl Checkpoints {
+    /// Before opening a native mount, refuse to set a controller clock
+    /// that conflicts with recent independent evidence of elapsed time.
+    pub fn mount_clock_floor(db: &Journal) -> Result<Option<u64>, StoreError> {
+        let floor = db.mount_clock_floor()?;
+        if let Some(p) = db.last_checkpoint()? {
+            let now = now_ms();
+            if now.saturating_sub(p.at_ms) <= assess::MAX_GAP_MS
+                && p.restart(now, uptime()) == Some(capture_types::RestartKind::ClockMismatch)
+            {
+                tracing::warn!("clock and computer uptime disagree before mount setup");
+                return Ok(None);
+            }
+        }
+        Ok(Some(floor))
+    }
+
     /// Evidence for an existing Regain preference, never a new target.
     /// A clean setup switch can keep a camera on the same serial.
     pub fn cooling_window(
@@ -186,6 +208,7 @@ impl Checkpoints {
             || p.started_ms > p.at_ms
             || p.at_ms > now
             || now - p.at_ms > assess::MAX_GAP_MS
+            || p.restart(now, uptime()) == Some(capture_types::RestartKind::ClockMismatch)
             || (!p.clean && identity(setup) != p.setup)
         {
             return None;
@@ -269,6 +292,7 @@ impl Checkpoints {
         // Read the lower bound first. A later commit can be ahead of
         // this snapshot, but the cursor can never skip it.
         let through = app.rig.journal().last_seq()?.unwrap_or_default();
+        let up = uptime();
         let now = now_ms();
         let devices = app
             .rig
@@ -322,6 +346,7 @@ impl Checkpoints {
             .collect();
         Ok(RigCheckpoint {
             version: 1,
+            uptime_seconds: up,
             session: self.0.session.clone(),
             setup: self.0.setup.clone(),
             first_seq: self.0.first_seq,
@@ -419,6 +444,9 @@ impl AppState {
             }
         }
         let report = RecoveryReport {
+            restart: origin
+                .as_ref()
+                .and_then(|o| o.previous.compared_with(&first)),
             session: first.session.clone(),
             started_ms: first.started_ms,
             checkpoint_at_ms: Some(first.at_ms),

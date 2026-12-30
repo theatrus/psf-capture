@@ -3,7 +3,8 @@ use super::inspect::Query;
 use anyhow::{Context, Result};
 use capture_store::Journal;
 use capture_types::{
-    InterruptedTask, RecoveryEvent, RecoveryReport, RecoveryTask, RigCheckpoint, Unfinished,
+    InterruptedTask, RecoveryEvent, RecoveryReport, RecoveryTask, RestartKind, RigCheckpoint,
+    Unfinished,
 };
 use std::path::PathBuf;
 
@@ -67,6 +68,16 @@ fn run_work(run: &capture_types::RunMark, label: &str) {
     work(label, run.work.as_ref());
 }
 
+fn restart(kind: Option<RestartKind>) {
+    let evidence = match kind {
+        Some(RestartKind::SameBoot) => "Capture restart",
+        Some(RestartKind::LikelyReboot) => "Reboot likely",
+        Some(RestartKind::ClockMismatch) => "Clock mismatch",
+        None => return,
+    };
+    println!("  {evidence}  (from computer uptime)");
+}
+
 fn sample(title: &str, p: &RigCheckpoint) {
     let state = if p.clean {
         "clean shutdown"
@@ -75,6 +86,9 @@ fn sample(title: &str, p: &RigCheckpoint) {
     };
     println!("{title}  {}  {state}  #{}", time(p.at_ms), p.through);
     println!("  session {}  started {}", p.session, time(p.started_ms));
+    if let Some(seconds) = p.uptime_seconds {
+        println!("  computer uptime  {seconds} s");
+    }
     for r in &p.runs {
         let step = r
             .next_step
@@ -175,8 +189,15 @@ impl Inspect {
             let file = Journal::inspect_checkpoint(&path)
                 .with_context(|| format!("Cannot inspect {}", path.display()))?
                 .context("No prior session in the journal")?;
+            // The CLI may be inspecting another computer's backup.
+            // Compare only observations saved by the daemon.
+            let kind = file
+                .pending
+                .as_ref()
+                .and_then(|p| p.previous.compared_with(&file.current));
             if self.query.json {
                 let value = serde_json::json!({
+                    "restart":kind,
                     "current":file.current,"pending":file.pending,"last_write":file.last_write,
                     "interrupted_copy":file.interrupted_copy,
                     "starts_without_sample":file.starts_without_sample,"last_start":file.last_start,
@@ -194,6 +215,7 @@ impl Inspect {
                 }
                 removed_light(file.interrupted_copy.as_ref());
                 sample("Checkpoint", &file.current);
+                restart(kind);
                 if let Some(pending) = &file.pending {
                     sample("Pending review", &pending.previous);
                     println!("  {} restarts", pending.restarts);
@@ -228,6 +250,7 @@ impl Inspect {
         }
         if let Some(origin) = &report.origin {
             sample("Previous", &origin.previous);
+            restart(report.restart);
             last_write(origin.last_write.as_ref());
             if let Some(e) = &origin.interrupted_start {
                 println!("Incomplete start  {}  #{}", time(e.at_ms), e.seq);

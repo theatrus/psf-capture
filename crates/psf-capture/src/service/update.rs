@@ -524,6 +524,7 @@ mod tests {
         use capture_types::{RecoveryPoint, RigCheckpoint};
         let sample = RigCheckpoint {
             version: 1,
+            uptime_seconds: None,
             session: "test".into(),
             setup: "test".into(),
             first_seq: 1,
