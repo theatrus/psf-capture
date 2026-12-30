@@ -356,9 +356,12 @@ test('solve three polar fields and finish from the phone', async ({ page, reques
   await expect(page.getByText('Check error')).toBeVisible();
   await page.getByRole('link', { name: 'Alignment', exact: true }).click();
   await active.getByRole('button', { name: 'Finish' }).click();
-  await expect(page.getByText('Finished', { exact: true })).toBeVisible();
-  await expect(page.getByText(/^Final /)).toBeVisible();
-  await expect(page.getByText('Altitude', { exact: true })).toHaveCount(0);
+  const finished = page.locator('details').filter({ has: setup });
+  await expect(finished.getByText('Finished', { exact: true })).toBeVisible();
+  await expect(finished.getByText(/^Final /)).toBeVisible();
+  for (const axis of ['Altitude', 'Azimuth']) {
+    await expect(finished.getByText(axis, { exact: true })).toHaveCount(0);
+  }
   const result = (await (await request.get(api + '/polar')).json()).data;
   expect(result.solves).toBeGreaterThanOrEqual(3);
   expect(result.before.error_arcmin).toBeLessThan(10);
