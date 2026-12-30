@@ -149,6 +149,29 @@ fn watched(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
     daemon
 }
 
+/// Only the fresh, stationary wire simulator is known to be in its
+/// starting pose. A reconnect must pass the normal restart checks.
+fn confirm_fresh_mount(daemon: &Daemon, fake: &FakeMount) {
+    let devices = daemon.until(connected);
+    assert_eq!(devices[0]["state"]["position_state"], "unknown");
+    assert!(fake.mount(|m| !m.tracking && !m.slewing()));
+    let refused = daemon
+        .send(
+            "POST",
+            "/devices/mount/commands",
+            Some(json!({"command": "tracking", "enabled": true})),
+        )
+        .unwrap();
+    assert_eq!(refused["code"], "rejected", "{refused}");
+    assert!(fake.mount(|m| !m.tracking && !m.slewing()));
+    daemon.call(
+        "POST",
+        "/devices/mount/commands",
+        Some(json!({"command": "confirm_position"})),
+    );
+    daemon.until(|devices| devices[0]["state"]["position_state"] == "assumed");
+}
+
 fn release(mut daemon: Daemon, data: &Path) {
     std::fs::write(data.join("end-watch"), "").unwrap();
     assert!(daemon.child.wait().unwrap().success());
@@ -157,6 +180,7 @@ fn release(mut daemon: Daemon, data: &Path) {
 /// The same, with the mount on a long slew.
 fn slewing(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
     let daemon = watched(data, fake, minutes);
+    confirm_fresh_mount(&daemon, fake);
     let devices = daemon.until(connected);
     let ra = devices[0]["state"]["ra_hours"].as_f64().unwrap();
     fake.mount(|m| m.slew_rate = 0.5);
@@ -427,6 +451,7 @@ fn the_roof_closes_when_no_daemon_comes_back() {
     let data = tempfile::tempdir().unwrap();
     let (fake, sky) = (fake_mount(), Observatory::new());
     let daemon = watched(data.path(), &fake, "0");
+    confirm_fresh_mount(&daemon, &fake);
     sky.watches(&daemon);
     let track = json!({"command": "tracking", "enabled": true});
     daemon.call("POST", "/devices/mount/commands", Some(track));
@@ -447,6 +472,7 @@ fn a_daemon_that_dies_as_it_closes_the_roof_leaves_that_to_its_watchdog() {
     let (fake, sky) = (fake_mount(), Observatory::new());
     // the mount has 5 minutes, but the rain has none
     let daemon = watched(data.path(), &fake, "5");
+    confirm_fresh_mount(&daemon, &fake);
     sky.watches(&daemon);
     fake.mount(|m| m.slew_rate = 5.0);
     let track = json!({"command": "tracking", "enabled": true});
@@ -492,6 +518,7 @@ fn a_daemon_told_to_stop_hands_a_moving_roof_over() {
         ],
     );
     daemon.until(|d| d.len() == 1 && connected(d));
+    confirm_fresh_mount(&daemon, &fake);
     sky.watches(&daemon);
     sky.server.sky().closes = Some(Duration::from_secs(12));
     daemon.call("POST", "/safety/close", None);
@@ -514,6 +541,7 @@ fn nothing_moves_under_a_roof_that_is_shut() {
     let data = tempfile::tempdir().unwrap();
     let (fake, sky) = (fake_mount(), Observatory::new());
     let daemon = watched(data.path(), &fake, "0");
+    confirm_fresh_mount(&daemon, &fake);
     sky.watches(&daemon);
     let track = json!({"command": "tracking", "enabled": true});
     daemon.call("POST", "/devices/mount/commands", Some(track));
