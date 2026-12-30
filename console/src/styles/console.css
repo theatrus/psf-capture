@@ -2981,17 +2981,34 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
   font-variant-numeric: tabular-nums;
 }
 .recovery-hold, .recovery-back { background: var(--color-primary-alpha-10); }
-.recovery-strip, .recovery-times, .recovery-strip > strong, .recovery-back {
+.recovery-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 7.5rem;
+  grid-template-areas: "status seen frame toggle";
+  gap: .4rem 1rem;
+  align-items: center;
+}
+.recovery-summary {
+  grid-area: status;
+  min-height: 2.85rem;
+  display: grid;
+  align-content: center;
+  overflow-wrap: anywhere;
+}
+.recovery-seen { grid-area: seen; }
+.recovery-strip a { grid-area: frame; justify-self: end; }
+.recovery-strip button { grid-area: toggle; }
+.recovery-times, .recovery-summary > strong, .recovery-back {
   display: flex;
   align-items: center;
   gap: .5rem 1.1rem;
   flex-wrap: wrap;
 }
-.recovery-strip > strong, .recovery-back {
+.recovery-summary > strong, .recovery-back {
   gap: .45rem;
   color: var(--color-status-good);
 }
-.recovery-hold .recovery-strip > strong, .recovery-back { color: var(--color-primary); }
+.recovery-hold .recovery-summary > strong, .recovery-back { color: var(--color-primary); }
 .recovery-reason { color: var(--color-text-strong); }
 .recovery-strip button { margin-left: auto; }
 .recovery-strip [aria-expanded="true"] svg { transform: rotate(180deg); }
@@ -3021,17 +3038,15 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
 .recovery-reading small, .recovery-columns { font-size: .8rem; color: var(--color-text-muted); }
 .recovery-block { color: var(--color-status-bad); }
 .recovery-choices { align-items: center; flex-wrap: wrap; }
-@container page (max-width: 40rem) {
+@container page (max-width: 50rem) {
   .recovery { padding: .6rem; }
   .recovery-strip {
-    display: grid;
-    grid-template-columns: minmax(0,1fr) auto;
+    grid-template-columns: minmax(0,1fr) 6.65rem;
+    grid-template-areas: "status toggle" "seen frame";
     gap: .45rem;
     font-size: .8125rem;
   }
-  .recovery-strip button { grid-column: 2; grid-row: 1; }
-  .recovery-strip .recovery-reason { grid-column: 1 / -1; }
-  .recovery-strip a { justify-self: end; }
+  .recovery-strip button { padding-inline: .55rem; }
   .recovery-columns { display: none; }
   .recovery-device { grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: .75rem; }
   .recovery-device > :first-child { grid-column: 1 / -1; }

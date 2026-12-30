@@ -9,11 +9,12 @@ import StopButton from './components/StopButton';
 import { AlertLink, AlertProvider } from './components/Alerts';
 import { useMayOperate, useRig } from './hooks/useRig';
 import { DraftContext, type RunDrafts } from './hooks/useRunDraft';
+import Recovery from './components/Recovery';
 import RunPage from './pages/RunPage';
 import PairPage from './pages/PairPage';
 import SignInPage from './pages/SignInPage';
 
-const Recovery = lazy(() => import('./components/Recovery'));
+
 const SafetyPage = lazy(() => import('./pages/SafetyPage'));
 const PlanPage = lazy(() => import('./pages/PlanPage'));
 const DevicesPage = lazy(() => import('./pages/DevicesPage'));
@@ -167,7 +168,7 @@ function Console() {
             )}
           >
             {recovery && (recovery.phase !== 'ready' || recovery.fault || page === 'journal') && (
-              <Suspense fallback={null}><Recovery page={page} /></Suspense>
+              <Recovery page={page} />
             )}
             <Suspense fallback={<p className="empty">Loading…</p>}>
               <Routes>

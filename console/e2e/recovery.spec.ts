@@ -26,6 +26,13 @@ test('review a hard restart, inspect the saved light and resume deliberately', a
   }).toBeTruthy();
   await simulator.stop();
   await simulator.start();
+  // The strip is part of Run. A slow details chunk must never insert a
+  // panel above an already clickable preview.
+  let details = false;
+  await page.route(/\/assets\/Recovery[^/]*\.js$/, async route => {
+    details = true;
+    await route.continue();
+  });
   await page.goto(simulator.url + '/#/run');
   const restart = page.getByRole('region', { name: 'Restart' });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -35,6 +42,7 @@ test('review a hard restart, inspect the saved light and resume deliberately', a
   await expect(button('End run')).toBeEnabled();
   await restart.getByRole('link', { name: 'Last frame' }).click();
   await expect(page.getByText(/^Saved #/)).toBeVisible();
+  expect(details).toBe(false);
   await button('Review').click();
   await expect(restart).toContainText('Gain 144');
   await expect(restart).toContainText('Gain 100');
