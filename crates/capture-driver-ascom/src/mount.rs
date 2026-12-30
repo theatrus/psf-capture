@@ -112,9 +112,13 @@ impl<T: Connection> Telescope<T> {
         }
     }
     fn read(&mut self) -> Result<MountState> {
-        self.api.connect()?;
         if self.capabilities.is_none() {
+            self.api.connect()?;
             self.capabilities = Some(Capabilities::read(&mut self.api)?);
+        } else if !self.api.get::<bool>("connected")? {
+            // A successful automatic reconnect in this same read would
+            // hide a possible controller restart from the mount owner.
+            return Err(DeviceError::Lost("Telescope disconnected".into()));
         }
         let c = self.capabilities.as_ref().unwrap();
         let fields = if c.modern {
@@ -392,7 +396,7 @@ mod tests {
     fn mock() -> Telescope<Mock> {
         Telescope::new(Mock {
             reads: json!({
-                "name":"Simulator","interfaceversion":3,"equatorialsystem":2,
+                "name":"Simulator","connected":true,"interfaceversion":3,"equatorialsystem":2,
                 "canslewasync":true,"canpark":false,"canunpark":false,"canfindhome":false,
                 "cansettracking":true,"canpulseguide":true,"slewing":false,"tracking":false,
                 "rightascension":5.5,"declination":-5.,"sideofpier":1,"atpark":false,
@@ -401,6 +405,26 @@ mod tests {
             sent: vec![],
             lose_slew: false,
         })
+    }
+
+    #[test]
+    fn expose_the_disconnect_before_reconnecting_the_telescope() {
+        let mut mount = mock();
+        mount.state().unwrap();
+        mount.api.reads["connected"] = json!(false);
+        assert!(matches!(mount.state(), Err(DeviceError::Lost(_))));
+        assert!(mount.capabilities.is_none());
+        mount.api.reads["connected"] = json!(true);
+        mount.state().unwrap();
+        mount.api.reads["connected"] = json!(false);
+        assert!(matches!(
+            mount.command(
+                &DeviceCommand::Tracking { enabled: true },
+                &Interrupt::default()
+            ),
+            Err(DeviceError::Lost(_))
+        ));
+        assert!(mount.api.sent.is_empty());
     }
 
     #[test]

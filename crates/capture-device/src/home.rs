@@ -54,6 +54,9 @@ impl DeviceHandle {
         {
             return Err(DeviceError::Rejected("Wait for home".into()));
         }
+        if self.board.position_check().is_some() {
+            return Err(DeviceError::Rejected("Verify mount position".into()));
+        }
         if let Some(check) = &s.home {
             if inspect
                 && s.connection == Connection::Connected
@@ -162,7 +165,7 @@ fn check_stop(stop: &Interrupt) -> Result<(), DeviceError> {
 }
 
 impl Owner {
-    fn record_home(&mut self, check: Option<HomeCheck>) -> Result<(), DeviceError> {
+    pub(super) fn record_home(&mut self, check: Option<HomeCheck>) -> Result<(), DeviceError> {
         self.shared
             .record(
                 Some(&self.id),

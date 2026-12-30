@@ -16,6 +16,7 @@ import LoopControls from '../components/LoopControls';
 import PlanControls from '../components/PlanControls';
 import RunFocus from '../components/RunFocus';
 import { nextNight } from '../plan';
+import { positionIssue } from '../format';
 import NightlyStarts from '../components/NightlyStarts';
 import RunRules from '../components/RunRules';
 import RunActions, { PlanActions } from '../components/RunActions';
@@ -91,7 +92,10 @@ function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
   const routineControl = action && mayOperate ? <RoutineAction run={action} /> : null;
   const held = rig.automationHold && !preview && !survey;
   const checking = rig.recovery?.phase === 'checking';
-  const recovery = checking ? 'Checking rig' : !busy && mode === 'idle' &&
+  const position = rig.devices.find(d => d.position_check && camera.looks_through.includes(d.id))?.position_check;
+  const recovery = checking ? 'Checking rig'
+    : position && mode === 'idle' && !camera.running && !focusing ? positionIssue[position.reason]
+    : !busy && mode === 'idle' &&
     (rig.recovery?.phase === 'review' || rig.recovery?.phase === 'blocked') ? 'Review needed' : null;
   const reservation = !held && !preview && !busy && (paused || mode === 'idle') &&
     equipment(rig.devices, camera.id, guide?.settings.camera).find(d => d.reservation);
@@ -113,7 +117,10 @@ function RunToolbar({ camera, run, selected, mode, busy, picker, onPanel }: {
           </span>
           <strong className={recovery || (held && !busy && mode !== 'active') ? 'paused' : tone ?? mode} role="status">{recovery ?? (held && mode !== 'active' && !busy ? 'Equipment hold' : cooling ?? now)}</strong>
         </div>
-        {reservation ? <ReservationLink device={reservation} /> : <div className="run-next">
+        {position ? <div className="run-next">
+          <span>Next</span>
+          <strong><Link to="/mount">Verify position</Link></strong>
+        </div> : reservation ? <ReservationLink device={reservation} /> : <div className="run-next">
           <span>{saved === null ? 'Next' : 'Saved'}</span>
           <strong>{held ? mode === 'active' ? 'Equipment hold' : 'Manual' : saved === null ? next ?? ready : `${saved} ${saved === 1 ? 'frame' : 'frames'}`}</strong>
         </div>}

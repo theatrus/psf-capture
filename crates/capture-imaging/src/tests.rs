@@ -42,6 +42,7 @@ fn device(id: &str, class: DeviceClass, state: DeviceState) -> DeviceSummary {
         connection: Connection::Connected,
         running: None,
         home: None,
+        position_check: None,
         running_since_ms: None,
         state: Some(state),
         age_ms: Some(0),

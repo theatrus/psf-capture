@@ -42,7 +42,7 @@ type Shift = Arc<Mutex<(f64, f64)>>;
 /// A mount that says it is where it was sent, at once. It takes the side of
 /// the pier the meridian asks for, if it has a sidereal time and does not
 /// balk.
-struct Mount(MountState, Shift, Arc<AtomicBool>, Arc<AtomicBool>);
+struct Mount(MountState, Shift, Arc<AtomicBool>, Arc<AtomicBool>, Backend);
 
 const MOUNT: MountState = MountState {
     model: None,
@@ -68,10 +68,16 @@ impl Driver for Mount {
         DriverInfo {
             class: DeviceClass::Mount,
             name: "A mount".into(),
-            backend: Backend::Simulator,
+            backend: self.4,
         }
     }
     fn state(&mut self) -> Result<DeviceState, DeviceError> {
+        if self.4 == Backend::Indi && self.3.load(Ordering::SeqCst) {
+            self.0.tracking = false;
+            self.0.ra_hours = 9.;
+            self.0.dec_degrees = 40.;
+            return Err(DeviceError::Lost("Mount powered off".into()));
+        }
         Ok(DeviceState::Mount(self.0.clone()))
     }
     fn command(&mut self, command: &DeviceCommand, _: &Interrupt) -> Result<(), DeviceError> {
@@ -314,6 +320,17 @@ async fn bench_with_panel(
     waits: &[Duration],
     panel: Option<Box<dyn Driver>>,
 ) -> Bench {
+    bench_with_backend(mount, real_time, failures, waits, panel, Backend::Simulator).await
+}
+
+async fn bench_with_backend(
+    mount: MountState,
+    real_time: bool,
+    failures: usize,
+    waits: &[Duration],
+    panel: Option<Box<dyn Driver>>,
+    backend: Backend,
+) -> Bench {
     let dir = tempfile::tempdir().unwrap();
     let folder = ImageFolder::open(dir.path(), 0).unwrap();
     let images = Failing(folder, AtomicUsize::new(failures));
@@ -374,7 +391,13 @@ async fn bench_with_panel(
         ("wheel", Box::new(wheel)),
         (
             "mount",
-            Box::new(Mount(mount, shift, balks.clone(), lose_position.clone())),
+            Box::new(Mount(
+                mount,
+                shift,
+                balks.clone(),
+                lose_position.clone(),
+                backend,
+            )),
         ),
         ("guide", Box::new(Unplug(guide, unplug.clone()))),
         ("other", Box::new(SimCamera::new(320, 240))),
@@ -3368,6 +3391,51 @@ impl Bench {
             LOST,
         );
     }
+}
+
+#[tokio::test]
+async fn a_restarted_run_returns_to_its_target_after_bridge_reference_loss() {
+    let mut b = bench_with_backend(MOUNT, false, 0, &SOON, None, Backend::Indi).await;
+    let camera = id("camera");
+    b.start_paused(target(vec![step(Some("Ha"), 0.1, 2)])).await;
+    b.runs.step(&camera).unwrap();
+    let (first, _) = b.paused().await;
+    assert_eq!(first.taken, [1]);
+    let aimed = b.mount();
+    let m = b.rig.get("mount").unwrap();
+    b.lose_position.store(true, Ordering::SeqCst);
+    tokio::time::timeout(PATIENCE, async {
+        while m.summary().position_check.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    b.lose_position.store(false, Ordering::SeqCst);
+    b.restart_runs();
+    let m = b.rig.get("mount").unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while m.summary().position_check.is_none_or(|p| p.readings != 3) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(b.runs.resume(&camera).is_err());
+    assert!(b.runs.step(&camera).is_err());
+    m.command(DeviceCommand::ConfirmPosition {}).await.unwrap();
+    assert_eq!(b.mount().dec_degrees, 40.);
+    assert_eq!(b.files().len(), 1);
+    assert_eq!(b.paused().await.0.started_at_ms, first.started_at_ms);
+    b.runs.resume(&camera).unwrap();
+    let done = b.until(|run| run.stage.ended()).await;
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert_eq!(done.taken, [2]);
+    assert_eq!(b.centerings().len(), 2);
+    assert!((b.mount().ra_hours - aimed.ra_hours).abs() < 0.01);
+    assert!((b.mount().dec_degrees - aimed.dec_degrees).abs() < 0.03);
+    assert_eq!(b.files().len(), 2);
+    b.rig.shutdown(Duration::from_secs(5));
 }
 
 #[tokio::test]

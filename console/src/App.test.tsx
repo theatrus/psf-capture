@@ -1258,6 +1258,36 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Slew & centre' })).toBeEnabled();
   });
 
+  it('shows a bridge interruption in Run and confirms it only after three stopped samples', async () => {
+    const fetch = stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    const held = (readings: number, tracking: boolean): DeviceSummary => ({
+      ...mount, backend: 'indi',
+      position_check: { reason: 'connection_lost', at_ms: Date.now(), readings },
+      state: { ...mount.state, position_state: 'unknown', homing: 'go_to', tracking,
+        can_set_home: false, slewing: false } as DeviceSummary['state'],
+    });
+    open('/run', [main, held(0, true)]);
+    const link = screen.getByRole('link', { name: 'Verify position' });
+    expect(link.closest('.run-status')).toHaveTextContent('Mount disconnected');
+    await userEvent.click(link);
+    const card = within(await screen.findByRole('region', { name: 'The mount' }));
+    expect(card.queryByRole('button', { name: 'Find home' })).toBeNull();
+    expect(card.getByRole('button', { name: 'Verify position' })).toBeDisabled();
+    await userEvent.click(card.getByRole('button', { name: 'Stop tracking' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"tracking","enabled":false}' }));
+    send({ type: 'device', device: held(2, false) });
+    expect(card.getByRole('alert')).toHaveTextContent('2/3');
+    expect(card.getByRole('button', { name: 'Verify position' })).toBeDisabled();
+    send({ type: 'device', device: held(3, false) });
+    await userEvent.click(card.getByRole('button', { name: 'Verify position' }));
+    expect(card.getByRole('group', { name: 'Verify position' })).toHaveTextContent('pier side');
+    await userEvent.click(card.getByRole('button', { name: 'Confirm position' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/devices/mount/commands',
+      expect.objectContaining({ body: '{"command":"confirm_position"}' }));
+  });
+
   it('keeps Stop visible through readback and blocks motion after an interrupted home', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

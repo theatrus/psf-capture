@@ -473,6 +473,31 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
     done
 }
 
+/// The watchdog owns the endpoint, but a new driver cannot vouch for
+/// the previous owner's interrupted home search or lost axis reference.
+/// Read only the original rig and never create a replacement database.
+fn park_clearance(folder: &Path, expected: &str, mount: &MountSetup) -> Result<()> {
+    let journal = Journal::open_service(&folder.join(crate::JOURNAL), expected)
+        .context("Check rig journal before parking")?;
+    let profile = capture_device::Rig::mount_fingerprint(&equipment::mount_profile(mount)?);
+    let id = DeviceId::new("mount");
+    if journal
+        .home_check(&id, &profile)?
+        .is_some_and(|check| !check.verified())
+    {
+        bail!("Verify mount home before parking");
+    }
+    if matches!(mount.connection, MountConnection::Driver { .. })
+        && !matches!(
+            journal.mount_watch(&id, &profile)?,
+            Some((_, capture_types::MountWatch::Released))
+        )
+    {
+        bail!("Verify bridge mount position before parking");
+    }
+    Ok(())
+}
+
 /// A mount whose daemon is gone.
 struct Watch<'a> {
     args: &'a WatchdogArgs,
@@ -652,6 +677,9 @@ impl Watch<'_> {
         } else {
             // one that is parked already is no trouble under a roof that is
             // half closed, but it must not move there
+            // A park already reported by the driver also needs this
+            // evidence before a roof that needs clearance may close.
+            park_clearance(&self.args.data_dir, &self.journal, &self.mount)?;
             let moves = under.iter().all(|(_, now)| *now == RoofState::Open);
             if !self
                 .connect_mount()?
@@ -799,6 +827,90 @@ mod tests {
             assert!(!line.contains('\n'));
             assert_eq!(serde_json::from_str::<Word>(&line).unwrap(), word);
         }
+    }
+
+    #[test]
+    fn parking_needs_the_right_journal_and_an_uninterrupted_mount_reference() {
+        use capture_types::{DriverChoice, HomeCheck, MountWatch, PositionIssue, PositionState};
+        let data = tempfile::tempdir().unwrap();
+        let folder = data.path();
+        let db = folder.join(crate::JOURNAL);
+        let mut mount = mount().unwrap().mount;
+        let id = DeviceId::new("mount");
+        let other = "f".repeat(32);
+        assert!(park_clearance(folder, &other, &mount).is_err());
+        assert!(!db.exists());
+        let journal = Journal::open(&db).unwrap();
+        let identity = journal.service_identity().unwrap();
+        let clear = |m: &MountSetup| park_clearance(folder, &identity, m);
+        assert!(park_clearance(folder, &other, &mount).is_err());
+        clear(&mount).unwrap();
+        let profile = |m: &MountSetup| {
+            capture_device::Rig::mount_fingerprint(&equipment::mount_profile(m).unwrap())
+        };
+        let home = |check| {
+            journal
+                .append(
+                    Some(&id),
+                    JournalRecord::HomeChecked {
+                        profile: profile(&mount),
+                        check: Some(check),
+                    },
+                )
+                .unwrap();
+        };
+        let mut search = HomeCheck {
+            issued: 2,
+            started_at_ms: 1,
+            finished_at_ms: None,
+            position: None,
+            reason: None,
+        };
+        home(search.clone());
+        assert!(clear(&mount).is_err());
+        search.finished_at_ms = Some(3);
+        search.reason = Some("Interrupted".into());
+        home(search.clone());
+        assert!(clear(&mount).is_err());
+        search.reason = None;
+        search.position = Some(PositionState::Known);
+        home(search);
+        clear(&mount).unwrap();
+        mount.make = MountMake::Other;
+        mount.connection = MountConnection::Driver {
+            driver: DriverChoice::Indi {
+                address: "127.0.0.1:9".into(),
+                device: "Bench".into(),
+            },
+        };
+        assert!(clear(&mount).is_err());
+        let watch = |watch| {
+            journal
+                .append(
+                    Some(&id),
+                    JournalRecord::MountWatch {
+                        profile: profile(&mount),
+                        watch,
+                    },
+                )
+                .unwrap();
+        };
+        watch(MountWatch::Open);
+        assert!(clear(&mount).is_err());
+        watch(MountWatch::Released);
+        clear(&mount).unwrap();
+        let mut second = mount.clone();
+        second.connection = MountConnection::Driver {
+            driver: DriverChoice::Indi {
+                address: "127.0.0.1:8".into(),
+                device: "Bench".into(),
+            },
+        };
+        assert!(clear(&second).is_err());
+        watch(MountWatch::Check {
+            reason: PositionIssue::MotionUncertain,
+        });
+        assert!(clear(&mount).is_err());
     }
 
     #[test]

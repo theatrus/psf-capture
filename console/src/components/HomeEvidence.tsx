@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { DeviceSummary } from '../api/types';
-import { duration, words } from '../format';
+import { duration, positionIssue, words } from '../format';
 import { findingHome, homeBlocked } from '../home';
+import { when } from '../recoveryTime';
 
 function Time({ start }: { start?: number }) {
   const [now, setNow] = useState(Date.now);
@@ -18,6 +19,17 @@ export default function HomeEvidence({ device }: { device: DeviceSummary }) {
     const checking = state?.class === 'mount' && state.at_home && !state.slewing && !state.tracking;
     return <p className="notice focus-stage" role="status">
       {checking ? 'Checking home' : 'Finding home'}<Time start={device.running_since_ms} />
+    </p>;
+  }
+  if (device.position_check) {
+    const { at_ms, reason, readings } = device.position_check;
+    const next = device.connection.state !== 'connected' ? 'Reconnect mount'
+      : state?.class === 'mount' && state.slewing ? 'Stop motion'
+      : state?.class === 'mount' && state.tracking ? 'Stop tracking'
+      : readings < 3 ? `Checking · ${readings}/3` : 'Steady · 3/3';
+    return <p className="notice notice-error" role="alert">
+      {positionIssue[reason]} · {when(at_ms)}
+      <br />{next}
     </p>;
   }
   if (!home) return null;

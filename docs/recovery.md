@@ -69,6 +69,15 @@ Closing the tab, signing out and restarting Capture leave the hold in place.
   overrides and temporary rule pauses expire. An accepted restart does
   not authorize a roof opening or clear a lost mount position.
 
+## Mount reference
+
+For ASCOM, Alpaca or INDI, follow **Run → Verify position** after losing
+a connection or restarting with the mount in use. Stop tracking and
+[verify the reference](mount-drivers.md#verify-position) on the rig.
+Three fresh stopped readings and confirmation clear the position hold.
+**Recheck** then compares the other devices. **Use current** alone
+cannot unlock the mount. Regain keeps its own native position guard.
+
 ## What Capture may do
 
 Automatic recovery requires a recent checkpoint on the same setup with a

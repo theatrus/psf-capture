@@ -796,6 +796,11 @@ at the last position. Use [Model check](docs/pointing-survey.md#model-check)
 to test a fit, exclude a field or export the measurements. This leaves
 the mount's model intact. Read the report before resuming a run.
 
+For ASCOM or INDI, follow [Verify position](docs/mount-drivers.md#verify-position)
+after a disconnect or interrupted session. This holds motion through
+restarts until the rig has three consistent readings and you check the
+reference. Regain's native mounts have their own recovery controls.
+
 Most mounts count their steps from where they stood when they were switched
 on. After a power cut away from home that count is wrong, and a slew could
 end in the pier. When the daemon sees this has happened, the mount's

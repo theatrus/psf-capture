@@ -11,12 +11,39 @@ settings alone.
 - **Mount** shows only supported controls. A manual ASCOM slew needs
   **Track** first. **Slew & centre** requests tracking through the
   normal safety checks. A parked mount needs **Unpark**.
-- ASCOM and INDI report **Assumed** position. The drivers cannot confirm
+- ASCOM and INDI normally report **Assumed** position. The drivers cannot confirm
   encoder history. **Setup** can block motion at assumed positions.
   Without a reported pier side, pier-specific limits block motion.
 - Check the reported destination after a connection loss. PSF Capture
   does not retry a missing slew or pulse reply. A new command requires
-  a fresh status read.
+  a fresh status read. An interruption also requires a [position check](#verify-position).
+
+## Verify position
+
+**Run → Verify position** opens **Mount**. Stop motion and tracking.
+If the driver has no tracking control, use its controller. Check the
+actual axes, pier side and cable clearance. Compare the reported RA
+and Dec with an independent reference at the mount. If it lost count,
+restore the reference using the controller's documented procedure.
+
+After three consistent stopped readings, choose **Verify position**.
+Confirm only if the readings match the rig. Capture reads the mount once
+more. **Confirm position** keeps the driver's position **Assumed**. It
+writes no coordinates to the controller. A failed reference check or a
+lost connection restarts the count.
+
+A bridge needs this check after a process loss, an unexpected disconnect,
+an uncertain motion reply, conflicting state or shutdown during motion.
+The hold belongs to this driver and endpoint. Changing setups or
+restarting during review preserves the reason and time. Samples must be
+at least a second apart. A gap over five seconds restarts the count.
+Until confirmation, motion, park, pulse guiding and sky exposures are
+blocked. Abort and tracking off remain available.
+
+For a restart, return to **Run → Review → Recheck**. Review the rest of
+the equipment before **Use current**. Resume the paused run separately.
+A targeted run centres on its requested target again. A run without a
+target relies on the operator for framing.
 
 ## Protocols
 
@@ -43,6 +70,12 @@ At the end of that period it checks for tracking resuming after abort.
 For a roof requiring clearance it checks for three fresh reports of a
 stationary, parked mount with tracking off before commanding closure.
 A missing park capability or unconfirmed park blocks that closure.
+The watchdog checks the original journal, unresolved home searches
+and the bridge connection before parking or trusting an existing park.
+An interrupted bridge cannot establish clearance. The watchdog can
+still stop motion and close a roof configured to clear every position.
+Provide independent protection for power loss and a mount that cannot
+park.
 
 The Windows daemon ran against INDI 1.7.5 and ASCOM Alpaca Simulators
 v0.4.0 in Linux. Each simulated mount accepted tracking, slew, guide,

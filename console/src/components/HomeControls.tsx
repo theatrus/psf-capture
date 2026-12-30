@@ -45,6 +45,30 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
     setAsked(null);
     void send({ command });
   };
+  if (device.position_check) {
+    const ready = device.position_check.readings === 3 && !slewing && !state.tracking
+      && device.connection.state === 'connected' && !checking && !busy;
+    const confirm = ready && way === 'confirm_position';
+    return <>
+      <span className="muted">Reported · RA {state.ra_hours.toFixed(4)} h · Dec {state.dec_degrees.toFixed(3)}°
+        {state.pier_side && ' · Pier ' + state.pier_side}
+      </span>
+      <div className="row">
+        {state.tracking && state.controls?.track !== false && <button type="button" disabled={busy || slewing}
+          onClick={() => void send({ command: 'tracking', enabled: false })}>Stop tracking</button>}
+        {!confirm && <button type="button" disabled={!ready}
+          onClick={() => setAsked('confirm_position')}>Verify position</button>}
+      </div>
+      {confirm && <div className="home-check" role="group" aria-label="Verify position">
+        <p>Check the axes and pier side at the mount. Coordinates stay unchanged.</p>
+        <div className="row">
+          <button type="button" className="primary" onClick={() => start('confirm_position')}>Confirm position</button>
+          <button type="button" onClick={() => setAsked(null)}>Cancel</button>
+        </div>
+      </div>}
+      <CommandError failure={failure} />
+    </>;
+  }
   if (!ways.length) return null;
   return (
     <>

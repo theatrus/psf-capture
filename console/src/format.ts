@@ -10,8 +10,15 @@ import type {
   ExposureRun,
   ExposureStage,
   ExposureStep,
-  GuideStage, JournalRecord, CommandActor, RunPolicy, TimedStep, StepTime,
+  GuideStage, PositionIssue, JournalRecord, CommandActor, RunPolicy, TimedStep, StepTime,
 } from './api/types';
+
+export const positionIssue: Record<PositionIssue, string> = {
+  restarted: 'Mount interrupted',
+  connection_lost: 'Mount disconnected',
+  motion_uncertain: 'Motion unconfirmed',
+  conflicting_readings: 'Conflicting readings',
+};
 
 export const starProfiles: Record<StarProfile, string> = {
   standard: 'Standard', widefield: 'Wide field', longfocal: 'Long focal length',
@@ -519,6 +526,10 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         ? line(`${words(connection.state)}: ${connection.reason}`, true)
         : line(words(connection.state));
     }
+    case 'mount_watch':
+      return record.watch.status === 'check'
+        ? line(positionIssue[record.watch.reason] + ' · Verify position', true)
+        : line(record.watch.status === 'open' ? 'Mount supervised' : 'Mount released');
     case 'home_checked': {
       const home = record.check;
       if (!home) return line('Position confirmed');

@@ -24,6 +24,12 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
   const needsTracking = controls?.track_before_slew && !state.tracking;
   const needsHome = homeBlocked(device);
   if (findingHome(device)) return <AbortControl device={device} />;
+  if (device.position_check) return (
+    <div className="controls">
+      <HomeControls device={device} state={state} />
+      <AbortControl device={device} />
+    </div>
+  );
   const canSlew = !checking && !needsHome && !busy && !state.slewing && !state.parked && !needsTracking &&
     raHours !== null && raHours >= 0 && raHours < 24 &&
     decDegrees !== null && decDegrees >= -90 && decDegrees <= 90;

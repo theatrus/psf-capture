@@ -186,6 +186,38 @@ impl HomeCheck {
     }
 }
 
+/// Why an assumed mount position needs an operator's attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PositionIssue {
+    Restarted,
+    ConnectionLost,
+    MotionUncertain,
+    ConflictingReadings,
+}
+
+/// A fresh check belongs to the current connection. The three readings
+/// must be collected again after a restart, even on the same mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PositionCheck {
+    pub at_ms: u64,
+    pub reason: PositionIssue,
+    pub readings: u8,
+}
+
+/// The journal names a mount connection by the same fingerprint as home.
+/// Open without a later release means the owner stopped unexpectedly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MountWatch {
+    Open,
+    Check { reason: PositionIssue },
+    Released,
+}
+
 /// One device as the console lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -193,6 +225,9 @@ pub struct DeviceSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub home: Option<HomeCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub position_check: Option<PositionCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub network: Option<NetworkLink>,
@@ -1219,6 +1254,11 @@ pub enum JournalRecord {
     /// The device's connection changed.
     ConnectionChanged {
         connection: Connection,
+    },
+    /// Begin or end supervision of a bridge, or fence an assumed position.
+    MountWatch {
+        profile: String,
+        watch: MountWatch,
     },
     /// None clears a previous search when an operator sets or confirms position.
     HomeChecked {
@@ -2811,6 +2851,7 @@ mod tests {
             },
             running: None,
             home: None,
+            position_check: None,
             running_since_ms: None,
             held_by: None,
             reservation: None,

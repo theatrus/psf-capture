@@ -144,7 +144,9 @@ async fn readings(app: &AppState, since: Instant, prior: &Readings) -> Readings 
                 && prior.get(device.id()).is_none_or(|p| at > *p)
                 && snap.connection == Connection::Connected
                 && snap.running.is_none()
-                && !snap.motion_blocked
+                // A persistent position hold forbids motion but still
+                // allows a fresh read to authorize a matching stop.
+                && (!snap.motion_blocked || snap.position_check.is_some())
             {
                 current.insert(device.id().clone(), at);
             }

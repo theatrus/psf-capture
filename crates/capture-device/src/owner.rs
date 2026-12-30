@@ -10,6 +10,8 @@
 //! its exposure is done. It is measured afterwards, at the camera's desk
 //! (see [`crate::analysis`]), while the owner goes on.
 
+#[path = "bridge.rs"]
+mod bridge;
 #[path = "home.rs"]
 mod home;
 #[path = "panel_gate.rs"]
@@ -76,6 +78,7 @@ pub struct Snapshot {
     pub running: Option<DeviceCommand>,
     pub running_since_ms: Option<u64>,
     pub home: Option<capture_types::HomeCheck>,
+    pub position_check: Option<capture_types::PositionCheck>,
     pub state: Option<DeviceState>,
     pub read_at: Option<Instant>,
     /// An earlier motion command's outcome is uncertain; motion is refused
@@ -263,7 +266,17 @@ impl DeviceHandle {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot.borrow().clone()
+        let mut snap = self.snapshot.borrow().clone();
+        // A caller's deadline can run out while the owner is still in
+        // the driver. Surface that hold even before the next poll.
+        if let Some(check) = self.board.position_check() {
+            snap.motion_blocked = true;
+            snap.position_check = Some(check);
+            if let Some(DeviceState::Mount(m)) = &mut snap.state {
+                m.position_state = PositionState::Unknown;
+            }
+        }
+        snap
     }
 
     /// Reads the snapshot from elsewhere, for a simulated device that
@@ -577,6 +590,7 @@ impl DeviceHandle {
 
     /// Check a proposed command without reserving a device or moving it.
     pub fn may(&self, command: &DeviceCommand) -> Result<(), DeviceError> {
+        self.board.position_allowed(command)?;
         self.board
             .shared
             .panel_check(&self.id, self.info.class, command, None)?;
@@ -668,7 +682,15 @@ impl DeviceHandle {
             return Err(DeviceError::Rejected("Use Power in the rig console".into()));
         }
         self.may(&command)?;
-        let moves = command.moves() || output.recorded_pulse;
+        let moves = command.moves()
+            || output.recorded_pulse
+            || (self.board.bridge.is_some()
+                && matches!(
+                    command,
+                    DeviceCommand::PulseGuide { .. }
+                        | DeviceCommand::Tracking { .. }
+                        | DeviceCommand::Abort {}
+                ));
         // an exposure's own length comes on top of the device's deadline
         let deadline = self.deadline(&command);
         if matches!(command, DeviceCommand::Expose { .. }) {
@@ -730,6 +752,7 @@ impl DeviceHandle {
             Err(_) => {
                 let waited = deadline.as_secs_f64();
                 if moves {
+                    self.board.uncertain_motion();
                     Err(DeviceError::Uncertain(format!(
                         "No answer within {waited:.1} s; the device may be moving"
                     )))
@@ -766,6 +789,7 @@ fn summarize(
         running: s.running.clone(),
         running_since_ms: s.running_since_ms,
         home: s.home.clone(),
+        position_check: s.position_check,
         held_by: s.held_by.clone(),
         reservation: s.reservation.clone(),
         state: s.state.clone(),
@@ -802,6 +826,7 @@ pub fn outcome(result: &Result<(), DeviceError>) -> Outcome {
 /// by its desk. The lock is held from reading a snapshot to sending its
 /// event, so neither of them puts back what the other has replaced.
 struct Board {
+    bridge: Option<bridge::Watch>,
     id: DeviceId,
     info: DriverInfo,
     snapshot: watch::Sender<Snapshot>,
@@ -925,7 +950,9 @@ fn spawn(
     } else {
         None
     };
+    let bridge = bridge::Watch::open(&shared, &id, &info).map_err(std::io::Error::other)?;
     let (publish, snapshot) = watch::channel(Snapshot {
+        position_check: None,
         home: home.clone(),
         network,
         connection: Connection::Connecting,
@@ -938,6 +965,7 @@ fn spawn(
         reservation: None,
     });
     let board = Arc::new(Board {
+        bridge,
         id: id.clone(),
         info: info.clone(),
         snapshot: publish,
@@ -1057,6 +1085,7 @@ impl Owner {
             }
         }
         self.driver.close();
+        self.board.release_position();
     }
 
     /// Journals the intent, runs the command, journals the outcome.
@@ -1086,6 +1115,7 @@ impl Owner {
             None => Ok(()),
         };
         if self.info.class == DeviceClass::Mount {
+            self.board.position_allowed(&command)?;
             home::allowed(self.home.as_ref(), &command)?;
         }
         if command.routine() && !output.recorded_pulse {
@@ -1099,6 +1129,12 @@ impl Owner {
                         .map(drop)
                 });
             let result = result.and_then(|()| self.guide(&command));
+            if matches!(
+                result,
+                Err(DeviceError::Uncertain(_) | DeviceError::Lost(_))
+            ) {
+                self.board.uncertain_motion();
+            }
             // An abort is how guiding ends.
             if let Err(e) = &result
                 && !matches!(e, DeviceError::Aborted(_))
@@ -1187,6 +1223,11 @@ impl Owner {
                     _ => {
                         self.announce(&command);
                         began = Instant::now();
+                        if matches!(command, DeviceCommand::ConfirmPosition {})
+                            && self.board.bridge.is_some()
+                        {
+                            return self.confirm_bridge();
+                        }
                         if let Some(by) = output.home_by {
                             return self.find_home(issued, by);
                         }
@@ -1305,6 +1346,12 @@ impl Owner {
                 self.keep(images, issued, before, output, object, motion)
             })
         };
+        if matches!(
+            result,
+            Err(DeviceError::Uncertain(_) | DeviceError::Lost(_))
+        ) {
+            self.board.uncertain_motion();
+        }
         if (command.moves() || matches!(command, DeviceCommand::PulseGuide { .. }))
             && matches!(result, Err(DeviceError::Uncertain(_)))
         {
@@ -1517,6 +1564,14 @@ impl Owner {
     fn refresh_state(&mut self, finding_home: bool) {
         self.check_late_save();
         let mut read = self.driver.state();
+        if !finding_home
+            && self.board.bridge.is_some()
+            && self.board.position_check().is_none()
+            && self.home.as_ref().is_some_and(|h| !h.verified())
+        {
+            self.board.uncertain_motion();
+        }
+        self.board.observe_position(&mut read);
         let board = self.board.clone();
         let findings = board.lock();
         if let Ok(DeviceState::Camera(camera)) = &mut read {
@@ -1561,12 +1616,16 @@ impl Owner {
             }
         }
         after.home.clone_from(&self.home);
-        after.motion_blocked = self.blocked || self.home.as_ref().is_some_and(|h| !h.verified());
+        after.position_check = board.position_check();
+        after.motion_blocked = self.blocked
+            || after.position_check.is_some()
+            || self.home.as_ref().is_some_and(|h| !h.verified());
         if !finding_home {
             after.running = None;
             after.running_since_ms = None;
         }
-        let changed = after.home != before.home
+        let changed = after.position_check != before.position_check
+            || after.home != before.home
             || after.connection != before.connection
             || after.state != before.state
             || after.running != before.running

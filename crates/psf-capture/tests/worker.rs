@@ -223,6 +223,7 @@ fn a_worker_solves_the_frame_it_measured() {
                 connection: Connection::Connected,
                 running: None,
                 home: None,
+                position_check: None,
                 running_since_ms: None,
                 state: Some(DeviceState::Mount(mount)),
                 age_ms: Some(0),

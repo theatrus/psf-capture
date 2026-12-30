@@ -1,7 +1,49 @@
 import { expect } from '@playwright/test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import type { DeviceSummary } from '../src/api/types';
 import { test } from './simulator';
+
+// Use a separate ASCOM Telescope alongside the loopback camera. Its
+// reference survives client reconnects, but Capture has no way to know.
+async function telescope() {
+  const writes: string[] = [];
+  const state: Record<string, unknown> = {
+    connected: true, name: 'Bench mount', interfaceversion: 3,
+    equatorialsystem: 1, canslewasync: true, canfindhome: true,
+    cansettracking: true, canpark: true, canunpark: true, canpulseguide: false,
+    rightascension: 4.5, declination: 35, sideofpier: 1, siderealtime: 5,
+    athome: false, tracking: false, atpark: false, slewing: false,
+  };
+  const server = createServer((req, res) => {
+    if (!req.url?.startsWith('/api/v1/telescope/2/')) {
+      res.writeHead(404).end();
+      return;
+    }
+    const key = new URL(req.url, 'http://127.0.0.1').pathname.split('/').at(-1)!;
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method === 'PUT') {
+      writes.push(key);
+      if (key === 'connected') state.connected = true;
+      req.resume();
+      res.end('{}');
+    } else {
+      res.end(JSON.stringify(key in state ? { Value: state[key] } : { ErrorNumber: 1024 }));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No mount');
+  return {
+    writes, address: '127.0.0.1:' + address.port,
+    drop() { state.connected = false; },
+    close() { server.close(); server.closeAllConnections(); },
+  };
+}
+
 
 // A separate loopback camera. Exercise the real discovery and connection
 // routes without UDP, a vendor SDK, or a view of the lab's network.
@@ -83,5 +125,77 @@ test('select an Alpaca camera, preview a test frame and save a light', async ({ 
     await expect(page.getByText(/^Saved #/)).toBeVisible();
   } finally {
     fixture.close();
+  }
+});
+
+test('hold an Alpaca mount after process loss and a fast reconnect', async ({ simulator, request, page }) => {
+  const camera = await alpaca();
+  const mount = await telescope();
+  const api = simulator.url + '/api/v1';
+  const driver = (address: string, number: number) => ({ via: 'alpaca', device: { address, number } });
+  const current = async () => {
+    const devices: DeviceSummary[] = (await (await request.get(api + '/devices')).json()).data;
+    return devices.find(d => d.class === 'mount');
+  };
+  const phase = async () => (await (await request.get(api + '/recovery')).json()).data.phase;
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    await simulator.shutdown();
+    await writeFile(resolve(simulator.directory, 'setup.json'), JSON.stringify({
+      main_camera: { model: 'Bench camera', driver: driver(camera.address, 3) },
+      mount: { make: 'other', latitude: 40, longitude: -120, stop_after_minutes: 0,
+        connection: { by: 'driver', driver: driver(mount.address, 2) } },
+    }));
+    await simulator.start('saved');
+    await expect.poll(async () => (await current())?.connection.state).toBe('connected');
+    expect((await current())?.position_check).toBeUndefined();
+    await expect.poll(async () => (await (await request.get(api + '/recovery')).json()).data.checkpoint_at_ms).toBeTruthy();
+    await simulator.stop();
+    await simulator.start('saved');
+    await expect.poll(phase).toBe('blocked');
+    const pending = (await current())?.position_check;
+    expect(pending?.reason).toBe('restarted');
+    const park = await request.post(api + '/devices/mount/commands', { data: { command: 'park' } });
+    expect((await park.json()).success).toBe(false);
+    // A second kill during review must not replace the original evidence.
+    await simulator.stop();
+    await simulator.start('saved');
+    await expect.poll(phase).toBe('blocked');
+    expect((await current())?.position_check?.at_ms).toBe(pending!.at_ms);
+    await page.goto(simulator.url + '/#/run');
+    const restart = page.getByRole('region', { name: 'Restart' });
+    await expect(restart).toContainText('Recovery blocked');
+    await restart.getByRole('button', { name: 'Review' }).click();
+    await expect(restart).toContainText('Verify position');
+    await expect(button('Use current')).toHaveCount(0);
+    await page.getByRole('link', { name: 'Verify position', exact: true }).click();
+    await expect(page.getByText(/Reported · RA/)).toContainText('4.5000');
+    await expect(button('Verify position')).toBeEnabled();
+    await button('Verify position').click();
+    await expect(page.getByRole('group', { name: 'Verify position' })).toContainText('pier side');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+    await button('Confirm position').click();
+    await expect.poll(async () => (await current())?.position_check).toBeUndefined();
+    expect(await phase()).toBe('blocked');
+    expect(mount.writes).toEqual([]);
+    await page.getByRole('link', { name: 'Run', exact: true }).click();
+    if (!await restart.getByRole('button', { name: 'Recheck' }).count()) {
+      await restart.getByRole('button', { name: 'Review' }).click();
+    }
+    await restart.getByRole('button', { name: 'Recheck' }).click();
+    await expect.poll(phase).toMatch(/^(review|verified)$/);
+    if (await phase() === 'review') {
+      await button('Use current').click();
+      await expect.poll(phase).toBe('verified');
+    }
+    mount.drop();
+    await expect.poll(async () => (await current())?.position_check?.reason).toBe('connection_lost');
+    await expect.poll(async () => (await current())?.position_check?.readings).toBe(3);
+    await expect(page.getByRole('link', { name: 'Verify position' })).toBeVisible();
+    expect(mount.writes).toEqual(['connected']);
+  } finally {
+    await simulator.shutdown();
+    mount.close();
+    camera.close();
   }
 });

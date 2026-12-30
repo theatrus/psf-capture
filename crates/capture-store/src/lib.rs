@@ -505,6 +505,23 @@ impl Journal {
         Ok(last.map(|v| v as u64))
     }
 
+    /// Only this mount's most recent owner can release a position check.
+    pub fn mount_watch(
+        &self,
+        mount: &DeviceId,
+        profile: &str,
+    ) -> Result<Option<(u64, capture_types::MountWatch)>, StoreError> {
+        let latest = self.read(
+            "SELECT seq, at_ms, device, record FROM journal
+             WHERE kind = 'mount_watch' AND device = ?1 AND json_extract(record,'$.profile') = ?2 ORDER BY seq DESC LIMIT 1",
+            params![mount.0, profile],
+        )?.pop();
+        Ok(latest.and_then(|entry| match entry.record {
+            JournalRecord::MountWatch { watch, .. } => Some((entry.at_ms, watch)),
+            _ => None,
+        }))
+    }
+
     /// Read the latest recovery for this mount, regardless of newer events.
     pub fn home_check(
         &self,

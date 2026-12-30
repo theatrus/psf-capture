@@ -43,7 +43,7 @@ export type Connection = { "state": "connecting" } | { "state": "connected" } | 
 /**
  * One device as the console lists it.
  */
-export type DeviceSummary = { home?: HomeCheck, network?: NetworkLink, id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
+export type DeviceSummary = { home?: HomeCheck, position_check?: PositionCheck, network?: NetworkLink, id: DeviceId, class: DeviceClass, name: string, backend: Backend, connection: Connection,
 /**
  * The command the device is running now. Its state is not read
  * meanwhile. Another command waits for this one to end; an abort ends
@@ -177,6 +177,23 @@ current: number | null, moving: boolean, };
  * entry after a restart is never proof that the search succeeded.
  */
 export type HomeCheck = { issued: number, started_at_ms: number, finished_at_ms: number | null, position: PositionState | null, reason: string | null, };
+
+/**
+ * The journal names a mount connection by the same fingerprint as home.
+ * Open without a later release means the owner stopped unexpectedly.
+ */
+export type MountWatch = { "status": "open" } | { "status": "check", reason: PositionIssue, } | { "status": "released" };
+
+/**
+ * Why an assumed mount position needs an operator's attention.
+ */
+export type PositionIssue = "restarted" | "connection_lost" | "motion_uncertain" | "conflicting_readings";
+
+/**
+ * A fresh check belongs to the current connection. The three readings
+ * must be collected again after a restart, even on the same mount.
+ */
+export type PositionCheck = { at_ms: number, reason: PositionIssue, readings: number, };
 
 /**
  * What a mount does to find its home.
@@ -661,7 +678,7 @@ file: string, bytes: number,
 /**
  * The file's SHA-256, in hex.
  */
-sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "home_checked", profile: string, check: HomeCheck | null, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", backlash?: BacklashReport, request: AutofocusRequest, focuser: DeviceId, position: number,
+sha256: string, } | { "kind": "guide_evidence", lost_at_ms: number, reason: string, } | { "kind": "frame_interrupted", issued: number, temporary: string, reason: string, } | { "kind": "connection_changed", connection: Connection, } | { "kind": "mount_watch", profile: string, watch: MountWatch, } | { "kind": "home_checked", profile: string, check: HomeCheck | null, } | { "kind": "position_state_changed", position_state: PositionState, } | { "kind": "autofocus_started", backlash?: BacklashReport, request: AutofocusRequest, focuser: DeviceId, position: number,
 /**
  * Why it starts by itself. None if someone asked for it.
  */
