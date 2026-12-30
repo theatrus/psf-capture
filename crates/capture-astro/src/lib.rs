@@ -5,9 +5,8 @@
 //! Files, catalogs and plate solutions are in J2000. The two are 0.4° apart
 //! in 2026.
 //!
-//! Refraction is left out. Some mounts take it into account and some do
-//! not, and a plate solve finds what is left either way. Time, horizons and
-//! the rest of the astronomy come here as they are needed.
+//! Refraction is a separate operator estimate. Mounts that model the
+//! atmosphere receive the same apparent place as before.
 
 use sofars::astro::{atci13, atic13};
 
@@ -15,6 +14,7 @@ pub mod earth;
 pub mod ephemeris;
 mod names;
 pub mod night;
+pub mod refraction;
 
 pub use names::Names;
 

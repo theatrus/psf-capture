@@ -1258,6 +1258,31 @@ describe('the console', () => {
     expect(screen.getByRole('button', { name: 'Slew' })).toBeDisabled();
   });
 
+  it('keeps refraction separate from slew and clears stale estimates', async () => {
+    const fetch = stubFetch({
+      at_ms: Date.now(), geometric_degrees: 30, observed_degrees: 30.02283577,
+      lift_arcsec: 82.20878, low: false, azimuth_degrees: null, orientation: null,
+    });
+    const user = userEvent.setup();
+    const main = { ...camera(null, 'main'), looks_through: ['mount'] };
+    open('/mount', [main, mount]);
+    await user.click(await screen.findByText('Refraction'));
+    const form = within(screen.getByRole('form', { name: 'Refraction' }));
+    await user.type(form.getByLabelText('Altitude (°)'), '30');
+    await user.type(form.getByLabelText('Pressure (hPa)'), '830');
+    await user.type(form.getByLabelText('Air (°C)'), '10{Enter}');
+    expect(await form.findByRole('status')).toHaveTextContent('Lift · 82.2″');
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/refraction', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({
+        field: { source: 'altitude', degrees: 30 },
+        conditions: { pressure_hpa: 830, temperature_c: 10, humidity_percent: 50, wavelength_nm: 550 },
+      }),
+    }));
+    expect(fetch.mock.calls.some(([url]) => url.includes('centering'))).toBe(false);
+    await user.clear(form.getByLabelText('Air (°C)'));
+    expect(form.queryByRole('status')).toBeNull();
+  });
+
   it('says on the Mount page that the mount is lost, and finds it from there', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount'] };

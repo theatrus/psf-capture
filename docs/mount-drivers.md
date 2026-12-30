@@ -96,6 +96,28 @@ A controller's own hour angle stays authoritative where supplied. This
 file never updates controller firmware, its Earth tables or the host
 clock. Use the controller's own updater for a 10Micron.
 
+## Refraction
+
+Use **Mount → Refraction** to check the effect of local conditions. Enter
+a geometric altitude from 5° to 90°, or set a target above it and select
+**Target**. The target option uses the configured site, coordinates at
+the time of the check and the Earth rotation data shown in the result.
+Press **Estimate** again for a new reading.
+
+Enter station pressure in hPa (200–1100, or 0 for vacuum), air temperature
+in °C (−80 to 60), relative humidity in percent and wavelength in nm
+(300–2500). Use pressure at your site. A sea-level weather report will
+overestimate lift at elevation. The inputs are manual and stay on this
+page. For example, 830 hPa, 10 °C, 50% and 550 nm at 30° give 82.2″
+of lift and an observed altitude of 30.0228°.
+
+The estimate uses the optical model from
+[SOFA astrometry](https://www.iausofa.org/s/sofa_ast_c.pdf). Below
+15°, conditions along the line of sight make it less reliable. Leave
+refraction to the mount if it applies a correction. This check sends
+no device commands and leaves J2000 solutions, slew coordinates,
+horizon checks and safety limits unchanged.
+
 ## Verify position
 
 **Run → Verify position** opens **Mount**. Stop motion and tracking.

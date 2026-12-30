@@ -1161,6 +1161,18 @@ impl Mcp {
         self.get(&context, &path).await
     }
 
+    /// Estimate optical refraction from operator-supplied station pressure
+    /// and conditions at an altitude or J2000 target. No hardware changes.
+    #[tool(annotations(read_only_hint = true))]
+    async fn estimate_refraction(
+        &self,
+        Parameters(request): Parameters<capture_types::RefractionRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        self.post(&context, "/refraction", Some(json_of(&request)))
+            .await
+    }
+
     /// Check the pointing grid without moving. Replaces the pending preview.
     #[tool(annotations(destructive_hint = false))]
     async fn preview_survey(

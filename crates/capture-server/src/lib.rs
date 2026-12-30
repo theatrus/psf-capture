@@ -30,6 +30,7 @@
 //! | `POST /api/v1/autofocus/offsets` | Measure, enable, disable or clear filter offsets |
 //! | `GET /api/v1/autofocus/triggers` | When runs start by themselves, for each camera that has any |
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
+//! | `POST /api/v1/refraction` | Estimate optical refraction for an altitude or a target. No movement. |
 //! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
 //! | `GET /api/v1/survey` | Current or last pointing survey |
 //! | `GET /api/v1/survey/model` | Refit a completed survey without changing it |
@@ -503,6 +504,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/autofocus/cancel", post(cancel_autofocus))
         .route("/autofocus/triggers", get(triggers).put(set_triggers))
         .route("/targets", get(targets))
+        .route("/refraction", post(estimate_refraction))
         .route("/polar", get(polar).post(change_polar))
         .route("/survey/check", post(check_survey))
         .route("/survey/model", get(survey_model))
@@ -1368,6 +1370,43 @@ async fn start_centering(
     let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     tracing::info!(?request, "centring");
     Ok(ok(s.pointing.start(request).map_err(ApiError::Device)?))
+}
+
+/// A field check uses the requested sky direction, never a mount
+/// position that may already have refraction applied.
+async fn estimate_refraction(
+    State(s): State<AppState>,
+    body: Result<Json<capture_types::RefractionRequest>, JsonRejection>,
+) -> ApiResult<capture_types::RefractionReport> {
+    use capture_types::SightLine;
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let at = capture_device::frame::now_ms();
+    let (altitude, azimuth) = match request.field {
+        SightLine::Altitude { degrees } => (degrees, None),
+        SightLine::Target { on } => {
+            let site = s
+                .rig
+                .site()
+                .ok_or_else(|| ApiError::BadRequest("Set the observing site".into()))?;
+            let target = s.pointing.position_at(&on, at).map_err(ApiError::Device)?;
+            if !(0.0..24.0).contains(&target.ra_hours)
+                || !(-90.0..=90.0).contains(&target.dec_degrees)
+            {
+                return Err(ApiError::BadRequest("Check target coordinates".into()));
+            }
+            let (ra, dec) =
+                capture_astro::apparent((target.ra_hours * 15., target.dec_degrees), at);
+            let (az, alt) = capture_astro::horizontal(site, ra, dec, at);
+            (alt, Some(az))
+        }
+    };
+    let mut report = capture_astro::refraction::estimate(at, altitude, request.conditions)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(az) = azimuth {
+        report.azimuth_degrees = Some(az);
+        report.orientation = Some(capture_astro::earth::report(at).quality);
+    }
+    Ok(ok(report))
 }
 
 async fn rehearse_flip(
@@ -3489,6 +3528,7 @@ mod tests {
             ("POST", "/storage"),
             ("POST", "/autofocus/offsets"),
             ("GET", "/targets?name=M42"),
+            ("POST", "/refraction"),
             ("GET", "/centering"),
             ("POST", "/centering"),
             ("POST", "/centering/cancel"),

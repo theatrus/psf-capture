@@ -30,6 +30,21 @@ export type EarthQuality = "measured" | "predicted" | "outside" | "missing" | "i
 
 export type EarthSample = { dut1_seconds: number, x_arcsec: number, y_arcsec: number, };
 
+/**
+ * Operator-supplied observing conditions. Never passed to a driver.
+ */
+export type Atmosphere = { pressure_hpa: number, temperature_c: number, humidity_percent: number, wavelength_nm: number, };
+
+/**
+ * An altitude check or a field at the configured site. Moving objects
+ * carry the same local position receipt as a centering request.
+ */
+export type SightLine = { "source": "altitude", degrees: number, } | { "source": "target", on: CenterOn, };
+
+export type RefractionRequest = { conditions: Atmosphere, field: SightLine, };
+
+export type RefractionReport = { at_ms: number, geometric_degrees: number, observed_degrees: number, lift_arcsec: number, low: boolean, azimuth_degrees: number | null, orientation: EarthQuality | null, conditions: Atmosphere, };
+
 export type DeviceReport = { id: DeviceId, class: DeviceClass, backend: Backend, network: NetworkLink | null, connection: string, age_ms: number | null, command: string | null, claimed: boolean, motion_blocked: boolean, frame: number | null, };
 
 export type SourceReport = {

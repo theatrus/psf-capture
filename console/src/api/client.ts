@@ -42,6 +42,8 @@ import type {
   SurveyRequest,
   PolarAlignment,
   FlipReport,
+  RefractionRequest,
+  RefractionReport,
   FoundEquipment,
   FoundDriver,
   Discovery,
@@ -306,6 +308,13 @@ export const alignPolar = (command: PolarCommand) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(command),
+  });
+
+export const estimateRefraction = (check: RefractionRequest) =>
+  request<RefractionReport>('/refraction', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(check),
   });
 
 export const rehearseFlip = (command: FlipCommand) =>

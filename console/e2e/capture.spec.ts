@@ -1769,3 +1769,44 @@ test('retry the guide image without another exposure or pulse', async ({ page, s
   expect(sent).toHaveLength(count);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('estimate refraction without moving the mount', async ({ page, simulator }) => {
+  const commands: string[] = [];
+  page.on('request', req => {
+    if (req.method() === 'POST') commands.push(new URL(req.url()).pathname);
+  });
+  await page.goto(simulator.url + '/#/mount');
+  await page.getByText('Refraction', { exact: true }).click();
+  const form = page.getByRole('form', { name: 'Refraction' });
+  const altitude = form.getByLabel('Altitude (°)');
+  const pressure = form.getByLabel('Pressure (hPa)');
+  const estimate = form.getByRole('button', { name: 'Estimate' });
+  await altitude.fill('30');
+  await pressure.fill('830');
+  await form.getByLabel('Air (°C)').fill('10');
+  await form.getByLabel('Air (°C)').press('Enter');
+  await expect(form.getByRole('status')).toContainText('Lift · 82.2″');
+  await expect(form.getByRole('status')).toContainText('30.0228°');
+  const centers = await form.locator(':scope > .row > *').evaluateAll(controls => controls.map(el => {
+    const box = el.getBoundingClientRect();
+    return box.top + box.height / 2;
+  }));
+  expect(Math.abs(centers[0] - centers[1])).toBeLessThan(1);
+  await altitude.fill('5');
+  await expect(form.getByRole('status')).toHaveCount(0);
+  await estimate.click();
+  await expect(form.getByRole('status')).toContainText('Low altitude');
+  await pressure.fill('0');
+  await estimate.click();
+  await expect(form.getByRole('status')).toContainText('Lift · 0.0″');
+  await pressure.fill('830');
+  const target = page.getByRole('form', { name: 'Centre target' });
+  await target.getByLabel('RA (J2000)').fill('6');
+  await target.getByLabel('Dec (J2000)').fill('89');
+  await expect(form.getByRole('combobox')).toHaveValue('target');
+  await estimate.click();
+  await expect(form.getByRole('status')).toContainText('UTC estimate');
+  await expect(form.getByRole('status')).toContainText(/Geometric(?:38|39|40|41)\./);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  expect(commands.filter(path => /centering|commands|refraction/.test(path))).toEqual(Array(4).fill('/api/v1/refraction'));
+});

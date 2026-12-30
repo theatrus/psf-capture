@@ -8,6 +8,7 @@ import HomeControls from '../components/HomeControls';
 import HomeEvidence from '../components/HomeEvidence';
 import { homeBlocked, findingHome, mountFault } from '../home';
 import TargetFields from '../components/TargetFields';
+import Refraction from '../components/Refraction';
 import { Survey } from '../components/PointingSurvey';
 import { PolarAlign } from '../components/PolarAlign';
 import { flipBusy, flipHeld, isTimed } from '../flip';
@@ -67,6 +68,7 @@ function StartForm({
         </div>
         {error && <p className="command-error" role="alert">{error}</p>}
       </form>
+      <Refraction key={'air-' + camera} on={on} />
       {ready && isTimed(mount) && <FlipCheck key={camera} camera={camera} on={on} />}
     </>
   );

@@ -122,6 +122,7 @@ fn tool_for(route: &str) -> &'static str {
         "GET /survey/model" => "check_model",
         "POST /survey/check" => "preview_survey",
         "POST /survey" => "pointing_survey",
+        "POST /refraction" => "estimate_refraction",
         "POST /flip" => "rehearse_flip",
         "POST /centering/verify" => "verify_angle",
         "POST /centering" => "start_centering",

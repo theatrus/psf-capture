@@ -28,6 +28,7 @@ mod power;
 mod routine;
 mod survey;
 pub use routine::*;
+mod atmosphere;
 mod policy;
 mod profiles;
 mod recovery;
@@ -40,6 +41,7 @@ mod timing;
 
 pub use alerts::*;
 pub use assistant::*;
+pub use atmosphere::*;
 pub use camera::*;
 pub use cloud::*;
 pub use director::*;

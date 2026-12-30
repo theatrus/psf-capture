@@ -1555,8 +1555,9 @@ Mount page and an exposure run use the same routine.
   last aim. That holds near the pole, where differences in right ascension
   do not.
 - **Coordinates.** Targets are J2000. The mount is sent J-now, through SOFA
-  in `capture-astro`. Refraction is left out: it is an offset like any
-  other, and the loop removes it.
+  in `capture-astro`. The loop removes residual pointing offsets. The
+  [refraction estimate](../mount-drivers.md#refraction) stays separate
+  because a controller can apply its own correction.
 - **It claims the mount, the camera and the filter wheel,** so there is one
   centring at a time and nobody can slew in the middle of it.
 - **Its frames are lights that are not saved.** One that does not solve is
@@ -2920,8 +2921,8 @@ beside `last_analysis`, and it names its frame in the same way.
   looked at in Seiza.
 - **History** links the solution and measurements to the exposure in the
   journal. The original FITS or XISF file keeps its receipt hash.
-- **Still to do** is refraction, which the mount's coordinates may or may
-  not include.
+- **Mount → Refraction** estimates optical lift for a target or a
+  geometric altitude. The controller keeps its own refraction settings.
 
 ### Phase 1: the bench console
 
