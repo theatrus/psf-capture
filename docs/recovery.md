@@ -40,6 +40,14 @@ choose **Recheck**. The console uses local time. Select an interrupted
 command to see its journal entry. Expand **matched** to inspect the other
 devices. **Rig check** opens the live equipment report.
 
+**Next** in the review shows the frame due when Capture reopened the
+sequence. Check the target, frame number, type, requested filter and
+duration. **Auto** means Capture will measure the duration again. **Queued**
+lists work still pending for a light. A dark or flat leaves it pending.
+**Recovered plan** uses Guard's saved count and queued work. **Plan at
+checkpoint** can show an earlier exposure. Guard chooses its next frame
+when the plan continues. Open the run for live progress.
+
 **Use current** checks the devices again. A changed result requires another
 review. Only a Configure session in the rig console can accept it. The
 decision expires after two minutes and works once. Recheck to renew it.
@@ -183,9 +191,13 @@ equipment identities and sky coordinates.
 The journal commits commands and receipts independently. A single transaction
 replaces the rig sample when new journal activity is observed, normally
 within a second, and at least every 15 seconds while idle. Run and plan
-starts, pauses, ends, device connection changes, task starts and finishes,
-equipment holds, reservations and selected safety events request an
-immediate sample.
+starts, pauses, ends, queued work, device connection changes, mount
+checks, task starts and finishes, equipment holds, reservations and
+selected safety events request an immediate sample. The offline report
+describes work at the sample time. After startup the live report also
+shows work recovered from the run journal and the saved plan. Older
+samples may omit the target, total or queued work. The labels in the
+report cannot issue commands.
 
 A failed boot counts as a restart once the journal records startup.
 A session is clean only after all devices have been released. **Last seen**

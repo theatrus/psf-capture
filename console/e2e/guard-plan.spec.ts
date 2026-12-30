@@ -26,9 +26,16 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
       expect(before.action_next).toEqual({ action: 'recenter' });
       const restart = page.getByRole('region', { name: 'Restart' });
       const report = (await (await request.get(api + '/recovery')).json()).data;
+      expect(report.plan).toMatchObject({
+        started_at_ms: before.started_at_ms,
+        saved: 3,
+        work: { action: 'recenter' },
+      });
       if (report.phase === 'review') {
         await expect(button('Resume')).toBeDisabled();
         await restart.getByRole('button', { name: 'Review', exact: true }).click();
+        await expect(restart).toContainText('Recovered plan');
+        await expect(restart).toContainText('Queued · Recenter');
         await restart.getByRole('button', { name: 'Use current' }).click();
       }
       await expect(restart).toContainText('Equipment accepted');

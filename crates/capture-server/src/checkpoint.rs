@@ -14,8 +14,9 @@ use capture_safety::RestartHold;
 use capture_store::{Journal, StoreError, now_ms};
 use capture_types::{
     CommandActor, Connection, DeviceClass, DeviceState, DeviceSummary, EquipmentMark,
-    EquipmentReading, JournalRecord, LastReceipt, OutputReading, PlanMark, RecoveryPhase,
-    RecoveryReport, RigCheckpoint, RunMark, SafetyKind, Setup, ShutterMark,
+    EquipmentReading, ExposureRun, FrameMark, ImageType, JournalRecord, LastReceipt, OutputReading,
+    PlanMark, RecoveryPhase, RecoveryReport, RigCheckpoint, RunMark, SafetyKind, Setup,
+    ShutterMark, WorkMark,
 };
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -23,6 +24,47 @@ use tokio::{sync::Notify, task::JoinHandle};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const CHECK: Duration = Duration::from_secs(1);
+
+// A compact review label is safe for the console and terminal. Retain
+// neither control characters nor an unbounded catalog or filter name.
+fn label(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(96).collect()
+}
+
+/// The target comes from the requested field, never from the
+/// coordinates a mount happened to report during a recovery.
+fn mark_run(r: ExposureRun) -> RunMark {
+    let next = r.next_step();
+    let frame = next
+        .and_then(|n| r.request.steps.get(n))
+        .map(|s| FrameMark {
+            image_type: s.image_type,
+            filter: s.filter.as_deref().map(label),
+            seconds: s.auto_flat.is_none().then_some(s.seconds),
+        });
+    let target = r.request.center_on.as_ref().map(|on| {
+        match on.name.as_deref().filter(|n| !n.trim().is_empty()) {
+            Some(name) => label(name),
+            None if on.motion.is_some() => "Moving target".into(),
+            None => format!("RA {:.4} h · Dec {:+.3}°", on.ra_hours, on.dec_degrees),
+        }
+    });
+    RunMark {
+        camera: r.request.camera.clone(),
+        started_at_ms: r.started_at_ms,
+        saved: r.taken.iter().map(|&n| u64::from(n)).sum(),
+        next_step: next.map(|n| n as u32 + 1),
+        total: Some(r.request.frames()),
+        target,
+        work: Some(WorkMark {
+            frame,
+            focus: r.focus_next.is_some(),
+            action: r.action_next.map(Into::into),
+        }),
+        tracking: r.requires_tracking,
+        stage: r.stage,
+    }
+}
 
 fn reading(state: DeviceState) -> EquipmentReading {
     match state {
@@ -214,14 +256,7 @@ impl Checkpoints {
             .latest()
             .into_iter()
             .filter(|r| !r.stage.ended())
-            .map(|r| RunMark {
-                camera: r.request.camera.clone(),
-                started_at_ms: r.started_at_ms,
-                saved: r.taken.iter().map(|&n| u64::from(n)).sum(),
-                next_step: r.next_step().map(|n| n as u32 + 1),
-                tracking: r.requires_tracking,
-                stage: r.stage,
-            })
+            .map(mark_run)
             .collect();
         let plan = app
             .director
@@ -231,7 +266,20 @@ impl Checkpoints {
             .map(|p| PlanMark {
                 started_at_ms: p.started_at_ms,
                 saved: u64::from(p.taken),
-                target: p.target.map(|t| t.name),
+                target: p
+                    .frame
+                    .as_ref()
+                    .map(|f| label(&f.target))
+                    .or_else(|| p.target.as_ref().map(|t| label(&t.name))),
+                work: Some(WorkMark {
+                    focus: p.focus_next.is_some(),
+                    action: p.action_next.map(|c| c.action),
+                    frame: p.frame.map(|f| FrameMark {
+                        image_type: ImageType::Light,
+                        filter: Some(label(&f.filter)),
+                        seconds: Some(f.seconds),
+                    }),
+                }),
                 stage: p.stage,
             });
         let shutters = app
@@ -352,6 +400,7 @@ impl AppState {
             fault: None,
             origin,
             runs: first.runs.clone(),
+            plan: first.plan.clone(),
             receipts,
             interrupted_copy: db.interrupted_copy()?,
             phase,
@@ -381,6 +430,8 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
         JournalRecord::ExposureRun { run } => {
             use capture_types::ExposureStage;
             run.stage.ended()
+                || run.focus_next.is_some()
+                || run.action_next.is_some()
                 || matches!(run.stage, ExposureStage::Paused { .. })
                 || (matches!(run.stage, ExposureStage::Running {})
                     && run.taken.iter().all(|n| *n == 0))
@@ -400,6 +451,10 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
         | JournalRecord::DeviceReleased { .. }
         | JournalRecord::PlanStarted { .. }
         | JournalRecord::PlanPaused { .. }
+        | JournalRecord::PlanResumed {}
+        | JournalRecord::PlanAction { .. }
+        | JournalRecord::MountWatch { .. }
+        | JournalRecord::HomeChecked { .. }
         | JournalRecord::PlanEnded { .. }
         | JournalRecord::SafetyActed { .. }
         | JournalRecord::DomeFollow { .. }

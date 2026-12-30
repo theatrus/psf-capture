@@ -354,3 +354,47 @@ async fn clean_handoff_keeps_the_sample_time_and_later_shutdown_evidence() {
     rollback.started_ms = stop.at_ms.saturating_sub(1);
     assert!(assess::needs_check(&origin, &rollback));
 }
+
+#[test]
+fn checkpoint_labels_follow_rounds_and_distinguish_auto_flats() {
+    use serde_json::{from_value, json, to_value};
+    let name = "星".repeat(120);
+    let mut run: ExposureRun = from_value(json!({
+        "request": {
+            "camera": "main",
+            "rounds": 2,
+            "steps": [
+                {"seconds": 2.0, "count": 1},
+                {"seconds": 0.25, "count": 2, "filter": "R\n\u{1b}",
+                    "image_type": "flat", "auto_flat": {
+                      "source": "panel", "target_adu": 28000, "tolerance_percent": 5.0,
+                      "min_seconds": 0.001, "max_seconds": 5.0}},
+            ],
+            "center_on": {"name": name, "ra_hours": 12.0, "dec_degrees": -5.0, "seconds": 0.5},
+        },
+        "taken": [2, 2], "started_at_ms": 102, "stage": {"stage": "running"},
+    }))
+    .unwrap();
+    let at = mark_run(run.clone());
+    assert_eq!((at.saved, at.total, at.next_step), (4, Some(6), Some(2)));
+    assert_eq!(at.target.as_deref(), Some("星".repeat(96).as_str()));
+    let frame = at.work.as_ref().unwrap().frame.as_ref().unwrap();
+    assert_eq!(frame.filter.as_deref(), Some("R"));
+    assert_eq!(frame.image_type, ImageType::Flat);
+    assert_eq!(frame.seconds, None);
+
+    let mut old = to_value(at).unwrap();
+    for key in ["total", "target", "work"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    let old: RunMark = from_value(old).unwrap();
+    assert_eq!((old.target, old.total, old.work), (None, None, None));
+    assert_eq!(old.saved, 4);
+
+    run.request.center_on.as_mut().unwrap().name = None;
+    run.taken[1] = 4;
+    let done = mark_run(run);
+    assert_eq!(done.target.as_deref(), Some("RA 12.0000 h · Dec -5.000°"));
+    assert_eq!(done.next_step, None);
+    assert_eq!(done.work.unwrap().frame, None);
+}

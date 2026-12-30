@@ -2749,9 +2749,17 @@ export type EquipmentMark = { id: DeviceId, name: string, class: DeviceClass, ba
 
 export type ShutterMark = { name: string, observed_ms: number | null, state: RoofState | null, dome?: DomeStatus, };
 
-export type RunMark = { camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
+export type FrameMark = { image_type: ImageType, filter: string | null, seconds: number | null, };
 
-export type PlanMark = { started_at_ms: number, stage: PlanStage, target: string | null, saved: number, };
+/**
+ * Pending work at the recorded boundary. Focus and actions are queued
+ * independently and may not apply to a calibration frame.
+ */
+export type WorkMark = { frame: FrameMark | null, focus: boolean, action: PlanAction | null, };
+
+export type RunMark = { target?: string, total?: number, work?: WorkMark, camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
+
+export type PlanMark = { work?: WorkMark, started_at_ms: number, stage: PlanStage, target: string | null, saved: number, };
 
 /**
  * One coherent, bounded sample. The journal may be ahead of this sample.
@@ -2825,7 +2833,12 @@ export type RecoveryReport = { session: string, started_ms: number, checkpoint_a
  * Unfinished runs as rebuilt at startup, including receipts committed
  * after the last sample. Keep this separate from the original evidence.
  */
-runs: Array<RunMark>, receipts: Array<LastReceipt>,
+runs: Array<RunMark>,
+/**
+ * The plan as reopened from its own durable record. A sampled frame
+ * can describe a past exposure without predicting what Guard picks.
+ */
+plan?: PlanMark, receipts: Array<LastReceipt>,
 /**
  * An acknowledged copy with a durable removal intent but no result.
  * Only an operator can determine what happened. No deletion is replayed.

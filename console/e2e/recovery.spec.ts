@@ -53,6 +53,7 @@ test('review a hard restart, inspect the saved light and resume deliberately', a
   await expect(restart).toContainText('Interrupted · Exposure');
   await expect(restart).toContainText('1 saved');
   await expect(restart).toContainText('Step 2');
+  await expect(restart).toContainText('Next · 2/2 · Light · 12 s');
   await expect(restart).toContainText('Gain changed');
   await expect(restart.locator('time').first()).toHaveAttribute('datetime', /T/);
   const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth &&

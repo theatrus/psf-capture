@@ -98,7 +98,34 @@ pub struct ShutterMark {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FrameMark {
+    pub image_type: crate::ImageType,
+    pub filter: Option<String>,
+    pub seconds: Option<f64>,
+}
+
+/// Pending work at the recorded boundary. Focus and actions are queued
+/// independently and may not apply to a calibration frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkMark {
+    pub frame: Option<FrameMark>,
+    pub focus: bool,
+    pub action: Option<crate::PlanAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RunMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub work: Option<WorkMark>,
     pub camera: DeviceId,
     pub started_at_ms: u64,
     pub stage: ExposureStage,
@@ -110,6 +137,9 @@ pub struct RunMark {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub work: Option<WorkMark>,
     pub started_at_ms: u64,
     pub stage: PlanStage,
     pub target: Option<String>,
@@ -323,6 +353,11 @@ pub struct RecoveryReport {
     /// after the last sample. Keep this separate from the original evidence.
     #[serde(default)]
     pub runs: Vec<RunMark>,
+    /// The plan as reopened from its own durable record. A sampled frame
+    /// can describe a past exposure without predicting what Guard picks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plan: Option<PlanMark>,
     pub receipts: Vec<LastReceipt>,
     /// An acknowledged copy with a durable removal intent but no result.
     /// Only an operator can determine what happened. No deletion is replayed.

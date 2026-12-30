@@ -316,6 +316,8 @@ fn the_consoles_declarations_match_the_types() {
             EquipmentReading,
             EquipmentMark,
             ShutterMark,
+            FrameMark,
+            WorkMark,
             RunMark,
             PlanMark,
             RigCheckpoint,

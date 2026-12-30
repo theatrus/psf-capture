@@ -27,6 +27,40 @@ pub(super) fn time(ms: u64) -> String {
         .unwrap_or_else(|| "unknown time".into())
 }
 
+fn work(label: &str, mark: Option<&capture_types::WorkMark>) {
+    let Some(mark) = mark else { return };
+    if let Some(frame) = &mark.frame {
+        let duration = frame
+            .seconds
+            .map_or_else(|| "Auto".into(), |s| format!("{s} s"));
+        let filter = frame.filter.as_deref().unwrap_or_default();
+        println!("    {label}  {:?}  {duration}  {filter}", frame.image_type);
+    }
+    let mut queue = Vec::new();
+    if mark.focus {
+        queue.push("AF".to_owned());
+    }
+    if let Some(action) = mark.action {
+        queue.push(format!("{action:?}"));
+    }
+    if !queue.is_empty() {
+        println!("    queued  {}", queue.join("  "));
+    }
+}
+
+fn run_work(run: &capture_types::RunMark, label: &str) {
+    if let Some(name) = &run.target {
+        println!("    target  {name}");
+    }
+    if let Some(total) = run.total
+        && run.saved < total
+        && run.next_step.is_some()
+    {
+        println!("    frame  {} of {total}", run.saved + 1);
+    }
+    work(label, run.work.as_ref());
+}
+
 fn sample(title: &str, p: &RigCheckpoint) {
     let state = if p.clean {
         "clean shutdown"
@@ -40,6 +74,7 @@ fn sample(title: &str, p: &RigCheckpoint) {
             .next_step
             .map_or_else(|| "end".into(), |n| format!("step {n}"));
         println!("  {}  {} saved  next {step}", r.camera.0, r.saved);
+        run_work(r, "at checkpoint");
     }
     if let Some(plan) = &p.plan {
         println!(
@@ -47,6 +82,7 @@ fn sample(title: &str, p: &RigCheckpoint) {
             plan.target.as_deref().unwrap_or("no target"),
             plan.saved
         );
+        work("at checkpoint", plan.work.as_ref());
     }
     for d in &p.devices {
         let state = if !d.connected {
@@ -201,6 +237,15 @@ impl Inspect {
                 "  recovered {}  {} saved  next {next}",
                 run.camera.0, run.saved
             );
+            run_work(&run, "next");
+        }
+        if let Some(plan) = &report.plan {
+            println!(
+                "  recovered plan  {}  {} saved",
+                plan.target.as_deref().unwrap_or("no target"),
+                plan.saved
+            );
+            work("next", plan.work.as_ref());
         }
         for r in report.receipts {
             println!("  {}  saved #{}  {}", r.camera.0, r.issued, time(r.at_ms));

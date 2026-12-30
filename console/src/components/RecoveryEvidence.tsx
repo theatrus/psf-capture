@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom';
 import { Check, ChevronRight, RefreshCw } from 'lucide-react';
 import { checkRecovery, getRecovery, liveRig } from '../api/client';
-import type { EquipmentMark, EquipmentReading, RecoveryReport, RecoveryTask, RigAction } from '../api/types';
+import { words as title } from '../format';
+import type { EquipmentMark, EquipmentReading, RecoveryReport, RecoveryTask, RigAction, WorkMark } from '../api/types';
 import { useMayConfigure, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { when } from '../recoveryTime';
@@ -73,6 +74,18 @@ function taskLabel(task: RecoveryTask) {
   }
 }
 
+function Work({ mark, number, total }: { mark?: WorkMark; number?: number; total?: number }) {
+  if (!mark) return null;
+  const frame = mark.frame;
+  const pending = [mark.focus && 'AF', mark.action && title(mark.action)].filter(Boolean).join(' · ');
+  const ordinal = number && total ? number + '/' + total : undefined;
+  return <>
+    {frame && <small>{[number ? 'Next' : 'Frame', ordinal, title(frame.image_type), frame.filter,
+      frame.seconds == null ? 'Auto' : frame.seconds + ' s'].filter(Boolean).join(' · ')}</small>}
+    {pending && <small>Queued · {pending}</small>}
+  </>;
+}
+
 function Equipment({ report }: { report: RecoveryReport }) {
   const before = report.origin?.previous;
   const current = report.devices;
@@ -138,13 +151,24 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
         {origin && origin.restarts > 1 && <span>{origin.restarts} restarts</span>}
       </div>
       {notes.length > 0 && <strong className="attention">{notes.join(' · ')}</strong>}
-      {previous?.plan && <span>Plan at checkpoint · {previous.plan.target ?? 'No target'} · {previous.plan.saved} saved</span>}
-      {report.runs?.map(run => <Link key={run.camera} to={'/run/' + encodeURIComponent(run.camera)}>
-        {name(run.camera)} · {run.saved} saved {run.next_step && '· Step ' + run.next_step}
+      {report.plan && <div className="recovery-work">
+        <span>Recovered plan · {report.plan.target ?? 'No target'} · {report.plan.saved} saved</span>
+        <Work mark={report.plan.work} />
+      </div>}
+      {previous?.plan && (previous.plan.started_at_ms !== report.plan?.started_at_ms || previous.plan.work?.frame) && <div className="recovery-work">
+        <span>Plan at checkpoint · {previous.plan.target ?? 'No target'} · {previous.plan.saved} saved</span>
+        <Work mark={previous.plan.work} />
+      </div>}
+      {report.runs?.map(run => <Link key={run.camera} className="recovery-work" to={'/run/' + encodeURIComponent(run.camera)}>
+        <span>{name(run.camera)} · {run.target && run.target + ' · '}{run.saved} saved {run.next_step && '· Step ' + run.next_step}</span>
+        <Work mark={run.work} number={run.saved + 1} total={run.total} />
       </Link>)}
       {previous?.runs.filter(old => !report.runs?.some(r =>
         r.camera === old.camera && r.started_at_ms === old.started_at_ms
-      )).map(r => <span key={r.camera}>{name(r.camera)} at checkpoint · {r.saved} saved</span>)}
+      )).map(r => <div className="recovery-work" key={r.camera}>
+        <span>{name(r.camera)} at checkpoint · {r.target && r.target + ' · '}{r.saved} saved</span>
+        <Work mark={r.work} />
+      </div>)}
       {report.receipts.length > 1 && report.receipts.map(r => <Link key={r.camera} to={'/run' + (devices.some(d => d.id === r.camera) ? '/' + encodeURIComponent(r.camera) : '') + '?capture=' + r.issued}>
         {name(r.camera)} · Saved #{r.issued} · {when(r.at_ms)}
       </Link>)}

@@ -3081,6 +3081,15 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
   line-height: 1.45;
 }
 .recovery-times { color: var(--color-text-secondary); }
+.recovery-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .15rem;
+  max-width: 100%;
+  text-decoration: none;
+}
+.recovery-work small { color: var(--color-text-secondary); font-size: .9rem; }
+a.recovery-work span { text-decoration: underline; }
 .recovery a, .recovery-back { text-underline-offset: .2em; }
 .recovery-event {
   display: grid;

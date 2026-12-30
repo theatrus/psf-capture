@@ -146,6 +146,9 @@ def test(rig):
         snapshot = rig.points()
         offline = rig.inspect()
         assert offline["current"]["session"] == original["session"]
+        [interrupted] = offline["current"]["runs"]
+        assert interrupted["saved"] == 1 and interrupted["total"] == 2 and interrupted["next_step"] == 2
+        assert interrupted["work"]["frame"] == {"image_type": "light", "seconds": 6, "filter": None}
         assert offline["unfinished"][0]["action"] == "expose"
         assert offline["unfinished"][0]["device"] == "main-camera"
         assert rig.points() == snapshot
@@ -172,6 +175,7 @@ def test(rig):
         assert rig.inspect()["pending"]["previous"]["session"] == original["session"]
         public = rig.inspect(online=True)
         assert public["session"] == review["session"] and not public["review"]
+        assert public["runs"][0]["work"] == interrupted["work"]
         assert review["origin"]["restarts"] == 2 and review["receipts"][0]["issued"] == first[0]
         assert review["review"] and not rig.call("/recovery")["review"]
         assert rig.confirm(review, refused=True)
@@ -256,6 +260,47 @@ def test(rig):
         assert rig.points()[1]["previous"]["session"] == point["session"]
         assert not blocked["actions"]
         print("Clock rollback held the rig without any automatic command", flush=True)
+
+
+def test_pending(rig):
+    # A dark must neither run nor consume the actions queued for a light.
+    with rig.daemon():
+        until(lambda: all(d.get('state') for d in rig.call('/devices')), 'waiting for the simulated rig')
+        rig.call("/exposures", {"camera": "main-camera", "steps": [
+            {"seconds": 30, "count": 1, "image_type": "dark"},
+            {"seconds": 2, "count": 1, "image_type": "light", "filter": "L"}],
+            "rounds": 2, "center_on": {
+                "name": "Bench target", "ra_hours": 5, "dec_degrees": 15, "seconds": 0.2}})
+        until(lambda: any((d.get("running") or {}).get("image_type") == "dark"
+                          for d in rig.call("/devices")), "waiting for a dark")
+        rig.call("/exposures/main-camera/focus", {
+            "camera": "main-camera", "step": 80, "seconds": 1, "save": False})
+        rig.call("/exposures/main-camera/action", "recenter")
+
+        def queued():
+            runs = rig.points()[0]["runs"]
+            if runs and runs[0].get("work", {}).get("action") == "recenter":
+                return runs[0]
+        before = until(queued, "pending work absent from checkpoint")
+        rig.crash()
+        assert before["target"] == "Bench target" and before["total"] == 4
+        work = {"frame": {"image_type": "dark", "seconds": 30, "filter": None},
+                "focus": True, "action": "recenter"}
+        assert before["work"] == work
+        assert rig.inspect()["current"]["runs"][0] == before
+        cli = subprocess.run([rig.binary, "recovery", "--data-dir", rig.home],
+                             cwd=rig.home, check=True, capture_output=True, timeout=15)
+        assert b"Bench target" in cli.stdout and b"AF  Recenter" in cli.stdout
+        assert b"frame  1 of 4" in cli.stdout and b"Dark  30 s" in cli.stdout
+    with rig.daemon():
+        report = rig.checked("verified")
+        assert not report["accepted"] and report["origin"]["interrupted"][0]["action"] == "expose"
+        [recovered] = report["runs"]
+        assert recovered["work"] == work and recovered["next_step"] == 1
+        assert recovered["stage"]["stage"] == "paused"
+        assert rig.run()["action_next"] == "recenter" and rig.run()["focus_next"]
+        assert not rig.receipts()
+        print("Queued AF and recenter preserved through a dark with the original target", flush=True)
 
 
 def test_newer_write(rig):
@@ -386,6 +431,7 @@ if __name__ == "__main__":
     target = Path(__file__).resolve().parents[1] / "target"
     target.mkdir(exist_ok=True)
     test(Rig(target, args.binary.resolve()))
+    test_pending(Rig(target, args.binary.resolve()))
     test_newer_write(Rig(target, args.binary.resolve()))
     test_focus(Rig(target, args.binary.resolve()))
     test_survey(Rig(target, args.binary.resolve()))

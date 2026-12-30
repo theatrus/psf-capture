@@ -400,7 +400,11 @@ slewing together for over an hour.
 - A suspect mount is not synced, and is not parked from a position that
   is only believed. Park is not a substitute for finding home.
 - Recovery goes to the planned target, never to coordinates the mount
-  reported.
+  reported. For ASCOM and INDI, the [position check](../recovery.md#mount-reference)
+  follows the exact connection across restarts and setup changes. Stop
+  tracking, check the physical position and confirm after three consistent
+  readings. Confirmation reads the controller again without changing it.
+  The watchdog checks this record and the home record before using park.
 - Mount health is healthy, unhealthy or unknown, from three samples a
   second apart. Unknown is not treated as either of the others.
 - A sync comes only from a solve, within a bound. **Center** corrects by
@@ -1320,6 +1324,10 @@ Every run follows the loop above until dawn.
   retains the interrupted task and its time through repeated restarts.
   A restart that needs review pauses the plan. Accepting current readings
   leaves that pause in place. Frames saved before the crash count once.
+  Review shows the recovered count, target and queued actions. For a local
+  run it also shows the next frame, including the step within repeated
+  rounds. An earlier plan frame belongs to the sample at its recorded
+  time. Guard chooses again when work continues.
   - Up to an hour after dawn it sees the plan to its end, which parks the
     mount. Later than that nothing moves, as someone may be at the rig.
   - After five restarts without a frame in between it stops, since the plan
