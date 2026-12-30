@@ -44,7 +44,7 @@ export const test = base.extend<{ simulator: Simulator }>({
         const catalogs = mode === 'polar' || mode === 'survey' || mode === 'moving' ? resolve(data, 'sky') : data;
         const longitude = (180 - (Date.now() % 86_400_000) / 240_000 + 360) % 360 - 180;
         const survey = mode === 'survey' || mode === 'home' ?
-          ['--regain-mount', 'ioptron', '--mount-simulate', '--site=40,' + longitude] : [];
+          ['--regain-mount', mode === 'survey' ? '10micron' : 'ioptron', '--mount-simulate', '--site=40,' + longitude] : [];
         if (catalogs !== data) {
           // Synthetic star fields. No installed catalog or real equipment.
           const sky = process.env.PSF_TEST_POLAR_SKY;

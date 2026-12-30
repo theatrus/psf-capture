@@ -19,6 +19,7 @@ capture-driver-sim.workspace = true
 capture-focus.workspace = true
 capture-guide.workspace = true
 capture-imaging.workspace = true
+capture-pointing.workspace = true
 capture-safety.workspace = true
 capture-server.workspace = true
 capture-store.workspace = true

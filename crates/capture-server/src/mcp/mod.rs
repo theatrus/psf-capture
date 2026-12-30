@@ -301,6 +301,16 @@ struct DiscoveryArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ModelArgs {
+    /// Completed survey ID.
+    id: String,
+    /// One-based field numbers to omit from this fit only.
+    #[serde(default)]
+    exclude: Vec<u8>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SurveyArgs {
     command: capture_types::SurveyCommand,
 }
@@ -1129,6 +1139,26 @@ impl Mcp {
     ) -> Answer {
         let body = Some(json_of(&request));
         self.post(&context, "/centering", body).await
+    }
+
+    /// Test each field against a fit to the others. No writes to the survey or mount.
+    #[tool(annotations(read_only_hint = true))]
+    async fn check_model(
+        &self,
+        Parameters(args): Parameters<ModelArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        let fields = args
+            .exclude
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let path = format!(
+            "/survey/model?id={}&exclude={fields}",
+            api::encode(&args.id)
+        );
+        self.get(&context, &path).await
     }
 
     /// Check the pointing grid without moving. Replaces the pending preview.

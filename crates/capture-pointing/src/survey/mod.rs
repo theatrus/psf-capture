@@ -2,14 +2,15 @@
 //! A single-use preview fixes the mount, camera and exact list of slews.
 mod fit;
 mod grid;
+pub(super) mod model;
 mod run;
 
 use super::{Pointing, polar::tracking, rejected};
 use capture_astro::separation_arcsec;
 use capture_device::{Claim, DeviceError, DeviceHandle, EndClaim, Rig, frame::now_ms};
 use capture_types::{
-    Connection, DeviceClass, DeviceCommand, EventKind, JournalRecord, MountState, PointingSurvey,
-    SurveyCommand, SurveyRequest, SurveyStage,
+    Connection, DeviceClass, DeviceCommand, DeviceState, EventKind, JournalRecord, MountState,
+    PointingSurvey, SurveyCommand, SurveyEquipment, SurveyRequest, SurveyStage,
 };
 use grid::{Grid, Position, location};
 use std::sync::{Mutex, MutexGuard};
@@ -43,6 +44,10 @@ impl State {
         {
             let mut report = *survey;
             if report.stage.active() {
+                report.interrupted = Some(capture_types::SurveyInterruption {
+                    at_ms: entry.at_ms,
+                    stage: report.stage.clone(),
+                });
                 report.stage = SurveyStage::Failed {
                     reason: "Daemon restarted. Check mount".into(),
                 };
@@ -95,6 +100,28 @@ fn check_position(at: Position, expected: Position) -> Result<()> {
     Ok(())
 }
 
+fn equipment(
+    rig: &Rig,
+    request: &SurveyRequest,
+    mount: &DeviceHandle,
+    at: &MountState,
+) -> Result<SurveyEquipment> {
+    let camera = rig
+        .get(&request.camera.0)
+        .ok_or_else(|| DeviceError::Rejected("Connect the camera".into()))?;
+    let Some(DeviceState::Camera(c)) = camera.snapshot().state else {
+        return rejected("Wait for camera details");
+    };
+    Ok(SurveyEquipment {
+        mount_name: mount.info().name.clone(),
+        mount_backend: mount.info().backend,
+        mount_model: at.model.clone(),
+        camera_name: camera.info().name.clone(),
+        camera_backend: camera.info().backend,
+        camera_model: c.model,
+    })
+}
+
 impl Pointing {
     pub fn survey(&self) -> Option<PointingSurvey> {
         lock(&self.survey).last.clone()
@@ -134,6 +161,9 @@ impl Pointing {
         let grid = Grid::new(site, &at, now)?;
         let origin = location(&at);
         let report = PointingSurvey {
+            equipment: Some(equipment(&self.rig, &request, mount, &at)?),
+            review: None,
+            interrupted: None,
             id: uuid::Uuid::new_v4().to_string(),
             request,
             mount: mount.id().clone(),
@@ -196,6 +226,9 @@ impl Pointing {
         }
         let at = current(mount)?;
         let now = now_ms();
+        if report.equipment.as_ref() != Some(&equipment(&self.rig, &report.request, mount, &at)?) {
+            return rejected("Equipment changed. Preview again");
+        }
         grid.same_side(&at, now)?;
         check_position(location(&at), preview.origin)?;
         let mut from = location(&at);

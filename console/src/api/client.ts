@@ -35,6 +35,7 @@ import type {
   FlipCommand,
   PolarCommand,
   PointingSurvey,
+  SurveyReview,
   SurveyCommand,
   SurveyRequest,
   PolarAlignment,
@@ -253,6 +254,11 @@ export const verifyAngle = (measurement: VerifyAngle) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(measurement),
   });
+
+export const reviewSurvey = (id: string, exclude: number[]) => {
+  const query = new URLSearchParams({ id, exclude: exclude.join(',') });
+  return request<SurveyReview>(`/survey/model?${query}`, { cache: 'no-store' });
+};
 
 export const previewSurvey = (body: SurveyRequest) =>
   request<PointingSurvey>('/survey/check', {

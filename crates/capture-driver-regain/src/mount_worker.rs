@@ -171,7 +171,10 @@ impl Remote {
                 home_search: can("home_search"),
                 set_home: can("set_home"),
                 absolute_encoders: can("absolute_encoders"),
-                sync: can("sync"),
+                // Capture never maps a solved field to a plain sync.
+                // In particular this could shift an existing 10Micron model.
+                // Remote deliberately keeps Mount::sync unsupported.
+                sync: false,
                 pulse_guide: can("pulse_guide"),
                 set_guide_rate: can("set_guide_rate"),
                 set_site: can("set_site"),

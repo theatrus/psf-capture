@@ -32,6 +32,7 @@
 //! | `PUT /api/v1/autofocus/triggers` | Set that for one camera |
 //! | `GET /api/v1/targets?name=` | What a name may mean, the likeliest first |
 //! | `GET /api/v1/survey` | Current or last pointing survey |
+//! | `GET /api/v1/survey/model` | Refit a completed survey without changing it |
 //! | `POST /api/v1/survey/check` | Preview the grid without moving |
 //! | `POST /api/v1/survey` | Start or stop the reviewed survey |
 //! | `GET /api/v1/polar` | Current or last polar alignment |
@@ -497,6 +498,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/targets", get(targets))
         .route("/polar", get(polar).post(change_polar))
         .route("/survey/check", post(check_survey))
+        .route("/survey/model", get(survey_model))
         .route("/survey", get(survey).post(change_survey))
         .route("/centering", get(centering).post(start_centering))
         .route("/centering/cancel", post(cancel_centering))
@@ -1242,6 +1244,45 @@ async fn targets(
 
 async fn survey(State(s): State<AppState>) -> ApiResponse<Option<capture_types::PointingSurvey>> {
     ok(s.pointing.survey())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelQuery {
+    id: String,
+    #[serde(default)]
+    exclude: String,
+}
+
+async fn survey_model(
+    State(s): State<AppState>,
+    query: Result<Query<ModelQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<capture_types::SurveyReview> {
+    let Query(q) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let survey = s
+        .pointing
+        .survey()
+        .filter(|r| r.id == q.id && matches!(r.stage, capture_types::SurveyStage::Done {}))
+        .ok_or_else(|| ApiError::NotFound("Check the completed survey".into()))?;
+    let mut exclude = Vec::new();
+    if !q.exclude.is_empty() {
+        for token in q.exclude.split(',') {
+            let field = token
+                .parse::<u8>()
+                .map_err(|_| ApiError::BadRequest("Check field numbers".into()))?;
+            if !(1..=12).contains(&field)
+                || exclude.contains(&field)
+                || survey
+                    .points
+                    .get(usize::from(field) - 1)
+                    .is_none_or(|p| p.sample.is_none())
+            {
+                return Err(ApiError::BadRequest("Select a solved field once".into()));
+            }
+            exclude.push(field);
+        }
+    }
+    Ok(ok(capture_pointing::check_model(&survey, &exclude)))
 }
 
 async fn check_survey(

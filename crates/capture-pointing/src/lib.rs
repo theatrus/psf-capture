@@ -31,6 +31,8 @@ mod motion;
 mod polar;
 mod survey;
 
+pub use survey::model::check_model;
+
 /// What holds the devices, as others are told.
 pub const NAME: &str = "Centring";
 

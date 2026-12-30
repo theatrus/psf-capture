@@ -167,6 +167,13 @@ async fn with_motor(
     truth: impl Fn(Place, u64) -> Result<Place, String> + Send + Sync + 'static,
     travel: Option<RotatorTravel>,
 ) -> Bench {
+    with_camera(truth, travel, SimCamera::new(64, 48)).await
+}
+async fn with_camera(
+    truth: impl Fn(Place, u64) -> Result<Place, String> + Send + Sync + 'static,
+    travel: Option<RotatorTravel>,
+    camera: SimCamera,
+) -> Bench {
     let truth: Truth = Arc::new(truth);
     let told = Arc::new(Mutex::new(Told {
         clock: None,
@@ -208,7 +215,7 @@ async fn with_motor(
     }));
     let wheel = SimFilterWheel::new(["L", "Ha"]).with_slot_time(Duration::from_millis(1));
     let devices: [(&str, Box<dyn Driver>); 4] = [
-        ("camera", Box::new(SimCamera::new(64, 48))),
+        ("camera", Box::new(camera)),
         ("wheel", Box::new(wheel)),
         ("mount", Box::new(mount)),
         ("other", Box::new(SimCamera::new(64, 48))),
@@ -801,14 +808,18 @@ async fn survey_until(b: &Bench, check: impl Fn(&PointingSurvey) -> bool) -> Poi
 
 #[tokio::test]
 async fn survey_visits_only_previewed_fields_and_reports_usable_solves_after_restart() {
-    let b = bench(|says, seq| {
-        if seq == 2 {
-            return Err("Cloud".into());
-        }
-        let now = capture_device::frame::now_ms();
-        let (ra, dec) = capture_astro::apparent(says, now);
-        Ok(j2000(ra, dec + 45. / 3600., now))
-    })
+    let b = with_camera(
+        |says, seq| {
+            if seq == 2 {
+                return Err("Cloud".into());
+            }
+            let now = capture_device::frame::now_ms();
+            let (ra, dec) = capture_astro::apparent(says, now);
+            Ok(j2000(ra, dec + 45. / 3600., now))
+        },
+        None,
+        SimCamera::new(64, 48).in_real_time(),
+    )
     .await;
     survey_ready(&b, false, 23., PierSide::West).await;
     let stale = preview(&b).unwrap();
@@ -833,6 +844,16 @@ async fn survey_visits_only_previewed_fields_and_reports_usable_solves_after_res
     let done = survey_until(&b, |s| !s.stage.active()).await;
     assert_eq!(done.stage, SurveyStage::Done {});
     assert_eq!(done.points[1].problem.as_deref(), Some("Cloud"));
+    assert!(done.equipment.is_some());
+    let review = done.review.as_ref().unwrap();
+    assert!(!review.used.contains(&2));
+    let checked = review
+        .candidate
+        .as_ref()
+        .unwrap_or_else(|| panic!("{review:?}"));
+    assert!((checked.raw_rms_arcsec - 45.).abs() < 0.1);
+    assert!(checked.test_rms_arcsec < 0.1);
+    assert_eq!(checked.predictions.len(), allowed.len() - 1);
     assert_eq!(b.told.lock().unwrap().slews, allowed);
     let stats = done.stats.as_ref().unwrap();
     assert_eq!(stats.used as usize, allowed.len() - 1);
@@ -850,9 +871,68 @@ async fn survey_visits_only_previewed_fields_and_reports_usable_solves_after_res
     assert!(b.rig.get("camera").unwrap().summary().held_by.is_none());
     let read = Pointing::new(b.rig.clone()).survey().unwrap();
     assert_eq!(read.id, done.id);
-    assert_eq!(read.stats.unwrap().used, stats.used);
+    assert_eq!(read.stats.as_ref().unwrap().used, stats.used);
+    verify_model_review(&read);
     assert_eq!(b.slews(), allowed.len());
     b.rig.shutdown(Duration::from_secs(5));
+}
+
+fn verify_model_review(done: &PointingSurvey) {
+    use capture_pointing::check_model;
+    let review = check_model(done, &[]);
+    assert!(review.issues.is_empty(), "{review:?}");
+    let baseline = review.candidate.unwrap();
+    let saved = done.review.as_ref().unwrap().candidate.as_ref().unwrap();
+    assert!((baseline.test_rms_arcsec - saved.test_rms_arcsec).abs() < 1e-5);
+    for invalid in [vec![0], vec![13], vec![1, 1], vec![2], vec![1, 3, 5, 6, 7]] {
+        assert!(check_model(done, &invalid).candidate.is_none());
+    }
+    let mut bad = done.clone();
+    bad.points[0].sample.as_mut().unwrap().reference = None;
+    assert!(check_model(&bad, &[]).candidate.is_none());
+    bad = done.clone();
+    bad.points[0].path.as_mut().unwrap().lowest_deg = 0.;
+    assert!(check_model(&bad, &[]).candidate.is_none());
+    bad = done.clone();
+    bad.points[0].sample.as_mut().unwrap().midpoint_ms += 2;
+    assert!(check_model(&bad, &[]).candidate.is_none());
+    bad = done.clone();
+    let sample = bad.points[0].sample.as_mut().unwrap();
+    sample.reference.as_mut().unwrap().pier_side = Some(PierSide::East);
+    assert!(check_model(&bad, &[]).candidate.is_none());
+    // Cached residuals can be edited. Rebuild them from mount readings
+    // and solves. Here the apparent position changes by 80 arcseconds.
+    bad = done.clone();
+    let sample = bad.points[5].sample.as_mut().unwrap();
+    let r = sample.reference.as_mut().unwrap();
+    r.apparent_dec_degrees += 80. / 3600.;
+    let (ra, dec) = capture_astro::j2000(
+        r.apparent_ra_hours,
+        r.apparent_dec_degrees,
+        sample.midpoint_ms,
+    );
+    sample.solution.ra_hours = ra / 15.;
+    sample.solution.dec_degrees = dec;
+    let review = check_model(&bad, &[]);
+    let error = review.candidate.unwrap();
+    let prediction = error.predictions.iter().find(|p| p.field == 6).unwrap();
+    assert!((prediction.residual_arcsec - 80.).abs() < 0.1);
+    assert!(prediction.outlier, "{error:?}");
+    assert!(review.used.contains(&6));
+    let refit = check_model(&bad, &[6]);
+    assert!(!refit.used.contains(&6));
+    assert!(refit.candidate.unwrap().test_rms_arcsec < 0.1);
+    assert_eq!(done.points.len(), bad.points.len());
+    // Offset the reported mount position, keeping the original requested
+    // position and solved coordinates. The check must change accordingly.
+    let mut shifted = done.clone();
+    for p in &mut shifted.points {
+        if let Some(r) = p.sample.as_mut().and_then(|s| s.reference.as_mut()) {
+            r.mount_dec_degrees += 15. / 3600.;
+        }
+    }
+    let measured = check_model(&shifted, &[]).candidate.unwrap();
+    assert!((measured.raw_rms_arcsec - 30.).abs() < 0.1);
 }
 
 #[tokio::test]
@@ -912,7 +992,11 @@ async fn survey_gives_up_after_two_misses_and_never_replays_an_incomplete_journa
             survey: Box::new(start),
         })
         .unwrap();
+    let last = b.rig.journal().last_of("pointing_survey").unwrap().unwrap();
     let restored = Pointing::new(b.rig.clone()).survey().unwrap();
+    let lost = restored.interrupted.as_ref().unwrap();
+    assert_eq!(lost.at_ms, last.at_ms);
+    assert!(matches!(lost.stage, SurveyStage::Slewing { .. }));
     assert!(matches!(restored.stage,SurveyStage::Failed{reason} if reason.contains("restart")));
     assert_eq!(b.slews(), 2);
     b.rig.shutdown(Duration::from_secs(5));

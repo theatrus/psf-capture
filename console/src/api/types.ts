@@ -1047,13 +1047,57 @@ export type SurveyCommand = { "action": "start", id: string, } | { "action": "st
 
 export type SurveyStage = { "stage": "preview", } | { "stage": "slewing", point: number, } | { "stage": "solving", point: number, } | { "stage": "done", } | { "stage": "stopped", } | { "stage": "failed", reason: string, };
 
-export type SurveySample = { sequence: number, midpoint_ms: number, hour_angle: number, solution: PlateSolution,
+/**
+ * Last durable survey stage before an unplanned process exit.
+ */
+export type SurveyInterruption = { at_ms: number, stage: SurveyStage, };
+
+/**
+ * The instruments in use at the start of this survey. No driver addresses.
+ */
+export type SurveyEquipment = { camera_name: string, camera_backend: Backend, camera_model: string | null, mount_name: string, mount_backend: Backend, mount_model: string | null, };
+
+/**
+ * Clearance sampled along the nominal route immediately before dispatch.
+ */
+export type SurveyPath = { checked_ms: number, from_ra_hours: number, from_dec_degrees: number, samples: number, lowest_deg: number, highest_deg: number, };
+
+/**
+ * A reported position is distinct from a requested target and raw encoders.
+ */
+export type SurveyReference = { started_ms: number, exposure_seconds: number, observed_ms: number, mount_ra_hours: number, mount_dec_degrees: number, position: PositionState, pier_side: PierSide | null,
+/**
+ * Local sidereal time at the exposure midpoint on the survey clock.
+ */
+sidereal_hours: number,
+/**
+ * Apparent coordinates of the plate solution at that same instant.
+ */
+apparent_ra_hours: number, apparent_dec_degrees: number, };
+
+/**
+ * Independent prediction for one field, trained on the other fields.
+ */
+export type SurveyPrediction = { field: number, error_arcsec: number, residual_arcsec: number, outlier: boolean, };
+
+export type SurveyCandidate = { predictions: Array<SurveyPrediction>, raw_rms_arcsec: number, test_rms_arcsec: number, fit: SurveyFit,
+/**
+ * IH, ID, CH, NP, MA and ME in arcseconds. Diagnostic only.
+ */
+terms_arcsec: [number, number, number, number, number, number], ha_span_hours: number, dec_span_degrees: number, threshold_arcsec: number, };
+
+/**
+ * No mount write is implied by a successful check.
+ */
+export type SurveyReview = { used: Array<number>, excluded: Array<number>, issues: Array<string>, candidate: SurveyCandidate | null, };
+
+export type SurveySample = { reference?: SurveyReference, sequence: number, midpoint_ms: number, hour_angle: number, solution: PlateSolution,
 /**
  * Signed tangent-plane offsets from the commanded apparent position.
  */
 west_arcsec: number, north_arcsec: number, separation_arcsec: number, };
 
-export type SurveyPoint = {
+export type SurveyPoint = { path?: SurveyPath,
 /**
  * The exact apparent coordinates approved for this slew.
  */
@@ -1075,7 +1119,7 @@ export type SurveyFit = { cone_arcsec: number, cone_sigma_arcsec: number, polar_
 
 export type SurveyStats = { used: number, median_arcsec: number, rms_arcsec: number, worst_arcsec: number, mean_west_arcsec: number, mean_north_arcsec: number, fit: SurveyFit | null, };
 
-export type PointingSurvey = { id: string, request: SurveyRequest, mount: DeviceId, pier_side: PierSide | null, previewed_at_ms: number, expires_at_ms: number, started_at_ms: number | null, ended_at_ms: number | null, stage: SurveyStage, points: Array<SurveyPoint>, stats: SurveyStats | null, };
+export type PointingSurvey = { interrupted?: SurveyInterruption, equipment?: SurveyEquipment, review?: SurveyReview, id: string, request: SurveyRequest, mount: DeviceId, pier_side: PierSide | null, previewed_at_ms: number, expires_at_ms: number, started_at_ms: number | null, ended_at_ms: number | null, stage: SurveyStage, points: Array<SurveyPoint>, stats: SurveyStats | null, };
 
 /**
  * A request to have a camera's mount centre a target in its frames.

@@ -1,4 +1,4 @@
-"""Kill an isolated simulator in mid-light and check restart evidence."""
+"""Kill isolated simulators during a light and a survey. Check restart evidence."""
 from argparse import ArgumentParser
 from contextlib import closing, contextmanager
 import json
@@ -58,7 +58,7 @@ class Rig:
             return False
 
     @contextmanager
-    def daemon(self):
+    def daemon(self, *, survey_site=None):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -66,6 +66,8 @@ class Rig:
         self.url = "http://" + address
         args = [self.binary, "run", "--simulate", "--listen", address,
                 "--data-dir", self.home, "--catalogs", self.home, "--quit-file", self.quit]
+        if survey_site is not None:
+            args.extend(["--regain-mount", "10micron", "--mount-simulate", "--site", survey_site])
         env = os.environ.copy()
         env.pop("PSF_CAPTURE_TOKEN", None)
         with (self.home / "server.log").open("ab") as log:
@@ -256,6 +258,54 @@ def test(rig):
         print("Clock rollback held the rig without any automatic command", flush=True)
 
 
+def test_survey(rig):
+    # A simulated 10Micron and a fictitious site near local midnight.
+    longitude = (180 - (time.time() % 86400) / 240 + 360) % 360 - 180
+    site = f"40,{longitude}"
+
+    def device(name):
+        return next(d for d in rig.call("/devices") if d["id"] == name)
+
+    def commands():
+        return rig.rows("""SELECT seq,device,json_extract(record,'$.command.command')
+                           FROM journal WHERE kind='command_issued'
+                           AND json_extract(record,'$.command.command') IN ('slew','expose')
+                           ORDER BY seq""")
+
+    with rig.daemon(survey_site=site):
+        mount = until(lambda: device("mount")["state"], "simulated mount connection")
+        assert "GM1000HPS" in mount["model"]
+        if mount["parked"]:
+            rig.call("/devices/mount/commands", {"command": "unpark"})
+        rig.call("/devices/mount/commands", {"command": "tracking", "enabled": True})
+        rig.call("/devices/mount/commands", {"command": "slew", "ra_hours": 8, "dec_degrees": 40})
+
+        def settled():
+            at = device("mount")["state"]
+            return at["tracking"] and not at["slewing"] and abs(at["ra_hours"] - 8) < 0.01
+
+        until(settled, "first slew")
+        grid = rig.call("/survey/check", {"camera": "main-camera", "seconds": 10})
+        rig.call("/survey", {"action": "start", "id": grid["id"]})
+        until(lambda: (device("main-camera").get("running") or {}).get("command") == "expose",
+              "survey exposure", 45)
+        stage = rig.call("/survey")["stage"]
+        assert stage == {"stage": "solving", "point": 1}, stage
+        rig.crash()
+        at = rig.rows("SELECT at_ms FROM journal WHERE kind='pointing_survey' ORDER BY seq DESC LIMIT 1")[0][0]
+        before = commands()
+        assert [c[-1] for c in before] == ["slew", "slew", "expose"], before
+    with rig.daemon(survey_site=site):
+        until(lambda: rig.call("/recovery")["phase"] != "checking", "equipment checks", 45)
+        report = rig.call("/survey")
+        assert report["id"] == grid["id"] and report["stage"]["stage"] == "failed", report["stage"]
+        assert report["interrupted"] == {"stage": stage, "at_ms": at}
+        assert report["points"][0]["path"]["lowest_deg"] >= 15
+        assert not report.get("review") and not report["points"][0].get("sample")
+        assert commands() == before
+        print("Recovered the first 10Micron survey field and time without replay", flush=True)
+
+
 if __name__ == "__main__":
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("--binary", type=Path, required=True)
@@ -263,3 +313,4 @@ if __name__ == "__main__":
     target = Path(__file__).resolve().parents[1] / "target"
     target.mkdir(exist_ok=True)
     test(Rig(target, args.binary.resolve()))
+    test_survey(Rig(target, args.binary.resolve()))

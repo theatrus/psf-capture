@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
     let mut fields = vec![];
     match mode {
         "survey" => {
-            // The iOptron simulator starts at LST 6h. Cover the reviewed
+            // The Regain mount simulators start at LST 6h. Cover the reviewed
             // eastern half of the sky at 40 N, including the 3' Dec offset.
             for dec in [8_f64, 40., 72.] {
                 for ra in [105., 126., 147., 165.] {

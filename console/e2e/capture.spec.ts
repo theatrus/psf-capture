@@ -1179,10 +1179,42 @@ test('preview a pointing survey and measure the simulated sky', async ({ page, r
   await page.locator('.survey-point summary').first().click();
   await expect(page.getByText(/stars · .*″ RMS/).first()).toBeVisible();
   await fits();
+  const review = report.review;
+  expect(report.equipment.mount_model).toMatch(/GM1000HPS/);
+  expect(review.used).toHaveLength(12);
+  expect(review.candidate.predictions).toHaveLength(12);
+  expect(review.candidate.test_rms_arcsec).toBeLessThan(30);
+  expect(report.points[0].sample.reference.pier_side).toBe(report.pier_side);
+  expect(report.points[0].path.lowest_deg).toBeGreaterThanOrEqual(15);
+  expect((await request.get(api + '/survey/model?id=old')).status()).toBe(404);
+  expect((await request.get(api + '/survey/model?id=' + report.id + '&exclude=1,1')).status()).toBe(400);
+  await page.getByText('Model check', { exact: true }).click();
+  await expect(page.getByText('12 used · 0 excluded')).toBeVisible();
+  await fits();
+  await button('Exclude field 1').click();
+  await expect(page.getByText('11 used · 1 excluded')).toBeVisible();
+  await expect(button('Restore field 1')).toBeEnabled();
+  await fits();
+  expect((await last()).review.used).toHaveLength(12);
   const download = page.waitForEvent('download');
   await button('Export').click();
   const file = await (await download).path();
-  expect(JSON.parse(await readFile(file, 'utf8')).id).toBe(report.id);
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  expect(saved.id).toBe(report.id);
+  expect(saved.points).toHaveLength(12);
+  expect(saved.review.excluded).toEqual([1]);
+  const replay = (args: string[]) => spawnSync(captureExecutable(), ['model-check', file, ...args], {
+    encoding: 'utf8', windowsHide: true,
+  });
+  const copy = replay([]);
+  expect(copy.status, copy.stderr).toBe(0);
+  expect(JSON.parse(copy.stdout).review.candidate.test_rms_arcsec)
+    .toBeCloseTo(saved.review.candidate.test_rms_arcsec, 4);
+  expect(JSON.parse(replay(['--all']).stdout).review.used).toHaveLength(12);
+  expect(replay(['--exclude', '1,2,3,4,5,6']).status).toBe(1);
+  await button('Restore field 1').click();
+  await expect(page.getByText('12 used · 0 excluded')).toBeVisible();
+  await fits();
 });
 
 test('hold a light at the HFR limit and verify focus while paused', async ({ page, simulator }) => {

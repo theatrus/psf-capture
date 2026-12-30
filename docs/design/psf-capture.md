@@ -507,7 +507,7 @@ custom tracking rates, stall reporting, power on and off.
 - Firmware differences need a table: a pier-side query reversed in the
   southern hemisphere on older firmware, and a tracking-rate reply that
   differs from the document on 3.1.16.
-- **Model building** is a commissioning run. It starts a new alignment,
+- **Model building** is a commissioning run. Capture currently tests a candidate offline. The proposed mount transaction starts a new alignment,
   adds each point (the mount's coordinates and pier side, the solved
   coordinates, the sidereal time), finishes, and reads back the model's
   RMS error, polar error and each point's error. It can drop the worst
@@ -1995,7 +1995,7 @@ results. Each is an operation, so it is journaled and repeatable.
 | Pointing | [Pointing survey](../pointing-survey.md) checks a 12-field grid, measures pointing offsets with Seiza, and estimates cone and polar error. |
 | Flip rehearsal | A meridian flip forced now, with recenter and guider recovery. |
 | Mount drill | Pull the mount's cable, then cycle its power. Motion is blocked, the position is marked suspect, and recovery returns to the planned target. |
-| Pointing model (10Micron) | Builds and saves a model in the mount from solves across the sky, and records its RMS and polar error. |
+| Pointing model (10Micron) | [Model check](../pointing-survey.md#model-check) records reported and solved positions, timing, pier side and route. The console and CLI test an offline fit. Mount upload, backup and restore are pending [#97](https://github.com/theatrus/psf-capture/issues/97). |
 | Guider | Calibration with its checks, then a dither and settle with measured settle time. |
 | Guiding assistant | With corrections off, the star's fast motion, the drift in each axis and the Dec backlash, and from them recommended settings. Ported from PHD2's Guiding Assistant. |
 | Safety drill | Trip each safety source and confirm the response, without waiting for weather. |
@@ -2976,7 +2976,7 @@ PSF Guard grades and counts.
   weather and [attended power switches](../power.md).
 - The watchdog and emergency routine, with each mount driver's
   stand-alone stop.
-- The 10Micron pointing model run.
+- The [10Micron model check](../pointing-survey.md#model-check). Hardware writes require verified backup and restore.
 - Start at sign-in for Windows rigs with COM drivers, and updates. The
   installers for Windows, systemd and launchd are built.
 - Alerts, disk retention.

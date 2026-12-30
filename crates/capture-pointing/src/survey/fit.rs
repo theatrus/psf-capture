@@ -21,6 +21,7 @@ pub(super) fn sample(
     let north = sin_s * cos_d - cos_s * sin_d * cos_h;
     let scale = separation_arcsec / west.hypot(north).max(f64::EPSILON);
     SurveySample {
+        reference: None,
         sequence,
         midpoint_ms,
         hour_angle,
@@ -55,11 +56,28 @@ pub(super) fn stats(points: &[SurveyPoint]) -> Option<SurveyStats> {
         worst_arcsec: errors[n - 1],
         mean_west_arcsec: mean(|s| s.west_arcsec),
         mean_north_arcsec: mean(|s| s.north_arcsec),
-        fit: fit(&rows),
+        fit: solve(&rows).map(|s| s.0),
     })
 }
 
-fn fit(rows: &[(f64, &SurveySample)]) -> Option<SurveyFit> {
+// Columns IH, ID, CH, NP, MA, ME in the tangent plane. Project
+// the hour angle equation by cos dec to obtain the west component.
+fn design(dec: f64, ha: f64) -> [[f64; 6]; 2] {
+    let (sh, ch) = (ha * 15.).to_radians().sin_cos();
+    let (sd, cd) = dec.to_radians().sin_cos();
+    [
+        [cd, 0., 1., sd, -ch * sd, sh * sd],
+        [0., 1., 0., 0., sh, ch],
+    ]
+}
+
+pub(super) fn residual(terms: [f64; 6], dec: f64, s: &SurveySample) -> f64 {
+    let [west, north] = design(dec, s.hour_angle)
+        .map(|row| row.into_iter().zip(terms).map(|(a, b)| a * b).sum::<f64>());
+    (s.west_arcsec - west).hypot(s.north_arcsec - north)
+}
+
+pub(super) fn solve(rows: &[(f64, &SurveySample)]) -> Option<(SurveyFit, [f64; 6])> {
     // Minimum two observations per term. Large offsets invalidate the
     // small-angle approximation but still belong in the raw statistics.
     if rows.len() < 6 || rows.iter().any(|(_, s)| s.separation_arcsec > 3600.) {
@@ -68,14 +86,9 @@ fn fit(rows: &[(f64, &SurveySample)]) -> Option<SurveyFit> {
     let mut a = DMatrix::zeros(2 * rows.len(), 6);
     let mut b = DVector::zeros(a.nrows());
     for (i, (dec, sample)) in rows.iter().enumerate() {
-        let (sh, ch) = (sample.hour_angle * 15.).to_radians().sin_cos();
-        let (sd, cd) = dec.to_radians().sin_cos();
-        // Columns IH, ID, CH, NP, MA, ME. Work in the tangent plane
-        // (multiply the hour angle equation by cos dec).
-        a.row_mut(2 * i)
-            .copy_from_slice(&[cd, 0., 1., sd, -ch * sd, sh * sd]);
-        a.row_mut(2 * i + 1)
-            .copy_from_slice(&[0., 1., 0., 0., sh, ch]);
+        let [west, north] = design(*dec, sample.hour_angle);
+        a.row_mut(2 * i).copy_from_slice(&west);
+        a.row_mut(2 * i + 1).copy_from_slice(&north);
         b[2 * i] = sample.west_arcsec;
         b[2 * i + 1] = sample.north_arcsec;
     }
@@ -91,13 +104,16 @@ fn fit(rows: &[(f64, &SurveySample)]) -> Option<SurveyFit> {
     let rss = (a * &terms - b).norm_squared();
     let sigma = (rss / (2 * rows.len() - 6) as f64).sqrt();
     let uncertainty = |j| inverse.row(j).norm() * sigma;
-    Some(SurveyFit {
-        cone_arcsec: terms[2].abs(),
-        cone_sigma_arcsec: uncertainty(2),
-        polar_arcsec: terms[4].hypot(terms[5]),
-        polar_sigma_arcsec: uncertainty(4).hypot(uncertainty(5)),
-        residual_rms_arcsec: (rss / rows.len() as f64).sqrt(),
-    })
+    Some((
+        SurveyFit {
+            cone_arcsec: terms[2].abs(),
+            cone_sigma_arcsec: uncertainty(2),
+            polar_arcsec: terms[4].hypot(terms[5]),
+            polar_sigma_arcsec: uncertainty(4).hypot(uncertainty(5)),
+            residual_rms_arcsec: (rss / rows.len() as f64).sqrt(),
+        },
+        std::array::from_fn(|i| terms[i]),
+    ))
 }
 
 #[cfg(test)]
@@ -137,6 +153,7 @@ mod tests {
                 let west = -14. * cd + 51. + (27. - 30. * ch + 40. * sh) * sd;
                 let north = -12. + 30. * sh + 40. * ch;
                 points.push(SurveyPoint {
+                    path: None,
                     ra_hours: 1.,
                     dec_degrees: dec,
                     azimuth: 0.,
@@ -144,6 +161,7 @@ mod tests {
                     problem: None,
                     blocked: None,
                     sample: Some(SurveySample {
+                        reference: None,
                         sequence: 1,
                         midpoint_ms: 0,
                         hour_angle: hour,

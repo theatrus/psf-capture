@@ -776,8 +776,9 @@ matter. Review the latest result on **Mount** or `GET /api/v1/polar`.
 Track a clear field. Choose **Mount → Pointing survey → Preview grid**.
 Review the route and select **Start survey**. Follow the image and next
 slew on **Run**. **Stop survey** interrupts the work. The mount stays
-at the last position. [Read the report](docs/pointing-survey.md) before
-resuming a run.
+at the last position. Use [Model check](docs/pointing-survey.md#model-check)
+to test a fit, exclude a field or export the measurements. This leaves
+the mount's model intact. Read the report before resuming a run.
 
 Most mounts count their steps from where they stood when they were switched
 on. After a power cut away from home that count is wrong, and a slew could

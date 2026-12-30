@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { changeSurvey, previewSurvey } from '../api/client';
-import type { DeviceSummary, PointingSurvey, SurveyPoint, SurveyStats } from '../api/types';
+import { changeSurvey, previewSurvey, reviewSurvey } from '../api/client';
+import type { DeviceSummary, PointingSurvey, SurveyPoint, SurveyReview, SurveyStats } from '../api/types';
 import { saveJSON } from '../download';
 import { hms, surveyActive, surveyStatus } from '../format';
 import { useMayOperate, useRig } from '../hooks/useRig';
@@ -24,6 +24,7 @@ export function StopSurvey({ id }: { id: string }) {
 
 function Position({ p, n, active }: { p: SurveyPoint; n: number; active: boolean }) {
   const s = p.sample;
+  const r = s?.reference;
   const problem = p.blocked ?? p.problem;
   return <details className="survey-point" aria-current={active ? 'step' : undefined}>
     <summary>
@@ -34,6 +35,13 @@ function Position({ p, n, active }: { p: SurveyPoint; n: number; active: boolean
     <div>
       <span>RA {hms(p.ra_hours, 1)} · Dec {p.dec_degrees}°</span>
       {problem && <span className="attention">{problem}</span>}
+      {p.path && <span>Route {p.path.lowest_deg.toFixed(1)}–{p.path.highest_deg.toFixed(1)}°</span>}
+      {s && r && <>
+        <span>Mount {hms(r.mount_ra_hours, 1)} · {r.mount_dec_degrees.toFixed(4)}°</span>
+        <span>Sky {hms(r.apparent_ra_hours, 1)} · {r.apparent_dec_degrees.toFixed(4)}°</span>
+        <span>{new Date(s.midpoint_ms).toISOString().slice(11,23)} UTC · {r.pier_side ?? 'Unknown'} pier</span>
+        <span>LST {hms(r.sidereal_hours, 1)}</span>
+      </>}
       {s && <>
         <span>{offset(s.west_arcsec, s.north_arcsec)}</span>
         <span>{s.solution.matched_stars} stars · {seconds(s.solution.rms_arcsec)} RMS</span>
@@ -113,17 +121,80 @@ function Stats({ stats: s }: { stats: SurveyStats }) {
   </dl>;
 }
 
+function Model({ report, review, change }: {
+  report: PointingSurvey; review: SurveyReview; change: (next: SurveyReview) => void;
+}) {
+  const { sending, send, error } = useSend();
+  const { candidate: c, excluded, issues } = review;
+  const rig = report.equipment;
+  const refit = (fields: number[]) => void send(async () => change(await reviewSurvey(report.id, fields)));
+  return <details className="survey-model">
+    <summary>Model check</summary>
+    <div>
+      <strong>{rig?.mount_model ?? rig?.mount_name ?? report.mount}</strong>
+      <span>{rig?.camera_model ?? rig?.camera_name ?? report.request.camera} · {report.pier_side ?? 'Unknown'} pier</span>
+      <small>{rig?.mount_backend === 'simulator' ? 'Simulated mount' : 'Offline fit'} · No mount changes</small>
+      {c && <>
+        <dl className="survey-stats">
+          <div><dt>Before</dt><dd>{seconds(c.raw_rms_arcsec)} RMS</dd></div>
+          <div><dt>Predicted</dt><dd>{seconds(c.test_rms_arcsec)} RMS</dd></div>
+          <div><dt>Hour span</dt><dd>{c.ha_span_hours.toFixed(1)} h</dd></div>
+          <div><dt>Dec span</dt><dd>{c.dec_span_degrees.toFixed(1)}°</dd></div>
+        </dl>
+        <small>Each test omits one field. Review above {seconds(c.threshold_arcsec)}.</small>
+      </>}
+      {issues.length > 0 && <span role="status" className="attention">{issues.join(' · ')}</span>}
+      <div className="row">
+        <strong>{review.used.length} used · {excluded.length} excluded</strong>
+        {!!excluded.length && <button type="button" disabled={sending} onClick={() => refit([])}>Reset fit</button>}
+      </div>
+      {error && <span className="command-error" role="alert">{error}</span>}
+      <div className="model-fields" role="group" aria-label="Model fields">
+        <div><small>Field</small><small>Before</small><small>Test</small></div>
+        {report.points.map((p, i) => {
+          const field = i + 1;
+          const test = c?.predictions.find(t => t.field === field);
+          const out = excluded.includes(field);
+          const verb = out ? 'Restore' : 'Exclude';
+          return <div key={field} className={test?.outlier ? 'attention' : ''}>
+            <span>#{field}</span>
+            {test ? <>
+              <span>{seconds(test.error_arcsec)}</span>
+              <strong>{seconds(test.residual_arcsec)}{test.outlier && <small> Review</small>}</strong>
+            </> : <span className="model-skip">{out ? 'Excluded' : p.blocked ? 'Skip' : p.problem ? 'Miss' : 'No test'}</span>}
+            {p.sample && <button type="button" aria-label={verb + ' field ' + field} disabled={sending}
+              onClick={() => refit(out ? excluded.filter(n => n !== field) : [...excluded, field])}>{verb}</button>}
+          </div>;
+        })}
+      </div>
+    </div>
+  </details>;
+}
+
+function Interruption({ report }: { report: PointingSurvey }) {
+  const last = report.interrupted;
+  if (!last || !('point' in last.stage)) return null;
+  const n = last.stage.point;
+  const p = report.points[n - 1];
+  const step = p?.sample ? 'Solved' : p?.problem ? 'Missed' : last.stage.stage === 'solving' ? 'Solve' : 'Slew';
+  return <span className="attention">Last seen · {step} #{n} · {new Date(last.at_ms).toLocaleString()}</span>;
+}
+
 function Review({ report }: { report: PointingSurvey }) {
+  const [refit, setRefit] = useState<SurveyReview>();
+  const review = refit ?? report.review;
   const { now, next } = surveyStatus(report);
   const active = surveyActive(report);
   return <div className="polar">
     <div className="polar-status">
       <strong role="status">{now}{active && <> · Next {next}</>}</strong>
-      {!active && <button type="button" onClick={() => saveJSON('survey-' + report.started_at_ms, report)}>Export</button>}
+      {!active && <button type="button" onClick={() => saveJSON('survey-' + report.started_at_ms, { ...report, review })}>Export</button>}
     </div>
+    <Interruption report={report} />
     {report.stage.stage === 'failed' && <p className="command-error" role="alert">{report.stage.reason}</p>}
     {report.started_at_ms && <small>{new Date(report.started_at_ms).toLocaleString()} · {report.request.seconds} s</small>}
     {report.stats && <Stats stats={report.stats} />}
+    {!active && review && <Model report={report} review={review} change={setRefit} />}
     {active ? <Fields report={report} /> : <Grid report={report} />}
     <small>No sync · No return</small>
   </div>;
@@ -208,7 +279,7 @@ export function Survey({ cameras }: { cameras: DeviceSummary[] }) {
   return <details key={survey?.id ?? 'new'} className="panel controls" open={!!survey}>
     <summary>Pointing survey</summary>
     <div className="polar">
-      {survey && <Review report={survey} />}
+      {survey && <Review key={survey.id} report={survey} />}
       {mayOperate && !!supported.length && (survey ? <details><summary>New survey</summary>
         <Setup cameras={supported} />
       </details> : <Setup cameras={supported} />)}

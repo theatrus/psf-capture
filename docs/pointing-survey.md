@@ -60,6 +60,60 @@ the pseudoinverse, combining the two tilt uncertainties in quadrature.
 Atmospheric refraction, flexure, drift and existing mount corrections
 can affect these estimates. Use **Polar alignment** for knob directions.
 
+## Model check
+
+After a completed survey, open **Model check** on **Mount**. Start with
+the reported instrument, pier side and coverage. Expand a numbered row
+in the survey for the requested position, sampled route altitude range,
+mount reading, solved apparent position, UTC midpoint and sidereal time.
+The JSON includes the original J2000 solution and the observation times.
+
+- **Before** compares the sky with the reported mount position just before
+  the exposure. The survey's main **Error** column uses the requested
+  position instead. The two can differ when a slew stops short.
+- **Predicted** is the RMS error when each field is tested against a
+  six-term fit to the other fields on that pier side. A low training
+  residual alone can hide weak coverage. At least seven usable fields and
+  a well-conditioned fit for every test are required.
+- **Review** marks an error more than six median absolute deviations above
+  the median test error, with a minimum margin of 1″. It is a prompt to
+  check the measurement. Nothing is dropped automatically.
+- **Exclude** and **Restore** recalculate this view. **Reset fit** brings
+  back every solved field. **Export** keeps all observations and the
+  selected exclusions. The original report stays in the journal.
+
+Recheck a downloaded survey offline. The first form retains the exported
+selection. The others use an explicit list or every solved field.
+
+```sh
+psf-capture model-check survey.json
+psf-capture model-check survey.json --exclude 3,9
+psf-capture model-check survey.json --all --strict
+```
+
+The command rebuilds the offsets and fit from the observations. A missing
+fit fails. **Strict** also fails for flagged outliers or no improvement.
+A partial or legacy survey remains inspectable without inventing any
+missing measurements. A restart marks the interrupted field and stage
+with their last recorded time. Review tracking and position on the rig.
+Perform a fresh preview before starting another survey.
+
+### 10Micron
+
+This is an offline pointing diagnostic. It cannot measure the result of
+loading a model. The mount reports a position with its existing corrections.
+The survey uses its own sidereal clock and never requests raw encoder
+coordinates, sends a sync, changes the site or writes an alignment.
+
+The pinned [Regain driver](https://github.com/pulsarfab/regain/tree/dc3095d/crates/regain-10micron)
+uses `:Ginfo#` for status and expects firmware 2.14.9 or newer. It exposes
+no model transaction. A vendor model is specific to its instrument, as
+described in [10Micron's technology notes](https://www.10micron.com/our-technology).
+Hardware uploads remain disabled pending the applicable [firmware and
+protocol documentation](https://www.10micron.com/downloads), a supported
+command path and verified backup and restore in
+[#97](https://github.com/theatrus/psf-capture/issues/97).
+
 ## API
 
 - `POST /api/v1/survey/check` with `{"camera":"main","seconds":2}`
@@ -68,15 +122,17 @@ can affect these estimates. Use **Polar alignment** for knob directions.
   starts the reviewed positions. Use `"stop"` with the same ID to interrupt.
 - `GET /api/v1/survey` returns the latest started survey. The journal keeps
   the initial report, each measurement and the terminal result.
-- MCP offers `preview_survey`, `pointing_survey` and `get_activity` with
+- `GET /api/v1/survey/model?id=<survey id>&exclude=3,9` runs a temporary
+  check on the last completed survey. The exclusion list is optional.
+- MCP offers `check_model`, `preview_survey`, `pointing_survey` and `get_activity` with
   `survey`. Live updates use `pointing_survey`.
 
 ## Validation
 
-The simulated iOptron starts at 6h sidereal time. The browser fixture
+The simulated GM1000HPS and iOptron start at 6h sidereal time. The browser fixture
 builds 12 synthetic fields with Seiza and measures the simulator's 180″
 north error, drift and 6″ periodic motion. Rust tests exercise the 0h
-wrap, a 45″ offset, partial results, missing solves, route changes and
+wrap, a 45″ offset, an 80″ outlier, partial results, missing solves, route changes and
 stopping during a slew. A separate six-term test recovers injected 51″
 collimation and 50″ polar error. Field verification remains in
 [issue 32](https://github.com/theatrus/psf-capture/issues/32).

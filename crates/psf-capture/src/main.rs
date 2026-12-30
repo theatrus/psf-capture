@@ -121,6 +121,19 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Check a pointing model offline from an exported survey. Prints JSON.
+    ModelCheck {
+        survey: PathBuf,
+        /// Omit solved field numbers from this fit only. Repeat or separate with commas.
+        #[arg(long, value_delimiter = ',')]
+        exclude: Vec<u8>,
+        /// Include all solved fields, ignoring the exported exclusion list.
+        #[arg(long, conflicts_with = "exclude")]
+        all: bool,
+        /// Fail if coverage, readings or validation need review.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Compare alternating Capture and PHD2 blocks from a JSON schedule.
     CompareGuide {
         schedule: PathBuf,
@@ -1002,6 +1015,7 @@ fn main() -> Result<()> {
         | Command::RecordGuide { .. }
         | Command::ReplayStars { .. }
         | Command::ReplayGuide { .. }
+        | Command::ModelCheck { .. }
         | Command::CompareGuide { .. }
         | Command::ReplayFocus { .. }
         | Command::Op(_)
@@ -1060,6 +1074,43 @@ fn main() -> Result<()> {
             anyhow::ensure!(
                 !strict || report.matches(),
                 "Guide stars differ or could not be verified"
+            );
+            Ok(())
+        }
+        Command::ModelCheck {
+            survey,
+            all,
+            exclude,
+            strict,
+        } => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            std::fs::File::open(survey)?
+                .take(1_048_577)
+                .read_to_end(&mut input)?;
+            anyhow::ensure!(
+                input.len() <= 1_048_576,
+                "Expected a single survey up to 1 MiB"
+            );
+            let survey: capture_types::PointingSurvey =
+                serde_json::from_slice(&input).context("Read an exported pointing survey")?;
+            let fields = if !all && exclude.is_empty() {
+                survey.review.as_ref().map_or(&[][..], |r| &r.excluded)
+            } else {
+                &exclude
+            };
+            let review = capture_pointing::check_model(&survey, fields);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "survey":survey.id, "mount":survey.mount, "camera":survey.request.camera,
+                    "pier_side":survey.pier_side, "equipment":survey.equipment, "review":review
+                }))?
+            );
+            anyhow::ensure!(review.candidate.is_some(), "Cannot fit this survey");
+            anyhow::ensure!(
+                !strict || review.issues.is_empty(),
+                "Review the model before using the results"
             );
             Ok(())
         }

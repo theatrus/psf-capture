@@ -2747,6 +2747,29 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
 .survey-stats dd { text-align: left; margin: .15rem 0 0; font-weight: 600; }
 .survey-wide { grid-column: 1 / -1; }
 
+.survey-model,
+.model-fields { min-width: 0; width: 100%; }
+.survey-model > summary { cursor: pointer; padding: .7rem 0; font-weight: 600; }
+.survey-model > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45rem;
+  overflow-wrap: anywhere;
+}
+.survey-model .row { align-items: center; justify-content: space-between; }
+.model-fields > div {
+  display: grid;
+  grid-template-columns: minmax(2.3rem,.8fr) 1fr 1fr 5rem;
+  align-items: center;
+  gap: .35rem;
+  border-bottom: 1px solid var(--color-row-divider);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+  padding: .25rem 0;
+}
+.model-fields button { padding-inline: .3rem; }
+.model-skip { grid-column: 2 / 4; color: var(--color-text-muted); }
+
 .driver-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
