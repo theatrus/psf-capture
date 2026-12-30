@@ -14,11 +14,13 @@
 //! instead, and the roof closed over it. That does not wait if the daemon
 //! died while it was closing the roof itself.
 //!
-//! The daemon holds `daemon.lock` in the data folder for as long as it
-//! lives, so that anyone can tell. The watchdog holds `watchdog.lock` while
-//! it has the mount, and a daemon that starts waits for that.
+//! `daemon.lock` gives one process the folder. It says nothing about
+//! equipment. The watchdog holds `armed.lock` from its first heartbeat
+//! through its first stop or emergency closure. Startup and watchdog
+//! commands exclude each other via `watchdog.lock`. Only a checked-in
+//! replacement holds the supervision lock for this particular mount.
 
-use crate::equipment::{self, RigSetup};
+use crate::equipment;
 use anyhow::{Context, Result, bail};
 mod mount;
 use capture_safety::{Emergency, Roof, RoofPace, Safety};
@@ -28,15 +30,14 @@ use capture_types::{DeviceId, JournalRecord, MountMotion, MountSetup, RoofState,
 use mount::Recovery;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Notify;
+use tokio::sync::oneshot;
 
 /// How often the daemon says that it lives.
 const BEAT: Duration = Duration::from_secs(2);
@@ -86,20 +87,22 @@ enum Word {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Charge {
     mount: MountSetup,
+    journal: String,
     /// Every roof, if one of them may be closed.
     roofs: Vec<SafetySource>,
     /// The daemon is closing it right now.
     at_once: bool,
 }
 
-/// The safety of the rig that the daemon has now, which is another one after
-/// each change of its equipment.
-pub type SafetyNow = Arc<Mutex<Option<Safety>>>;
-
 fn lock_file(folder: &Path, name: &str) -> Result<File> {
     let path = folder.join(name);
     let mut options = File::options();
-    let file = options.create(true).truncate(false).write(true).open(&path);
+    let file = options
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path);
     file.with_context(|| format!("Could not open {}", path.display()))
 }
 
@@ -116,37 +119,68 @@ fn lock_within(file: &File, limit: Duration) -> Result<bool> {
     }
 }
 
-/// The heartbeat pipe can close before the dying process releases its lock.
-/// Give it one tick from the loss of contact. A free lock answers at once,
-/// and later checks during parking and roof closure never wait again.
-fn daemon_is_back(folder: &Path, gone: Instant) -> Result<bool> {
-    let daemon = lock_file(folder, "daemon.lock")?;
-    let grace = TICK.saturating_sub(gone.elapsed());
-    Ok(!lock_within(&daemon, grace)?)
+/// A shared probe cannot be confused with another watchdog checking
+/// the same endpoint. Only the supervising daemon takes an exclusive lock.
+fn supervision(folder: &Path, mount: &MountSetup) -> Result<File> {
+    let key = capture_device::Rig::mount_fingerprint(&equipment::mount_profile(mount)?);
+    lock_file(folder, &format!("supervised-{key}.lock"))
+}
+
+fn daemon_is_back(folder: &Path, mount: &MountSetup) -> Result<bool> {
+    match supervision(folder, mount)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e).context("Could not check mount supervision"),
+    }
 }
 
 /// The daemon's claim on its data folder, which ends with its process.
 pub struct Claim(#[expect(dead_code, reason = "it is held, not read")] File);
 
-/// Claims the folder for this daemon, once a watchdog has let go of the
-/// mount.
 pub fn claim(folder: &Path) -> Result<Claim> {
     let daemon = lock_file(folder, "daemon.lock")?;
-    // a watchdog tries this lock for a moment, to see whether anyone has it
     if !lock_within(&daemon, Duration::from_secs(2))? {
         bail!(
             "Another psf-capture uses {}. Stop it first, or give this one its own --data-dir",
             folder.display()
         );
     }
-    let watchdog = lock_file(folder, "watchdog.lock")?;
-    if !lock_within(&watchdog, Duration::ZERO)? {
-        tracing::info!("the last daemon's watchdog still sees to the mount, or closes the roof");
-        if !lock_within(&watchdog, LET_GO)? {
-            tracing::warn!("the watchdog does not let go of the mount");
-        }
-    }
     Ok(Claim(daemon))
+}
+
+/// Keep this until a real mount has a confirmed replacement watchdog, or
+/// until we know this setup has no mount. A timeout grants no authority.
+pub fn handoff(folder: &Path) -> Result<File> {
+    handoff_within(folder, LET_GO)
+}
+
+fn handoff_within(folder: &Path, limit: Duration) -> Result<File> {
+    let start = Instant::now();
+    let armed = lock_file(folder, "armed.lock")?;
+    let watchdog = lock_file(folder, "watchdog.lock")?;
+    if !lock_within(&armed, limit)?
+        || !lock_within(&watchdog, limit.saturating_sub(start.elapsed()))?
+    {
+        bail!(
+            "The previous watchdog still has the mount. Check the mount and roof before restarting"
+        );
+    }
+    Ok(watchdog)
+}
+
+/// One task per built rig. Dropping the sender on an error is a lost
+/// daemon. Only an explicit finish after driver shutdown can disarm it.
+pub struct Guard {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<bool>>,
+}
+
+impl Guard {
+    /// True when the watchdog must finish a closure after shutdown.
+    pub async fn finish(self) -> Result<bool> {
+        let _ = self.stop.send(());
+        self.task.await?
+    }
 }
 
 /// The daemon's end: keeps a watchdog and tells it that the daemon lives.
@@ -169,67 +203,95 @@ impl Keeper {
         }
     }
 
-    /// Keeps watch until `stop`. It is a task beside the rest of the
-    /// daemon's, so that its word shows that those run too.
-    pub async fn keep(mut self, equipment: Arc<RigSetup>, safety: SafetyNow, stop: Arc<Notify>) {
-        let mut beat = tokio::time::interval(BEAT);
-        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let charge = || {
-            let mount = equipment.real_mount()?;
-            let safety = safety.lock().unwrap_or_else(|p| p.into_inner());
-            let Emergency { roofs, at_once } = safety.as_ref().map(Safety::emergency)?;
-            Some(Box::new(Charge {
-                mount,
+    /// Do not signal a handoff until the independent process has accepted
+    /// this mount and its current emergency instructions.
+    pub async fn arm(
+        mut self,
+        mount: MountSetup,
+        safety: Safety,
+        journal: String,
+    ) -> Result<Guard> {
+        let charge = move || {
+            let Emergency { roofs, at_once } = safety.emergency();
+            Box::new(Charge {
+                mount: mount.clone(),
+                journal: journal.clone(),
                 roofs,
                 at_once,
-            }))
+            })
         };
-        loop {
-            tokio::select! {
-                _ = beat.tick() => {}
-                () = stop.notified() => break,
-            }
-            let charge = charge();
-            if self.watchdog.is_none() && charge.is_none() {
-                continue;
-            }
-            self.say(&Word::Alive(charge)).await;
+        let first = charge();
+        let ready = supervision(&self.folder, &first.mount)?;
+        self.send(&Word::Alive(Some(first))).await?;
+        if !lock_within(&ready, TICK)? {
+            bail!("Another daemon is watching this mount");
         }
-        if let Some(charge) = charge().filter(|c| c.at_once) {
-            // the roof is half closed, and the watchdog goes on with that
-            tracing::warn!("the roof is still being closed, which is left to the watchdog");
-            self.say(&Word::Alive(Some(charge))).await;
-            // the pipe ends with this process, once it has let go of the
-            // folder, or the watchdog would take it for a new daemon
-            std::mem::forget(self.watchdog.take());
-        } else if self.watchdog.is_some() {
-            self.say(&Word::Bye).await;
-        }
-    }
-
-    async fn say(&mut self, word: &Word) {
-        if self.watchdog.is_none() {
-            if self.started.is_some_and(|at| at.elapsed() < RESTART) {
-                return;
-            }
-            self.started = Some(Instant::now());
-            match self.start() {
-                Ok(watchdog) => self.watchdog = Some(watchdog),
-                Err(e) => {
-                    tracing::error!("Nothing stops the mount if the daemon dies: {e:#}");
-                    return;
+        let (stop, mut stopped) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ready = ready;
+            let mut beat = tokio::time::interval(BEAT);
+            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = beat.tick() => {}
+                    stopped = &mut stopped => {
+                        stopped.context("The daemon stopped before releasing its devices")?;
+                        break;
+                    }
+                }
+                if let Err(e) = self.send(&Word::Alive(Some(charge()))).await {
+                    tracing::error!("The mount watchdog failed: {e:#}");
                 }
             }
+            let last = charge();
+            if last.at_once {
+                tracing::warn!("the roof is still being closed, which is left to the watchdog");
+                self.send(&Word::Alive(Some(last))).await?;
+                // Drop the supervision lock and close the pipe. A new
+                // startup waits on armed.lock while the child closes up.
+                return Ok(true);
+            }
+            self.send(&Word::Bye).await?;
+            if let Some((mut child, _)) = self.watchdog.take() {
+                let status = tokio::time::timeout(PATIENCE, child.wait())
+                    .await
+                    .context("The mount watchdog did not exit")??;
+                if !status.success() {
+                    bail!("The mount watchdog exited with {status}");
+                }
+            }
+            Ok(false)
+        });
+        Ok(Guard { stop, task })
+    }
+
+    async fn send(&mut self, word: &Word) -> Result<()> {
+        if self.watchdog.is_none() {
+            if self.started.is_some_and(|at| at.elapsed() < RESTART) {
+                bail!("Waiting to restart the mount watchdog");
+            }
+            self.started = Some(Instant::now());
+            self.watchdog = Some(self.start()?);
         }
-        let Some((_, input)) = &mut self.watchdog else {
-            return;
-        };
-        let mut line = serde_json::to_string(word).unwrap_or_default();
+        let (child, input) = self.watchdog.as_mut().context("Missing watchdog")?;
+        let mut line = serde_json::to_string(word)?;
         line.push('\n');
-        if let Err(e) = input.write_all(line.as_bytes()).await {
-            tracing::warn!(error = %e, "the mount's watchdog has ended, so another is started");
+        let sent = async {
+            input.write_all(line.as_bytes()).await?;
+            if let Some(mut output) = child.stdout.take()
+                && output.read_u8().await? != READY
+            {
+                bail!("Unexpected watchdog response");
+            }
+            Ok(())
+        };
+        let result = tokio::time::timeout(PATIENCE / 2, sent)
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("The mount watchdog did not answer")));
+        if result.is_err() {
             self.watchdog = None;
         }
+        result.context("Could not arm the mount watchdog")
     }
 
     fn start(&self) -> Result<(Child, ChildStdin)> {
@@ -249,7 +311,7 @@ impl Keeper {
             }
         }
         command.stdin(Stdio::piped());
-        command.stdout(Stdio::null()).stderr(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
         // what ends the daemon, such as Ctrl+C or its window closing, must
         // not end this one too
         #[cfg(windows)]
@@ -268,6 +330,9 @@ impl Keeper {
         Ok((child, input))
     }
 }
+
+/// Acknowledged only after the first complete heartbeat.
+const READY: u8 = 1;
 
 /// How the watch over a daemon ended, with what it had.
 #[derive(Debug, PartialEq)]
@@ -324,13 +389,28 @@ pub fn log_file(args: &WatchdogArgs) -> Result<File> {
 /// `psf-capture watchdog`: watches the daemon at the other end of standard
 /// input.
 pub fn run(args: &WatchdogArgs) -> Result<()> {
+    // Take this before acknowledging the first heartbeat. A replacement
+    // cannot win a race with the pipe closing on an emergency stop.
+    let armed = lock_file(&args.data_dir, "armed.lock")?;
+    if !lock_within(&armed, TICK)? {
+        bail!("Another watchdog is already armed");
+    }
     let (say, words) = channel();
     std::thread::spawn(move || {
+        let mut first = true;
         for line in BufReader::new(std::io::stdin()).lines() {
             let word = line.ok().and_then(|l| serde_json::from_str(&l).ok());
             let Some(word) = word else { break };
+            let ready = first && matches!(word, Word::Alive(Some(_)));
             if say.send(word).is_err() {
                 break;
+            }
+            if ready {
+                first = false;
+                let mut out = std::io::stdout().lock();
+                if out.write_all(&[READY]).and_then(|()| out.flush()).is_err() {
+                    break;
+                }
             }
         }
     });
@@ -352,6 +432,7 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
     let Some(charge) = charge else { return Ok(()) };
     let Charge {
         mount,
+        journal,
         roofs,
         at_once,
     } = *charge;
@@ -362,13 +443,14 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
     let watch = Watch {
         args,
         gone: Instant::now(),
+        journal,
         mount,
         roofs,
         runtime: tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?,
     };
-    let done = watch.see_to_it(after);
+    let done = watch.see_to_it(after, armed);
     if let Err(e) = &done {
         tracing::error!("{e:#}");
     }
@@ -379,6 +461,7 @@ pub fn run(args: &WatchdogArgs) -> Result<()> {
 struct Watch<'a> {
     args: &'a WatchdogArgs,
     gone: Instant,
+    journal: String,
     mount: MountSetup,
     roofs: Vec<SafetySource>,
     /// For asking the roofs.
@@ -402,7 +485,13 @@ enum Try {
 }
 
 impl Watch<'_> {
-    fn see_to_it(&self, after: Duration) -> Result<()> {
+    fn see_to_it(&self, after: Duration, armed: File) -> Result<()> {
+        // A dying parent can hold its lock after the pipe closes. While
+        // armed, the lock can only be its own. Never retire on that signal.
+        while self.daemon_is_back()? {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut armed = Some(armed);
         let gone = self.gone;
         // until it may track no longer, only a slew has to end
         let mut motion = MountMotion::Slew;
@@ -416,6 +505,11 @@ impl Watch<'_> {
                 MountMotion::Tracking if !self.roofs.is_empty() => self.close_up(&mut told)?,
                 _ => self.stop(motion, &mut told)?,
             };
+            // Keep exclusive priority through the first stop, and through
+            // any retries to complete an immediate emergency closure.
+            if motion == MountMotion::Slew || self.roofs.is_empty() {
+                armed.take();
+            }
             match tried {
                 Try::Back => {
                     tracing::info!("a daemon is back");
@@ -459,14 +553,14 @@ impl Watch<'_> {
     }
 
     fn daemon_is_back(&self) -> Result<bool> {
-        daemon_is_back(&self.args.data_dir, self.gone)
+        daemon_is_back(&self.args.data_dir, &self.mount)
     }
 
     /// Takes the mount. None but the holder of what this returns may use it.
     fn hold(&self) -> Result<File> {
         let held = lock_file(&self.args.data_dir, "watchdog.lock")?;
-        if !lock_within(&held, LET_GO)? {
-            bail!("Another watchdog has the mount");
+        while !lock_within(&held, LET_GO)? {
+            tracing::warn!("still waiting for exclusive control of the mount");
         }
         Ok(held)
     }
@@ -616,7 +710,10 @@ impl Watch<'_> {
     }
 
     fn write(&self, record: JournalRecord) {
-        let journal = Journal::open(&self.args.data_dir.join(crate::JOURNAL));
+        // The original disk can disappear while this process outlives
+        // the daemon. Still protect the mount, but never invent a journal.
+        let journal =
+            Journal::open_service(&self.args.data_dir.join(crate::JOURNAL), &self.journal);
         let written = journal.and_then(|j| j.append(Some(&DeviceId::new("mount")), record));
         if let Err(e) = written {
             tracing::error!(error = %e, "the journal");
@@ -641,6 +738,7 @@ mod tests {
         };
         Some(Box::new(Charge {
             mount,
+            journal: "a".repeat(32),
             roofs: Vec::new(),
             at_once: false,
         }))
@@ -688,18 +786,51 @@ mod tests {
     }
 
     #[test]
-    fn a_dying_daemon_can_hold_the_lock_after_its_pipe_closes() {
-        let folder = tempfile::tempdir().unwrap();
-        let old = claim(folder.path()).unwrap();
-        let exiting = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            drop(old);
-        });
-        assert!(!daemon_is_back(folder.path(), Instant::now()).unwrap());
-        exiting.join().unwrap();
+    fn only_a_supervised_matching_mount_releases_its_watchdog() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = data.path();
+        let mount = mount().unwrap().mount;
+        let is_back = || daemon_is_back(folder, &mount).unwrap();
+        let starting = claim(folder).unwrap();
+        let handoff = handoff(folder).unwrap();
+        assert!(!is_back(), "startup does not release the watchdog");
+        drop((starting, handoff));
+        assert!(!is_back(), "lost a second daemon during startup");
+        let _simulator = claim(folder).unwrap();
+        assert!(!is_back());
+        let mut other = mount.clone();
+        other.connection = MountConnection::Network {
+            address: "127.0.0.1:8".into(),
+        };
+        let active = supervision(folder, &other).unwrap();
+        active.lock().unwrap();
+        assert!(!is_back());
+        let mut replacement = mount.clone();
+        replacement.stop_after_minutes += 1;
+        let checked = supervision(folder, &replacement).unwrap();
+        checked.lock().unwrap();
+        assert!(is_back());
+        drop(checked);
+        assert!(!is_back());
+    }
 
-        let _replacement = claim(folder.path()).unwrap();
-        assert!(daemon_is_back(folder.path(), Instant::now()).unwrap());
+    #[test]
+    fn no_takeover_after_a_timeout_or_during_emergency_closure() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = data.path();
+        for lock in ["armed.lock", "watchdog.lock"] {
+            let busy = lock_file(folder, lock).unwrap();
+            busy.lock().unwrap();
+            let _claim = claim(folder).unwrap();
+            let problem = handoff_within(folder, Duration::ZERO).unwrap_err();
+            assert!(problem.to_string().contains("still has the mount"));
+            drop(busy);
+            let guard = handoff_within(folder, Duration::ZERO).unwrap();
+            let checking = lock_file(folder, "watchdog.lock").unwrap();
+            assert!(!lock_within(&checking, Duration::ZERO).unwrap());
+            drop(guard);
+            assert!(lock_within(&checking, Duration::ZERO).unwrap());
+        }
     }
 
     #[test]
@@ -720,7 +851,7 @@ mod tests {
             std::thread::sleep(busy);
             drop(watchdog);
         });
-        claim(folder.path()).unwrap();
+        handoff(folder.path()).unwrap();
         assert!(started.elapsed() >= busy);
     }
 }

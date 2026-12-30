@@ -12,14 +12,21 @@ pub const HOME: &str = "Find home";
 impl Rig {
     /// Use only the driver selection and its endpoint, independent of
     /// camera, optics, site, timeouts or the saved setup's display name.
-    pub fn set_mount_profile(&mut self, profile: &[u8]) {
+    pub fn mount_fingerprint(profile: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         use std::fmt::Write;
         let mut fingerprint = String::with_capacity(64);
         for byte in Sha256::digest(profile) {
             write!(fingerprint, "{byte:02x}").expect("writing a String");
         }
-        let _ = self.shared.mount_profile.set(fingerprint);
+        fingerprint
+    }
+
+    pub fn set_mount_profile(&mut self, profile: &[u8]) {
+        let _ = self
+            .shared
+            .mount_profile
+            .set(Self::mount_fingerprint(profile));
     }
 }
 

@@ -24,8 +24,8 @@ fn checked(db: &Connection, expected: &str) -> Result<(), StoreError> {
 }
 
 impl Journal {
-    /// Called only on explicit installation. A reinstall keeps the same
-    /// identifier. It is a label for the database, not a credential.
+    /// Bind a startup job or independent watchdog to this database.
+    /// Reinstalls and subsequent watches keep this public identifier.
     pub fn service_identity(&self) -> Result<String, StoreError> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         db.execute_batch(

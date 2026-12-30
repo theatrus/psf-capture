@@ -874,7 +874,6 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     if let Err(error) = capture_device::images::reconcile(&journal, &images) {
         tracing::error!(%error, "saved frames need review");
     }
-    let keeper = Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
     let mut boundary = (boot.seq, boot.at_ms);
     let parts = Parts {
         journal: journal.clone(),
@@ -883,8 +882,8 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         sky: true,
         catalogs: catalogs.clone(),
         folder: Some(folder.clone()),
-        mount_state,
-        workers: regain.regain_workers,
+        mount_state: mount_state.clone(),
+        workers: regain.regain_workers.clone(),
         sdk: regain.regain_sdk,
         simulate_workers: regain.regain_simulate || regain.simulate_setup,
     };
@@ -903,9 +902,6 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             "On your phone, open http://{address}/. Nothing encrypts it, so use a network you trust"
         );
     }
-    let done = Arc::new(Notify::new());
-    let safety = watchdog::SafetyNow::default();
-    let watched = tokio::spawn(keeper.keep(equipment.clone(), safety.clone(), done.clone()));
     let stop = Arc::new(Notify::new());
     let stopped = stop.clone();
     let quits = quit_file.clone();
@@ -925,13 +921,13 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     });
     // one turn for each setup
     loop {
+        let handoff = watchdog::handoff(&folder)?;
         let Built {
             rig,
             workers,
             setup,
         } = equipment.build()?;
         let rig = Arc::new(rig);
-        tracing::info!(%address, devices = rig.devices().len(), "serving");
         let mut state = AppState::new(rig.clone(), VERSION, access.clone())
             .with_preview_workers(std::env::current_exe()?)
             .with_catalogs(catalogs.clone())
@@ -943,8 +939,13 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             .with_director_in(folder.clone())
             .with_equipment(equipment.clone())
             .with_setup_watch(equipment.source(), &setup);
-        let real = equipment.real_mount().is_some();
-        state.safety().set_real_mount(real);
+        // Use the rig actually built. A rejected saved setup can yield an
+        // empty rig, and a pending change belongs to the next iteration.
+        let mount = setup
+            .mount
+            .as_ref()
+            .filter(|m| m.connection != MountConnection::Simulated {});
+        state.safety().set_real_mount(mount.is_some());
         if let Some(limits) = &setup.clearance {
             // The built-in iOptron simulator uses 40° N, 75° W and its
             // own sidereal clock. A configured mount supplies its own site.
@@ -959,7 +960,6 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
                 .set_clearance(limits.clone(), site)
                 .map_err(anyhow::Error::msg)?;
         }
-        *safety.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.safety().clone());
         if let Some(mount) = &setup.mount {
             state = state.with_site(mount.latitude, mount.longitude);
         } else if setup.simulate {
@@ -967,6 +967,24 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             state = state.with_site(40., -75.);
         }
         let checkpoints = state.begin_checkpoint(&setup, boundary.0, boundary.1)?;
+        let watch = match mount {
+            Some(mount) => {
+                let keeper =
+                    Keeper::new(&folder, regain.regain_workers.clone(), mount_state.clone());
+                Some(
+                    keeper
+                        .arm(
+                            mount.clone(),
+                            state.safety().clone(),
+                            journal.service_identity()?,
+                        )
+                        .await?,
+                )
+            }
+            None => None,
+        };
+        drop(handoff);
+        tracing::info!(%address, devices = rig.devices().len(), "serving");
         let (changed, stop) = (equipment.changed(), stop.clone());
         let (why, end) = tokio::sync::oneshot::channel();
         capture_server::serve(listener.clone(), state, async move {
@@ -1000,11 +1018,16 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         if !stuck.is_empty() {
             tracing::warn!(?stuck, "devices did not stop in time");
         }
-        if stops {
-            // only now, since the mount had to be let go of first
-            done.notify_one();
-            watched.await?;
-            if recorded && stuck.is_empty() {
+        // Only disarm after the drivers have released their equipment.
+        let closing = match watch {
+            Some(_) if !stuck.is_empty() => {
+                anyhow::bail!("Devices still busy. Leaving the mount to the watchdog")
+            }
+            Some(watch) => watch.finish().await?,
+            None => false,
+        };
+        if stops || closing {
+            if recorded && stuck.is_empty() && !closing {
                 checkpoints.closed(&journal)?;
             }
             if let Some(file) = &quit_file {

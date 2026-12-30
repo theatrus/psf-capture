@@ -139,14 +139,19 @@ fn watched(data: &Path, fake: &FakeMount, minutes: &str) -> Daemon {
             "40,-75",
             "--mount-stop-after",
             minutes,
+            "--quit-file",
+            data.join("end-watch").to_str().unwrap(),
         ],
     );
     daemon.until(|d| d.len() == 1 && connected(d));
     let log = data.join("watchdog.log");
     wait("a watchdog", Duration::from_secs(10), || log.exists());
-    // until it has been told of the mount
-    std::thread::sleep(Duration::from_millis(500));
     daemon
+}
+
+fn release(mut daemon: Daemon, data: &Path) {
+    std::fs::write(data.join("end-watch"), "").unwrap();
+    assert!(daemon.child.wait().unwrap().success());
 }
 
 /// The same, with the mount on a long slew.
@@ -193,7 +198,7 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
         .find(|line| line.contains("the mount answered"))
         .expect("watchdog readback");
 
-    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    let daemon = watched(data.path(), &fake, "0");
     let records = watchdog_records(&daemon);
     // with a problem, if the mount's answer to the stop came late
     let of_slew = |r: &Value| r["motion"] == "slew";
@@ -211,6 +216,7 @@ fn a_slew_ends_with_its_daemon_and_the_next_one_goes_on_tracking() {
     // which ends the watch
     wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(fake.mount(|m| m.tracking));
+    release(daemon, data.path());
 }
 
 #[test]
@@ -221,9 +227,41 @@ fn a_mount_that_stands_still_is_looked_at_once_more() {
     daemon.crash();
     let soon = Duration::from_secs(20);
     wait_for_log(data.path(), soon, |log| log.contains("may track for"));
-    let daemon = Daemon::start(data.path(), &["--simulate"]);
+    // The next boot never gets as far as opening drivers. The daemon
+    // after it has a different mount, with its own live watchdog.
+    let hold = std::fs::File::options()
+        .write(true)
+        .open(data.path().join("watchdog.lock"))
+        .unwrap();
+    hold.lock().unwrap();
+    let mut starting = Command::new(PROGRAM)
+        .args(["run", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(data.path())
+        .arg("--simulate")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait("second boot holds the folder", soon, || {
+        let probe = std::fs::File::open(data.path().join("daemon.lock")).unwrap();
+        matches!(
+            probe.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    starting.kill().unwrap();
+    starting.wait().unwrap();
+    drop(hold);
+    let other = fake_mount();
+    let different = watched(data.path(), &other, "0");
+    std::thread::sleep(Duration::from_millis(1200));
+    release(different, data.path());
+    let log = std::fs::read_to_string(data.path().join("watchdog.log")).unwrap();
+    assert!(!log.contains("a daemon is back"), "{log}");
+    let daemon = watched(data.path(), &fake, "0");
     wait_for_log(data.path(), soon, |log| log.contains("a daemon is back"));
     assert!(watchdog_records(&daemon).is_empty(), "nothing had to stop");
+    release(daemon, data.path());
 }
 
 #[test]
@@ -244,13 +282,14 @@ fn the_tracking_ends_when_no_daemon_comes_back() {
         log.contains("WARN") && log.contains("Tracking")
     });
     assert!(fake.mount(|m| m.slewing()));
+    // A simulator in the same folder must not abandon this real mount.
+    let daemon = Daemon::start(data.path(), &["--simulate"]);
     fake.plug(true);
     wait("it moves", soon, || {
         !fake.mount(|m| m.slewing() || m.tracking)
     });
     wait_for_log(data.path(), soon, |log| log.contains("stands still"));
 
-    let daemon = Daemon::start(data.path(), &["--simulate"]);
     let records = watchdog_records(&daemon);
     assert_eq!(records.len(), 2, "newest first: {records:?}");
     assert_eq!(
@@ -454,7 +493,11 @@ fn a_daemon_told_to_stop_hands_a_moving_roof_over() {
     std::fs::write(&quit, "").unwrap();
     assert!(daemon.child.wait().unwrap().success());
     assert_eq!(sky.shutter(), 3, "it is still closing");
+    // Even an immediate restart cannot take the mount away mid-close.
+    let replacement = Daemon::start(data.path(), &["--simulate"]);
+    assert_eq!(sky.shutter(), SHUT, "served before the watchdog finished");
     wait_for_log(data.path(), soon, |log| log.contains("the roof is closed"));
+    drop(replacement);
     assert_eq!(sky.server.times("PUT closeshutter"), 1, "told once");
     assert!(fake.mount(|m| m.parked));
 }

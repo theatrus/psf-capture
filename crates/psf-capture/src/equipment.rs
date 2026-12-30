@@ -226,6 +226,11 @@ pub struct Built {
     pub setup: Setup,
 }
 
+/// Homing and watchdog handoffs identify the driver and endpoint alike.
+pub fn mount_profile(mount: &MountSetup) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&(&mount.make, &mount.connection))?)
+}
+
 fn path(ids: &[&str]) -> Vec<DeviceId> {
     ids.iter().copied().map(DeviceId::new).collect()
 }
@@ -285,7 +290,7 @@ impl Parts {
         let workers = native.then(|| self.workers()).transpose()?;
         // the mount first: the simulated cameras look where it points
         if let Some(mount) = &setup.mount {
-            rig.set_mount_profile(&serde_json::to_vec(&(&mount.make, &mount.connection))?);
+            rig.set_mount_profile(&mount_profile(mount)?);
             let driver: Box<dyn Driver> = match &mount.connection {
                 MountConnection::Driver { driver } => bridge_mount(driver, mount)?,
                 _ => Box::new(WorkerMount::new(
@@ -726,12 +731,6 @@ impl RigSetup {
 
     pub fn source(&self) -> Option<PathBuf> {
         self.file.clone()
-    }
-
-    /// The mount, if it is one that can really move.
-    pub fn real_mount(&self) -> Option<MountSetup> {
-        let mount = self.lock().setup.mount.clone();
-        mount.filter(|mount| mount.connection != MountConnection::Simulated {})
     }
 
     /// Makes the rig as it is set up now. If it cannot be made, that is a

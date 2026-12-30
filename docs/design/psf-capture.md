@@ -1638,20 +1638,20 @@ on towards its pier.
 - **The tracking is stopped later**, after 5 minutes unless set otherwise,
   if no daemon is back. A daemon that starts again within that time finds the
   mount still tracking and can go on with the night.
-- **Two locks** in the data folder tell who is there. The daemon holds one
-  for as long as it lives, which also keeps a second daemon out of the
-  folder. The watchdog holds the other only while it has the mount, and a
-  daemon that starts waits for it. The pipe can close while the old daemon
-  still holds its lock. During the first second the watchdog
-  [checks a busy lock again](https://github.com/theatrus/psf-capture/issues/35)
-  before assuming a replacement daemon has started.
+- **Restart handoff** keeps one daemon in the data folder. The watchdog
+  has first use of the mount after a crash. It can finish an emergency
+  closure even if a service starts immediately. Driver startup waits up
+  to 90 seconds for exclusive control and exits if still blocked. Only
+  a replacement that has recorded its checkpoint and received its own
+  watchdog's acknowledgment for the same driver and endpoint can take
+  over during the tracking interval. A failed boot, simulator or other
+  mount leaves the original watch in place. See [restart checks](../recovery.md).
 - **With a roof that may be closed** it parks and closes instead of only
   ending the tracking, by the same rules as [the daemon](#closing-the-roof-as-built)
   and through a worker of its own. The lease carries the roofs, and whether
   the daemon is closing one right now: then it does not wait for its minutes.
   A daemon that stops in good order in the middle leaves the rest to it too.
-  If a daemon comes back while the mount parks, the watchdog lets go. Once
-  the roof has been told, it sees that through. Under a roof that is not known
+  A daemon that returns during parking waits for closure. Under a roof that is not known
   to be open it does not move the mount. If something fails, it at least ends
   the tracking, and tries again for an hour.
 - **It does not ask the weather.** Without a daemon, a roof that may be closed

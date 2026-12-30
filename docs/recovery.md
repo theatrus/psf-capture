@@ -100,6 +100,19 @@ reading may be at most five seconds old. A roof reading may be at most
   switch, dome follow or roof opening. Safety and the independent
   mount watchdog can still act. Neither can run on a powered-off host.
 
+## Watchdog handoff
+
+After a process loss, the independent watchdog stops a slew first.
+If the mount can keep tracking, a replacement has the configured interval
+to take over. The replacement must start the same mount driver and endpoint,
+record a checkpoint and get a reply from its own watchdog. Opening Run
+with another setup or a simulator leaves the first watchdog on duty.
+
+A restart waits up to 90 seconds for the watchdog to release the mount.
+If startup exits, check the mount, roof and `watchdog.log`. Leave the
+watchdog running through an emergency closure. Check the data disk before
+retrying. The watchdog records actions only in the original journal.
+
 ## Inspect the record
 
 ```sh
