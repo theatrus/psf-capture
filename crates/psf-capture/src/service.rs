@@ -560,8 +560,8 @@ mod system {
     const NAME: &str = "PSF Capture";
 
     pub fn definition() -> Result<String> {
-        // Schtasks emits XML in the local encoding or UTF-16. The only
-        // fields used here are ASCII. Strip the latter's NUL padding.
+        // Read a lossless XML export so a release switch preserves paths
+        // and arguments containing non-ASCII characters.
         ran("schtasks", &["/query", "/tn", NAME, "/xml"], "")
     }
 

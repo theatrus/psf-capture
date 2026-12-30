@@ -51,9 +51,18 @@ and verify live readings and the most recent saved frame.
 
 ## Roll back
 
-If registration fails, Capture tries to restore the previous job and checks
-it again. If it cannot verify the result, leave the service stopped and
-reinstall the previous release with the original options.
+If a switch fails, Capture checks whether the original job is still in
+place. Otherwise it tries to restore the job and checks it again. If it
+cannot verify the result, leave the service stopped and reinstall the
+previous release with the original options.
+
+On macOS the registered program and `--from` can use different spellings
+of the same directory. The program name and data path must still match.
+On Windows, Capture compares the exported security context, triggers,
+settings, program, working directory, arguments and journal. Some
+[Task Scheduler principal fields](https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-principaltype-complextype)
+are optional. A missing field on both exports is allowed. A changed field
+stops the update.
 
 To reverse a successful switch, stop the service and run the previous
 program with the two directories exchanged. Preview before applying.

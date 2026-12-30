@@ -43,6 +43,36 @@ fn task_arguments(doc: &str) -> Result<String> {
     Ok(inner(doc, "Arguments")?.replace("&quot;", "\""))
 }
 
+/// On macOS a temporary path can be written under /var but read back
+/// under /private/var. Resolve the two parent folders, never the binary
+/// by itself. A symlink to one program in another release does not bind
+/// the companion worker in the same directory.
+#[cfg(any(target_os = "macos", test))]
+fn plist_program(line: &str, from: &str) -> bool {
+    let Some(encoded) = line
+        .strip_prefix("<string>")
+        .and_then(|s| s.strip_suffix("</string>"))
+    else {
+        return false;
+    };
+    if encoded == super::for_xml(from) {
+        return true;
+    }
+    let name = encoded
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    if super::for_xml(&name) != encoded {
+        return false;
+    }
+    let (listed, source) = (Path::new(&name), Path::new(from));
+    if !listed.is_absolute() || !source.is_absolute() || listed.file_name() != source.file_name() {
+        return false;
+    }
+    let resolve = |p: &Path| p.parent()?.canonicalize().ok();
+    matches!((resolve(listed),resolve(source)),(Some(a),Some(b)) if a==b)
+}
+
 /// Match the generated command, including its exact installed data path.
 /// Replacing an executable path elsewhere (for example in a camera option)
 /// could silently change a second setting.
@@ -81,10 +111,12 @@ fn retarget(format: Format, doc: &str, data: &str, from: &str, to: &str) -> Resu
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
                 .collect();
+            let installed = *items.first().context("Missing installed program")?;
             let flag = item("--data-dir");
             let path = item(data);
             ensure!(
-                items.starts_with(&[item(from).as_str(), item("run").as_str()])
+                plist_program(installed, from)
+                    && items.get(1).copied() == Some(item("run").as_str())
                     && items
                         .windows(2)
                         .any(|p| p == [flag.as_str(), path.as_str()])
@@ -92,8 +124,10 @@ fn retarget(format: Format, doc: &str, data: &str, from: &str, to: &str) -> Resu
                 "Check the installed program and data folder"
             );
             let indent = &command[..command.len() - command.trim_start().len()];
-            let first = |s: &str| format!("{head}{indent}{}", item(s));
-            (first(from), first(to))
+            (
+                format!("{head}{indent}{installed}"),
+                format!("{head}{indent}{}", item(to)),
+            )
         }
         #[cfg(any(windows, test))]
         Format::Task => {
@@ -121,22 +155,33 @@ pub(super) fn task_disabled(doc: &str) -> Result<bool> {
     Ok(inner(inner(doc, "Settings")?, "Enabled")? == "false")
 }
 
+/// Both documents are exports of the task, with only the program
+/// changed for a forward switch. Compare the complete security context
+/// and schedule. The scheduler may omit default principal elements.
+#[cfg(any(windows, test))]
+fn same_task(expected: &str, read: &str) -> Result<bool> {
+    for key in [
+        "Principals",
+        "Triggers",
+        "Settings",
+        "Command",
+        "WorkingDirectory",
+    ] {
+        if inner(expected, key)? != inner(read, key)? {
+            return Ok(false);
+        }
+    }
+    let user = inner(inner(expected, "Principals")?, "UserId")?;
+    ensure!(!user.is_empty(), "Check the task account");
+    Ok(binding(expected)? == binding(read)?
+        && task_arguments(expected)? == task_arguments(read)?
+        && task_disabled(expected)?
+        && task_disabled(read)?)
+}
+
 fn same_job(expected: &str, read: &str) -> Result<bool> {
     #[cfg(windows)]
-    {
-        // Task Scheduler normalizes the XML when registering a task.
-        // Compare the action and identity rather than its export metadata.
-        for key in ["Command", "WorkingDirectory", "LogonType", "RunLevel"] {
-            if inner(expected, key)? != inner(read, key)? {
-                return Ok(false);
-            }
-        }
-        let user = |doc: &str| inner(inner(doc, "Principals")?, "UserId").map(str::to_owned);
-        Ok(user(expected)? == user(read)?
-            && binding(expected)? == binding(read)?
-            && task_arguments(expected)? == task_arguments(read)?
-            && task_disabled(read)?)
-    }
+    return same_task(expected, read);
     #[cfg(not(windows))]
     Ok(expected == read)
 }
@@ -153,21 +198,31 @@ fn switch(
         read()? == old,
         "The startup job changed. Preview the update again"
     );
-    let put = |doc: &str| -> Result<()> {
-        write(doc)?;
-        ensure!(
-            same_job(doc, &read()?)?,
-            "The startup job did not match after registration"
-        );
-        Ok(())
-    };
-    if put(new).is_err() {
-        if put(old).is_err() {
-            bail!(
-                "Could not verify the update or restoration. Leave the service stopped and reinstall the original job"
-            );
+    // Check every required part before the first write. Only use fixed
+    // error labels here. A scheduler error may contain private options.
+    ensure!(
+        same_job(old, old)? && same_job(new, new)?,
+        "Check the stopped startup job"
+    );
+    let put = |doc: &str| -> std::result::Result<(), &'static str> {
+        write(doc).map_err(|_| "registration")?;
+        let saved = read().map_err(|_| "reading the stopped job")?;
+        match same_job(doc, &saved) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("checking the saved settings"),
+            Err(_) => Err("parsing the saved settings"),
         }
-        bail!("Could not verify the update. Restored the original job");
+    };
+    if let Err(stage) = put(new) {
+        if read().is_ok_and(|doc| same_job(old, &doc).unwrap_or(false)) {
+            bail!("Update failed during {stage}. The original job is unchanged")
+        }
+        if let Err(why) = put(old) {
+            bail!(
+                "Update failed during {stage}. Restoration failed during {why}. Leave the service stopped and reinstall the original job"
+            )
+        }
+        bail!("Update failed during {stage}. Restored the original job");
     }
     Ok(())
 }
@@ -342,6 +397,46 @@ mod tests {
     }
 
     #[test]
+    fn launchd_accepts_only_the_same_release_directory_and_basename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Rig & release");
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let program = root.join("psf-capture");
+        std::fs::write(&program, b"current").unwrap();
+        let physical = program.canonicalize().unwrap();
+        let physical = text(&physical).unwrap();
+        #[cfg(unix)]
+        let alias = {
+            let alias = tmp.path().join("volume & alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            alias
+        };
+        #[cfg(windows)]
+        let alias = other.join("..").join("Rig & release");
+        let listed = text(&alias.join("psf-capture")).unwrap();
+        let doc = property_list("test", &job(&listed));
+        let updated = retarget(Format::Plist, &doc, DATA, &physical, NEW).unwrap();
+        assert_eq!(updated, property_list("test", &job(NEW)));
+        let doc = property_list("test", &job(&physical));
+        assert_eq!(
+            retarget(Format::Plist, &doc, DATA, &listed, NEW).unwrap(),
+            updated
+        );
+        assert!(retarget(Format::Plist, &doc, "/other", &listed, NEW).is_err());
+        let wrong = other.join("psf-capture");
+        std::fs::hard_link(&program, &wrong).unwrap();
+        for path in [
+            wrong,
+            root.join("regain-device"),
+            tmp.path().join("missing/psf-capture"),
+        ] {
+            assert!(retarget(Format::Plist, &doc, DATA, &text(&path).unwrap(), NEW).is_err());
+        }
+    }
+
+    #[test]
     fn keep_unicode_arguments_and_check_task_settings_separately_from_triggers() {
         let xml = disabled(NEW);
         assert!(task_disabled(&xml).unwrap());
@@ -352,6 +447,31 @@ mod tests {
         assert_eq!(task_xml(xml.as_bytes()).unwrap(), xml.trim());
         bytes.pop();
         assert!(task_xml(&bytes).is_err());
+    }
+
+    #[test]
+    fn scheduler_exports_keep_identity_even_with_optional_principal_fields_absent() {
+        let exported = disabled(OLD)
+            .replace("<RunLevel>LeastPrivilege</RunLevel>", "")
+            .replace("<LogonType>InteractiveToken</LogonType>", "");
+        assert!(same_task(&exported, &exported).unwrap());
+        let next = retarget(Format::Task, &exported, DATA, OLD, NEW).unwrap();
+        assert!(same_task(&next, &next).unwrap());
+        assert!(!same_task(&exported, &next).unwrap());
+        for altered in [
+            next.replace("<UserId>test", "<UserId>other"),
+            next.replace("PT1M", "PT5M"),
+            next.replace("IgnoreNew", "Parallel"),
+            next.replace("run ", "run --simulate "),
+            next.replace("<Principal id=", "<Principal other="),
+            next.replace(
+                "</Principal>",
+                "<RunLevel>HighestAvailable</RunLevel></Principal>",
+            ),
+            next.replace("<WorkingDirectory>", "<WorkingDirectory>C:"),
+        ] {
+            assert!(!same_task(&next, &altered).unwrap());
+        }
     }
 
     #[test]
@@ -381,7 +501,22 @@ mod tests {
         let error = switch(&old, &new, read, |_| bail!("write failed"))
             .unwrap_err()
             .to_string();
-        assert!(error.contains("reinstall"), "{error}");
+        assert!(
+            error.contains("unchanged") && error.contains("registration"),
+            "{error}"
+        );
+        let writes = std::cell::Cell::new(0);
+        let bad_write = |_: &str| {
+            writes.set(writes.get() + 1);
+            write("incomplete")?;
+            bail!("private example")
+        };
+        let error = switch(&old, &new, read, bad_write).unwrap_err().to_string();
+        assert!(
+            error.contains("reinstall") && !error.contains("private"),
+            "{error}"
+        );
+        assert_eq!(writes.get(), 2);
     }
 
     #[test]
