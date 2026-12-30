@@ -5,6 +5,24 @@ Capture or use [the installed service](../README.md#start-with-the-computer).
 Leave the journal and image folders in place. If the rig lost power,
 check clearance and verify the mount reference before moving anything.
 
+## Missing disk
+
+An installed job checks the journal identity before opening the log or
+starting any driver. A missing drive, unreadable journal or different rig
+stops that launch. A normal manual launch can create a new rig.
+
+1. Reconnect the original disk. Verify its drive letter or mount point.
+2. Run `psf-capture service check --data-dir PATH`. Omit the folder for
+   the default rig. This reads the installed job and SQLite journal.
+3. After **Journal matched**, run `psf-capture service start` if needed.
+   Open **Run** and review the equipment.
+
+For an old installation without a journal binding, check the folder with
+`psf-capture recovery --data-dir PATH` first. Reinstall with the original
+options when the rig is idle. Keep the original database, including its
+write-ahead log. A restored copy of the same database keeps its identity.
+The check cannot tell whether that copy has the newest frames.
+
 ## Run
 
 | Run shows | Action |

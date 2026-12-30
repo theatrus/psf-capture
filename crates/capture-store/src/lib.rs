@@ -10,6 +10,7 @@
 //! that write them.
 
 mod checkpoint;
+mod service;
 pub use checkpoint::CheckpointFile;
 
 use capture_types::{DeviceId, FrameAnalysis, FrameSolve, JournalEntry, JournalRecord};
@@ -23,6 +24,10 @@ const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    #[error(
+        "The journal does not match the installed rig. Check the data disk and service settings."
+    )]
+    WrongJournal,
     #[error("The checkpoint belongs to a different or closed rig session")]
     StaleSession,
     #[error("This rig checkpoint requires a newer Capture version")]
@@ -55,7 +60,10 @@ pub struct Journal {
 impl Journal {
     /// Opens the journal at `path`, creating it if needed.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let db = Connection::open(path)?;
+        Self::persistent(Connection::open(path)?)
+    }
+
+    fn persistent(db: Connection) -> Result<Self, StoreError> {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         Self::init(db)

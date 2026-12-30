@@ -241,6 +241,9 @@ struct RunArgs {
     /// Stops the daemon once this file is there, and removes it.
     #[arg(long, hide = true)]
     quit_file: Option<PathBuf>,
+    /// Installed jobs must open the original journal. Manual runs may initialize one.
+    #[arg(long, hide = true, requires = "data_dir")]
+    service_journal: Option<String>,
     #[command(flatten)]
     images: ImageArgs,
     /// Save local frames as fits (default) or xisf. For equipment
@@ -738,13 +741,17 @@ fn analysts(catalogs: Option<PathBuf>) -> Result<Analysts> {
     }))
 }
 
-fn data_folder(data_dir: Option<PathBuf>) -> Result<PathBuf> {
-    let dir = match data_dir {
+fn data_location(data_dir: Option<PathBuf>) -> Result<PathBuf> {
+    Ok(match data_dir {
         Some(dir) => dir,
         None => dirs::data_local_dir()
             .context("This system names no local application data folder; pass --data-dir")?
             .join("psf-capture"),
-    };
+    })
+}
+
+fn data_folder(data_dir: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = data_location(data_dir)?;
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("Could not create the data folder {}", dir.display()))?;
     Ok(dir)
@@ -829,16 +836,28 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         catalogs,
         regain,
         quit_file,
+        service_journal,
         ..
     } = args;
-    let folder = data_folder(data_dir)?;
+    let folder = if service_journal.is_some() {
+        data_location(data_dir)?
+    } else {
+        data_folder(data_dir)?
+    };
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
     let _claim = watchdog::claim(&folder)?;
     if let Some(file) = &quit_file {
         // it was for the last daemon
         let _ = std::fs::remove_file(file);
     }
-    let (journal_path, journal) = open_journal(&folder)?;
+    let (journal_path, journal) = if let Some(expected) = service_journal {
+        let path = folder.join(JOURNAL);
+        let db = Journal::open_service(&path, &expected)
+            .with_context(|| format!("Check the installed journal at {}", path.display()))?;
+        (path, db)
+    } else {
+        open_journal(&folder)?
+    };
     tracing::info!(journal = %journal_path.display(), "journal");
     // Mark this boot before opening the image root or recovering any
     // receipts. Recovery writes can complete older intents, but cannot
@@ -1005,6 +1024,14 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
 
 fn main() -> Result<()> {
     let command = Cli::parse().command;
+    // Fail before even the log file can create a missing mount point.
+    if let Command::Run(args) = &command
+        && let Some(expected) = &args.service_journal
+    {
+        let path = data_location(args.data_dir.clone())?.join(JOURNAL);
+        Journal::check_service(&path, expected)
+            .with_context(|| format!("Check the installed journal at {}", path.display()))?;
+    }
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let lines = tracing_subscriber::fmt::layer();

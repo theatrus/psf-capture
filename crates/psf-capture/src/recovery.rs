@@ -16,7 +16,7 @@ pub struct Inspect {
     data_dir: Option<PathBuf>,
 }
 
-fn time(ms: u64) -> String {
+pub(super) fn time(ms: u64) -> String {
     if ms == 0 {
         return "unknown time".into();
     }

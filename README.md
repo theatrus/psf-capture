@@ -437,6 +437,21 @@ What follows `--` is what `psf-capture run` is given:
 psf-capture service install -- --listen 0.0.0.0:7340
 ```
 
+The installer records an absolute data path and the identity of its
+journal. Check the job after installing or restoring a rig.
+
+```sh
+psf-capture service check
+psf-capture service check --data-dir /path/to/rig --json
+```
+
+Use the same folder passed to `service install -- --data-dir ...`.
+**Journal matched** confirms the job points to this journal. The check
+shows the startup trigger and last session. Use `psf-capture status` to
+verify the daemon is running. See [restart checks](docs/recovery.md)
+if the drive is missing or the journal differs. Reinstall older jobs once
+to enable this protection.
+
 - On Linux and macOS, run it as yourself. It asks for the password with
   `sudo`. On Windows, run it in a terminal opened as administrator.
 - On Windows, installation detects ASCOM in the saved setup. The task

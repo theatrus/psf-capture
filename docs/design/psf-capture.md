@@ -2981,7 +2981,8 @@ PSF Guard grades and counts.
   stand-alone stop.
 - The [10Micron model check](../pointing-survey.md#model-check). Hardware writes require verified backup and restore.
 - Start at sign-in for Windows rigs with COM drivers, and updates. The
-  installers for Windows, systemd and launchd are built.
+  installers for Windows, systemd and launchd pin the selected data path and
+  [verify its journal](../recovery.md#missing-disk) before equipment opens.
 - Alerts, disk retention.
 
 Exit: a 72-hour accelerated soak with random faults leaves no stuck

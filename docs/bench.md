@@ -94,6 +94,8 @@ to a live rig.
       during review. Check the original evidence, then correct and recheck.
 - [ ] Verify the mount reference and clearance. Resume manually. Check that
       the first receipt counts once and the next frame has a separate file.
+- [ ] Run `psf-capture service check --data-dir PATH`. Confirm **Journal
+      matched**, the expected boot or sign-in trigger and the last timestamp.
 - [ ] Repeat with a controlled computer restart. Record whether the service
       returned on its own, which devices kept power and any manual actions.
 

@@ -27,6 +27,14 @@ pub enum ServiceCommand {
         #[arg(last = true, value_name = "OPTIONS")]
         options: Vec<String>,
     },
+    /// Match the registered service to its journal, without starting the rig.
+    Check {
+        /// Data folder given to service install.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Stops the daemon until `start`, even if the computer starts anew.
     Stop,
     /// Starts it again.
@@ -83,10 +91,20 @@ fn arguments(
         bail!("An option has a line break in it");
     }
     let mut arguments = vec!["run".to_owned()];
-    arguments.extend_from_slice(options);
-    if !has("--data-dir") {
-        arguments.extend(["--data-dir".into(), text(data)?]);
+    if has("--service-journal") || has("--quit-file") {
+        bail!("The service manages its journal and quit file");
     }
+    // Clap already validated these options. Pin even an explicitly
+    // relative data folder to the one checked at installation.
+    let mut it = options.iter();
+    while let Some(option) = it.next() {
+        if option == "--data-dir" {
+            it.next();
+        } else if !option.starts_with("--data-dir=") {
+            arguments.push(option.clone());
+        }
+    }
+    arguments.extend(["--data-dir".into(), text(data)?]);
     if log && !has("--log-file") {
         arguments.extend(["--log-file".into(), text(&data.join("daemon.log"))?]);
     }
@@ -141,6 +159,73 @@ fn ran(program: &str, arguments: &[&str], input: &str) -> Result<String> {
     Ok(said(&done.stdout))
 }
 
+/// Read only the generated journal label and trigger. A job definition can
+/// contain private driver options. Never print its contents or arguments.
+fn binding(definition: &str) -> Result<(&str, bool)> {
+    let flag = "--service-journal=";
+    let mut hits = definition.match_indices(flag);
+    let Some((start, _)) = hits.next() else {
+        bail!("No journal binding. Reinstall from the intended data folder.")
+    };
+    let value = &definition[start + flag.len()..];
+    let delim = |c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>');
+    let id = value.split(delim).next().unwrap_or_default();
+    if hits.next().is_some()
+        || definition[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !delim(c))
+        || id.len() != 32
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        bail!("Check the registered service options.")
+    }
+    Ok((id, definition.contains("<LogonTrigger")))
+}
+
+fn check(data: PathBuf, definition: &str, json: bool) -> Result<()> {
+    let (expected, sign_in) = binding(definition)?;
+    let path = data.join(super::JOURNAL);
+    capture_store::Journal::check_service(&path, expected)
+        .with_context(|| format!("Check the installed journal at {}", path.display()))?;
+    let file = capture_store::Journal::inspect_checkpoint(&path)?;
+    let last = file
+        .as_ref()
+        .map(|f| f.pending.as_ref().map_or(&f.current, |p| &p.previous));
+    let pending = file.as_ref().is_some_and(|f| f.pending.is_some());
+    let trigger = if sign_in { "sign-in" } else { "boot" };
+    if json {
+        let status = serde_json::json!({
+            "data_dir":data, "start":trigger, "journal":"matched",
+            "last_seen_ms":last.map(|p| p.at_ms), "clean":last.map(|p| p.clean),
+            "session":last.map(|p| &p.session), "pending_review":pending,
+        });
+        println!("{}", serde_json::to_string_pretty(&status)?);
+    } else {
+        println!(
+            "Start  {trigger}\nData   {}\nJournal matched",
+            data.display()
+        );
+        if let Some(point) = last {
+            let end = if pending {
+                "review pending"
+            } else if point.clean {
+                "clean shutdown"
+            } else {
+                "last active"
+            };
+            println!(
+                "Last seen  {}  {end}\nSession  {}",
+                super::recovery::time(point.at_ms),
+                point.session
+            );
+        } else {
+            println!("No checkpoint yet");
+        }
+    }
+    Ok(())
+}
+
 pub fn run(
     command: ServiceCommand,
     data: impl FnOnce(&[String]) -> Result<(PathBuf, Option<capture_types::Setup>)>,
@@ -156,7 +241,11 @@ pub fn run(
             let (data, named) = data(&options)?;
             let data = std::path::absolute(data)?;
             let at_sign_in = at_sign_in || (cfg!(windows) && needs_desktop(&data, named));
-            let job = job(&options, &data, at_sign_in)?;
+            let mut job = job(&options, &data, at_sign_in)?;
+            let journal = capture_store::Journal::open(&data.join(super::JOURNAL))?;
+            let id = journal.service_identity()?;
+            drop(journal);
+            job.arguments.push(format!("--service-journal={id}"));
             system::install(&job)?;
             format!(
                 "The daemon runs as {} and starts {}. Its data is in {}. {}",
@@ -169,6 +258,12 @@ pub fn run(
                 data.display(),
                 system::LOG
             )
+        }
+        ServiceCommand::Check { data_dir, json } => {
+            let folder = std::path::absolute(super::data_location(data_dir)?)?;
+            let definition =
+                system::definition().context("Cannot read the installed Capture service")?;
+            return check(folder, &definition, json);
         }
         ServiceCommand::Stop => {
             system::stop()?;
@@ -234,6 +329,10 @@ mod system {
     const UNIT: &str = "/etc/systemd/system/psf-capture.service";
     const NAME: &str = "psf-capture.service";
 
+    pub fn definition() -> Result<String> {
+        Ok(std::fs::read_to_string(UNIT)?)
+    }
+
     pub fn install(job: &Job) -> Result<()> {
         as_root(&["tee", UNIT], &unit(job))?;
         as_root(&["systemctl", "daemon-reload"], "")?;
@@ -265,6 +364,10 @@ mod system {
     pub const LOG: &str = "Its log is daemon.log there";
     const LABEL: &str = "io.github.theatrus.psf-capture";
     const FILE: &str = "/Library/LaunchDaemons/io.github.theatrus.psf-capture.plist";
+
+    pub fn definition() -> Result<String> {
+        Ok(std::fs::read_to_string(FILE)?)
+    }
 
     fn target() -> String {
         format!("system/{LABEL}")
@@ -325,6 +428,12 @@ mod system {
 
     pub const LOG: &str = "Its log is daemon.log there";
     const NAME: &str = "PSF Capture";
+
+    pub fn definition() -> Result<String> {
+        // Schtasks emits XML in the local encoding or UTF-16. The only
+        // fields used here are ASCII. Strip the latter's NUL padding.
+        Ok(ran("schtasks", &["/query", "/tn", NAME, "/xml"], "")?.replace('\0', ""))
+    }
 
     fn tasks(arguments: &[&str]) -> Result<()> {
         let done = ran("schtasks", arguments, "");
@@ -577,13 +686,18 @@ mod tests {
             logs,
             [
                 "run",
-                "--data-dir=here",
+                "--data-dir",
+                "data",
                 "--log-file",
                 log.to_str().unwrap()
             ]
         );
         let all = ["--data-dir", "here", "--log-file", "there"];
-        assert_eq!(made(&all, true)[1..], all);
+        assert_eq!(
+            made(&all, true)[1..],
+            ["--log-file", "there", "--data-dir", "data"]
+        );
+        assert!(arguments(&["--service-journal=bad".into()], data, None, false).is_err());
         assert!(text(Path::new("a\nb")).is_err());
     }
 
@@ -624,6 +738,29 @@ mod tests {
         );
         assert!(sign.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(!sign.contains("BootTrigger") && !sign.contains("S4U"));
+    }
+
+    #[test]
+    fn generated_jobs_bind_the_intended_journal_without_disclosing_arguments() {
+        let folder = tempfile::tempdir().unwrap();
+        let journal = capture_store::Journal::open(&folder.path().join(crate::JOURNAL)).unwrap();
+        let id = journal.service_identity().unwrap();
+        let mut job = a_job();
+        assert!(binding(&task(&job)).is_err());
+        job.arguments.push(format!("--service-journal={id}"));
+        for definition in [unit(&job), task(&job), property_list("label", &job)] {
+            assert_eq!(binding(&definition).unwrap(), (id.as_str(), false));
+            check(folder.path().to_owned(), &definition, true).unwrap();
+            let other = tempfile::tempdir().unwrap();
+            assert!(check(other.path().to_owned(), &definition, false).is_err());
+            assert!(!other.path().join(crate::JOURNAL).exists());
+        }
+        job.at_sign_in = true;
+        assert_eq!(binding(&task(&job)).unwrap(), (id.as_str(), true));
+        job.arguments.push("--service-journal=credentials".into());
+        let why = binding(&task(&job)).unwrap_err().to_string();
+        assert!(!why.contains("credentials") && !why.contains(&id));
+        assert!(binding(&format!("garbage--service-journal={id}")).is_err());
     }
 
     #[test]
