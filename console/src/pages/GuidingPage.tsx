@@ -87,10 +87,10 @@ function Bench({ cameras, last }: { cameras: DeviceSummary[]; last: Guiding | nu
               )}
             </form>
           )}
-          {camera && !preview && <GuideDarks key={camera.id} camera={camera} seconds={seconds} busy={busy}
+          {camera && !preview && <GuideDarks key={'darks-' + camera.id} camera={camera} seconds={seconds} busy={busy}
             onUse={value => setDraft({ ...draft, seconds: String(value) })} />}
-          {camera && !preview && !building && <AssistantForm key={camera.id} settings={settings} busy={busy} />}
-          {mount && <PulseTest key={mount.id} mount={mount} />}
+          {camera && !preview && !building && <AssistantForm key={'assistant-' + camera.id} settings={settings} busy={busy} />}
+          {mount && <PulseTest key={'pulses-' + mount.id} mount={mount} />}
         </div>
       )}
     </>

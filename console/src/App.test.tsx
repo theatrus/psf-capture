@@ -1002,6 +1002,27 @@ describe('the console', () => {
     ...more,
   });
 
+  it('clears guide dark and backlash confirmations when swapping cameras', async () => {
+    stubFetch([]);
+    const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
+    open('/guiding', [main, guideCamera, mount]);
+    const user = userEvent.setup();
+    const selector = await screen.findByLabelText('Guide camera');
+    expect(selector).toHaveValue('guide');
+    await user.click(screen.getByText('Guide darks'));
+    await user.click(screen.getByLabelText('Camera covered'));
+    await user.click(screen.getByText('Guiding Assistant'));
+    await user.click(screen.getByLabelText('Test backlash'));
+    expect(screen.getByLabelText('Camera covered')).toBeChecked();
+    expect(screen.getByLabelText('Test backlash')).toBeChecked();
+    for (const camera of ['main', 'guide']) {
+      await user.selectOptions(selector, camera);
+      expect(selector).toHaveValue(camera);
+      expect(screen.getByLabelText('Camera covered')).not.toBeChecked();
+      expect(screen.getByLabelText('Test backlash')).not.toBeChecked();
+    }
+  });
+
   it('guides with the camera that has least before it, and shows each step', async () => {
     const fetch = stubFetch([]);
     const main = { ...camera(null, 'main'), looks_through: ['mount', 'wheel'] };
