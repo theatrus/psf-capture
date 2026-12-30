@@ -56,7 +56,8 @@ test('select an INDI camera and preview a compressed FITS light in Run', async (
     data: { command: 'expose', seconds: 0.2, save: true },
   });
   expect((await shot.json()).success).toBe(true);
-  await simulator.stop();
+  // The prior camera only provided the fixture. Finish its session before changing drivers.
+  await simulator.shutdown();
   const file = (await readdir(simulator.directory, { recursive: true })).find((path) => path.endsWith('.fits'));
   if (!file) throw new Error('Missing test light');
   const fixture = await server(await readFile(resolve(simulator.directory, file)));

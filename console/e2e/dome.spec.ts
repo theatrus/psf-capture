@@ -102,6 +102,9 @@ test('follow the mount, stop on rain and verify the dome after a process loss', 
     await expect(button('End follow')).toHaveCount(0);
     await fits();
     expect(slaved).toBe(true);
+    // Keep the controller active until the first equipment check commits.
+    // An earlier manual stop can legitimately reach Review on that check.
+    await expect.poll(async () => (await (await request.get(api + '/recovery')).json()).data.phase).toBe('blocked');
     slaved = false; // The operator switched it off at the controller.
     await button('Verify stop').click();
     await expect(status).toContainText('Follow off');
