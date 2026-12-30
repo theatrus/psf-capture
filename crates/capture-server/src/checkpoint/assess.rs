@@ -280,11 +280,9 @@ pub(super) fn inspect(origin: &RecoveryPoint, current: EquipmentMark, now: u64) 
             }
         }
     }
-    for i in origin
-        .interrupted
-        .iter()
-        .filter(|i| i.device == current.id.0 && i.action != RigAction::OpenRoof)
-    {
+    for i in origin.interrupted.iter().filter(|i| {
+        i.device == current.id.0 && !matches!(i.action, RigAction::OpenRoof | RigAction::DomeFollow)
+    }) {
         if i.action != RigAction::Expose || i.at_ms > now || now - i.at_ms > MAX_GAP_MS {
             let note = match i.action {
                 RigAction::FindHome
@@ -307,6 +305,12 @@ pub(super) fn inspect(origin: &RecoveryPoint, current: EquipmentMark, now: u64) 
         blocked: problem.is_some(),
         notes,
     }
+}
+
+fn same_shutter(a: &capture_types::ShutterMark, b: &capture_types::ShutterMark) -> bool {
+    let flags =
+        |s: &capture_types::ShutterMark| s.dome.as_ref().map(|d| (d.phase, d.slaved, d.moving));
+    a.name == b.name && a.state == b.state && flags(a) == flags(b)
 }
 
 pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
@@ -338,6 +342,13 @@ pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
             report
                 .notes
                 .push(format!("Check {} opening", pending.device));
+        } else if pending.action == RigAction::DomeFollow {
+            if !live.shutters.iter().any(|s| s.name == pending.device) {
+                report
+                    .notes
+                    .push(format!("Check {} in Safety", pending.device));
+                blocked = true;
+            }
         } else if !live.devices.iter().any(|d| d.id.0 == pending.device) {
             report.notes.push(format!("Check {}", pending.device));
         }
@@ -348,19 +359,44 @@ pub(super) fn assess(report: &mut RecoveryReport, live: &RigCheckpoint) {
         }
     }
     for shutter in &live.shutters {
+        let name = &shutter.name;
         if !matches!(shutter.state, Some(RoofState::Open | RoofState::Closed))
             || shutter
                 .observed_ms
                 .is_none_or(|at| at > live.at_ms || live.at_ms - at > 30_000)
         {
-            report.notes.push(format!("Check {}", shutter.name));
+            report.notes.push(format!("Check {name} shutter"));
             blocked = true;
-        } else if !p
-            .shutters
+            continue;
+        }
+        if let Some(d) = &shutter.dome {
+            use capture_types::DomePhase::*;
+            if !matches!(d.phase, Off | External | Unsupported)
+                || d.moving == Some(true)
+                || d.observed_ms
+                    .is_none_or(|at| at > live.at_ms || live.at_ms - at > FRESH_MS)
+            {
+                report.notes.push(match d.phase {
+                    Interrupted => format!("Verify {name} stop in Safety"),
+                    Unconfirmed => format!("Check {name} at controller"),
+                    _ => format!("Verify {name} motion"),
+                });
+                blocked = true;
+                continue;
+            }
+            if d.phase == External {
+                report.notes.push(format!("{name} following externally"));
+                continue;
+            }
+        }
+        if origin
+            .interrupted
             .iter()
-            .any(|old| old.name == shutter.name && old.state == shutter.state)
+            .any(|i| i.action == RigAction::DomeFollow && &i.device == name)
         {
-            report.notes.push(format!("{} changed", shutter.name));
+            report.notes.push(format!("{name} follow interrupted"));
+        } else if !p.shutters.iter().any(|old| same_shutter(old, shutter)) {
+            report.notes.push(format!("{name} changed"));
         }
     }
     for action in &report.actions {
@@ -398,11 +434,10 @@ pub(super) fn unchanged(last: &RecoveryReport, now: &RecoveryReport) -> bool {
     last.notes == now.notes
         && last.devices.len() == now.devices.len()
         && last.shutters.len() == now.shutters.len()
-        && last.shutters.iter().all(|a| {
-            now.shutters
-                .iter()
-                .any(|b| a.name == b.name && a.state == b.state)
-        })
+        && last
+            .shutters
+            .iter()
+            .all(|a| now.shutters.iter().any(|b| same_shutter(a, b)))
         && last.devices.iter().all(|a| {
             now.devices.iter().any(|b| {
                 let (x, y) = (&a.current, &b.current);

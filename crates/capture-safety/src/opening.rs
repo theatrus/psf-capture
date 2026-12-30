@@ -40,6 +40,7 @@ impl Now {
             return Err(rejected("Wait for the roof to stop"));
         }
         self.offer = None;
+        self.follow.changed();
         Ok(())
     }
 
@@ -54,6 +55,9 @@ impl Now {
     ) -> Result<&SafetySource, String> {
         if let Some(hold) = self.restart {
             return Err(hold.reason().into());
+        }
+        if self.follow.busy() || self.follow.hold().is_some() {
+            return Err("Check dome following first".into());
         }
         if self.unreadable.is_some()
             || self.closing
@@ -176,6 +180,7 @@ impl Safety {
         let parked = shared.parked().map_err(rejected)?;
         let mut now = shared.lock();
         now.offer = None;
+        now.follow.changed();
         if *shared.closing.borrow() {
             return Err(rejected("The daemon is stopping"));
         }
@@ -209,6 +214,9 @@ impl Safety {
         let permit = shared.rig.begin_roof_motion()?;
         shared.look();
         let actor = operator::current();
+        // Reading the stop counters takes the device ownership lock. Keep
+        // it outside the supervisor lock, just like the follow decision.
+        let stops = shared.people();
         {
             let mut now = shared.lock();
             let matches = |o: &Offer| {
@@ -222,7 +230,10 @@ impl Safety {
                 .offer
                 .take_if(|o| matches(o))
                 .ok_or_else(|| rejected("Check the roof again"))?;
-            shared.allowed(offer.stops).map_err(rejected)?;
+            if stops != offer.stops || *shared.closing.borrow() {
+                return Err(rejected("Stopped by operator"));
+            }
+            shared.parked().map_err(rejected)?;
             let source = now
                 .opening_evidence(shared.began.elapsed(), roof, false)
                 .map_err(rejected)?
@@ -273,6 +284,7 @@ impl Safety {
         };
         self.shared.rig.cancel_power_change();
         async move {
+            self.shared.confirm_follow_stop().await?;
             let Some(source) = source else { return Ok(()) };
             let mut roof = self.shared.roof(source);
             let limit =
@@ -296,6 +308,7 @@ impl Safety {
     /// Let the supervisor stop a shutter in motion before leaving the rig.
     pub async fn finish_opening(&self) {
         self.shared.finish_opening().await;
+        self.shared.finish_follow().await;
     }
 }
 
@@ -322,7 +335,7 @@ impl Shared {
 
     /// Ask the physical safety monitors directly once more before moving.
     /// An unexpected answer also reaches the regular safety policy.
-    async fn ask_weather(&self) -> Result<(), String> {
+    pub(super) async fn ask_weather(&self) -> Result<(), String> {
         let monitors: Vec<_> = self
             .lock()
             .enabled()
@@ -335,7 +348,7 @@ impl Shared {
             let answer = monitor.ask().await;
             if !matches!(&answer, Answer::Reading(r) if r.safe) {
                 self.heard(id, &answer, monitor.sent, true);
-                return Err(format!("Check {name} before opening"));
+                return Err(format!("Check {name} before moving"));
             }
         }
         Ok(())

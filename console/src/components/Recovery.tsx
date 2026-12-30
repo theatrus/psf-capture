@@ -7,7 +7,7 @@ import { useMayConfigure, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 
 const action: Record<RigAction, string> = {
-  power: 'Power', cover: 'Cover', lamp: 'Lamp', rotate: 'Rotate', slew: 'Slew', abort: 'Stop',
+  dome_follow: 'Dome follow', power: 'Power', cover: 'Cover', lamp: 'Lamp', rotate: 'Rotate', slew: 'Slew', abort: 'Stop',
   tracking: 'Tracking', park: 'Park', unpark: 'Unpark', find_home: 'Find home', set_home: 'Set home',
   confirm_position: 'Verify position', pulse_guide: 'Guide pulse', retry_save: 'Retry save', expose: 'Exposure',
   set_camera: 'Camera settings', cool: 'Cool', cooler_off: 'Cooler off', move_focuser: 'Focus',
@@ -67,6 +67,19 @@ function Measured({ mark }: { mark?: EquipmentMark }) {
   </div>;
 }
 
+function Shutter({ value }: { value?: RecoveryReport['shutters'][number] }) {
+  const d = value?.dome;
+  if (!value) return <span>—</span>;
+  return <div className="recovery-reading">
+    <span>Shutter {value.state ?? 'unknown'}</span>
+    <small>{when(value.observed_ms)}</small>
+    {d && <>
+      <span>Dome · {d.phase}{d.moving && ' · Moving'}</span>
+      <small>{when(d.observed_ms)}</small>
+    </>}
+  </div>;
+}
+
 function Equipment({ report }: { report: RecoveryReport }) {
   const before = report.origin?.previous;
   const current = report.devices;
@@ -93,12 +106,14 @@ function Equipment({ report }: { report: RecoveryReport }) {
         <summary>{same.length} matched</summary>{rows(same)}
       </details>}
       {removed.map(d => <div className="recovery-device" key={d.id}>
-        <Link to="/setup">{d.name}</Link><Measured mark={d} /><span>Removed</span>
+        <Link to="/setup">{d.name}</Link>
+        <div><small>Previous</small><Measured mark={d} /></div>
+        <div><small>Checked</small><span>Removed</span></div>
       </div>)}
       {report.shutters.map(shutter => <div className="recovery-device" key={shutter.name}>
         <Link to="/safety">{shutter.name}</Link>
-        <span>{before?.shutters.find(s => s.name === shutter.name)?.state ?? 'Unknown'}</span>
-        <span>{shutter.state ?? 'Unknown'} · {when(shutter.observed_ms)}</span>
+        <div><small>Previous</small><Shutter value={before?.shutters.find(s => s.name === shutter.name)} /></div>
+        <div><small>Checked</small><Shutter value={shutter} /></div>
       </div>)}
     </div>
   );
@@ -111,6 +126,7 @@ function Evidence({ report }: { report: RecoveryReport }) {
   const blocked = sending || link !== 'live' || !!liveError;
   const origin = report.origin;
   const previous = origin?.previous;
+  const notes = useRecoveryHold() && !report.fault ? report.notes.slice(1) : report.notes;
   const name = (id: string) => devices.find(d => d.id === id)?.name ?? previous?.devices.find(d => d.id === id)?.name ?? id;
   const accept = async () => {
     const latest = await getRecovery();
@@ -126,7 +142,7 @@ function Evidence({ report }: { report: RecoveryReport }) {
         {report.checked_at_ms && <span>Checked · {when(report.checked_at_ms)}</span>}
         {origin && origin.restarts > 1 && <span>{origin.restarts} restarts</span>}
       </div>
-      {report.notes.length > 0 && <strong className="attention">{report.notes.join(' · ')}</strong>}
+      {notes.length > 0 && <strong className="attention">{notes.join(' · ')}</strong>}
       {previous?.plan && <span>Plan at checkpoint · {previous.plan.target ?? 'No target'} · {previous.plan.saved} saved</span>}
       {report.runs?.map(run => <Link key={run.camera} to={'/run/' + encodeURIComponent(run.camera)}>
         {name(run.camera)} · {run.saved} saved {run.next_step && '· Step ' + run.next_step}
@@ -173,7 +189,14 @@ function Restart({ report }: { report: RecoveryReport }) {
     (best, r) => !best || r.at_ms > best.at_ms ? r : best, undefined);
   const Icon = held || report.fault ? CircleAlert : History;
   const caption = report.fault ? 'Checkpoint failed' : report.accepted ? 'Equipment accepted' : phaseTitle[report.phase];
-  const reason = report.fault ?? report.notes[0] ?? report.devices.find(d => d.notes.length)?.notes[0];
+  const { safety, link } = useRig();
+  // Keep the checked readings as evidence. Once a stop has been verified
+  // in Safety, direct the operator to the next step in Run.
+  const stopped = report.phase === 'blocked' && report.notes.length === 1 && link === 'live'
+    && report.shutters.find(s => s.dome && ['unconfirmed', 'interrupted'].includes(s.dome.phase)
+      && safety?.sources.some(w => w.name === s.name && w.dome?.phase === 'off' && w.dome.moving === false));
+  const reason = report.fault ?? (stopped ? 'Recheck ' + stopped.name : report.notes[0])
+    ?? report.devices.find(d => d.notes.length)?.notes[0];
   return (
     <section aria-label="Restart" className={'recovery ' + (held || report.fault ? 'recovery-hold' : '')}>
       <div className="recovery-strip">

@@ -231,6 +231,7 @@ impl Checkpoints {
                 name: s.name,
                 observed_ms: s.answered_at_ms,
                 state: s.reading.and_then(|r| r.roof),
+                dome: s.dome,
             })
             .collect();
         Ok(RigCheckpoint {
@@ -371,6 +372,7 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
         | JournalRecord::PlanPaused { .. }
         | JournalRecord::PlanEnded { .. }
         | JournalRecord::SafetyActed { .. }
+        | JournalRecord::DomeFollow { .. }
         | JournalRecord::RoofChecked { .. } => true,
         _ => false,
     }

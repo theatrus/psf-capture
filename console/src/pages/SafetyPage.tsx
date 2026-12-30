@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import OpenRoof from '../components/OpenRoof';
+import Dome from '../components/Dome';
 import {
   closeRoof,
   drillSafety,
   getSafetySettings,
+  liveRig,
   overrideSafety,
   setSafety,
   shutDown,
@@ -227,7 +229,10 @@ function Source({ source, wait }: { source: SafetySourceState; wait: boolean }) 
       {source.overridden_until_ms !== null && (
         <p className="attention">Ignored until {new Date(source.overridden_until_ms).toLocaleTimeString()}</p>
       )}
-      {mayConfigure && !session?.live && source.enabled && source.opens && source.kind === 'roof' &&
+      {source.enabled && source.follows && source.dome && (
+        <Dome source={source} status={source.dome} canManage={mayConfigure && !session?.live && !liveRig()} />
+      )}
+      {mayConfigure && !session?.live && !liveRig() && source.enabled && source.opens && source.kind === 'roof' &&
         <OpenRoof source={source} />}
       {mayOperate && !session?.live && !opening && source.enabled && <Override source={source} />}
       {mayOperate && !opening && source.enabled && source.response !== 'hold' && <Drill source={source} wait={wait} />}
@@ -364,6 +369,11 @@ function SourceFields(props: { draft: SourceDraft; onChange: (draft: SourceDraft
             </label>
             {draft.opens && <p className="attention">Requires a safety monitor, parked mount and on-site confirmation.</p>}
           </>}
+          <label className="check">
+            <input type="checkbox" checked={draft.follows} onChange={e => change({ follows: e.target.checked })} />
+            Allow dome following
+          </label>
+          {draft.follows && <p className="attention">Integrated domes only. Start from Safety.</p>}
           <label className="check">
             <input
               type="checkbox"

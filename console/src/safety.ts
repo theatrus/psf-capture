@@ -164,6 +164,7 @@ export interface SourceDraft {
   clears: boolean;
   closes: boolean;
   opens: boolean;
+  follows: boolean;
   simulated: boolean;
   /** Null for the usual. */
   timing: Record<keyof SafetyTiming, string> | null;
@@ -175,6 +176,7 @@ const textOf = (timing: SafetyTiming) =>
 export const sourceDraft = (source: SafetySource, key: number): SourceDraft => ({
   ...source,
   opens: !!source.opens,
+  follows: !!source.follows,
   key,
   metric: source.limit?.metric ?? 'wind_speed',
   threshold: String(source.limit?.threshold ?? ''),
@@ -196,6 +198,7 @@ export const newSource = (kind: SafetyKind, key: number): SourceDraft => ({
   clears: false,
   closes: false,
   opens: false,
+  follows: false,
   simulated: false,
   timing: null,
 });
@@ -231,6 +234,7 @@ export function sourceOf(draft: SourceDraft): SafetySource | null {
     clears: kind === 'roof' && draft.clears,
     closes: kind === 'roof' && draft.closes,
     ...(kind === 'roof' && draft.closes && draft.opens && { opens: true }),
+    ...(kind === 'roof' && draft.follows && { follows: true }),
     simulated: kind === 'roof' && draft.simulated,
     timing,
   };

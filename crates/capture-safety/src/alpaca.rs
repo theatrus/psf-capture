@@ -283,13 +283,53 @@ impl Alpaca {
         }
     }
 
+    async fn flag(&mut self, name: &str) -> Result<bool, String> {
+        let value = self.get(name).await.map_err(problem)?;
+        boolean(&value).map_err(problem)
+    }
+
+    /// Read integrated following and motion separately. Roll-off roofs and
+    /// standalone domes need only answer CanSlave.
+    pub(super) async fn following(&mut self) -> Result<Option<(bool, bool)>, String> {
+        if !self.source.follows || self.source.kind != SafetyKind::Roof {
+            return Err("Dome following is off".into());
+        }
+        if !self.ready {
+            self.prepare().await.map_err(problem)?;
+            self.ready = true;
+        }
+        if !self.flag("connected").await? {
+            return Err("Check dome connection".into());
+        }
+        if !self.flag("canslave").await? {
+            return Ok(None);
+        }
+        Ok(Some((
+            self.flag("slaved").await?,
+            self.flag("slewing").await?,
+        )))
+    }
+
+    pub(super) async fn follow(&mut self, on: bool, limit: Duration) -> Result<(), String> {
+        if !self.source.follows || self.source.kind != SafetyKind::Roof {
+            return Err("Dome following is off".into());
+        }
+        let value = if on { "true" } else { "false" };
+        self.request_within(Method::PUT, "slaved", &[("Slaved", value)], limit)
+            .await
+            .map(|_| ())
+            .map_err(problem)
+    }
+
     pub(crate) async fn can_open(&mut self) -> Result<(), String> {
         if !self.source.opens || !self.source.closes {
             return Err("Opening is off".into());
         }
         self.can_close().await.map_err(problem)?;
-        let turning = self.get("slewing").await.map_err(problem)?;
-        if boolean(&turning).map_err(problem)? {
+        if self.source.follows && self.following().await?.is_some_and(|(on, _)| on) {
+            return Err("Stop dome following first".into());
+        }
+        if self.flag("slewing").await? {
             return Err("Wait for the dome to stop".into());
         }
         Ok(())

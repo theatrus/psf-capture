@@ -414,6 +414,9 @@ export function describe(record: JournalRecord): { text: string; attention: bool
         : phase === 'blocked' ? 'Recovery blocked' : 'Review equipment';
       return line([label, actor?.account, ...notes].filter(Boolean).join(' · '), phase !== 'verified');
     }
+    case 'dome_follow':
+      return line([record.dome, 'Dome follow', words(record.phase), record.problem, record.actor.account]
+        .filter(Boolean).join(' · '), !!record.problem);
     case 'roof_opening':
       return line(`Open requested · ${record.roof} · ${record.actor.account ?? 'Rig console'}`);
     case 'roof_checked':

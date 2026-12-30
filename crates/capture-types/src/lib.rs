@@ -1020,6 +1020,15 @@ pub enum JournalRecord {
     SafetyDrilled {
         source: String,
     },
+    /// A change to controller-managed dome following.
+    DomeFollow {
+        dome: String,
+        /// Match the configured controller without disclosing its address.
+        controller: String,
+        phase: DomePhase,
+        actor: CommandActor,
+        problem: Option<String>,
+    },
     /// An attended opening was confirmed. No credential is journalled.
     RoofOpening {
         roof: String,

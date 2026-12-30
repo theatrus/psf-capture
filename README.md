@@ -1238,6 +1238,14 @@ stop. Initial verification used a local simulator. See
 3. Verify clearance in person. Choose **Confirm open** within 20 seconds.
 4. Stay at the roof. Wait for **Open** and check **Safety** before resuming.
 
+### Follow dome
+
+For a dome with built-in telescope following, enable **Allow dome following**
+in **Safety → Settings**. With the shutter open and work paused, choose
+**Follow dome** on the rig console. Check clearance and confirm. Wait for
+**Following**. After a restart, verify the stop at the controller first.
+See [Follow dome](docs/roof.md#follow-dome) for setup and recovery.
+
 ### Close the roof
 
 The daemon can park the mount and close the roof over it. Nobody has tried it

@@ -3,6 +3,8 @@
 
 #[path = "attended/mod.rs"]
 mod attended;
+#[path = "attended/dome.rs"]
+mod dome;
 mod fake;
 
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, OwnerConfig, Rig, not_for};

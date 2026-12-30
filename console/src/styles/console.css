@@ -633,6 +633,7 @@ details[open] > summary {
   border-top: 1px solid var(--color-row-divider);
 }
 
+.roof-request .row { align-items: center; }
 .roof-check .frame-facts { margin: 0; }
 .roof-check .attention { margin: 0; font-size: 0.875rem; }
 
@@ -3019,7 +3020,7 @@ form.controls:not(.pair-guard) > label > input[type='text'] {
 .recovery-device > div > small { display: none; }
 .recovery-reading small, .recovery-columns { font-size: .8rem; color: var(--color-text-muted); }
 .recovery-block { color: var(--color-status-bad); }
-.recovery-choices { flex-wrap: wrap; }
+.recovery-choices { align-items: center; flex-wrap: wrap; }
 @container page (max-width: 40rem) {
   .recovery { padding: .6rem; }
   .recovery-strip {

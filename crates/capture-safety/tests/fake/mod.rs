@@ -39,6 +39,12 @@ pub struct Sky {
     pub opening: Option<Instant>,
     pub open_reply: Mood,
     pub slewing: bool,
+    pub can_follow: bool,
+    pub slaved: bool,
+    pub ignores_follow: bool,
+    pub changes: Vec<bool>,
+    pub follow_reply: Mood,
+    pub follow_read: Mood,
     /// Since when it is closing.
     pub closing: Option<Instant>,
     pub connected: bool,
@@ -68,6 +74,12 @@ impl Server {
             opening: None,
             open_reply: Mood::Well,
             slewing: false,
+            can_follow: true,
+            slaved: false,
+            ignores_follow: false,
+            changes: Vec::new(),
+            follow_reply: Mood::Well,
+            follow_read: Mood::Well,
             connected: true,
             connects: true,
             mood: Mood::Well,
@@ -102,6 +114,7 @@ impl Server {
             clears: false,
             closes: false,
             opens: false,
+            follows: false,
             simulated: false,
             timing: Some(quick()),
         }
@@ -198,6 +211,20 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             ("humidity", false) if parts.uri.path() == "/api/v1/observingconditions/0/humidity" => {
                 sky.humidity.to_string()
             }
+            ("canslave", false) => sky.can_follow.to_string(),
+            ("slaved", false) => sky.slaved.to_string(),
+            ("slaved", true) if parts.uri.path() == "/api/v1/dome/2/slaved" => {
+                let value = match pairs.split('&').find_map(|p| p.strip_prefix("Slaved=")) {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return StatusCode::BAD_REQUEST.into_response(),
+                };
+                sky.changes.push(value);
+                if !sky.ignores_follow {
+                    sky.slaved = value;
+                }
+                "null".to_owned()
+            }
             ("slewing", false) => sky.slewing.to_string(),
             ("openshutter", true) if parts.uri.path() == "/api/v1/dome/2/openshutter" => {
                 if sky.opens.is_some() {
@@ -233,7 +260,11 @@ async fn answer(State(sky): State<Arc<Mutex<Sky>>>, request: Request) -> Respons
             }
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
-        let mood = if end == "openshutter" {
+        let mood = if end == "slaved" && put {
+            sky.follow_reply
+        } else if end == "slaved" {
+            sky.follow_read
+        } else if end == "openshutter" {
             sky.open_reply
         } else {
             sky.mood

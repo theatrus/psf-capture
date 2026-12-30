@@ -37,6 +37,7 @@ mod alpaca;
 mod clearance;
 pub use clearance::FlipWindow;
 mod evidence;
+mod follow;
 mod limits;
 mod opening;
 mod rehearsal;
@@ -198,6 +199,8 @@ struct Watched {
     /// It counts as unsafe, whatever it says, until that is seen to.
     drill: bool,
     task: Option<AbortHandle>,
+    dome: Option<(Instant, capture_types::DomeStatus)>,
+    observer: Option<AbortHandle>,
 }
 
 impl Watched {
@@ -213,11 +216,16 @@ impl Watched {
             known: None,
             drill: false,
             task: None,
+            dome: None,
+            observer: None,
         }
     }
 
     /// Asks it nothing more.
     fn leave(&mut self) {
+        if let Some(task) = self.observer.take() {
+            task.abort();
+        }
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -246,6 +254,8 @@ impl Watched {
         what(&self.source) == what(source)
             && self.source.timing() == source.timing()
             && self.source.limit == source.limit
+            && self.source.simulated == source.simulated
+            && self.source.follows == source.follows
     }
 
     fn state(&self) -> SafetySourceState {
@@ -261,6 +271,8 @@ impl Watched {
             enabled: self.source.enabled,
             closes: self.source.closes,
             opens: self.source.opens,
+            follows: self.source.follows,
+            dome: None,
             drill: self.drill,
             phase: e.phase,
             permits: e.permits,
@@ -303,6 +315,7 @@ struct Now {
     /// The supervisor is at it.
     busy: bool,
     finish_cooling: bool,
+    follow: follow::Follow,
     offer: Option<opening::Offer>,
     opening: Option<opening::Movement>,
     step: Option<SafetyStep>,
@@ -374,6 +387,9 @@ impl Now {
             return SafetyVerdict::Unsafe { reason };
         }
         if self.enabled().next().is_none() {
+            if let Some(reason) = self.follow.hold() {
+                return SafetyVerdict::Unsafe { reason };
+            }
             (self.wary, self.safe) = (false, false);
             return SafetyVerdict::Unwatched {};
         }
@@ -387,6 +403,9 @@ impl Now {
             .filter(|w| !passes(w))
             .map(|w| format!("{}: {}", w.source.name, w.reason()))
             .collect();
+        if let Some(why) = self.follow.hold() {
+            bad.push(why);
+        }
         if self.opening.is_some() && bad.is_empty() {
             bad.push("The roof is opening".into());
         }
@@ -449,13 +468,22 @@ impl Now {
             self.trouble.take_if(|(_, why)| *why == SafetyCause::Unsafe);
         }
         self.recheck_opening(at);
+        self.recheck_follow(at);
         let verdict = self.verdict(at, at_ms);
         let owed = self.owed();
         let state = SafetyState {
             mount_limit: self.mount_limit.clone(),
             rehearsal: self.rehearsal.clone(),
             verdict,
-            sources: self.watched.iter().map(Watched::state).collect(),
+            sources: self
+                .watched
+                .iter()
+                .map(|w| {
+                    let mut source = w.state();
+                    source.dome = self.follow.status(w);
+                    source
+                })
+                .collect(),
             blocked: self.blocked(),
             acting: self.busy || owed.is_some(),
             step: self.step,
@@ -494,6 +522,9 @@ impl Shared {
     fn look(&self) -> SafetyState {
         let look = {
             let mut now = self.lock();
+            if now.follow.pending() && self.telescope(true).is_err() {
+                now.follow.changed();
+            }
             let look = now.look(self.began.elapsed(), now_ms());
             // in one go with the state, so nobody sees it unsafe and
             // nothing done about it
@@ -576,6 +607,12 @@ impl Shared {
         if watched.source.enabled {
             let task = self.clone().ask(watched.id, watched.source.clone());
             watched.task = Some(tokio::spawn(task).abort_handle());
+            if watched.source.follows {
+                let observe = self
+                    .clone()
+                    .observe_dome(watched.id, watched.source.clone());
+                watched.observer = Some(tokio::spawn(observe).abort_handle());
+            }
         }
     }
 
@@ -684,6 +721,7 @@ impl Guard for UnderRoof {
             {
                 return Err(hold.reason().into());
             }
+            shared.lock().follow.guard(command)?;
             if matches!(command, DeviceCommand::Power { .. }) {
                 let state = shared.look();
                 if state.acting
@@ -908,6 +946,7 @@ impl Safety {
                 busy: false,
                 finish_cooling: false,
                 offer: None,
+                follow: follow::Follow::recover(&rig),
                 opening: None,
                 step: None,
                 closing: false,
@@ -980,6 +1019,7 @@ impl Safety {
                 () = async {
                     let _ = closing.wait_for(|closing| *closing).await;
                     shared.finish_opening().await;
+                    shared.finish_follow().await;
                 } => {}
                 () = shared.clone().keep_looking() => {}
                 () = shared.clone().guard_tracking() => {}
@@ -1027,6 +1067,7 @@ impl Safety {
         {
             let mut now = shared.lock();
             now.allow_safety_change()?;
+            now.follow.check_sources(&settings.sources)?;
             if let Some(folder) = &now.folder {
                 save(&settings, folder).map_err(|e| {
                     DeviceError::Failed(format!("What watches the rig could not be kept: {e}"))

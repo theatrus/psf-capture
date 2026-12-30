@@ -618,7 +618,11 @@ problem: string | null, cause: SafetyCause,
 /**
  * How long it took.
  */
-seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "kind": "dome_follow", dome: string,
+/**
+ * Match the configured controller without disclosing its address.
+ */
+controller: string, phase: DomePhase, actor: CommandActor, problem: string | null, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */
@@ -2494,6 +2498,10 @@ closes: boolean,
  */
 opens?: boolean,
 /**
+ * Permit an attended start of integrated telescope following.
+ */
+follows?: boolean,
+/**
  * It is a simulator, so a simulated mount may say that nothing is in
  * its way. Only for a roof.
  */
@@ -2551,6 +2559,14 @@ closes: boolean,
  * An operator at the rig console may request an attended opening.
  */
 opens?: boolean,
+/**
+ * Permit an attended start of integrated telescope following.
+ */
+follows?: boolean,
+/**
+ * Independent telemetry for an integrated dome controller.
+ */
+dome?: DomeStatus,
 /**
  * It counts as unsafe for a drill, whatever it says.
  */
@@ -2630,7 +2646,7 @@ export type RoofCheck = { roof: string, weather: Array<string>, parked: Array<st
 /**
  * A description only. Arguments and permissions never survive as commands.
  */
-export type RigAction = "power" | "cover" | "lamp" | "rotate" | "slew" | "abort" | "tracking" | "park" | "unpark" | "find_home" | "set_home" | "confirm_position" | "pulse_guide" | "retry_save" | "expose" | "set_camera" | "cool" | "cooler_off" | "move_focuser" | "select_filter" | "open_roof";
+export type RigAction = "power" | "cover" | "lamp" | "rotate" | "slew" | "abort" | "tracking" | "park" | "unpark" | "find_home" | "set_home" | "confirm_position" | "pulse_guide" | "retry_save" | "expose" | "set_camera" | "cool" | "cooler_off" | "move_focuser" | "select_filter" | "open_roof" | "dome_follow";
 
 export type OutputReading = { id: number, name: string, value: number | null, enabled: boolean | null, };
 
@@ -2642,7 +2658,7 @@ export type EquipmentReading = { "class": "camera", model: string | null, width:
 
 export type EquipmentMark = { id: DeviceId, name: string, class: DeviceClass, backend: Backend, connected: boolean, observed_ms: number | null, reading: EquipmentReading | null, operation: RigAction | null, owner: string | null, since_ms: number | null, };
 
-export type ShutterMark = { name: string, observed_ms: number | null, state: RoofState | null, };
+export type ShutterMark = { name: string, observed_ms: number | null, state: RoofState | null, dome?: DomeStatus, };
 
 export type RunMark = { camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
 
@@ -2694,6 +2710,16 @@ export type RecoveryReport = { session: string, started_ms: number, checkpoint_a
  * after the last sample. Keep this separate from the original evidence.
  */
 runs: Array<RunMark>, receipts: Array<LastReceipt>, phase: RecoveryPhase, checked_at_ms: number | null, notes: Array<string>, devices: Array<EquipmentCheck>, shutters: Array<ShutterMark>, actions: Array<ProtectiveAction>, review: string | null, accepted: boolean, };
+
+/**
+ * Integrated following belongs to the controller. Capture never
+ * computes a dome azimuth from telescope coordinates.
+ */
+export type DomePhase = "checking" | "unsupported" | "unknown" | "off" | "external" | "starting" | "following" | "stopping" | "interrupted" | "unconfirmed";
+
+export type DomeStatus = { phase: DomePhase, observed_ms: number | null, slaved: boolean | null, moving: boolean | null, problem: string | null, };
+
+export type FollowCheck = { dome: string, mount: string, weather: Array<string>, simulated: boolean, confirmation: string, expires_ms: number, };
 
 /**
  * Has a source count as unsafe until the rig has done what it asks for.

@@ -117,6 +117,7 @@ fn shutters_ready(app: &AppState) -> bool {
         .filter(|s| s.enabled && s.kind == SafetyKind::Roof)
         .all(|s| {
             s.answered_at_ms.is_some()
+                && s.dome.as_ref().is_none_or(|d| d.observed_ms.is_some())
                 && s.failed_checks == 0
                 && !s.drill
                 && !matches!(
@@ -296,8 +297,18 @@ fn evaluate(
         || !shutters_ready(app)
         || app.safety.acts() != polls.protection
     {
+        if report.phase != RecoveryPhase::Blocked {
+            report.notes.push("Check Safety".into());
+        }
         report.phase = RecoveryPhase::Blocked;
-        report.notes.push("Check Safety".into());
+    }
+    // A held dome may be missing from the current setup. Never clear
+    // that hold, even when every *visible* controller reports idle.
+    if report.phase != RecoveryPhase::Blocked
+        && let Err(why) = app.safety.check_dome_idle()
+    {
+        report.phase = RecoveryPhase::Blocked;
+        report.notes.push(why.to_string());
     }
     report.phase = assess::verdict(report);
     if let Some(accept) = request.and_then(|r| r.accept.as_ref())

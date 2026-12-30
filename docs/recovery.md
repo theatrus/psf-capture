@@ -63,8 +63,11 @@ reading may be at most five seconds old. A roof reading may be at most
   needs a recent matching checkpoint, target and identity, with no pending
   recovery or later cooling or power command. A clean setup switch may
   keep that same camera cold.
+- For an interrupted [dome follow](roof.md#follow-dome), check the
+  controller. In **Safety**, choose **Verify stop**. It requires a fresh
+  reading of both following and motion from the original endpoint.
 - Startup never replays a slew, home, unpark, tracking request, power
-  switch or roof opening from a checkpoint. Safety and the independent
+  switch, dome follow or roof opening. Safety and the independent
   mount watchdog can still act. Neither can run on a powered-off host.
 
 ## Inspect the record

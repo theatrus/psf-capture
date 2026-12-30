@@ -111,6 +111,10 @@
 //! | `POST /api/v1/director/stop` | Stop that after the frame under way |
 //! | `GET /api/v1/safety` | What watches the weather and the roof, and what it says |
 //! | `POST /api/v1/safety/override` | Temporarily answer for one source. Interactive rig console only |
+//! | `POST /api/v1/safety/follow/check` | Review weather, mount and open shutter. Configure session on the rig console |
+//! | `POST /api/v1/safety/follow` | Start integrated following once. Configure session on the rig console |
+//! | `POST /api/v1/safety/follow/end` | End our own dome following. Configure session on the rig console |
+//! | `POST /api/v1/safety/follow/clear` | Acknowledge a confirmed idle dome. Configure session on the rig console |
 //! | `POST /api/v1/safety/open/check` | Check weather, shutter and clearance for one roof. Configure session on the rig console |
 //! | `POST /api/v1/safety/open` | Confirm an attended opening once. Configure session on the rig console |
 //! | `POST /api/v1/safety/close` | Stop everything, park the mount and close the roof. Returns at once |
@@ -555,6 +559,10 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/director/stop", post(stop_plan))
         .route("/safety", get(safety))
         .route("/safety/override", post(answer_for_source))
+        .route("/safety/follow/check", post(check_dome))
+        .route("/safety/follow", post(start_follow))
+        .route("/safety/follow/end", post(end_follow))
+        .route("/safety/follow/clear", post(clear_follow))
         .route("/safety/open/check", post(check_roof))
         .route("/safety/open", post(open_roof))
         .route("/safety/close", post(close_roof))
@@ -777,6 +785,9 @@ fn equipment(s: &AppState, headers: &HeaderMap) -> Result<Arc<dyn Equipment>, Ap
 
 /// Refuses to touch the equipment while something is done with it.
 fn at_rest(s: &AppState, paused_is_enough: bool) -> Result<(), ApiError> {
+    if !paused_is_enough {
+        s.safety.check_dome_idle().map_err(ApiError::Device)?;
+    }
     let busy = |what: String| Err(ApiError::Device(DeviceError::Rejected(what)));
     if s.director.state().run.is_some_and(|r| {
         !r.stage.ended()
@@ -1643,6 +1654,72 @@ async fn open_roof(
     Ok(ok(s
         .safety
         .open_roof(&wanted.roof, &wanted.confirmation)
+        .map_err(ApiError::Device)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DomeName {
+    dome: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmFollow {
+    dome: String,
+    confirmation: String,
+}
+
+async fn check_dome(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DomeName>, JsonRejection>,
+) -> ApiResult<capture_types::FollowCheck> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .check_follow(&wanted.dome)
+        .map_err(ApiError::Device)?))
+}
+
+async fn start_follow(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<ConfirmFollow>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .follow(&wanted.dome, &wanted.confirmation)
+        .map_err(ApiError::Device)?))
+}
+
+async fn end_follow(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DomeName>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .end_follow(&wanted.dome)
+        .map_err(ApiError::Device)?))
+}
+
+async fn clear_follow(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<DomeName>, JsonRejection>,
+) -> ApiResult<SafetyState> {
+    attended(&s, &headers)?;
+    let Json(wanted) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .safety
+        .clear_follow(&wanted.dome)
+        .await
         .map_err(ApiError::Device)?))
 }
 
@@ -3392,6 +3469,10 @@ mod tests {
             ("POST", "/director/stop"),
             ("GET", "/safety"),
             ("POST", "/safety/override"),
+            ("POST", "/safety/follow/check"),
+            ("POST", "/safety/follow"),
+            ("POST", "/safety/follow/end"),
+            ("POST", "/safety/follow/clear"),
             ("POST", "/safety/open/check"),
             ("POST", "/safety/open"),
             ("POST", "/safety/close"),
@@ -3464,6 +3545,10 @@ mod tests {
                 );
             }
             for (method, path) in [
+                ("POST", "/safety/follow/check"),
+                ("POST", "/safety/follow"),
+                ("POST", "/safety/follow/end"),
+                ("POST", "/safety/follow/clear"),
                 ("POST", "/safety/open/check"),
                 ("POST", "/safety/open"),
                 ("GET", "/setup/profiles"),

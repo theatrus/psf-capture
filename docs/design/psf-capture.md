@@ -714,6 +714,11 @@ mount. Its rules are nina-field-kit's, ported with its tests' cases.
 - **Overrides** are for one source, for up to 12 hours, by who may operate the
   rig. They are in the journal and on every page, and end with the daemon.
   Agents have no tool for them.
+- **[Follow dome](../roof.md#follow-dome)** uses an opt-in Alpaca controller
+  with built-in telescope following. The rig console requires safe weather,
+  an open shutter, an idle mount and a one-use confirmation. A journal entry
+  precedes the request. After interruption the operator verifies the stop
+  on the original controller before work can resume. Loopback tested.
 - **A computer that slept** or whose clock jumped starts from unknown.
 - **Tried** in tests, and with the daemon on the simulated rig, against
   stand-ins for an Alpaca server and against ASCOM's own simulated monitor
@@ -2967,7 +2972,8 @@ PSF Guard grades and counts.
 
 ### Phase 4: observatory and remote
 
-- Roof and dome, weather, [attended power switches](../power.md).
+- [Attended opening and dome following](../roof.md), protective closure,
+  weather and [attended power switches](../power.md).
 - The watchdog and emergency routine, with each mount driver's
   stand-alone stop.
 - The 10Micron pointing model run.

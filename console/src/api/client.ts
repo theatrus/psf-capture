@@ -60,6 +60,7 @@ import type {
   SafetySettings,
   SafetySource,
   SafetyState,
+  FollowCheck,
   RoofCheck,
   SafetyTest,
   Session,
@@ -514,6 +515,20 @@ export const overrideSafety = (wanted: SafetyOverride) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(wanted),
+  });
+
+export const checkFollow = (dome: string) =>
+  request<FollowCheck>('/safety/follow/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dome }),
+  });
+
+export const changeFollow = (dome: string, action: 'end' | 'clear' | 'start', confirmation?: string) =>
+  request<SafetyState>('/safety/follow' + (action === 'start' ? '' : '/' + action), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dome, confirmation }),
   });
 
 export const checkRoof = (roof: string) =>

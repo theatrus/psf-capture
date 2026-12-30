@@ -80,6 +80,12 @@ fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished
          WHERE o.kind='roof_opening' AND o.seq >= ?1 AND o.seq < ?2
            AND NOT EXISTS (SELECT 1 FROM journal c WHERE c.kind='roof_checked'
                AND c.seq>o.seq AND json_extract(c.record,'$.roof')=json_extract(o.record,'$.roof'))
+         UNION ALL
+         SELECT d.seq, d.at_ms, d.device, d.record FROM journal d
+         WHERE d.kind='dome_follow' AND d.seq>=?1 AND d.seq<?2
+           AND json_extract(d.record,'$.phase')!='off'
+           AND NOT EXISTS (SELECT 1 FROM journal x WHERE x.kind='dome_follow' AND x.seq>d.seq
+               AND json_extract(x.record,'$.dome')=json_extract(d.record,'$.dome'))
          ORDER BY 1 DESC LIMIT ?3",
     )?;
     let mut rows = query.query(params![
@@ -100,6 +106,7 @@ fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished
                 (row.get(2)?, RigAction::from(&command))
             }
             JournalRecord::RoofOpening { roof, .. } => (roof, RigAction::OpenRoof),
+            JournalRecord::DomeFollow { dome, .. } => (dome, RigAction::DomeFollow),
             _ => continue,
         };
         actions.push(Unfinished {
@@ -677,6 +684,43 @@ mod tests {
         assert_eq!(point.interrupted[1].action, RigAction::Expose);
         assert_eq!(point.interrupted[2].issued, missing);
         assert!(!point.interrupted.iter().any(|i| i.issued == saved));
+    }
+
+    #[test]
+    fn only_the_unfinished_dome_session_survives_a_crash() {
+        let db = Journal::in_memory().unwrap();
+        let one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        use capture_types::DomePhase::*;
+        for phase in [Starting, Following, Stopping, Off, Starting, Following] {
+            db.append(
+                None,
+                JournalRecord::DomeFollow {
+                    dome: "North".into(),
+                    controller: "dome-key".into(),
+                    phase,
+                    actor: CommandActor::default(),
+                    problem: None,
+                },
+            )
+            .unwrap();
+        }
+        let origin = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert_eq!(origin.interrupted.len(), 1);
+        assert_eq!(origin.interrupted[0].action, RigAction::DomeFollow);
+        db.append(
+            None,
+            JournalRecord::DomeFollow {
+                dome: "North".into(),
+                controller: "dome-key".into(),
+                phase: Off,
+                actor: CommandActor::default(),
+                problem: None,
+            },
+        )
+        .unwrap();
+        let next = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert!(next.interrupted.is_empty());
     }
 
     #[test]

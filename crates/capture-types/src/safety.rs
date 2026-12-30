@@ -135,6 +135,10 @@ pub struct SafetySource {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub opens: bool,
+    /// Permit an attended start of integrated telescope following.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub follows: bool,
     /// It is a simulator, so a simulated mount may say that nothing is in
     /// its way. Only for a roof.
     #[serde(default)]
@@ -254,6 +258,9 @@ impl SafetySettings {
                 _ => {}
             }
             let roof = source.kind == SafetyKind::Roof;
+            if source.follows && !roof {
+                return Err(format!("{name}: only a dome can follow a telescope"));
+            }
             if source.opens && !(roof && source.closes) {
                 return Err(format!("{name}: allow closing this roof before opening it"));
             }
@@ -405,6 +412,14 @@ pub struct SafetySourceState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub opens: bool,
+    /// Permit an attended start of integrated telescope following.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub follows: bool,
+    /// Independent telemetry for an integrated dome controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub dome: Option<DomeStatus>,
     /// It counts as unsafe for a drill, whatever it says.
     pub drill: bool,
     pub phase: SafetyPhase,
@@ -463,6 +478,47 @@ pub struct SafetyState {
     pub step: Option<SafetyStep>,
     /// What did not work of it the last time, until it does.
     pub trouble: Option<String>,
+}
+
+/// Integrated following belongs to the controller. Capture never
+/// computes a dome azimuth from telescope coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DomePhase {
+    Checking,
+    Unsupported,
+    Unknown,
+    Off,
+    External,
+    Starting,
+    Following,
+    Stopping,
+    /// Following ended unexpectedly. Review before continuing.
+    Interrupted,
+    /// The controller did not confirm that following ended.
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DomeStatus {
+    pub phase: DomePhase,
+    pub observed_ms: Option<u64>,
+    pub slaved: Option<bool>,
+    pub moving: Option<bool>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FollowCheck {
+    pub dome: String,
+    pub mount: String,
+    pub weather: Vec<String>,
+    pub simulated: bool,
+    pub confirmation: String,
+    pub expires_ms: u64,
 }
 
 /// Fresh checks for the rig operator. A confirmation expires in seconds.

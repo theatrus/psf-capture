@@ -91,6 +91,9 @@ pub struct ShutterMark {
     pub name: String,
     pub observed_ms: Option<u64>,
     pub state: Option<RoofState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub dome: Option<crate::DomeStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +160,7 @@ pub enum RigAction {
     MoveFocuser,
     SelectFilter,
     OpenRoof,
+    DomeFollow,
 }
 
 impl From<&crate::DeviceCommand> for RigAction {
