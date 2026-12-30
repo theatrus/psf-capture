@@ -26,6 +26,20 @@ describe('Predictive PEC', () => {
   });
 });
 
+describe('Moving target', () => {
+  it('restores opt-in only and requires the current guide scale', () => {
+    const cameras = [{ id: 'guider' }] as DeviceSummary[];
+    const settings = { ...settingsOf(guideDraft(cameras))!, scale_arcsec: 4 };
+    const run = { settings, dither: null };
+    expect(runGuidingOf(runGuideDraft(cameras, run))?.follow_target).toBeUndefined();
+    const draft = runGuideDraft(cameras, { ...run, follow_target: true });
+    expect(runGuidingOf(draft)?.follow_target).toBe(true);
+    draft.guide.scale = '';
+    expect(runGuidingOf(draft)).toBeUndefined();
+    expect(runGuidingOf({ ...draft, guides: false })).toBeNull();
+  });
+});
+
 describe('Mount dither', () => {
   const settings = { every: 3, radius_ms: 1500, settle_seconds: 0.1, ra_only: true };
   const draft = runGuideDraft([], null, undefined, settings);

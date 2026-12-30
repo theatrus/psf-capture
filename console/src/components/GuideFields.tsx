@@ -5,10 +5,12 @@ import { guidedBy, wormError, type GuideDraft } from '../guide';
 export default function GuideFields({
   draft,
   cameras,
+  requireScale,
   onChange,
 }: {
   draft: GuideDraft;
   cameras: DeviceSummary[];
+  requireScale?: boolean;
   onChange: (draft: GuideDraft) => void;
 }) {
   const error = wormError(draft);
@@ -96,7 +98,7 @@ export default function GuideFields({
           {number('Timeout (s)', 'settleWithin')}
         </div>
       </details>
-      {!draft.scale && (
+      {!requireScale && !draft.scale && (
         <p className="muted">
           Blank scale uses pixels.
         </p>

@@ -1384,6 +1384,19 @@ export type GuideRequest = { settings: GuideSettings,
  */
 recalibrate: boolean, };
 
+/**
+ * Signed sky rates and the most recent camera projection from Tomoshibi.
+ */
+export type GuideMotion = { table: string, body: string, at_ms: number, until_ms: number,
+/**
+ * dRA/dt times cos(Dec), positive towards the east.
+ */
+east_arcsec_hour: number, north_arcsec_hour: number,
+/**
+ * Guide lock speed in sensor pixels per hour. Absent until active.
+ */
+camera_px_hour: [number, number] | null, };
+
 export type GuideDarkMode = "off" | "dark" | "defects";
 
 export type GuideDarkAction = { "action": "build", camera: DeviceId, seconds: number, frames: number, covered: boolean, } | { "action": "cancel", id: number, } | { "action": "select", id: number, mode: GuideDarkMode, } | { "action": "discard", id: number, };
@@ -1409,7 +1422,7 @@ export type GuideCorrection = { id: number, mode: GuideDarkMode, problem: string
 /**
  * Guiding, as it stands.
  */
-export type Guiding = {
+export type Guiding = { motion?: GuideMotion,
 /**
  * A commissioning run measures drift instead of issuing corrections.
  */
@@ -1589,6 +1602,11 @@ ra_only: boolean, };
  * How an exposure run guides.
  */
 export type RunGuiding = { settings: GuideSettings,
+/**
+ * Follow the run's verified Horizons field by shifting the guide
+ * star lock. Only available for a local run with a guide scale.
+ */
+follow_target?: boolean,
 /**
  * The run's response to a sustained loss during a light.
  */
@@ -2788,7 +2806,12 @@ export type FrameMark = { image_type: ImageType, filter: string | null, seconds:
  */
 export type WorkMark = { frame: FrameMark | null, focus: boolean, action: PlanAction | null, };
 
-export type RunMark = { target?: string, total?: number, work?: WorkMark, camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
+export type RunMark = {
+/**
+ * The saved intent survives a restart. A guide lock or shift does
+ * not. Re-derive it from the verified table before another light.
+ */
+follow_until_ms?: number, target?: string, total?: number, work?: WorkMark, camera: DeviceId, started_at_ms: number, stage: ExposureStage, saved: number, next_step: number | null, tracking: boolean, };
 
 export type PlanMark = { work?: WorkMark, started_at_ms: number, stage: PlanStage, target: string | null, saved: number, };
 

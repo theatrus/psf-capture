@@ -109,10 +109,24 @@ impl Driver for Mount {
                 let across = far * self.0.dec_degrees.to_radians().cos();
                 let mut shift = self.1.lock().unwrap();
                 match direction {
-                    GuideDirection::West => shift.0 += across,
-                    GuideDirection::East => shift.0 -= across,
-                    GuideDirection::North => shift.1 -= far,
-                    GuideDirection::South => shift.1 += far,
+                    // Report the controller's motion as well as the displacement
+                    // in the guide image so calibration can measure axis parity.
+                    GuideDirection::West => {
+                        shift.0 += across;
+                        self.0.ra_hours -= far * 4. / 54_000.;
+                    }
+                    GuideDirection::East => {
+                        shift.0 -= across;
+                        self.0.ra_hours += far * 4. / 54_000.;
+                    }
+                    GuideDirection::North => {
+                        shift.1 -= far;
+                        self.0.dec_degrees += far * 4. / 3600.;
+                    }
+                    GuideDirection::South => {
+                        shift.1 += far;
+                        self.0.dec_degrees -= far * 4. / 3600.;
+                    }
                 }
             }
             _ => return Err(not_for(DeviceClass::Mount, command)),
@@ -2082,6 +2096,7 @@ fn guiding() -> GuideSettings {
 fn guided(count: u32, every: Option<u32>) -> ExposureRequest {
     ExposureRequest {
         guide: Some(RunGuiding {
+            follow_target: false,
             loss: None,
             settings: guiding(),
             dither: every.map(|every| Dither { every, pixels: 4.0 }),

@@ -987,19 +987,32 @@ impl Operations {
     /// Has a guide camera guide, if it does not yet, and waits until that
     /// has settled. Guiding that someone else started on the same camera
     /// will do.
-    async fn guide_once(&mut self, settings: &GuideSettings) -> Result<bool, Miss> {
+    async fn guide_once(
+        &mut self,
+        settings: &GuideSettings,
+        table: Option<&Arc<capture_astro::ephemeris::Ephemeris>>,
+    ) -> Result<bool, Miss> {
         if let Some(own) = self.own_guiding() {
             match own.stage {
                 GuideStage::Ended {} => {
                     return Err(Miss::Pause("Someone stopped the guiding".into()));
                 }
                 GuideStage::Stopped {} => return Err(stopped()),
+                GuideStage::Held { reason } if table.is_some() => return Err(Miss::Pause(reason)),
                 _ => {}
             }
         }
         match self.guider.latest().filter(|g| !g.stage.ended()) {
             Some(now) if now.assistant.is_some() => {
                 return Err(Miss::Pause("Finish the guide test".into()));
+            }
+            Some(now) if now.motion.is_some() || table.is_some() => {
+                if self.guided != Some(now.started_at_ms)
+                    || now.request.settings.camera != settings.camera
+                    || now.motion.as_ref().map(|m| m.table.as_str()) != table.map(|t| t.id())
+                {
+                    return Err(Miss::Pause("Stop guiding before changing targets".into()));
+                }
             }
             Some(now) if now.request.settings.camera == settings.camera => {
                 if now.request.settings.predictive_pec != settings.predictive_pec {
@@ -1011,10 +1024,17 @@ impl Operations {
                 return Err(Miss::Failed(rejected(format!("{other} is guiding"))));
             }
             None => {
-                let started = self.guider.start(GuideRequest {
+                let request = GuideRequest {
                     settings: settings.clone(),
                     recalibrate: false,
-                })?;
+                };
+                let started = match table {
+                    Some(table) => self
+                        .guider
+                        .follow(request, table.clone())
+                        .map_err(|e| Miss::Pause(e.to_string()))?,
+                    None => self.guider.start(request)?,
+                };
                 self.guided = Some(started.started_at_ms);
             }
         }

@@ -32,6 +32,15 @@ impl ExposureRuns {
     pub(super) fn run_checks(&self, request: &ExposureRequest) -> Checks {
         let mut checks = Checks::default();
         checks.collect(self.check_available(&request.camera, request.guide.as_ref()));
+        if needs_the_sky(request)
+            && let Some(active) = self.guider.latest().filter(|g| !g.stage.ended())
+            && self.rig.uses(&request.camera, &active.mount)
+            && (active.motion.is_some() || request.guide.as_ref().is_some_and(|g| g.follow_target))
+        {
+            checks
+                .errors
+                .push(rejected("Stop guiding before changing targets"));
+        }
         checks.collect(self.rig.storage_clear(&request.camera));
         checks.collect(self.check_settings(request, false));
         checks.collect(self.local_routines(request));

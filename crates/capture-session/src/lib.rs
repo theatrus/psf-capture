@@ -489,7 +489,7 @@ impl ExposureRuns {
                         .guide
                         .as_ref()
                         .ok_or_else(|| rejected("Enable guiding first"))?;
-                    self.check_guiding(camera, guide)?;
+                    self.check_field_guiding(camera, guide, request.center_on.as_ref())?;
                 }
                 RunAction::Recenter | RunAction::Flip => {
                     let on = request
@@ -793,7 +793,7 @@ impl ExposureRuns {
             )?;
         }
         if let Some(guide) = guide {
-            self.check_guiding(camera, guide)?;
+            self.check_field_guiding(camera, guide, center_on.as_ref())?;
         }
         if *rounds == 0 || request.frames() > MOST_FRAMES {
             return Err(rejected(format!("A run has 1 to {MOST_FRAMES} frames")));
@@ -832,7 +832,28 @@ impl ExposureRuns {
 
     /// Whether `camera`'s lights can be guided so.
     pub fn check_guiding(&self, camera: &DeviceId, guide: &RunGuiding) -> Result<(), DeviceError> {
+        self.check_field_guiding(camera, guide, None)
+    }
+
+    fn check_field_guiding(
+        &self,
+        camera: &DeviceId,
+        guide: &RunGuiding,
+        on: Option<&CenterOn>,
+    ) -> Result<(), DeviceError> {
         let (guided_by, mount) = self.guider.check(&guide.settings)?;
+        if guide.follow_target {
+            let on = on
+                .filter(|on| on.motion.is_some())
+                .ok_or_else(|| rejected("Choose a moving target in a local run"))?;
+            let at = capture_device::frame::now_ms();
+            self.pointing.position_at(on, at)?;
+            let table = self
+                .pointing
+                .ephemeris(on)?
+                .ok_or_else(|| rejected("Refresh target positions"))?;
+            capture_guide::guide_motion(&table, &guide.settings, at)?;
+        }
         if let Some(loss) = guide.loss
             && (!(0.0..=3600.).contains(&loss.after_seconds) || loss.retries > 5)
         {
@@ -1404,6 +1425,13 @@ impl Worker {
     /// something else meanwhile.
     async fn prepare(&mut self, step: &ExposureStep) -> Result<bool, Miss> {
         let Plan { on, guide, flip } = self.plan();
+        if let Some(active) = self.ops.guider.latest().filter(|g| !g.stage.ended())
+            && self.ops.guided != Some(active.started_at_ms)
+            && self.rig.uses(&self.camera, &active.mount)
+            && (active.motion.is_some() || guide.as_ref().is_some_and(|g| g.follow_target))
+        {
+            return Err(Miss::Pause("Stop guiding before changing targets".into()));
+        }
         let flip = on.as_ref().zip(flip.as_ref());
         let mut centred = false;
         let mut followed = false;
@@ -1472,7 +1500,7 @@ impl Worker {
                 }
             }
             if let Some(guide) = &guide {
-                if !self.ops.guide(guide).await? {
+                if !self.ops.guide_field(guide, on.as_ref()).await? {
                     return Ok(false);
                 }
                 if self.ops.wanted() != Wanted::Frames {

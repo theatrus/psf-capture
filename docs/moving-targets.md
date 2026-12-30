@@ -36,10 +36,43 @@ one expires, select the new result and update the saved sequence. An active
 run never switches tables. The first altitude crossing or table expiry
 limits the run. An earlier stop time or dawn still wins.
 
-The mount tracks at the sidereal rate. Capture recentres between lights
-when the object moves beyond the set tolerance. Keep exposures short
-enough for the expected motion. The solver needs a star field around
-the target. Capture neither guides on a comet nor changes tracking rates.
+Capture defaults to sidereal guiding. Keep exposures short enough for
+the expected motion. The solver needs a star field around the target.
+Capture checks the displacement from the last solve before each light
+and recentres outside the selected tolerance.
+
+## Follow target
+
+For a comet or minor planet, select the moving target in a local run,
+enable **Guide lights**, enter the guide image scale in arcseconds per
+pixel and choose **Follow target**. Stop any independent guide session
+first. Editing the target clears the choice. Saving the sequence keeps
+it with the selected table. The mount must track at its sidereal rate.
+
+**Run** identifies the body once the guide lock starts moving. **Guiding**
+shows the sky rates east and north in arcseconds per hour, the camera
+lock rates in pixels per hour and the update time. A negative value
+means west or south. The camera axes depend on calibration. Following
+an object can trail the field stars.
+
+- Tomoshibi follows an ordinary star by shifting its lock, as in
+  [PHD2 comet tracking](https://openphdguiding.org/man/Tools.htm#Comet_Tracking).
+  This uses the regular guide pulses. It never writes mount tracking
+  rates. Both calibrated directions and a sound two-axis calibration
+  are required, even with **Warn** selected.
+- Every five seconds, Capture samples the local apparent positions up
+  to ten seconds either side of now. The east rate includes cos(Dec).
+  It converts to the RA rate expected by Tomoshibi, checks the resulting
+  camera speed and never extrapolates past the table.
+- Capture limits this mode to |Dec| ≤ 85°, at most 1″/s and at most
+  half a pixel of motion per guide exposure. Shorten the guide exposure
+  if needed. The star must stay within the guider's usable field.
+- A clock jump over two seconds, an expired table or reaching the guide
+  field edge ends the shift. The configured guide-loss policy determines
+  what happens to a light in progress. Check the hold before continuing.
+- Pause releases the run's guider. After process loss, **Review** shows
+  when the positions expire. A resumed run validates the original field
+  again and establishes a new lock. No old pulse or rate is replayed.
 
 ## Checks
 

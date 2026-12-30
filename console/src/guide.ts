@@ -97,6 +97,7 @@ export function settingsOf(draft: GuideDraft): GuideSettings | null {
 /** How to guide lights and dither between them, as it is typed. */
 export interface RunGuideDraft {
   guides: boolean;
+  followTarget?: boolean;
   guide: GuideDraft;
   interrupt: boolean;
   grace: string;
@@ -120,6 +121,7 @@ export function runGuideDraft(
 ): RunGuideDraft {
   return {
     guides: !!last,
+    followTarget: last?.follow_target ?? false,
     interrupt: last?.loss?.interrupt ?? false,
     grace: String(last?.loss?.after_seconds ?? 30),
     retries: String(last?.loss?.retries ?? 2),
@@ -156,13 +158,14 @@ export function mountDitherOf(draft: RunGuideDraft): MountDither | null | undefi
 export function runGuidingOf(draft: RunGuideDraft): RunGuiding | null | undefined {
   if (!draft.guides) return null;
   const settings = settingsOf(draft.guide);
-  if (!settings) return undefined;
+  if (!settings || (draft.followTarget && !settings.scale_arcsec)) return undefined;
+  const follow = draft.followTarget ? { follow_target: true } : {};
   const grace = draft.grace ?? '30';
   const retries = whole(draft.retries ?? '2');
   const after = Number(grace);
   if (!grace.trim() || !(after >= 0 && after <= 3600) || retries === null || retries > 5) return undefined;
   const loss = { after_seconds: after, interrupt: !!draft.interrupt, retries };
-  if (!draft.dithers) return { settings, loss, dither: null };
+  if (!draft.dithers) return { ...follow, settings, loss, dither: null };
   const [every, pixels] = [whole(draft.every), Number(draft.pixels)];
-  return every && pixels > 0 ? { settings, loss, dither: { every, pixels } } : undefined;
+  return every && pixels > 0 ? { ...follow, settings, loss, dither: { every, pixels } } : undefined;
 }

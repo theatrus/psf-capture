@@ -6,11 +6,13 @@ import GuideFields from './GuideFields';
 export default function RunGuideFields({
   draft,
   cameras,
+  moving,
   pulse,
   onChange,
 }: {
   draft: RunGuideDraft;
   cameras: DeviceSummary[];
+  moving?: boolean;
   pulse: boolean;
   onChange: (draft: RunGuideDraft) => void;
 }) {
@@ -19,7 +21,7 @@ export default function RunGuideFields({
     <>
       {(cameras.length > 0 || draft.guides) && (
         <label className="check">
-          <input type="checkbox" checked={draft.guides} onChange={e => change({ guides: e.target.checked, mount: false })} />
+          <input type="checkbox" checked={draft.guides} onChange={e => change({ guides: e.target.checked, mount: false, followTarget: false })} />
           Guide lights
         </label>
       )}
@@ -57,7 +59,12 @@ export default function RunGuideFields({
       )}
       {draft.guides && (
         <div className="run-target controls">
-          <GuideFields draft={draft.guide} cameras={cameras} onChange={(guide) => change({ guide })} />
+          <GuideFields draft={draft.guide} cameras={cameras} requireScale={draft.followTarget} onChange={(guide) => change({ guide })} />
+          {moving && <label className="check">
+            <input type="checkbox" checked={!!draft.followTarget} onChange={e => change({ followTarget: e.target.checked })} />
+            Follow target
+          </label>}
+          {draft.followTarget && !Number(draft.guide.scale) && <p className="attention">Set guide scale</p>}
           <details className="guide-settling">
             <summary>Star loss · {draft.interrupt ? 'Retry light' : 'Finish light'}</summary>
             <div className="row equal-fields">

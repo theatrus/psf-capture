@@ -19,6 +19,7 @@
 //! or change its settings by itself. It looks for a lost star for as long
 //! as it is let.
 
+use capture_astro::ephemeris::Ephemeris;
 use capture_device::{Claim, DeviceError, DeviceHandle, EndClaim, Rig, frame::now_ms};
 use capture_store::StoreError;
 use capture_tomoshibi::{Command, CommandError, Handle};
@@ -46,6 +47,7 @@ pub use loss::Loss;
 pub mod recording;
 pub mod replay;
 mod work;
+pub use work::motion::guide_motion;
 
 use calibration::Calibrations;
 
@@ -196,7 +198,20 @@ impl Guider {
     /// Starts and returns at once; the rig's bus carries its progress. Must
     /// be called inside a Tokio runtime.
     pub fn start(&self, request: GuideRequest) -> Result<Guiding, DeviceError> {
-        self.begin(request, None, ())
+        self.begin(request, None, None, ())
+    }
+
+    /// Start a run's own guide session on a verified moving field. No
+    /// ordinary GuideRequest can install or inherit a shift.
+    pub fn follow(
+        &self,
+        request: GuideRequest,
+        table: Arc<Ephemeris>,
+    ) -> Result<Guiding, DeviceError> {
+        if !self.rig.site().is_some_and(|site| table.for_site(site)) {
+            return rejected("Check the moving target site");
+        }
+        self.begin(request, Some(table), None, ())
     }
 
     /// Measure an already calibrated mount without corrections. The caller
@@ -227,6 +242,7 @@ impl Guider {
                 settings,
                 recalibrate: false,
             },
+            None,
             Some(Box::new(GuideAssistant {
                 duration_seconds,
                 backlash,
@@ -239,6 +255,7 @@ impl Guider {
     fn begin(
         &self,
         request: GuideRequest,
+        table: Option<Arc<Ephemeris>>,
         assistant: Option<Box<GuideAssistant>>,
         reservation: impl Send + 'static,
     ) -> Result<Guiding, DeviceError> {
@@ -256,6 +273,10 @@ impl Guider {
         if !at.tracking {
             return rejected("The mount does not track");
         }
+        let motion = table
+            .as_deref()
+            .map(|field| guide_motion(field, &request.settings, now_ms()))
+            .transpose()?;
         let mut live = self.shared.lock();
         if live.is_some() {
             return rejected("The rig is guiding already");
@@ -292,6 +313,7 @@ impl Guider {
         let mut claim = Claim::take(self.rig.clone(), camera, owner)?;
         claim.guide(mount.id().clone())?;
         let guiding = Guiding {
+            motion,
             assistant,
             retry_reason: None,
             correction: None,
@@ -337,6 +359,7 @@ impl Guider {
             claim,
             tokio::runtime::Handle::current(),
             guiding.clone(),
+            table,
         );
         let go = move || {
             // one that crashed lets its devices go, and must not seem to go on
@@ -519,6 +542,7 @@ fn last(rig: &Rig) -> Result<Option<Guiding>, StoreError> {
         return Ok(None);
     };
     Ok(Some(Guiding {
+        motion: None,
         assistant: None,
         retry_reason: None,
         correction: None,

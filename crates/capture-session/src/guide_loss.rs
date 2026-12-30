@@ -18,12 +18,43 @@ pub(super) struct Protection {
 impl Operations {
     /// Initial guiding, or recovery before selecting the next light.
     pub async fn guide(&mut self, guide: &RunGuiding) -> Result<bool, Miss> {
+        self.guide_field(guide, None).await
+    }
+
+    pub(crate) async fn guide_field(
+        &mut self,
+        guide: &RunGuiding,
+        on: Option<&CenterOn>,
+    ) -> Result<bool, Miss> {
+        let field = if guide.follow_target {
+            let on = on.ok_or_else(|| Miss::Pause("Choose a moving target".into()))?;
+            self.pointing
+                .position_at(on, now_ms())
+                .map_err(|e| Miss::Pause(e.to_string()))?;
+            Some(
+                self.pointing
+                    .ephemeris(on)?
+                    .ok_or_else(|| Miss::Pause("Refresh target positions".into()))?,
+            )
+        } else {
+            None
+        };
         let policy = guide.loss.unwrap_or_default();
         let ready = match self.protection.pending {
             Some(Loss::Aborted) => return Err(stopped()),
-            Some(Loss::Stopped) => return Err(Miss::Pause("Someone stopped the guiding".into())),
-            Some(_) => self.recover_star(&guide.settings, policy.retries).await?,
-            None => self.guide_once(&guide.settings).await?,
+            Some(Loss::Stopped) => {
+                if let Some(g) = self.own_guiding()
+                    && let GuideStage::Held { reason } = g.stage
+                {
+                    return Err(Miss::Pause(reason));
+                }
+                return Err(Miss::Pause("Someone stopped the guiding".into()));
+            }
+            Some(_) => {
+                self.recover_star(&guide.settings, policy.retries, field.as_ref())
+                    .await?
+            }
+            None => self.guide_once(&guide.settings, field.as_ref()).await?,
         };
         if ready {
             let current = self
@@ -31,6 +62,19 @@ impl Operations {
                 .latest()
                 .filter(|g| matches!(g.stage, GuideStage::Guiding {}))
                 .ok_or_else(|| Miss::Pause("Check guiding".into()))?;
+            if current.motion.is_some() || field.is_some() {
+                let active = current
+                    .motion
+                    .as_ref()
+                    .filter(|m| m.camera_px_hour.is_some());
+                if Some(current.started_at_ms) != self.guided
+                    || !self.guider.last_settled()
+                    || field.is_none()
+                    || active.map(|m| m.table.as_str()) != field.as_ref().map(|t| t.id())
+                {
+                    return Err(Miss::Pause("Check moving target guiding".into()));
+                }
+            }
             // A manual session can have a looser policy. Never replace
             // another operator's guide session or silently use its bad calibration.
             if guide.settings.poor_calibration.unwrap_or_default()
@@ -49,7 +93,12 @@ impl Operations {
         Ok(ready)
     }
 
-    async fn recover_star(&mut self, settings: &GuideSettings, retries: u32) -> Result<bool, Miss> {
+    async fn recover_star(
+        &mut self,
+        settings: &GuideSettings,
+        retries: u32,
+        field: Option<&Arc<capture_astro::ephemeris::Ephemeris>>,
+    ) -> Result<bool, Miss> {
         let Some((session, _)) = self.protection.active else {
             return Err(Miss::Pause("Check guiding".into()));
         };
@@ -91,7 +140,7 @@ impl Operations {
             if self.wanted() != Wanted::Frames {
                 return Ok(false);
             }
-            let result = tokio::time::timeout(timeout, self.guide_once(settings)).await;
+            let result = tokio::time::timeout(timeout, self.guide_once(settings, field)).await;
             match result {
                 Ok(Ok(true)) if self.guider.last_settled() => return Ok(true),
                 Ok(Ok(false)) => return Ok(false),

@@ -181,6 +181,7 @@ fn the_consoles_declarations_match_the_types() {
             AutomationHold,
             AutomationState,
             GuideRequest,
+            GuideMotion,
             GuideDarkMode,
             GuideDarkAction,
             GuideDark,

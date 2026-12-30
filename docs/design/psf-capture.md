@@ -897,7 +897,7 @@ With the smaller files around these, that is about 33,000 of PHD2's
 - the event server and the log uploader;
 - the drift, static and polar-drift alignment tools. PSF Capture's polar
   alignment works from plate solves;
-- adaptive optics and comet tracking, which wait for demand;
+- adaptive optics. [Comet tracking](../moving-targets.md#follow-target) uses Tomoshibi lock shifts in a local run.
 - the few files under other licences, none of them on the guiding path:
   an INDI window under LGPL 2.1 or later, a JSON parser under MIT and a
   window control under the wxWidgets licence.
@@ -1588,8 +1588,8 @@ Mount page and an exposure run use the same routine.
   adds planets, comets and minor planets to name search. A saved sequence
   keeps the source table and site. Centering refreshes at each slew and
   solve. A light must fit within the table and clear the local horizon and
-  pier limits. The FITS position uses the shutter midpoint. Tracking stays
-  sidereal.
+  pier limits. The FITS position uses the shutter midpoint. Optional
+  **Follow target** shifts the guide lock, leaving the controller sidereal.
 - **Still to do** is a sync where a mount needs one.
 
 #### Connecting a mount as built

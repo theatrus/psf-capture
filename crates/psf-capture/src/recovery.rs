@@ -58,6 +58,12 @@ fn run_work(run: &capture_types::RunMark, label: &str) {
     {
         println!("    frame  {} of {total}", run.saved + 1);
     }
+    if let Some(until) = run.follow_until_ms {
+        println!(
+            "    {label}  follow target  positions until {}",
+            time(until)
+        );
+    }
     work(label, run.work.as_ref());
 }
 

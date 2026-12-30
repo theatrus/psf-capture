@@ -231,17 +231,21 @@ function StartForm({
         </div>
         {(target !== undefined || center) && (
           <label className="check">
-            <input type="checkbox" checked={center} onChange={(e) => update({ center: e.target.checked })} />
+            <input type="checkbox" checked={center} onChange={(e) => update({ center: e.target.checked, draftGuide: { ...draftGuide, followTarget: false } })} />
             Centre target
           </label>
         )}
         {center && (
           <div className="run-target">
-            <TargetFields draft={draftTarget} filters={filters} onChange={(draftTarget) => update({ draftTarget })} />
+            <TargetFields draft={draftTarget} filters={filters} onChange={next => update({
+              draftTarget: next,
+              ...(next.moving?.motion.table !== draftTarget.moving?.motion.table
+                ? { draftGuide: { ...draftGuide, followTarget: false } } : {}),
+            })} />
             {(timed || draftFlip.flips) && <FlipFields draft={draftFlip} onChange={(draftFlip) => update({ draftFlip })} />}
           </div>
         )}
-        <RunGuideFields draft={draftGuide} cameras={guiders} pulse={pulse} onChange={(draftGuide) => update({ draftGuide })} />
+        <RunGuideFields draft={draftGuide} moving={center && !!draftTarget.moving} cameras={guiders} pulse={pulse} onChange={(draftGuide) => update({ draftGuide })} />
         {center && <CloudGuard enabled={draft.clouds} onChange={clouds => update({ clouds })} />}
         <CoolingFields camera={sensor} draft={draft.cooling} onChange={cooling => update({ cooling })} />
         <LimitFields draft={draft.draftLimits} site={siteConfigured} center={center}

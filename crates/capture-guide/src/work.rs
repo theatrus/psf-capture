@@ -2,6 +2,7 @@
 //! is over.
 
 mod assistant;
+pub(crate) mod motion;
 mod pec;
 
 use crate::calibration::{Calibrations, Fits, Stored};
@@ -48,6 +49,7 @@ pub(crate) struct Work {
     devices: Devices,
     correction: Arc<Mutex<Option<capture_types::GuideCorrection>>>,
     guiding: Guiding,
+    motion: Option<motion::Follow>,
     settles: u64,
     settling: bool,
     focusing: bool,
@@ -62,6 +64,7 @@ pub(crate) struct Work {
     /// A rejected calibration ends this session before it can report
     /// a successful settle to the capture loop.
     held: Option<String>,
+    retry_calibration: bool,
     /// The next one to be saved is new.
     fresh: bool,
     /// How far the last dither went, and when, until it has settled.
@@ -76,6 +79,7 @@ impl Work {
         claim: Claim,
         runtime: Handle,
         guiding: Guiding,
+        table: Option<Arc<capture_astro::ephemeris::Ephemeris>>,
     ) -> Self {
         let devices = Devices {
             rig: rig.clone(),
@@ -96,6 +100,7 @@ impl Work {
             devices,
             correction: Arc::default(),
             guiding,
+            motion: table.map(motion::Follow::new),
             settles: 0,
             settling: true,
             focusing: false,
@@ -106,6 +111,7 @@ impl Work {
             stored: None,
             rotation: None,
             held: None,
+            retry_calibration: false,
             fresh: false,
             dither: None,
         }
@@ -132,6 +138,7 @@ impl Work {
             // The first runner has stopped. Keep the same exclusive claim
             // and stop signal across the one permitted fresh measurement.
             self.guiding.retry_reason = self.held.take();
+            self.retry_calibration = false;
             self.stored = None;
             self.fresh = false;
             self.guiding.calibration = None;
@@ -150,6 +157,7 @@ impl Work {
             && self.guiding.request.settings.poor_calibration
                 == Some(CalibrationPolicy::Recalibrate)
             && self.guiding.retry_reason.is_none()
+            && self.retry_calibration
             && self.devices.claim.ending() == Ending::None
     }
 
@@ -162,9 +170,13 @@ impl Work {
             .settings
             .poor_calibration
             .unwrap_or_default();
-        if self.guiding.assistant.is_none() && policy == CalibrationPolicy::Warn {
+        if self.motion.is_none()
+            && self.guiding.assistant.is_none()
+            && policy == CalibrationPolicy::Warn
+        {
             return None;
         }
+        self.retry_calibration = problem.is_some();
         self.held = problem.map(|why| format!("Check calibration · {why}"));
         self.held.clone()
     }
@@ -434,6 +446,10 @@ impl Work {
             if self.devices.claim.ending() > Ending::None {
                 return self.over(String::new());
             }
+            if let Err(why) = self.update_motion(false) {
+                self.held = Some(why);
+                return self.over(String::new());
+            }
             match events.recv_timeout(LOOK) {
                 Ok(event) => {
                     if let Some(why) = self.hear(event) {
@@ -490,6 +506,16 @@ impl Work {
     fn hear(&mut self, record: EventRecord) -> Option<String> {
         self.show_correction();
         match record.event {
+            Event::StartGuiding if self.motion.is_some() => {
+                if let Err(why) = self.update_motion(true) {
+                    self.held = Some(why.clone());
+                    return Some(why);
+                }
+            }
+            Event::LockPositionShiftLimitReached if self.motion.is_some() => {
+                self.held = Some("Guide star reached the edge. Recenter".into());
+                return self.held.clone();
+            }
             Event::StartCalibration => {
                 self.guiding.calibration = None;
                 self.stage(GuideStage::Calibrating {
@@ -574,6 +600,17 @@ impl Work {
     }
 
     fn settle_done(&mut self, done: SettleDone) -> Option<String> {
+        if self.motion.is_some()
+            && done.error.is_none()
+            && !self
+                .guiding
+                .motion
+                .as_ref()
+                .is_some_and(|m| m.camera_px_hour.is_some())
+        {
+            self.held = Some("Check moving target guiding".into());
+            return self.held.clone();
+        }
         let settled = match done.error {
             None => true,
             Some(ControlFailure::SettleTimeout) => {

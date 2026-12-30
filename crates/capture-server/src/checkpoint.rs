@@ -50,6 +50,14 @@ fn mark_run(r: ExposureRun) -> RunMark {
         }
     });
     RunMark {
+        follow_until_ms: r
+            .request
+            .guide
+            .as_ref()
+            .filter(|g| g.follow_target)
+            .and(r.request.center_on.as_ref())
+            .and_then(|on| on.motion.as_ref())
+            .map(|m| m.valid_until_ms),
         camera: r.request.camera.clone(),
         started_at_ms: r.started_at_ms,
         saved: r.taken.iter().map(|&n| u64::from(n)).sum(),

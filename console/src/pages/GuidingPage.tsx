@@ -191,6 +191,15 @@ function Report({ guiding, devices }: { guiding: Guiding; devices: readonly Devi
           <dt>Started</dt>
           <dd>{new Date(started_at_ms).toLocaleString()}</dd>
         </div>
+        {guiding.motion && <>
+          <div><dt>Moving target</dt><dd>{guiding.motion.body}</dd></div>
+          <div><dt>East</dt><dd>{guiding.motion.east_arcsec_hour.toFixed(1)}″/h</dd></div>
+          <div><dt>North</dt><dd>{guiding.motion.north_arcsec_hour.toFixed(1)}″/h</dd></div>
+          {guiding.motion.camera_px_hour && <div>
+            <dt>Lock X, Y</dt><dd>{guiding.motion.camera_px_hour.map(v => v.toFixed(1)).join(', ')} px/h</dd>
+          </div>}
+          <div><dt>Rate at</dt><dd>{new Date(guiding.motion.at_ms).toLocaleTimeString()}</dd></div>
+        </>}
         {guiding.correction && guiding.correction.mode !== 'off' && (
           <div>
             <dt>Correction</dt>

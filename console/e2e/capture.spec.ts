@@ -1459,7 +1459,8 @@ test('deliver alerts and open the finished frames from the bell', async ({ page,
 });
 
 test('select a moving target, cancel, then reload the sequence for a fresh solve', async ({ page, simulator, request }) => {
-  test.setTimeout(150_000);
+  const guided = process.env.PSF_TEST_MOVING === '1';
+  test.setTimeout(guided ? 420_000 : 150_000);
   await simulator.shutdown();
   await simulator.start('moving');
   const api = simulator.url + '/api/v1';
@@ -1495,12 +1496,24 @@ test('select a moving target, cancel, then reload the sequence for a fresh solve
   await target.fill('Rock');
   await draft.getByRole('button', { name: /Test Rock TEST, JPL Horizons/ }).click();
   await draft.getByLabel('Exposure (s)', { exact: true }).fill('0.5');
+  await draft.getByLabel('Guide lights').check();
+  const follow = draft.getByLabel('Follow target');
+  await expect(follow).not.toBeChecked();
+  await follow.check();
+  const scale = draft.getByLabel('Scale (″/px)');
+  await scale.clear();
+  await expect(draft.getByText('Set guide scale')).toBeVisible();
+  await expect(button('Start run')).toBeDisabled();
+  await scale.fill('4');
+  await draft.getByLabel('Guide exposure (s)').fill('0.25');
+  await draft.getByLabel('Dither', { exact: true }).uncheck();
   const library = page.locator('details.library').filter({ hasText: 'Saved sequences' });
   await library.locator('summary').click();
   await library.getByLabel('Sequence name').fill('Rock test');
   await library.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(library.getByText('Sequence saved')).toBeVisible();
   const saved = (await get('/sequences'))[0].request;
+  expect(saved.guide.follow_target).toBe(true);
   const sample = saved.center_on.motion;
   for (const change of [{ name: 'Mars' }, { motion: { ...sample, table: 'x' } },
     { ra_hours: saved.center_on.ra_hours + 1 }]) {
@@ -1511,11 +1524,54 @@ test('select a moving target, cancel, then reload the sequence for a fresh solve
   }
   expect((await get('/centering')).stage.stage).toBe('cancelled');
   await target.fill('Another');
+  await expect(follow).toHaveCount(0);
   await expect(draft.getByLabel('RA (J2000)')).toHaveValue('');
   await library.getByRole('button', { name: 'Load' }).click();
   await expect(draft.locator('.motion-sample')).toContainText('Valid');
+  await expect(follow).toBeChecked();
+  if (guided) {
+    await step.getByLabel('Seconds').fill('8');
+    await step.getByLabel('Frames').fill('2');
+  } else {
+    await draft.getByLabel('Guide lights').uncheck();
+  }
   await fits();
   await button('Start run').click();
+  if (guided) {
+    await expect.poll(async () => {
+      const [run] = await get('/exposures');
+      if (run?.stage.stage === 'paused') throw Error(JSON.stringify([run.stage, (await get('/guiding'))?.stage]));
+      return (await get('/guiding'))?.motion?.camera_px_hour?.length;
+    }, { timeout: 300_000 }).toBe(2);
+    await expect(page.getByLabel('Inspect guiding')).toContainText('Following · Test Rock');
+    await fits();
+    const motion = (await get('/guiding')).motion;
+    expect(motion.table).toBe(sample.table);
+    expect(motion.east_arcsec_hour).toBeGreaterThan(450);
+    await expect.poll(async () => {
+      const [run] = await get('/exposures');
+      const main = (await get('/devices')).find((d: { id: string }) => d.id === 'main-camera');
+      return run.taken[0] === 1 && main.running?.command === 'expose' && main.running.seconds === 8
+        && (await get('/recovery')).checkpoint_at_ms >= main.running_since_ms;
+    }, { timeout: 90_000 }).toBe(true);
+    await page.goto('about:blank');
+    await simulator.stop();
+    await simulator.start('moving-restart');
+    await page.goto(simulator.url + '/#/run');
+    const restart = page.getByRole('region', { name: 'Restart' });
+    await expect(restart).toContainText('Review equipment');
+    await button('Review').click();
+    await expect(restart).toContainText('Follow target · Positions until');
+    const report = await get('/recovery');
+    expect(report.runs[0].follow_until_ms).toBe(sample.valid_until_ms);
+    expect(report.runs[0].saved).toBe(1);
+    expect((await get('/exposures'))[0].stage.stage).toBe('paused');
+    expect((await get('/guiding')).stage.stage).toBe('failed');
+    expect((await get('/guiding')).motion?.camera_px_hour).toBeFalsy();
+    await expect(button('Resume')).toBeDisabled();
+    await fits();
+    return;
+  }
   await expect(page.locator('.run-now strong')).toHaveText('Run complete', { timeout: 65_000 });
   const center = await get('/centering');
   expect(center.stage.stage).toBe('centered');

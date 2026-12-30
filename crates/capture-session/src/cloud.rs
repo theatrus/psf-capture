@@ -536,7 +536,7 @@ impl Watch {
         }
         self.gate(ops, plan.deadline, 2. * field.seconds)?;
         if let Some(guide) = plan.guide
-            && !ops.guide(guide).await?
+            && !ops.guide_field(guide, Some(&field.on)).await?
         {
             return Err(rejected("Check guiding").into());
         }

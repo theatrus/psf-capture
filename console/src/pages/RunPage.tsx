@@ -189,6 +189,7 @@ function RunGuide({ camera, expected }: { camera: DeviceSummary; expected?: stri
         {rms && !held && <strong>{guideDistance(rms.total, request.settings.scale_arcsec)} RMS</strong>}
         <ArrowRight size={16} aria-hidden="true" />
       </span>
+      {guiding.motion?.camera_px_hour && !held && <span>Following · {guiding.motion.body}</span>}
       {problem && <span className="attention">{problem}</span>}
       {correction?.problem && <span className="attention">{correction.problem} · Raw</span>}
     </Link>

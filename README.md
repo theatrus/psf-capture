@@ -731,7 +731,8 @@ curl -X POST -H 'content-type: application/json' \
 - For planets, comets and minor planets, [fetch a table](docs/moving-targets.md)
   for the site first. For example, `psf-capture ephemeris Mars --site 40,-75`
   sends that site to NASA/JPL. Select the result in **Mount** or **Run**.
-  Search, centering and capture then work offline.
+  Search, centering and capture then work offline. For [moving-target guiding](docs/moving-targets.md#follow-target),
+  enable **Guide lights**, set the scale and choose **Follow target**.
 - Changing the name clears coordinates that came with the old one. Those
   you typed stay.
 - `GET /api/v1/targets?name=veil` gives the same list.

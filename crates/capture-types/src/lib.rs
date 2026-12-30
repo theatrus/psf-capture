@@ -1973,10 +1973,28 @@ pub struct GuideRequest {
     pub recalibrate: bool,
 }
 
+/// Signed sky rates and the most recent camera projection from Tomoshibi.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GuideMotion {
+    pub table: String,
+    pub body: String,
+    pub at_ms: u64,
+    pub until_ms: u64,
+    /// dRA/dt times cos(Dec), positive towards the east.
+    pub east_arcsec_hour: f64,
+    pub north_arcsec_hour: f64,
+    /// Guide lock speed in sensor pixels per hour. Absent until active.
+    pub camera_px_hour: Option<[f64; 2]>,
+}
+
 /// Guiding, as it stands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Guiding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub motion: Option<GuideMotion>,
     /// A commissioning run measures drift instead of issuing corrections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -2200,6 +2218,11 @@ impl GuideRms {
 #[serde(deny_unknown_fields)]
 pub struct RunGuiding {
     pub settings: GuideSettings,
+    /// Follow the run's verified Horizons field by shifting the guide
+    /// star lock. Only available for a local run with a guide scale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub follow_target: bool,
     /// The run's response to a sustained loss during a light.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

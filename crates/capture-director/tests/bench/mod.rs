@@ -310,6 +310,7 @@ pub fn guided() -> RunGuiding {
         ..GuideSettings::new(id("guide"), GUIDE_SECONDS)
     };
     RunGuiding {
+        follow_target: false,
         loss: None,
         settings,
         dither: Some(Dither {

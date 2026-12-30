@@ -162,6 +162,7 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
       {report.runs?.map(run => <Link key={run.camera} className="recovery-work" to={'/run/' + encodeURIComponent(run.camera)}>
         <span>{name(run.camera)} · {run.target && run.target + ' · '}{run.saved} saved {run.next_step && '· Step ' + run.next_step}</span>
         <Work mark={run.work} number={run.saved + 1} total={run.total} />
+        {run.follow_until_ms != null && <small>Follow target · Positions until {new Date(run.follow_until_ms).toLocaleString()}</small>}
       </Link>)}
       {previous?.runs.filter(old => !report.runs?.some(r =>
         r.camera === old.camera && r.started_at_ms === old.started_at_ms

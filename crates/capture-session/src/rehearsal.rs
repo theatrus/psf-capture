@@ -193,6 +193,7 @@ impl ExposureRuns {
 
 fn guiding(settings: &capture_types::GuideSettings) -> RunGuiding {
     RunGuiding {
+        follow_target: false,
         settings: settings.clone(),
         dither: None,
         loss: None,

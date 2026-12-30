@@ -110,3 +110,134 @@ async fn moving_horizon_and_pier_limits_are_checked_before_slewing() {
         b.rig.shutdown(Duration::from_secs(5));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follow_a_verified_field_in_the_owned_guide_session() {
+    let b = bench(true, 0, &SOON).await;
+    let (table, mut request) = selected(&b);
+    request.guide = guided(1, None).guide;
+    let guide = request.guide.as_mut().unwrap();
+    guide.follow_target = true;
+    guide.settings.scale_arcsec = None;
+    assert!(
+        b.runs
+            .start(request.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("guide scale")
+    );
+    request.guide.as_mut().unwrap().settings.scale_arcsec = Some(4.);
+    let mut fixed = request.clone();
+    fixed.center_on.as_mut().unwrap().motion = None;
+    assert!(
+        b.runs
+            .start(fixed)
+            .unwrap_err()
+            .to_string()
+            .contains("moving target")
+    );
+    request.steps[0].count = 2;
+    request.steps[0].seconds = 0.5;
+    b.runs.start(request).unwrap();
+    let started = b
+        .until(|run| {
+            run.stage.ended()
+                || matches!(run.stage, ExposureStage::Paused { .. })
+                || matches!(
+                    b.rig.get("camera").unwrap().snapshot().running,
+                    Some(DeviceCommand::Expose { save: true, .. })
+                )
+        })
+        .await;
+    let guiding = b.guider.latest();
+    assert!(
+        matches!(started.stage, ExposureStage::Running {}),
+        "{:?} · {guiding:?}",
+        started.stage
+    );
+    let guiding = guiding.unwrap();
+    let motion = guiding.motion.as_ref().unwrap();
+    assert_eq!(motion.table, table.id());
+    assert!(
+        (450.0..550.0).contains(&motion.east_arcsec_hour),
+        "{motion:?}"
+    );
+    let [x, y] = motion.camera_px_hour.unwrap();
+    assert!(
+        (x.hypot(y) - motion.east_arcsec_hour / 4.).abs() < 2.,
+        "{motion:?}"
+    );
+    assert!(
+        x < 0.,
+        "A target moving east needs eastward corrections · {motion:?}"
+    );
+    b.runs.pause(&id("camera")).unwrap();
+    let (paused, _) = b.paused().await;
+    assert_eq!(paused.taken, [1]);
+    b.no_guiding().await;
+    b.runs.resume(&id("camera")).unwrap();
+    let done = b
+        .until(|r| r.stage.ended() || matches!(r.stage, ExposureStage::Paused { .. }))
+        .await;
+    assert_eq!(done.stage, ExposureStage::Done {});
+    assert_eq!(done.taken, [2]);
+    b.no_guiding().await;
+    assert_ne!(
+        guiding.started_at_ms,
+        b.guider.latest().unwrap().started_at_ms
+    );
+    assert!(b.mount().tracking);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn follow_never_takes_a_sky_or_camera_from_an_independent_guider() {
+    let b = bench(false, 0, &SOON).await;
+    let (table, mut request) = selected(&b);
+    let guide = guiding();
+    for when in [table.start(), table.start() + 1000, table.end() - 1] {
+        let motion = capture_guide::guide_motion(&table, &guide, when).unwrap();
+        assert!(motion.east_arcsec_hour > 0. && motion.camera_px_hour.is_none());
+    }
+    for when in [table.start() - 1, table.end(), table.end() + 1] {
+        assert!(capture_guide::guide_motion(&table, &guide, when).is_err());
+    }
+    let started = b
+        .guider
+        .start(GuideRequest {
+            settings: guide,
+            recalibrate: false,
+        })
+        .unwrap();
+    request.guide = guided(1, None).guide;
+    request.guide.as_mut().unwrap().follow_target = true;
+    refused(
+        b.runs.start(request),
+        "Stop guiding before changing targets",
+    );
+    assert!(b.centerings().is_empty());
+    let live = b.guider.latest().unwrap();
+    assert_eq!(live.started_at_ms, started.started_at_ms);
+    assert!(!live.stage.ended() && live.motion.is_none());
+    assert!(b.guider.stop());
+    b.no_guiding().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moving_target_requires_good_calibration_even_with_the_default_warning_policy() {
+    let b = bench(true, 0, &SOON).await;
+    b.guide_skew.store(true, Ordering::SeqCst);
+    let (_, mut request) = selected(&b);
+    request.guide = guided(1, None).guide;
+    request.guide.as_mut().unwrap().follow_target = true;
+    b.runs.start(request).unwrap();
+    let held = b
+        .until(|r| matches!(r.stage, ExposureStage::Paused { .. }) || r.stage.ended())
+        .await;
+    assert!(
+        matches!(&held.stage, ExposureStage::Paused { reason: Some(why) } if why.contains("calibration")),
+        "{:?}",
+        held.stage
+    );
+    assert_eq!(held.taken, [0]);
+    b.no_guiding().await;
+}
