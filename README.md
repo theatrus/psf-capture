@@ -430,6 +430,13 @@ on the reported position, side, time and site. They cannot predict a
 controller's exact slew, flip, home or park path, or prevent a collision
 between readings. Test under supervision before using a new setup.
 
+### Tray shortcut
+
+Build the optional indicator with `cargo build --release --locked -p psf-capture-tray`.
+Run `psf-capture-tray` in your desktop session. **Open Run** goes straight
+to the console. **Quit tray** leaves the service running. See
+[status and restart times](docs/recovery.md#tray-shortcut) for setup and limits.
+
 ### Start with the computer
 
 This has the computer start the daemon, and start it again when it crashes.

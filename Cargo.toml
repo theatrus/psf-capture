@@ -22,6 +22,7 @@ members = [
     "crates/capture-driver-regain",
     "crates/capture-server",
     "crates/psf-capture",
+    "crates/psf-capture-tray",
 ]
 
 [workspace.package]

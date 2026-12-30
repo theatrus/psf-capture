@@ -2773,6 +2773,26 @@ pub struct Health {
     pub devices: usize,
 }
 
+/// A compact, read-only status for desktop indicators. Counts include
+/// both local camera runs and a running Guard plan. No target, paths,
+/// operator, controller details or review tokens leave the rig here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Activity {
+    pub active: u32,
+    pub waiting: u32,
+    pub pausing: u32,
+    pub paused: u32,
+    pub finishing: u32,
+    pub equipment_busy: bool,
+    pub safety_hold: bool,
+    pub recovery: Option<RecoveryPhase>,
+    pub checkpoint_at_ms: Option<u64>,
+    pub interrupted_at_ms: Option<u64>,
+    pub storage_fault: bool,
+    pub check_copy: bool,
+}
+
 /// What an account may do. Each role may do what the ones before it may.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

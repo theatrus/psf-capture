@@ -1,0 +1,29 @@
+[package]
+name = "psf-capture-tray"
+description = "Optional local status indicator for PSF Capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+capture-types.workspace = true
+chrono.workspace = true
+clap.workspace = true
+open = "5.4"
+# Only plain HTTP to a fixed loopback address. No TLS stack or proxy.
+reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+
+# StatusNotifierItem has its own worker on Linux. Windows and macOS need
+# a native event loop on the thread that owns the menu.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao = { version = "0.38", default-features = false }
+
+[lints]
+workspace = true

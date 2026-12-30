@@ -53,6 +53,38 @@ review. Only a Configure session in the rig console can accept it. The
 decision expires after two minutes and works once. Recheck to renew it.
 Closing the tab, signing out and restarting Capture leave the hold in place.
 
+## Tray shortcut
+
+The optional `psf-capture-tray` opens **Run** in the default browser.
+Start it in the observer's desktop session on Windows or macOS, or on
+Linux with a running StatusNotifierItem host such as Plasma. The
+[indicator](https://docs.rs/tray-icon/0.27.0/tray_icon/) uses a D-Bus
+menu on Linux. A headless service needs no desktop dependencies.
+
+```sh
+cargo build --release --locked -p psf-capture-tray
+psf-capture-tray --port 7340
+```
+
+Use the local console port. The default is 7340. **Check now** refreshes
+the menu between five-second polls. **Quit tray** removes the indicator.
+To start it at sign-in, add the executable to your desktop's login items.
+Leave the service in charge of running Capture.
+
+- **Pausing** means a pause is pending. **Partly paused** means another
+  run is still active, waiting or finishing. Check **Run** before intervening.
+- **Before restart** shows the previous sample in local time while checks
+  or review are pending. **Checkpoint** is the current session's last
+  recorded sample. **Offline** retains the last known time in memory
+  and drops the run counts. The menu never approves a restart.
+- The indicator only reads `GET /api/v1/activity` on 127.0.0.1. It uses no
+  credentials and follows no redirects. **Sign in** means open the browser
+  to see the rig. The tray cannot use the browser's session. An older
+  daemon without this route shows **Status unavailable**.
+- For a one-time check, run `psf-capture-tray --check` in a terminal
+  (redirect stdout on Windows). The command exits nonzero without
+  a reading. Use [rig alerts](alerts.md) for unattended notifications.
+
 ## What continues
 
 - A local sequence returns paused with its tracking requirement. Only
@@ -224,7 +256,8 @@ failed checkpoint with the browser closed.
 ## Reproduce
 
 Run `python tools/check_restart.py --binary target/debug/psf-capture`
-after building. The test uses a disposable simulator folder and kills the
+after building. Add `--tray target/debug/psf-capture-tray` to check the
+indicator without opening the menu. The test uses a disposable simulator folder and kills the
 daemon twice. It checks receipts, an autofocus move, a survey step, offline inspection, stale decisions,
 manual resume, a 16-minute gap and a backward clock. For a host reboot, use the
 [attended bench checklist](bench.md#restart).

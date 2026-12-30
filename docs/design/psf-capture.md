@@ -2423,9 +2423,9 @@ the theme tokens, the image viewer and zoom hook, the pixel readout and
 the WebGL sky canvas. PSF Guard already consumes one such package for
 solver overlays.
 
-A desktop shell is optional and late. The daemon is a service, so a
-browser tab is enough; a Tauri tray application, as PSF Guard has, can add
-notifications and a shortcut on the rig's computer.
+The optional [desktop indicator](../recovery.md#tray-shortcut) runs
+separately from the service. It shows activity, safety holds and restart
+times, and opens Run in a browser. Browser and rig alerts handle notifications.
 
 ### Pages
 
@@ -3007,7 +3007,7 @@ PSF Guard grades and counts.
   preserve the stopped job and the previous release. The
   installers for Windows, systemd and launchd pin the selected data path and
   [verify its journal](../recovery.md#missing-disk) before equipment opens.
-- Alerts, disk retention.
+- [Rig alerts](../alerts.md), confirmed local copies, upload limits and the optional tray shortcut.
 
 Exit: a 72-hour accelerated soak with random faults leaves no stuck
 operation and no leaked claim. A remote rig runs a week unattended,

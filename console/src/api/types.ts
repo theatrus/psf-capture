@@ -1907,6 +1907,13 @@ safety: SafetyState, sequences: Array<SavedSequence>, site_configured: boolean, 
  */
 export type Health = { version: string, uptime_seconds: number, devices: number, };
 
+/**
+ * A compact, read-only status for desktop indicators. Counts include
+ * both local camera runs and a running Guard plan. No target, paths,
+ * operator, controller details or review tokens leave the rig here.
+ */
+export type Activity = { active: number, waiting: number, pausing: number, paused: number, finishing: number, equipment_busy: boolean, safety_hold: boolean, recovery: RecoveryPhase | null, checkpoint_at_ms: number | null, interrupted_at_ms: number | null, storage_fault: boolean, check_copy: boolean, };
+
 export type AlertStatus = {
 /**
  * A configured and running receiver worker.

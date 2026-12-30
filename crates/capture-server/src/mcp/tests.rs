@@ -94,7 +94,9 @@ impl Agent {
 /// The tool for each route in the API's own list.
 fn tool_for(route: &str) -> &'static str {
     match route {
-        "GET /session" | "GET /health" | "GET /devices" | "GET /report" => "get_rig",
+        "GET /session" | "GET /health" | "GET /activity" | "GET /devices" | "GET /report" => {
+            "get_rig"
+        }
         "GET /devices/{id}" => "get_device",
         "GET /captures" => "list_captures",
         "GET /captures/{id}/check" => "check_capture",
@@ -382,6 +384,7 @@ async fn an_agent_takes_a_frame_and_looks_at_it() {
     assert_eq!(rig["devices"][0]["id"], "guide");
     assert_eq!(rig["you"]["role"], "configure");
     assert_eq!(rig["daemon"]["version"], "test");
+    assert_eq!(rig["activity"]["active"], 0);
     let held = agent.call("hold_automation", json!({})).await.unwrap();
     assert_eq!(held["hold"]["interrupt"], false);
     assert_eq!(

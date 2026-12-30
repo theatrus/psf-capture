@@ -126,7 +126,16 @@ class Rig:
                         WHERE kind='frame_saved' AND device='main-camera' ORDER BY seq""")
 
 
-def test(rig):
+def test(rig, tray=None):
+    def indicator(expected):
+        if tray is None:
+            return
+        check = subprocess.run([tray, "--check", "--port", str(rig.port)], timeout=8,
+                               capture_output=True, encoding="utf-8", errors="replace")
+        assert check.stdout.splitlines()[0] == expected, (check.stdout, check.stderr)
+        assert check.returncode == (1 if expected == "Offline" else 0)
+        print("Tray", check.stdout.strip().replace("\n", " / "), flush=True)
+
     with rig.daemon():
         rig.call("/exposures", {"camera": "main-camera", "steps": [
             {"seconds": 0.25, "count": 1, "image_type": "light"},
@@ -140,8 +149,11 @@ def test(rig):
                 and exposures[0]["operation"] == "expose") else None
 
         original = until(second_light, "no live checkpoint on second exposure")
+        assert rig.call("/activity")["active"] == 1
+        indicator("Running")
         first = rig.receipts()[0]
         rig.crash()
+        indicator("Offline")
         assert not rig.points()[0]["clean"]
         snapshot = rig.points()
         offline = rig.inspect()
@@ -172,6 +184,11 @@ def test(rig):
         assert lost[0] in pending["interrupted"]
         assert rig.run()["stage"]["stage"] == "paused"
         review = rig.checked("review")
+        activity = rig.call("/activity")
+        assert activity["recovery"] == "review" and activity["paused"] == 1, activity
+        assert activity["interrupted_at_ms"] == pending["previous"]["at_ms"]
+        assert not ({"review", "devices", "session", "origin", "runs"} & set(activity))
+        indicator("Review restart")
         assert rig.inspect()["pending"]["previous"]["session"] == original["session"]
         public = rig.inspect(online=True)
         assert public["session"] == review["session"] and not public["review"]
@@ -192,6 +209,7 @@ def test(rig):
         rig.confirm(updated, console=True)
         assert rig.checked("verified")["accepted"]
         assert rig.confirm(updated, console=True, refused=True)
+        indicator("Paused")
         assert rig.points()[1] is None
         assert rig.run()["stage"]["stage"] == "paused"
         accepted = rig.rows("""SELECT json_extract(record,'$.decision.actor.source') FROM journal
@@ -427,10 +445,11 @@ def test_survey(rig):
 if __name__ == "__main__":
     cli = ArgumentParser(description=__doc__)
     cli.add_argument("--binary", type=Path, required=True)
+    cli.add_argument("--tray", type=Path, help="Check the optional desktop indicator without a display")
     args = cli.parse_args()
     target = Path(__file__).resolve().parents[1] / "target"
     target.mkdir(exist_ok=True)
-    test(Rig(target, args.binary.resolve()))
+    test(Rig(target, args.binary.resolve()), args.tray.resolve() if args.tray else None)
     test_pending(Rig(target, args.binary.resolve()))
     test_newer_write(Rig(target, args.binary.resolve()))
     test_focus(Rig(target, args.binary.resolve()))

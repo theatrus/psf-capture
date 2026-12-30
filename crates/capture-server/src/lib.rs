@@ -14,6 +14,7 @@
 //! | `GET /api/v1/session/devices` | List this account's signed-in browsers |
 //! | `DELETE /api/v1/session/devices/{id}` | End one other browser session |
 //! | `GET /api/v1/health` | Version, uptime and device count |
+//! | `GET /api/v1/activity` | Run counts, safety and restart status for local indicators |
 //! | `GET /api/v1/timings?setup=` | Measured operation times, samples and planning estimates |
 //! | `GET /api/v1/report` | Read-only rig checks without addresses, paths or raw driver messages |
 //! | `GET /api/v1/devices` | Every device with its last state |
@@ -196,6 +197,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 pub mod access;
 pub mod accounts;
+mod activity;
 mod alerts;
 mod checkpoint;
 pub use checkpoint::Checkpoints;
@@ -474,6 +476,7 @@ type ApiResult<T> = Result<ApiResponse<T>, ApiError>;
 fn rig_api(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
+        .route("/activity", get(activity::status))
         .route("/recovery", get(checkpoint::status))
         .route("/recovery/check", post(checkpoint::check))
         .route("/recovery/confirm", post(checkpoint::confirm))

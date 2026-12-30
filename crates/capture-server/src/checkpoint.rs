@@ -211,6 +211,23 @@ impl Checkpoints {
         })
     }
 
+    /// Copy only the indicator fields from the same checkpoint. Avoid
+    /// cloning the full review and all its control readings on every poll.
+    pub(super) fn activity(&self) -> capture_types::Activity {
+        let latest = self.lock();
+        let report = latest.report.as_ref();
+        capture_types::Activity {
+            recovery: report.map(|r| r.phase),
+            checkpoint_at_ms: latest.point.as_ref().map(|p| p.at_ms),
+            interrupted_at_ms: report
+                .and_then(|r| r.origin.as_ref())
+                .map(|p| p.previous.at_ms),
+            storage_fault: latest.fault.is_some(),
+            check_copy: report.is_some_and(|r| r.interrupted_copy.is_some()),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn snapshot(&self) -> Box<RecoveryReport> {
         let mut report = api::report(self);
         report.review = None;
