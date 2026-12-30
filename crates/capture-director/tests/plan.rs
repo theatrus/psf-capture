@@ -1114,6 +1114,14 @@ async fn frames_wait_until_psf_guard_takes_them() {
     bench
         .journaled(|story| story.iter().filter(refused).count() == 3)
         .await;
+    assert!(
+        bench
+            .rig
+            .journal()
+            .last_of("frame_uploaded")
+            .unwrap()
+            .is_none()
+    );
     bench.rig.shutdown(Duration::from_secs(5));
 }
 
@@ -1230,6 +1238,7 @@ async fn an_unacknowledged_upload_retries_the_same_file() {
     b.until(|r| r.stage.ended()).await;
     let attempts = b.guard.said().posts.len();
     assert!(attempts > 0);
+    assert!(b.rig.journal().last_of("frame_uploaded").unwrap().is_none());
     assert_eq!(b.director.state().uploads.waiting, 1);
     b.guard.said().lose_reply = false;
     b.restart(all_night()).await;
@@ -1238,6 +1247,15 @@ async fn an_unacknowledged_upload_retries_the_same_file() {
     let said = b.guard.said();
     assert!(said.posts.len() > attempts);
     assert!(said.posts.iter().all(|hash| *hash == said.posts[0]));
+    let confirmations = b.rig.journal().recent_of("frame_uploaded", 10).unwrap();
+    assert_eq!(confirmations.len(), 1, "{confirmations:?}");
+    let capture_types::JournalRecord::FrameUploaded { bytes, sha256, .. } =
+        &confirmations[0].record
+    else {
+        panic!("wrong confirmation")
+    };
+    assert_eq!(sha256, &said.posts[0]);
+    assert_eq!(*bytes, said.images[0].1.len() as u64);
     assert_eq!(said.images.len(), 1);
     assert_eq!(said.saved("first"), 1);
     drop(said);

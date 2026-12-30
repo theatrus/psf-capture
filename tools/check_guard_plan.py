@@ -395,7 +395,11 @@ def progress(g, path, acquired, accepted, rejected):
 def check_frames(c, records, goal_id, images, expected):
     # Guard has already read the FITS header through Seiza. Capture's
     # preview verifies the whole file against its journal before decoding.
-    entries = [entry["record"] for entry in c("/journal?limit=500")]
+    journal = c("/journal?limit=500")
+    entries = [entry["record"] for entry in journal]
+    uploads = [entry for entry in journal if entry["record"]["kind"] == "frame_uploaded"]
+    history = c("/captures")
+    require(len(uploads) == expected, "Missing or duplicate Guard receipt")
     shots = [entry for entry in entries if entry["kind"] == "plan_frame"]
     saves = [entry for entry in entries if entry["kind"] == "frame_saved"]
     require(
@@ -428,6 +432,17 @@ def check_frames(c, records, goal_id, images, expected):
             )
         issued = saved["issued"]
         require(saved["frame"]["capture_id"] == issued, "Wrong exposure ID")
+        [upload] = [u for u in uploads if u["record"]["issued"] == issued]
+        [row] = [r for r in history if r["record"]["issued"] == issued]
+        ack = upload["record"]
+        require(
+            ack["capture_id"] == cid
+            and all(ack[key] == saved[key] for key in ["file", "sha256", "bytes"])
+            and all(ack["destination"].get(k) for k in ["catalog", "coordinator", "rig", "profile"])
+            and upload["at_ms"] == row["uploaded_at_ms"]
+            and upload["at_ms"] == c(f"/captures/{issued}")["uploaded_at_ms"],
+            f"Wrong Guard receipt for #{issued}",
+        )
         settings = saved["frame"]["settings"]
         require(
             [settings[k] for k in ("bin", "readout_mode", "gain", "offset")]
@@ -447,6 +462,7 @@ def check_frames(c, records, goal_id, images, expected):
             {
                 "capture_id": cid,
                 "command": issued,
+                "uploaded_at_ms": upload["at_ms"],
                 "settings": settings,
                 "image_id": image["id"],
                 "grade": ["pending", "accepted", "rejected"][image["grading_status"]],

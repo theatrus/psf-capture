@@ -20,10 +20,25 @@ pub(super) struct Page {
     limit: Option<usize>,
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct CaptureRow {
+    #[serde(flatten)]
+    entry: JournalEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uploaded_at_ms: Option<u64>,
+}
+
+fn issued(entry: &JournalEntry) -> Option<u64> {
+    match &entry.record {
+        JournalRecord::FrameSaved { issued, .. } => Some(*issued),
+        _ => None,
+    }
+}
+
 pub(super) async fn list(
     State(s): State<AppState>,
     query: Result<Query<Page>, QueryRejection>,
-) -> ApiResult<Vec<JournalEntry>> {
+) -> ApiResult<Vec<CaptureRow>> {
     let Query(page) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
     let limit = page.limit.unwrap_or(30).clamp(1, JOURNAL_PAGE_MAX);
     let items = s
@@ -31,7 +46,19 @@ pub(super) async fn list(
         .journal()
         .captures(page.camera.as_ref(), page.before, limit)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    Ok(ok(items))
+    let ids: Vec<_> = items.iter().filter_map(issued).collect();
+    let uploaded = s
+        .rig
+        .journal()
+        .upload_times(&ids)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(ok(items
+        .into_iter()
+        .map(|entry| CaptureRow {
+            uploaded_at_ms: issued(&entry).and_then(|id| uploaded.get(&id).copied()),
+            entry,
+        })
+        .collect()))
 }
 
 struct Capture {
@@ -161,7 +188,15 @@ pub(super) async fn details(
         .journal()
         .findings(id)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let uploaded_at_ms = s
+        .rig
+        .journal()
+        .upload_times(&[id])
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .get(&id)
+        .copied();
     Ok(ok(SavedCapture {
+        uploaded_at_ms,
         camera: saved.camera,
         frame,
         analysis,

@@ -11,6 +11,7 @@
 
 mod checkpoint;
 mod service;
+mod uploads;
 pub use checkpoint::CheckpointFile;
 
 use capture_types::{DeviceId, FrameAnalysis, FrameSolve, JournalEntry, JournalRecord};
@@ -134,6 +135,12 @@ impl Journal {
                     DELETE FROM frame_writes WHERE issued = json_extract(NEW.record,'$.issued')
                         AND camera = NEW.device;
                  END;
+             CREATE INDEX IF NOT EXISTS capture_file ON journal(json_extract(record,'$.file'))
+                 WHERE kind='frame_saved';
+             CREATE INDEX IF NOT EXISTS plan_file ON journal(json_extract(record,'$.file'))
+                 WHERE kind='plan_frame';
+             CREATE UNIQUE INDEX IF NOT EXISTS frame_upload ON journal(json_extract(record,'$.issued'))
+                 WHERE kind='frame_uploaded';
              CREATE TABLE IF NOT EXISTS frame_findings (
                  issued INTEGER PRIMARY KEY,
                  analysis TEXT,

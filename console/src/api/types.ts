@@ -405,7 +405,16 @@ file: string | null, };
  * One saved frame and its own measurements, keyed by the exposure's
  * journal ID across daemon restarts.
  */
-export type SavedCapture = { camera: DeviceId, frame: FrameSummary, analysis: FrameAnalysis | null, solve: FrameSolve | null, };
+export type SavedCapture = { camera: DeviceId, frame: FrameSummary, analysis: FrameAnalysis | null, solve: FrameSolve | null,
+/**
+ * Original successful, size- and digest-matched Guard acknowledgement.
+ */
+uploaded_at_ms?: number, };
+
+/**
+ * No credentials or network addresses travel with the acknowledgement.
+ */
+export type UploadDestination = { coordinator: string, catalog: string, rig: string, profile: string, };
 
 /**
  * A fresh disk check, independent of the live or saved preview.
@@ -622,7 +631,7 @@ seconds: number | null, } | { "kind": "safety_drilled", source: string, } | { "k
 /**
  * Match the configured controller without disclosing its address.
  */
-controller: string, phase: DomePhase, actor: CommandActor, problem: string | null, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
+controller: string, phase: DomePhase, actor: CommandActor, problem: string | null, } | { "kind": "roof_opening", roof: string, actor: CommandActor, } | { "kind": "roof_checked", roof: string, problem: string | null, seconds: number, } | { "kind": "roof_closing", roof: string, } | { "kind": "safety_overridden", source: string, until_ms: number, } | { "kind": "safety_override_ended", source: string, } | { "kind": "director_paired", address: string, } | { "kind": "director_unpaired", } | { "kind": "nightly", detail: string, next_start_ms: number | null, } | { "kind": "plan_started", } | { "kind": "plan_paused", reason: string | null, } | { "kind": "plan_resumed", } | { "kind": "plan_action", action: PlanAction, detail: string, } | { "kind": "plan_ended", reason: string, taken: number, } | { "kind": "plan_frame", capture_id: string, goal_id: string, target: string, file: string, } | { "kind": "frame_uploaded", issued: number, capture_id: string, file: string, bytes: number, sha256: string, destination: UploadDestination, } | { "kind": "upload_refused", file: string, reason: string, } | { "kind": "watchdog_stopped",
 /**
  * What it was to end.
  */

@@ -581,6 +581,20 @@ pub struct SavedCapture {
     pub frame: FrameSummary,
     pub analysis: Option<FrameAnalysis>,
     pub solve: Option<FrameSolve>,
+    /// Original successful, size- and digest-matched Guard acknowledgement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub uploaded_at_ms: Option<u64>,
+}
+
+/// No credentials or network addresses travel with the acknowledgement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct UploadDestination {
+    pub coordinator: String,
+    pub catalog: String,
+    pub rig: String,
+    pub profile: String,
 }
 
 /// A frame a camera took.
@@ -1088,6 +1102,15 @@ pub enum JournalRecord {
         goal_id: String,
         target: String,
         file: String,
+    },
+    /// The remote service confirmed the exact bytes of this plan light.
+    FrameUploaded {
+        issued: u64,
+        capture_id: String,
+        file: String,
+        bytes: u64,
+        sha256: String,
+        destination: Box<UploadDestination>,
     },
     /// PSF Guard did not want a frame. It stays where it is.
     UploadRefused {

@@ -18,6 +18,10 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
     });
     await page.goto(url);
     const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('Frame history').click();
+    const history = page.getByRole('dialog', { name: 'Frame history' });
+    await expect(history.getByText('Guard · Uploaded', { exact: false })).toHaveCount(3);
+    await history.getByRole('button', { name: 'Close history' }).click();
     if (recovery) {
       expect(before.action_next).toEqual({ action: 'recenter' });
       const restart = page.getByRole('region', { name: 'Restart' });

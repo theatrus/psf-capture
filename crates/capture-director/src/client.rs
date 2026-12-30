@@ -560,7 +560,7 @@ impl Client {
         file: &Path,
         name: String,
         sha256: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let unread = |e: std::io::Error| Trouble::Own(format!("The frame cannot be read: {e}"));
         let opened = tokio::fs::File::open(file).await.map_err(unread)?;
         let bytes = opened.metadata().await.map_err(unread)?.len();
@@ -572,6 +572,12 @@ impl Client {
             .header("x-content-sha256", sha256)
             .multipart(multipart::Form::new().part("image", part));
         let ack: Value = data(sent.send().await.map_err(unreachable)?).await?;
+        Self::upload_confirmation(&ack, sha256, bytes)
+    }
+
+    /// Older servers may accept a frame without returning its digest or
+    /// byte count. Such a reply can finish delivery but never retire a file.
+    fn upload_confirmation(ack: &Value, sha256: &str, bytes: u64) -> Result<Option<u64>> {
         if ack.get("sha256").is_some_and(|hash| hash != sha256)
             || ack.get("bytes").is_some_and(|size| size != bytes)
         {
@@ -579,13 +585,28 @@ impl Client {
                 "The frame receipt does not match its file".into(),
             ));
         }
-        Ok(())
+        Ok((ack.get("sha256").is_some() && ack.get("bytes").is_some()).then_some(bytes))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retirement_needs_both_an_exact_digest_and_size() {
+        use serde_json::json;
+        let confirm = |v| Client::upload_confirmation(&v, "abc", 42);
+        for ack in [json!({}), json!({"sha256":"abc"}), json!({"bytes":42})] {
+            assert_eq!(confirm(ack).unwrap(), None);
+        }
+        assert!(confirm(json!({"sha256":"abc","bytes":43})).is_err());
+        assert!(confirm(json!({"sha256":"def","bytes":42})).is_err());
+        assert_eq!(
+            confirm(json!({"sha256":"abc","bytes":42,"already_present":true})).unwrap(),
+            Some(42)
+        );
+    }
 
     #[test]
     fn an_address_is_read_as_people_type_it() {

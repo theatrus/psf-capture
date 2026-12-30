@@ -4,7 +4,7 @@
 use crate::Shared;
 use crate::client::Trouble;
 use crate::kept::Upload;
-use capture_types::JournalRecord;
+use capture_types::{EventKind, JournalRecord, UploadDestination};
 use reqwest::StatusCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,7 +98,34 @@ impl Shared {
             sent.await.map(Ok)
         };
         match sent.await {
-            Ok(Ok(())) => self.over(&first, Ok(())),
+            Ok(Ok(verified)) => {
+                // An interrupted queue rewrite may send the same file twice.
+                // Keep the original confirmation and retry on journal failure.
+                if let Some(bytes) = verified {
+                    let destination = UploadDestination {
+                        coordinator: pairing.coordinator_instance_id.to_string(),
+                        catalog: pairing.catalog_id.to_string(),
+                        rig: pairing.rig_id.to_string(),
+                        profile: profile.to_string(),
+                    };
+                    match self.rig.journal().confirm_upload(
+                        &first.file,
+                        bytes,
+                        &first.sha256,
+                        destination,
+                    ) {
+                        Ok(Some(entry)) => {
+                            self.rig.bus().publish(EventKind::Journal { entry });
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            return self
+                                .waits(Some(format!("Cannot record the upload: {e}")), SOON);
+                        }
+                    }
+                }
+                self.over(&first, Ok(()))
+            }
             Ok(Err(reason)) => self.waits(Some(reason), LATER),
             Err(Trouble::Refused { status, message }) => match status {
                 // the same file would be refused again

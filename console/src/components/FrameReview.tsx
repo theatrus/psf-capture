@@ -3,7 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import EquipmentHold from './EquipmentHold';
 import { FileCheck, FileWarning, History, Radio, RotateCw, X } from 'lucide-react';
 import { checkCapture, getCapture, listCaptures } from '../api/client';
-import type { CaptureCheck, FileProblem, JournalEntry, SavedCapture } from '../api/types';
+import type { CaptureCheck, FileProblem, SavedCapture } from '../api/types';
+import type { CaptureRow } from '../api/client';
 import { exposureTime, words } from '../format';
 import { useRig } from '../hooks/useRig';
 import FrameDetails from './FrameDetails';
@@ -21,14 +22,15 @@ function HistoryList({ camera, choose, close }: {
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [items, setItems] = useState<JournalEntry[]>([]);
+  const [items, setItems] = useState<CaptureRow[]>([]);
   const [before, page] = useState<number>();
   const [more, setMore] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     const element = dialog.current!;
-    element.showModal?.();
+    if (element.showModal) element.showModal();
+    else element.open = true;
     return () => element.close?.();
   }, []);
   useEffect(() => {
@@ -51,7 +53,7 @@ function HistoryList({ camera, choose, close }: {
       {!loading && !items.length && !error && <p className="empty">No saved frames</p>}
       {error && <p role="alert" className="command-error">{error}</p>}
       <ol>
-        {items.map(({ seq, record, at_ms, device }) => {
+        {items.map(({ seq, record, at_ms, device, uploaded_at_ms }) => {
           if (record.kind !== 'frame_saved') return null;
           const { frame, issued, file } = record;
           return (
@@ -59,6 +61,7 @@ function HistoryList({ camera, choose, close }: {
               <button type="button" onClick={() => choose(issued)}>
                 <strong>#{issued} · {frame ? [frame.object, frame.filter, words(frame.image_type), exposureTime(frame.exposure_seconds)].filter(Boolean).join(' · ') : file.split('/').pop()}</strong>
                 <span>{device}{imageLabel(file)} · {new Date(frame?.started_at_ms ?? at_ms).toLocaleString()}</span>
+                {uploaded_at_ms && <span>Guard · Uploaded {new Date(uploaded_at_ms).toLocaleString()}</span>}
                 {frame?.guide_lost && <span className="command-error">Guide lost</span>}
                 {frame?.mount_moved && <span className="command-error">Mount moved</span>}
               </button>
@@ -127,6 +130,7 @@ function Saved({ id, latestFor, showStars, onShowStars }: StarControls & { id: n
       {Number.isFinite(started.getTime())
         ? <time dateTime={started.toISOString()}>{started.toLocaleString()}</time>
         : 'Time unknown'}
+      {capture.uploaded_at_ms && <> · Guard upload {new Date(capture.uploaded_at_ms).toLocaleString()}</>}
     </div>
   );
   return (

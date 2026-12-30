@@ -1141,6 +1141,9 @@ rig with it on the Plan page:
   someone stays with the rig, each night anew.
 - The rig tells PSF Guard of each frame, and sends it there once uploads are
   turned on in the rig's setup, under **Plugins**.
+  **History → Guard · Uploaded** shows when Guard confirmed the saved
+  light's checksum and byte count. Retries keep the first confirmation time.
+  Grading is separate. A rejected light can still have a confirmed upload.
 - After rejecting a frame, check **Plan → Refresh**. The pinned Guard
   planner counts rejected lights as pending. The [Guard grading patch](docs/director-matrix.md#test-a-guard-server)
   lets Guard request a replacement when the rejected FITS matches a

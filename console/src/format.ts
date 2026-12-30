@@ -463,6 +463,8 @@ export function describe(record: JournalRecord): { text: string; attention: bool
       return line(`Plan ended · ${record.taken} ${record.taken === 1 ? 'frame' : 'frames'}. ${record.reason}`);
     case 'plan_frame':
       return line(`Plan frame · ${record.target} · ${record.file}`);
+    case 'frame_uploaded':
+      return line(`Guard upload · #${record.issued} · ${record.file}`);
     case 'upload_refused':
       return line(`PSF Guard rejected ${record.file}. ${record.reason}`, true);
     case 'mount_limit':

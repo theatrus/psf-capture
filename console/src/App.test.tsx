@@ -1500,20 +1500,23 @@ describe('the console', () => {
 
   it('keeps a saved frame selected while the run takes a new light and returns to Live', async () => {
     const old = frame(2, { capture_id: 82, file: 'old.fits', object: 'M 42', filter: 'Ha' });
+    const uploaded_at_ms = old.started_at_ms + 30000;
     const fetch = stubFetch([]);
     fetch.mockImplementation((url: string) => {
       const data = url === 'api/v1/captures/82'
-        ? { camera: 'guide', frame: old, analysis: analysis(2), solve: solve(2) }
+        ? { camera: 'guide', frame: old, analysis: analysis(2), solve: solve(2), uploaded_at_ms }
         : url.startsWith('api/v1/captures?')
-          ? [{ seq: 91, device: 'guide', at_ms: old.started_at_ms, record: { kind: 'frame_saved', issued: 82, file: 'old.fits', frame: old } }]
+          ? [{ seq: 91, device: 'guide', at_ms: old.started_at_ms, uploaded_at_ms, record: { kind: 'frame_saved', issued: 82, file: 'old.fits', frame: old } }]
           : [];
       return Promise.resolve({ json: () => Promise.resolve({ success: true, data, error: null }) });
     });
     open('/run', [camera(frame(5))], null, [], [captureRun({ stage: 'running' })]);
     await userEvent.click(screen.getByRole('button', { name: 'Frame history' }));
+    expect(await screen.findByText(/Guard · Uploaded/)).toBeVisible();
     await userEvent.click(await screen.findByText(/^#82 · M 42/));
     await waitFor(() => expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview'));
     load(probe(), 640, 480);
+    expect(screen.getByText(/Guard upload/)).toBeVisible();
     send({ type: 'device', device: camera(frame(6)) });
     expect(probe()).toHaveAttribute('src', 'api/v1/captures/82/preview');
     expect(screen.getByText('Saved #82')).toBeVisible();
