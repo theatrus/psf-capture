@@ -354,7 +354,7 @@ impl Said {
         })
     }
 
-    fn plan(&self, configuration: &Value, id: &str) -> Value {
+    pub(super) fn plan(&self, configuration: &Value, id: &str) -> Value {
         let now = self
             .windows
             .values()
@@ -379,7 +379,9 @@ impl Said {
             if !self.shared_targets {
                 return g.id;
             }
-            wanted
+            // A refreshed assignment omits completed goals. The field
+            // they belong to keeps its identity across filter changes.
+            self.goals
                 .iter()
                 .find(|other| {
                     other.target == g.target && other.place == g.place && other.angle == g.angle
@@ -387,12 +389,13 @@ impl Said {
                 .unwrap()
                 .id
         };
+        let mut included = std::collections::BTreeSet::new();
         let targets = wanted
             .iter()
-            .filter(|g| g.id == owner(g))
+            .filter(|g| included.insert(owner(g)))
             .map(|g| {
                 json!({
-                    "id": format!("target-{}", g.id), "name": g.target,
+                    "id": format!("target-{}", owner(g)), "name": g.target,
                     "icrs_ra_mas": mas(g.place.0), "icrs_dec_mas": mas(g.place.1),
                     "position_angle_mas": g.angle.map(|a| a * 3_600_000),
                 })

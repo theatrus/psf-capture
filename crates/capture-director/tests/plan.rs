@@ -1863,6 +1863,39 @@ fn routine_results(bench: &Bench) -> Vec<RoutineRun> {
         .collect()
 }
 
+#[tokio::test]
+async fn routine_visits_keep_the_same_target_when_a_filter_drops_out_of_the_grant() {
+    let guard = fake::Guard::start().await;
+    let mut server = guard.said();
+    let first = goals().remove(0);
+    server.shared_targets = true;
+    server.goals = vec![
+        first.clone(),
+        fake::Goal {
+            id: "red",
+            filter: 2,
+            ..first
+        },
+    ];
+    let config = serde_json::json!({});
+    let before = server.plan(&config, "one");
+    let id = &before["targets"][0]["id"];
+    assert_eq!(id, "target-first");
+    assert_eq!(before["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(before["bindings"][1]["target_id"], *id);
+    server.plan_anew(|goals| goals[0].accepted = goals[0].requested);
+    let after = server.plan(&config, "two");
+    assert_eq!(before["targets"], after["targets"]);
+    assert_eq!(after["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(after["bindings"][0]["goal_id"], "red");
+    assert_eq!(after["bindings"][0]["target_id"], *id);
+    server.plan_anew(|goals| goals[1].pending = goals[1].requested);
+    assert_eq!(
+        server.plan(&config, "done")["targets"],
+        serde_json::json!([])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn routine_visits_span_filters_and_scheduler_polls() {
     use RoutineHook::*;
