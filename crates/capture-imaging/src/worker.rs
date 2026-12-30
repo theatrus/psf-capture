@@ -158,13 +158,16 @@ impl Worker {
                 .and_then(|v| v.parse::<usize>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(cores);
-            command.env("RAYON_NUM_THREADS", threads.min(cores).min(2).to_string());
+            command.env(
+                "RAYON_NUM_THREADS",
+                interactive_threads(cores, threads).to_string(),
+            );
         }
         command
             .args(&self.arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        apart(&mut command);
+        apart(&mut command, self.work);
         let mut child = command.spawn()?;
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(Error::other("the worker has no pipes"));
@@ -178,18 +181,31 @@ impl Worker {
     }
 }
 
-/// Keeps a Ctrl-C meant for the daemon from the worker, which the daemon
-/// ends itself, and on Windows lets capture go first.
-fn apart(command: &mut Command) {
+/// Avoid giving any one preview or stack the whole processor on a small
+/// rig. Respect an explicitly smaller Rayon budget.
+fn interactive_threads(cores: usize, requested: usize) -> usize {
+    requested.min((cores / 2).clamp(1, 2)).max(1)
+}
+
+/// Keep Ctrl-C meant for the daemon away from its workers. Windows can
+/// starve below-normal processes while every core has work. Give only
+/// interactive, thread-limited views a normal scheduling opportunity.
+fn apart(command: &mut Command, work: Work) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-        command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+        let priority = match work {
+            Work::Analyse => BELOW_NORMAL_PRIORITY_CLASS,
+            Work::Preview | Work::Stack => NORMAL_PRIORITY_CLASS,
+        };
+        command.creation_flags(CREATE_NO_WINDOW | priority);
     }
     #[cfg(unix)]
     {
+        let _ = work;
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
@@ -297,7 +313,7 @@ impl Worker {
             bayer: frame.sensor.bayer.is_some(),
             expected,
         };
-        // The first reference includes the cold start of a low-priority
+        // The first reference includes the cold start of a dedicated
         // child and its thread pool. Bound it separately from later frames.
         let mut within = self.within(frame);
         if self.work == Work::Stack && expected == 0 {
@@ -546,6 +562,15 @@ fn read_json<T: DeserializeOwned>(input: &mut impl Read) -> Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_views_leave_room_on_small_rigs() {
+        for cores in [1, 2, 3] {
+            assert_eq!(interactive_threads(cores, 8), 1);
+        }
+        assert_eq!(interactive_threads(4, 1), 1);
+        assert_eq!(interactive_threads(32, 32), 2);
+    }
 
     #[test]
     fn a_stalled_stack_is_killed_and_discarded() {

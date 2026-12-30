@@ -2796,8 +2796,10 @@ happens in a process of its own, while the camera takes its next frame.
   frame starts a new one. A frame is not tried twice, since it may be the
   cause.
 - **It ends with the daemon**, because its input does. Windows starts
-  each worker below normal priority. On Linux the worker increases its nice
-  value by ten before processing frames.
+  background analysis below normal priority. Interactive previews and the
+  stack run at normal priority with at most two processing threads each,
+  or one on rigs with fewer than four logical processors. On Linux each
+  worker increases its nice value by ten before processing frames.
 - **Measured** in a release build, with 61-megapixel frames saved one
   after another: an exposure of no length was done, and saved, every
   0.25 s, against 2.4 s before. Of six frames, the first and the last
