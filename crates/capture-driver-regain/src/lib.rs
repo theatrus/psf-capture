@@ -25,6 +25,7 @@
 
 mod accessory;
 mod camera;
+mod memory;
 mod mount;
 mod mount_worker;
 mod worker;

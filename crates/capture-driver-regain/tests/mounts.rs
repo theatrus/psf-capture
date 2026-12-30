@@ -163,6 +163,9 @@ async fn a_mount_is_told_where_it_is_unless_it_moves() {
     let rig = over_tcp(&fake, &state);
     let start = until(&rig, "connected", |_| true).await;
     assert!(start.model.as_ref().unwrap().contains("CEM120-EC2"));
+    assert_eq!(start.position_state, PositionState::Unknown);
+    assert!(send(&rig, away(&start)).await.is_err());
+    send(&rig, DeviceCommand::ConfirmPosition {}).await.unwrap();
     assert_eq!(start.homing, Homing::Search);
     let heard = fake.heard();
     assert_eq!(told(&heard), [true; 3], "{heard:?}");
@@ -198,6 +201,7 @@ async fn a_pulled_cable_is_survived_and_a_lost_position_noticed() {
     assert!(matches!(refused, Err(DeviceError::Lost(_))), "{refused:?}");
     fake.plug(true);
     let start = until(&rig, "connected", |_| true).await;
+    send(&rig, DeviceCommand::ConfirmPosition {}).await.unwrap();
     send(&rig, away(&start)).await.unwrap();
     let there = until(&rig, "there", |m| m.tracking && !m.slewing).await;
 
@@ -240,6 +244,7 @@ async fn a_stop_gets_through_a_link_that_has_just_failed() {
     let fake = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
     let rig = over_tcp(&fake, &folder.path().join("mount.json"));
     let start = until(&rig, "connected", |_| true).await;
+    send(&rig, DeviceCommand::ConfirmPosition {}).await.unwrap();
     fake.mount(|m| m.slew_rate = 2.0);
     send(&rig, away(&start)).await.unwrap();
     until(&rig, "slewing", |m| m.slewing).await;
@@ -262,5 +267,90 @@ async fn a_port_that_is_not_there_is_named() {
     });
     let reason = until_lost(&rig).await;
     assert!(reason.contains("NOPORT77"), "{reason}");
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+}
+
+async fn held(rig: &Rig, expected: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let summary = rig.get("mount").unwrap().summary();
+        if let Connection::Faulted { reason } = &summary.connection {
+            assert!(reason.contains(expected), "{reason}");
+            let Some(DeviceState::Mount(m)) = summary.state else {
+                panic!("no mount")
+            };
+            assert_eq!(m.position_state, PositionState::Unknown);
+            assert!(m.sidereal_zero_ms.is_none());
+            return;
+        }
+        assert!(Instant::now() < deadline, "not held: {summary:?}");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+async fn stops_only(rig: &Rig) {
+    for command in [
+        DeviceCommand::Park {},
+        DeviceCommand::ConfirmPosition {},
+        DeviceCommand::FindHome {},
+        DeviceCommand::Tracking { enabled: true },
+        DeviceCommand::Slew {
+            ra_hours: 5.0,
+            dec_degrees: 40.0,
+        },
+    ] {
+        assert!(send(rig, command).await.is_err());
+    }
+    send(rig, DeviceCommand::Abort {}).await.unwrap();
+    send(rig, DeviceCommand::Tracking { enabled: false })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_different_mount_or_damaged_record_allows_only_stops() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("explicit.json");
+    let first = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    let other = FakeMount::listen("127.0.0.1:0", "0122", HERE).unwrap();
+    let rig = over_tcp(&first, &path);
+    until(&rig, "first", |m| {
+        m.position_state == PositionState::Unknown
+    })
+    .await;
+    send(&rig, DeviceCommand::ConfirmPosition {}).await.unwrap();
+    until(&rig, "verified", |m| {
+        m.position_state == PositionState::Assumed
+    })
+    .await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    let original = std::fs::read(&path).unwrap();
+
+    other.mount(|m| m.tracking = true);
+    let rig = over_tcp(&other, &path);
+    held(&rig, "another connection").await;
+    stops_only(&rig).await;
+    assert!(!other.mount(|m| m.tracking));
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let rig = over_tcp(&first, &path);
+    until(&rig, "same controller", |m| {
+        m.position_state == PositionState::Assumed
+    })
+    .await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    std::fs::write(&path, "{}").unwrap();
+    let rig = over_tcp(&first, &path);
+    held(&rig, "Check the mount state file").await;
+    stops_only(&rig).await;
+    assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    std::fs::remove_file(&path).unwrap();
+    let rig = over_tcp(&first, &path);
+    until(&rig, "missing file", |m| {
+        m.position_state == PositionState::Unknown
+    })
+    .await;
     assert!(rig.shutdown(Duration::from_secs(10)).is_empty());
 }

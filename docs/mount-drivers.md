@@ -18,6 +18,28 @@ settings alone.
   does not retry a missing slew or pulse reply. A new command requires
   a fresh status read. An interruption also requires a [position check](#verify-position).
 
+## Mount memory
+
+Capture and the watchdog use the same Regain file for a given make,
+address or serial port, and baud setting. Changing the site, camera or
+setup name keeps that file. Changing the mount connection selects a
+different file. Verify the mount again if you replace the controller at
+the same address.
+
+- Keep `mount-<make>-<connection>.json` and the adjacent `.connection`
+  file together. Older `mount-<make>.json` files stay untouched.
+- Start with **Find home** on a sensor-equipped mount or check the
+  physical position independently before **Confirm position**. A new or
+  missing file starts at **Unknown** unless the mount reports absolute
+  encoders. Confirmation alone cannot relocate a lost axis.
+- **Check mount memory** means the file is damaged, has no binding or
+  belongs to another connection. Stop tracking and check the disk and
+  files. Restore a matching pair or restart with a new file and verify
+  the position. Capture allows stops while the record is in doubt.
+- `--mount-state FILE` selects a dedicated file. Use a fresh path for a
+  different mount, an unbound older file or a simulator. A simulated
+  mount uses no file by default.
+
 ## Verify position
 
 **Run → Verify position** opens **Mount**. Stop motion and tracking.

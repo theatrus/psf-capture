@@ -9,6 +9,7 @@
 //! it hangs; see [`crate::mount_worker`]. Only the simulated mount of the
 //! simulated rig, and tests, run theirs in this process.
 
+use crate::memory::Memory;
 use anyhow::Result;
 use capture_astro::sidereal_zero;
 use capture_device::{DeviceError, Driver, DriverInfo, Interrupt, frame::now_ms, not_for};
@@ -29,6 +30,8 @@ pub struct RegainMount {
     mount: Box<dyn Mount>,
     /// A moment at which it was 0 h local sidereal time.
     sidereal_zero_ms: Option<u64>,
+    memory: Option<Memory>,
+    hold: Option<String>,
 }
 
 impl RegainMount {
@@ -53,7 +56,17 @@ impl RegainMount {
             backend: Backend::Regain,
             mount,
             sidereal_zero_ms: None,
+            memory: None,
+            hold: None,
         }
+    }
+
+    pub(crate) fn checked(mut self, memory: Result<Option<Memory>>) -> Self {
+        match memory {
+            Ok(file) => self.memory = file,
+            Err(e) => self.hold = Some(format!("{e:#}")),
+        }
+        self
     }
 
     pub(crate) fn model(&self) -> String {
@@ -74,7 +87,8 @@ impl RegainMount {
         // its sky starts at a set time, whatever the clock says
         let hours = simulation.mount.lst(Instant::now());
         let driver = regain_ioptron::IoptronMount::new(simulation)?;
-        let mut mount = Self::new("Simulated mount", Box::new(driver), state)?;
+        let memory = state.as_deref().map(Memory::simulated).transpose()?;
+        let mut mount = Self::new("Simulated mount", Box::new(driver), state)?.checked(Ok(memory));
         mount.backend = Backend::Simulator;
         Ok(mount.with_sidereal_time(hours))
     }
@@ -137,12 +151,19 @@ impl Driver for RegainMount {
             .mount
             .status()
             .map_err(|e| DeviceError::Lost(format!("{e:#}")))?;
+        if self.hold.is_none()
+            && let Some(file) = &self.memory
+            && let Err(error) = file.verify(&s)
+        {
+            self.hold = Some(format!("{error:#}"));
+        }
         let can = self.mount.capabilities();
         Ok(DeviceState::Mount(MountState {
             model: Some(self.model()),
             ra_hours: s.position.ra_hours,
             dec_degrees: s.position.dec_degrees,
             position_state: match s.position_state {
+                _ if self.hold.is_some() => PositionState::Unknown,
                 regain_mount::PositionState::Known => PositionState::Known,
                 regain_mount::PositionState::Assumed => PositionState::Assumed,
                 regain_mount::PositionState::Unknown => PositionState::Unknown,
@@ -165,7 +186,7 @@ impl Driver for RegainMount {
             can_guide: can.pulse_guide,
             guide_rate: s.guide_rate,
             sidereal_zero_ms: self.sidereal_zero_ms,
-            fault: s.fault,
+            fault: self.hold.clone().or(s.fault),
         }))
     }
 
@@ -174,6 +195,14 @@ impl Driver for RegainMount {
         command: &DeviceCommand,
         interrupt: &Interrupt,
     ) -> Result<(), DeviceError> {
+        if let Some(reason) = &self.hold
+            && !matches!(
+                command,
+                DeviceCommand::Abort {} | DeviceCommand::Tracking { enabled: false }
+            )
+        {
+            return Err(DeviceError::Rejected(reason.clone()));
+        }
         let result = match *command {
             DeviceCommand::Slew {
                 ra_hours,

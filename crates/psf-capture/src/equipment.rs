@@ -12,7 +12,7 @@ use capture_driver_ascom::{self as ascom, com::Com};
 use capture_driver_indi::Indi;
 use capture_driver_regain::{
     CameraSelection, MountAddress, MountSelection, RegainCamera, RegainFilterWheel, RegainFocuser,
-    RegainMount, RegainPanel, Site, WorkerMount, Workers, state_file,
+    RegainMount, RegainPanel, Site, WorkerMount, Workers,
 };
 use capture_driver_sim::{Defocus, FocusLink, SimCamera, SimFilterWheel, SimFocuser, View};
 use capture_imaging::sky::Sky;
@@ -170,17 +170,19 @@ pub fn mount_selection(
         MountConnection::Driver { .. } => anyhow::bail!("Use the selected mount driver"),
         MountConnection::Simulated {} => (MountAddress::Simulation, None),
     };
-    // a simulated mount starts anew each time, and must not spoil what is
-    // known of a real one
-    let kept = folder.filter(|_| address != MountAddress::Simulation);
-    let kept = kept.map(|folder| folder.join(state_file(mount.make)));
-    Ok(MountSelection {
+    let mut selection = MountSelection {
         make: mount.make,
         address,
         baud,
         site: Site::new(mount.latitude, mount.longitude)?,
-        state: state.or(kept),
-    })
+        state,
+    };
+    if selection.state.is_none()
+        && let Some(folder) = folder
+    {
+        selection.state = selection.state_in(folder)?;
+    }
+    Ok(selection)
 }
 
 /// The watchdog uses the same bridge as the running owner.
@@ -869,6 +871,52 @@ mod tests {
     use super::*;
     use crate::ImageArgs;
     use capture_types::{CameraSetup, DeviceCommand, FocuserSetup, ImageType, JournalRecord};
+
+    #[test]
+    fn guard_paths_follow_the_watchdog_connection_and_keep_legacy_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let make = capture_types::MountMake::Ioptron;
+        let legacy = root.join(capture_driver_regain::state_file(make));
+        std::fs::write(&legacy, b"mount A").unwrap();
+        let mut setup = MountSetup {
+            make,
+            connection: MountConnection::Network {
+                address: "127.0.0.1:1983".into(),
+            },
+            latitude: 35.0,
+            longitude: -75.0,
+            stop_after_minutes: 5,
+        };
+        let key = |m: &MountSetup| {
+            let selected = mount_selection(m, Some(root), None).unwrap();
+            let path = selected.state.unwrap();
+            let id = Rig::mount_fingerprint(&mount_profile(m).unwrap());
+            assert!(path.file_name().unwrap().to_str().unwrap().contains(&id));
+            path
+        };
+        let a = key(&setup);
+        assert_ne!(a, legacy);
+        setup.latitude = 36.0;
+        assert_eq!(key(&setup), a);
+        setup.connection = MountConnection::Network {
+            address: "127.0.0.1:1984".into(),
+        };
+        assert_ne!(key(&setup), a);
+        setup.connection = MountConnection::Serial {
+            port: "COM6".into(),
+            baud: Some(115200),
+        };
+        assert_ne!(key(&setup), a);
+        setup.connection = MountConnection::Simulated {};
+        assert!(
+            mount_selection(&setup, Some(root), None)
+                .unwrap()
+                .state
+                .is_none()
+        );
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"mount A");
+    }
 
     #[test]
     fn guide_field_tracks_mount_pulses_and_restarts_after_a_long_slew() {

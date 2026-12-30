@@ -84,7 +84,9 @@ a connection or restarting with the mount in use. Stop tracking and
 [verify the reference](mount-drivers.md#verify-position) on the rig.
 Three fresh stopped readings and confirmation clear the position hold.
 **Recheck** then compares the other devices. **Use current** alone
-cannot unlock the mount. Regain keeps its own native position guard.
+cannot unlock the mount. For a native mount, check [Regain's position
+record](mount-drivers.md#mount-memory). A new controller address or a
+missing file can require a fresh reference.
 
 ## What Capture may do
 

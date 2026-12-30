@@ -320,11 +320,25 @@ fn tell_site_and_time(mount: &mut Remote, site: Site) -> Result<()> {
     mount.set_time(i64::try_from(next)?, offset)
 }
 
+/// An inaccessible or mismatched file cannot disable stops. Keep it out
+/// of the worker entirely so it can neither be loaded nor overwritten.
+fn guarded_link(
+    workers: &Workers,
+    selection: &MountSelection,
+) -> Result<(Remote, Result<Option<crate::memory::Memory>>)> {
+    let memory = selection.bind().context("Check mount memory");
+    let mut connection = selection.clone();
+    if memory.is_err() {
+        connection.state = None;
+    }
+    Ok((Remote::open(workers, &connection)?, memory))
+}
+
 /// Open a native mount for watchdog recovery without changing site or time.
 /// One connection, no retries or motion at open.
 pub fn recovery_mount(workers: &Workers, selection: &MountSelection) -> Result<RegainMount> {
-    let mount = Remote::open(workers, selection)?;
-    Ok(RegainMount::over(name(selection.make), Box::new(mount)))
+    let (mount, memory) = guarded_link(workers, selection)?;
+    Ok(RegainMount::over(name(selection.make), Box::new(mount)).checked(memory))
 }
 
 /// A mount through its own worker, which it connects again when it loses
@@ -351,7 +365,12 @@ impl WorkerMount {
     }
 
     fn open(&mut self) -> Result<RegainMount> {
-        let mut remote = Remote::open(&self.workers, &self.selection)?;
+        let (mut remote, memory) = guarded_link(&self.workers, &self.selection)?;
+        if memory.is_err() {
+            return Ok(
+                RegainMount::over(name(self.selection.make), Box::new(remote)).checked(memory),
+            );
+        }
         if self.refused < REFUSALS {
             if let Err(e) = tell_site_and_time(&mut remote, self.selection.site) {
                 self.refused += 1;
@@ -364,7 +383,9 @@ impl WorkerMount {
         }
         let name = name(self.selection.make);
         let hours = self.selection.sidereal_time();
-        Ok(RegainMount::over(name, Box::new(remote)).with_sidereal_time(hours))
+        Ok(RegainMount::over(name, Box::new(remote))
+            .checked(memory)
+            .with_sidereal_time(hours))
     }
 
     fn connect(&mut self) -> Result<&mut RegainMount, DeviceError> {

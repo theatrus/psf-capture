@@ -826,10 +826,11 @@ may leave the position **Assumed**. The verification window is five minutes.
 The journal records the result for this mount connection across restarts.
 Always check the equipment before **Resume**. Homing leaves the run paused.
 
-To notice after a restart that the position was lost, the daemon needs a
-file to remember it in. For a real mount that is one in the data folder,
-unless `--mount-state FILE` names another. The simulated one has a file only
-if you name it.
+Capture keeps [Regain mount memory](docs/mount-drivers.md#mount-memory)
+per connection in the data folder. Keep the JSON and its `.connection`
+file together. After upgrading from a make-only file or losing the file,
+verify the position before moving. A simulator only uses a file when you
+choose one with `--mount-state FILE`.
 
 **Autofocus** sweeps the focuser through focus, fits a curve to the stars'
 HFR as Hocus Focus does, and moves to its lowest point. Set the step so
