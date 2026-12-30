@@ -521,6 +521,16 @@ fn a_crash_during_a_light_keeps_only_saved_frames_until_manual_resume() {
     );
     let report = daemon.call("GET", "/recovery", None);
     assert_eq!(report["phase"], "verified", "{report}");
+    let previous = &report["origin"]["previous"];
+    let devices = previous["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 5);
+    assert!(
+        devices
+            .iter()
+            .all(|d| d["connected"] == true && d["observed_ms"].is_number()),
+        "{previous}"
+    );
+    assert_eq!(previous["runs"][0]["started_at_ms"], run["started_at_ms"]);
     assert_eq!(report["runs"][0]["saved"], 1);
     assert_eq!(report["runs"][0]["next_step"], 2);
     assert_eq!(

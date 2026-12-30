@@ -364,7 +364,11 @@ impl AppState {
 fn checkpoint_now(record: &JournalRecord) -> bool {
     match record {
         JournalRecord::ExposureRun { run } => {
-            run.stage.ended() || matches!(run.stage, capture_types::ExposureStage::Paused { .. })
+            use capture_types::ExposureStage;
+            run.stage.ended()
+                || matches!(run.stage, ExposureStage::Paused { .. })
+                || (matches!(run.stage, ExposureStage::Running {})
+                    && run.taken.iter().all(|n| *n == 0))
         }
         JournalRecord::Automation { .. }
         | JournalRecord::ConnectionChanged { .. }
@@ -379,6 +383,7 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
         | JournalRecord::FlipRehearsal { .. }
         | JournalRecord::DeviceReserved { .. }
         | JournalRecord::DeviceReleased { .. }
+        | JournalRecord::PlanStarted { .. }
         | JournalRecord::PlanPaused { .. }
         | JournalRecord::PlanEnded { .. }
         | JournalRecord::SafetyActed { .. }
@@ -396,8 +401,11 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
     let app = app.clone();
     Some(tokio::spawn(async move {
         let mut ending = app.stopping.subscribe();
-        let mut last = Instant::now();
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + CHECK, CHECK);
+        // Device owners can connect between the boot sample and this
+        // subscription. Take a new baseline immediately, even without a
+        // further event. The periodic timer still bounds idle writes.
+        let mut last: Option<Instant> = None;
+        let mut tick = tokio::time::interval(CHECK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let (finish, transition) = tokio::select! {
@@ -415,7 +423,7 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
             };
             let rig = app.clone();
             let current = book.clone();
-            let due = finish || transition || last.elapsed() >= HEARTBEAT;
+            let due = finish || transition || last.is_none_or(|at| at.elapsed() >= HEARTBEAT);
             let saved = tokio::task::spawn_blocking(move || {
                 if !due {
                     let seq = rig.rig.journal().last_seq()?;
@@ -430,7 +438,7 @@ pub(super) fn watch(app: &AppState) -> Option<JoinHandle<()>> {
             .await;
             let result = match saved {
                 Ok(Ok(true)) => {
-                    last = Instant::now();
+                    last = Some(Instant::now());
                     None
                 }
                 Ok(Ok(false)) => None,
