@@ -271,8 +271,9 @@ impl Checkpoints {
             return Err(StoreError::StaleSession);
         }
         let mut point = latest.point.clone().ok_or(StoreError::StaleSession)?;
-        point.through = journal.last_seq()?.unwrap_or(point.through);
-        point.at_ms = now_ms();
+        // A clean exit certifies that the devices were released. It
+        // cannot refresh the readings or advance their journal cursor.
+        // Retain shutdown events as independent, later evidence.
         point.clean = true;
         journal.save_checkpoint(&point, false)
     }

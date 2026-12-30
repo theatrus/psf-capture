@@ -996,20 +996,7 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
         })
         .await?;
         let stops = end.await.unwrap_or(true);
-        let ending = match stops {
-            true => JournalRecord::Stopping {},
-            false => JournalRecord::SetupChanged {},
-        };
-        let recorded = match rig.record(ending) {
-            Ok(entry) => {
-                boundary = (entry.seq, entry.at_ms);
-                true
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "journal");
-                false
-            }
-        };
+        let stopping = stops.then(|| rig.record(JournalRecord::Stopping {}));
         if !stops {
             equipment.keep_cold(&setup, workers.as_ref());
         }
@@ -1027,7 +1014,10 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             None => false,
         };
         if stops || closing {
-            if recorded && stuck.is_empty() && !closing {
+            if let Some(record) = stopping {
+                record?;
+            }
+            if stuck.is_empty() && !closing {
                 checkpoints.closed(&journal)?;
             }
             if let Some(file) = &quit_file {
@@ -1036,12 +1026,15 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
             }
             return Ok(());
         }
-        if !recorded {
-            anyhow::bail!("Could not record the setup change");
+        if !stuck.is_empty() {
+            anyhow::bail!("Devices still busy. Check them before switching setups");
         }
-        if stuck.is_empty() {
-            checkpoints.closed(&journal)?;
-        }
+        checkpoints.closed(&journal)?;
+        // Start the next session only after the old owners are gone.
+        // Their final writes must precede this boundary for both clock
+        // checks and searches for interrupted commands.
+        let entry = journal.append(None, JournalRecord::SetupChanged {})?;
+        boundary = (entry.seq, entry.at_ms);
     }
 }
 

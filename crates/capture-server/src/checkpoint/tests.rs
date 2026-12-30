@@ -329,3 +329,28 @@ async fn an_open_task_matters_even_when_no_device_command_is_pending() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     app.rig.shutdown(Duration::from_secs(2));
 }
+
+#[tokio::test]
+async fn clean_handoff_keeps_the_sample_time_and_later_shutdown_evidence() {
+    let rig = Arc::new(Rig::in_memory().unwrap());
+    let mut app = AppState::new(rig.clone(), "test", Access::loopback());
+    let old = boot(&mut app, &Setup::default());
+    let sample = old.lock().point.clone().unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let stop = rig.record(JournalRecord::Stopping {}).unwrap();
+    old.closed(rig.journal()).unwrap();
+    let next = boot(&mut app, &Setup::default());
+    let report = api::report(&next);
+    let origin = report.origin.unwrap();
+    assert_eq!(report.phase, RecoveryPhase::Ready);
+    assert!(origin.previous.clean);
+    assert_eq!(origin.previous.at_ms, sample.at_ms);
+    assert_eq!(origin.previous.through, sample.through);
+    let event = origin.last_write.as_ref().unwrap();
+    assert_eq!((event.seq, event.at_ms), (stop.seq, stop.at_ms));
+
+    // A genuine backward jump after a clean stop still holds startup.
+    let mut rollback = next.sample(&app).unwrap();
+    rollback.started_ms = stop.at_ms.saturating_sub(1);
+    assert!(assess::needs_check(&origin, &rollback));
+}

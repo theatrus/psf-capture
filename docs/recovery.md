@@ -134,10 +134,13 @@ replaces the rig sample when new journal activity is observed, normally
 within a second, and at least every 15 seconds while idle. Run and plan
 starts, pauses, ends, device connection changes, task starts and finishes,
 equipment holds, reservations and selected safety events request an
-immediate sample. A
-failed boot before the first sample still counts as a restart once the
-journal records startup. Only a completed
-shutdown with released devices marks a session clean. A restart preserves
+immediate sample.
+
+A failed boot counts as a restart once the journal records startup.
+A session is clean only after all devices have been released. **Last seen**
+keeps the time of the actual sample. **Last event** can show a later
+shutdown or save. Switching setups starts a new session after the old one
+has closed. A restart preserves
 the original evidence until the decision and new baseline commit together.
 Capture retains damaged samples separately and refuses newer formats.
 

@@ -327,6 +327,8 @@ fn the_equipment_is_set_up_while_the_daemon_runs() {
     assert_eq!(ids, ["mount", "main-camera", "focuser", "filter-wheel"]);
     assert_eq!(devices[2]["state"]["overshoot"], 50);
     assert_eq!(devices[3]["state"]["slots"][1], "R");
+    let report = daemon.call("GET", "/recovery", None);
+    assert_eq!(report["phase"], "ready", "{report}");
 
     // the rig lets go of its own for a search, and takes them again
     let again = daemon.call("POST", "/setup/search", None);
@@ -336,6 +338,11 @@ fn the_equipment_is_set_up_while_the_daemon_runs() {
     setup["focuser"] = Value::Null;
     daemon.call("PUT", "/setup", Some(setup.clone()));
     daemon.until(|d| d.len() == 3 && connected(d));
+    let next = daemon.call("GET", "/recovery", None);
+    assert_ne!(report["session"], next["session"]);
+    assert_eq!(next["phase"], "ready", "{next}");
+    assert!(next["origin"]["previous"]["clean"].as_bool().unwrap());
+    assert!(next["origin"]["previous"]["at_ms"].as_u64() <= next["started_ms"].as_u64());
     let journal = daemon.call("GET", "/journal?limit=100", None);
     let kinds = journal.as_array().unwrap().iter();
     let changes = kinds.filter(|e| e["record"]["kind"] == "setup_changed");
