@@ -1,6 +1,10 @@
 import { expect } from '@playwright/test';
 import type { DeviceSummary, RecoveryReport } from '../src/api/types';
-import { test } from './simulator';
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { captureExecutable, test } from './simulator';
 
 test('review a hard restart, inspect the saved light and resume deliberately', async ({ simulator, page, request }) => {
   const errors: string[] = [];
@@ -98,4 +102,43 @@ test('identify an interrupted focus sweep before resuming', async ({ page, simul
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await af.click();
   await expect(page).toHaveURL(simulator.url + '/#/journal?entry=' + task.seq);
+});
+
+test('keep the last reading across two failed startups and link the missed start', async ({ simulator, page, request }) => {
+  const run = promisify(execFile);
+  const data = simulator.directory;
+  const invalid = join(data, 'unavailable');
+  const inspect = async () => JSON.parse((await run(captureExecutable(),
+    ['recovery', '--data-dir', data, '--json'], { windowsHide: true })).stdout);
+  await simulator.shutdown();
+  const baseline = (await inspect()).current;
+  expect(baseline.clean).toBe(true);
+  await writeFile(invalid, 'not a folder');
+  for (let i = 1; i <= 2; i++) {
+    const attempt = run(captureExecutable(), ['run', '--data-dir', data, '--images', invalid, '--listen', '127.0.0.1:0',
+      '--simulate'], { windowsHide: true, timeout: 15_000 });
+    await expect(attempt).rejects.toThrow(/Could not open the image folder/);
+    const stopped = await inspect();
+    expect(stopped.starts_without_sample).toBe(i);
+    expect(stopped.current).toEqual(baseline);
+    expect(stopped.last_start.seq).toBeGreaterThan(baseline.through);
+  }
+  const last = (await inspect()).last_start;
+  await simulator.start();
+  await page.goto(simulator.url + '/#/run');
+  const restart = page.getByRole('region', { name: 'Restart' });
+  await expect(restart).toContainText('Review equipment');
+  const report: RecoveryReport = (await (await request.get(simulator.url + '/api/v1/recovery')).json()).data;
+  expect(report.origin?.restarts).toBe(3);
+  expect(report.origin?.previous.at_ms).toBe(baseline.at_ms);
+  expect(report.origin?.interrupted_start).toEqual(last);
+  await restart.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(restart).toContainText('3 restarts');
+  const link = restart.getByRole('link', { name: /Incomplete start/ });
+  await expect(link).toContainText('#' + last.seq);
+  await expect(link).toHaveAttribute('href', new RegExp('/journal\\?entry=' + last.seq + '$'));
+  await expect(page.getByRole('button', { name: 'Start run', exact: true })).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await link.click();
+  await expect(page).toHaveURL(new RegExp('/journal\\?entry=' + last.seq + '$'));
 });

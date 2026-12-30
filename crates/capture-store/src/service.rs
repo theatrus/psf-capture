@@ -5,6 +5,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 
 fn checked(db: &Connection, expected: &str) -> Result<(), StoreError> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version > super::SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema(version));
+    }
     let tables: bool = db.query_row(
         "SELECT count(*)=2 FROM sqlite_master WHERE type='table' AND name IN ('journal','startup_rig')",
         [], |r| r.get(0),

@@ -155,6 +155,11 @@ export default function Evidence({ report }: { report: RecoveryReport }) {
       </Link>}
       {origin?.last_write && origin.last_write.latest_ms > origin.last_write.at_ms &&
         <span className="attention">Latest time · {when(origin.last_write.latest_ms)}</span>}
+      {origin?.interrupted_start && <Link className="recovery-event" to={'/journal?entry=' + origin.interrupted_start.seq}>
+        <strong>Incomplete start · #{origin.interrupted_start.seq}</strong>
+        <small>{when(origin.interrupted_start.at_ms)}</small>
+        <ChevronRight size={18} aria-hidden="true" />
+      </Link>}
       {origin?.tasks?.map(t => <Link className="recovery-event" key={t.seq} to={'/journal?entry=' + t.seq}>
         <strong>Interrupted · {taskLabel(t.task)}</strong>
         <small>{name(t.device)} · {name(t.camera)} · {when(t.at_ms)}</small>

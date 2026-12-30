@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 #[cfg(any(windows, target_os = "macos"))]
 use std::time::{Duration, Instant};
 
+mod update;
+
 #[derive(clap::Subcommand)]
 pub enum ServiceCommand {
     /// Starts the daemon now, whenever the computer starts, and again if it
@@ -34,6 +36,18 @@ pub enum ServiceCommand {
         data_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    /// Preview a switch from an existing installation to this release.
+    Update {
+        /// Directory containing the previously registered psf-capture program.
+        #[arg(long)]
+        from: PathBuf,
+        /// Data folder given to service install.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Change the stopped job. The rig stays stopped.
+        #[arg(long)]
+        apply: bool,
     },
     /// Stops the daemon until `start`, even if the computer starts anew.
     Stop,
@@ -156,7 +170,33 @@ fn ran(program: &str, arguments: &[&str], input: &str) -> Result<String> {
         let why = [said(&done.stderr), said(&done.stdout)].join(" ");
         bail!("{program} {}: {}", arguments.join(" "), why.trim());
     }
+    #[cfg(windows)]
+    if program == "schtasks" && arguments.first() == Some(&"/query") && arguments.contains(&"/xml")
+    {
+        return task_xml(&done.stdout);
+    }
     Ok(said(&done.stdout))
+}
+
+/// A redirected Task Scheduler export may arrive as UTF-16. Refuse a
+/// lossy conversion, since the original arguments must survive an update.
+#[cfg(any(windows, test))]
+fn task_xml(raw: &[u8]) -> Result<String> {
+    let xml = if raw.starts_with(&[0xff, 0xfe]) || raw.starts_with(b"<\0") {
+        let (words, tail) = raw.as_chunks::<2>();
+        if !tail.is_empty() {
+            bail!("Incomplete Task Scheduler output");
+        }
+        let units = words.iter().copied().map(u16::from_le_bytes);
+        String::from_utf16(&units.collect::<Vec<_>>())?
+    } else {
+        std::str::from_utf8(raw)?.to_owned()
+    };
+    let xml = xml.trim_start_matches('\u{feff}').trim();
+    if !xml.starts_with('<') || xml.contains('\0') {
+        bail!("Invalid Task Scheduler output");
+    }
+    Ok(xml.to_owned())
 }
 
 /// Read only the generated journal label and trigger. A job definition can
@@ -193,12 +233,15 @@ fn check(data: PathBuf, definition: &str, json: bool) -> Result<()> {
         .as_ref()
         .map(|f| f.pending.as_ref().map_or(&f.current, |p| &p.previous));
     let pending = file.as_ref().is_some_and(|f| f.pending.is_some());
+    let starts = file.as_ref().map_or(0, |f| f.starts_without_sample);
+    let latest = file.as_ref().and_then(|f| f.last_start.as_ref());
     let trigger = if sign_in { "sign-in" } else { "boot" };
     if json {
         let status = serde_json::json!({
             "data_dir":data, "start":trigger, "journal":"matched",
             "last_seen_ms":last.map(|p| p.at_ms), "clean":last.map(|p| p.clean),
             "session":last.map(|p| &p.session), "pending_review":pending,
+            "starts_without_sample":starts, "last_start":latest,
         });
         println!("{}", serde_json::to_string_pretty(&status)?);
     } else {
@@ -206,6 +249,12 @@ fn check(data: PathBuf, definition: &str, json: bool) -> Result<()> {
             "Start  {trigger}\nData   {}\nJournal matched",
             data.display()
         );
+        if let Some(e) = latest {
+            println!(
+                "Startup incomplete  {}  ({starts} since last sample)",
+                super::recovery::time(e.at_ms)
+            );
+        }
         if let Some(point) = last {
             let end = if pending {
                 "review pending"
@@ -265,6 +314,14 @@ pub fn run(
                 system::definition().context("Cannot read the installed Capture service")?;
             return check(folder, &definition, json);
         }
+        ServiceCommand::Update {
+            from,
+            data_dir,
+            apply,
+        } => {
+            let folder = std::path::absolute(super::data_location(data_dir)?)?;
+            return update::run(&folder, &from, apply);
+        }
         ServiceCommand::Stop => {
             system::stop()?;
             "The daemon is stopped until: psf-capture service start".into()
@@ -321,6 +378,38 @@ fn user() -> Result<String> {
     Ok(format!("{}\\{}", name("USERDOMAIN")?, name("USERNAME")?))
 }
 
+/// Stage a complete definition beside the original. A lost process must
+/// leave either the old job or the new one at the registered path.
+#[cfg(not(windows))]
+fn write_job(destination: &str, definition: &str) -> Result<()> {
+    let parent = Path::new(destination)
+        .parent()
+        .context("Missing service folder")?;
+    let pattern = text(&parent.join(".psf-capture.XXXXXXXX"))?;
+    let tmp = as_root(&["mktemp", &pattern], "")?;
+    let path = Path::new(&tmp);
+    if path.parent() != Some(parent)
+        || !path
+            .file_name()
+            .is_some_and(|p| p.to_string_lossy().starts_with(".psf-capture."))
+    {
+        bail!("Could not stage the service definition");
+    }
+    let result = (|| {
+        let wrote = as_root(&["tee", &tmp], definition)
+            .map_err(|_| anyhow::anyhow!("Could not write the staged service"))?;
+        if wrote != definition.trim() {
+            bail!("Incomplete service definition");
+        }
+        as_root(&["chmod", "0644", &tmp], "")?;
+        as_root(&["mv", "-f", &tmp, destination], "").map(drop)
+    })();
+    if result.is_err() {
+        let _ = as_root(&["rm", "-f", &tmp], "");
+    }
+    result
+}
+
 #[cfg(target_os = "linux")]
 mod system {
     use super::*;
@@ -331,6 +420,29 @@ mod system {
 
     pub fn definition() -> Result<String> {
         Ok(std::fs::read_to_string(UNIT)?)
+    }
+
+    pub fn stopped(_: &str) -> Result<bool> {
+        let state = ran(
+            "systemctl",
+            &[
+                "show",
+                NAME,
+                "--property=ActiveState,UnitFileState,DropInPaths",
+            ],
+            "",
+        )?;
+        let has = |s: &str| state.lines().any(|l| l == s);
+        Ok(has("ActiveState=inactive")
+            && has("UnitFileState=disabled")
+            && !state
+                .lines()
+                .any(|s| s.starts_with("DropInPaths=") && s != "DropInPaths="))
+    }
+
+    pub fn replace(definition: &str) -> Result<()> {
+        write_job(UNIT, definition)?;
+        as_root(&["systemctl", "daemon-reload"], "").map(drop)
     }
 
     pub fn install(job: &Job) -> Result<()> {
@@ -387,6 +499,24 @@ mod system {
         }
     }
 
+    pub fn stopped(_: &str) -> Result<bool> {
+        if runs() {
+            return Ok(false);
+        }
+        let disabled = ran("launchctl", &["print-disabled", "system"], "")?;
+        Ok(disabled.lines().any(|line| {
+            let Some((key, value)) = line.split_once("=>") else {
+                return false;
+            };
+            key.trim().trim_matches('"') == LABEL
+                && matches!(value.trim_end_matches(',').trim(), "disabled" | "true")
+        }))
+    }
+
+    pub fn replace(definition: &str) -> Result<()> {
+        write_job(FILE, definition)
+    }
+
     pub fn install(job: &Job) -> Result<()> {
         end()?;
         as_root(&["tee", FILE], &property_list(LABEL, job))?;
@@ -432,7 +562,7 @@ mod system {
     pub fn definition() -> Result<String> {
         // Schtasks emits XML in the local encoding or UTF-16. The only
         // fields used here are ASCII. Strip the latter's NUL padding.
-        Ok(ran("schtasks", &["/query", "/tn", NAME, "/xml"], "")?.replace('\0', ""))
+        ran("schtasks", &["/query", "/tn", NAME, "/xml"], "")
     }
 
     fn tasks(arguments: &[&str]) -> Result<()> {
@@ -449,16 +579,25 @@ mod system {
         if installed() {
             stop()?;
         }
-        let file = std::env::temp_dir().join(format!("psf-capture-{}.xml", std::process::id()));
-        let task = task(job);
-        let text = task.encode_utf16().flat_map(u16::to_le_bytes);
-        let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(text).collect();
-        std::fs::write(&file, bytes)?;
-        let path = file.to_string_lossy();
-        let made = tasks(&["/create", "/tn", NAME, "/xml", &path, "/f"]);
-        let _ = std::fs::remove_file(&file);
-        made?;
+        replace(&task(job))?;
         start()
+    }
+
+    pub fn stopped(definition: &str) -> Result<bool> {
+        update::task_disabled(definition)
+    }
+
+    pub fn replace(task: &str) -> Result<()> {
+        let mut file = tempfile::Builder::new()
+            .prefix("psf-capture-")
+            .suffix(".xml")
+            .tempfile()?;
+        let units = task.encode_utf16().flat_map(u16::to_le_bytes);
+        let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(units).collect();
+        file.write_all(&bytes)?;
+        file.flush()?;
+        let path = file.into_temp_path();
+        tasks(&["/create", "/tn", NAME, "/xml", &text(&path)?, "/f"])
     }
 
     pub fn stop() -> Result<()> {

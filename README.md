@@ -458,8 +458,9 @@ to enable this protection.
   starts at your next sign-in and runs in that desktop session. To install
   before adding a COM driver, use `psf-capture service install --at-sign-in`.
   Reinstall after adding COM to a rig that started at boot.
-- Other rigs start at boot as your account. To move or update the program,
-  stop it first, then install it again from the intended working folder.
+- Other rigs start at boot as your account. For a [local update](docs/service-updates.md),
+  stop the rig, preview the new release and use `service update --from DIR --apply`.
+  The job keeps its options and stays stopped until you start it.
 - `psf-capture service stop` stops it, also when the computer starts anew,
   until `psf-capture service start`. `psf-capture service remove` undoes the
   installation and leaves the data.

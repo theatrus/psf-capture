@@ -2746,7 +2746,11 @@ export type RecoveryPoint = { previous: RigCheckpoint, restarts: number,
 /**
  * A missing or unreadable sample cannot establish equipment identity.
  */
-incomplete: boolean, interrupted: Array<Unfinished>, tasks?: Array<InterruptedTask>, last_write?: RecoveryEvent, };
+incomplete: boolean, interrupted: Array<Unfinished>, tasks?: Array<InterruptedTask>, last_write?: RecoveryEvent,
+/**
+ * Latest startup or setup switch that ended before a first sample.
+ */
+interrupted_start?: RecoveryEvent, };
 
 /**
  * Blocked requires a correction. Review requires acceptance of fresh

@@ -253,6 +253,10 @@ pub struct RecoveryPoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_write: Option<RecoveryEvent>,
+    /// Latest startup or setup switch that ended before a first sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub interrupted_start: Option<RecoveryEvent>,
 }
 
 /// Blocked requires a correction. Review requires acceptance of fresh

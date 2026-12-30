@@ -126,10 +126,19 @@ impl Inspect {
             if self.query.json {
                 let value = serde_json::json!({
                     "current":file.current,"pending":file.pending,"last_write":file.last_write,
+                    "starts_without_sample":file.starts_without_sample,"last_start":file.last_start,
                     "through":file.through,"unfinished":file.unfinished,"tasks":file.tasks,"truncated":file.truncated,
                 });
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
+                if let Some(e) = &file.last_start {
+                    println!(
+                        "Startup incomplete  {}  #{}  ({} since last sample)",
+                        time(e.at_ms),
+                        e.seq,
+                        file.starts_without_sample
+                    );
+                }
                 sample("Checkpoint", &file.current);
                 if let Some(pending) = &file.pending {
                     sample("Pending review", &pending.previous);
@@ -165,6 +174,9 @@ impl Inspect {
         if let Some(origin) = &report.origin {
             sample("Previous", &origin.previous);
             last_write(origin.last_write.as_ref());
+            if let Some(e) = &origin.interrupted_start {
+                println!("Incomplete start  {}  #{}", time(e.at_ms), e.seq);
+            }
             tasks(&origin.tasks);
             unsettled(&origin.interrupted);
         }

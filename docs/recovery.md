@@ -113,6 +113,18 @@ If startup exits, check the mount, roof and `watchdog.log`. Leave the
 watchdog running through an emergency closure. Check the data disk before
 retrying. The watchdog records actions only in the original journal.
 
+## Incomplete start
+
+If startup fails before the first equipment reading, the previous sample can
+still say **Clean shutdown**. Check **Startup incomplete** in `service check`
+or the offline recovery report. It gives the most recent attempt time and
+the number of starts since the sample. Check the image folder, the log and
+whether the port is already in use before starting again.
+
+On the next successful boot, choose **Run → Review → Incomplete start** to
+open the journal entry. The earlier readings keep their original times.
+Repeated starts require review. Finish it before a [service update](service-updates.md).
+
 ## Inspect the record
 
 ```sh

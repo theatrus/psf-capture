@@ -20,7 +20,13 @@ pub(super) fn recent(previous: &RigCheckpoint, now: &RigCheckpoint) -> bool {
 /// reveal a backward clock. Do not change the age of the readings.
 pub(super) fn newest_evidence(origin: &RecoveryPoint) -> u64 {
     std::iter::once(origin.previous.at_ms)
-        .chain(origin.last_write.iter().map(|e| e.at_ms.max(e.latest_ms)))
+        .chain(
+            origin
+                .last_write
+                .iter()
+                .chain(origin.interrupted_start.iter())
+                .map(|e| e.at_ms.max(e.latest_ms)),
+        )
         .chain(origin.interrupted.iter().map(|i| i.at_ms))
         .chain(origin.tasks.iter().map(|t| t.started_at_ms.max(t.at_ms)))
         .max()

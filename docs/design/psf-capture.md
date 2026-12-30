@@ -2980,7 +2980,8 @@ PSF Guard grades and counts.
 - The watchdog and emergency routine, with each mount driver's
   stand-alone stop.
 - The [10Micron model check](../pointing-survey.md#model-check). Hardware writes require verified backup and restore.
-- Start at sign-in for Windows rigs with COM drivers, and updates. The
+- Start at sign-in for Windows rigs with COM drivers. [Local updates](../service-updates.md)
+  preserve the stopped job and the previous release. The
   installers for Windows, systemd and launchd pin the selected data path and
   [verify its journal](../recovery.md#missing-disk) before equipment opens.
 - Alerts, disk retention.

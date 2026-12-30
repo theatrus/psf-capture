@@ -121,9 +121,35 @@ fn unfinished(db: &Connection, first: u64, before: u64) -> Result<Vec<Unfinished
 
 /// Keep startup diagnostics and recovered receipts from aging the last
 /// activity of the stopped daemon forward.
+fn missed_starts(
+    db: &Connection,
+    after: u64,
+    before: u64,
+) -> Result<(u32, Option<RecoveryEvent>), StoreError> {
+    let data = db
+        .query_row(
+            "SELECT COUNT(*) OVER (), seq, at_ms, MAX(at_ms) OVER ()
+         FROM journal WHERE kind IN ('started','setup_changed') AND seq>?1 AND seq<?2
+         ORDER BY seq DESC LIMIT 1",
+            params![after as i64, before as i64],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    Some(RecoveryEvent {
+                        seq: r.get::<_, i64>(1)? as u64,
+                        at_ms: r.get::<_, i64>(2)? as u64,
+                        latest_ms: r.get::<_, i64>(3)? as u64,
+                    }),
+                ))
+            },
+        )
+        .optional()?;
+    Ok(data.unwrap_or_default())
+}
+
 fn session_end(db: &Connection, first: u64, before: u64) -> Result<i64, StoreError> {
     Ok(db.query_row(
-        "SELECT COALESCE(MIN(seq), ?2) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
+        "SELECT COALESCE(MIN(seq), ?2) FROM journal WHERE kind IN ('started','setup_changed') AND seq>?1 AND seq<?2",
         params![first as i64, before as i64],
         |r| r.get(0),
     )?)
@@ -265,6 +291,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     let mut incident = None;
     let mut damaged = false;
     let mut skipped = 0u32;
+    let mut interrupted_start = None;
     if let Some((session, current, prior)) = raw {
         if newer(&current, "/version")
             || prior
@@ -290,11 +317,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
         // A boot can stop between 'started' and installing its first
         // sample. Keep the previous evidence but count those attempts too.
         if let Some(p) = &current_point {
-            skipped = db.query_row(
-                "SELECT COUNT(*) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
-                params![p.through as i64, sample.first_seq as i64],
-                |r| r.get(0),
-            )?;
+            (skipped, interrupted_start) = missed_starts(db, p.through, sample.first_seq)?;
         }
         let old = prior
             .as_ref()
@@ -321,6 +344,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
                 interrupted: Vec::new(),
                 tasks: Vec::new(),
                 last_write: None,
+                interrupted_start: None,
                 incomplete: false,
             })
         });
@@ -334,6 +358,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             interrupted: Vec::new(),
             tasks: Vec::new(),
             last_write: None,
+            interrupted_start: None,
             incomplete: true,
         });
     }
@@ -356,6 +381,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             interrupted: Vec::new(),
             tasks: Vec::new(),
             last_write: None,
+            interrupted_start: None,
             incomplete: true,
         });
     }
@@ -368,6 +394,12 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
         point.previous.clean = false;
     }
     point.restarts = point.restarts.saturating_add(skipped).saturating_add(1);
+    if let Some(mut latest) = interrupted_start {
+        if let Some(prior) = &point.interrupted_start {
+            latest.latest_ms = latest.latest_ms.max(prior.latest_ms);
+        }
+        point.interrupted_start = Some(latest);
+    }
     let mut missed = unfinished(db, point.previous.first_seq, sample.first_seq)?;
     point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
     missed.truncate(MAX_UNFINISHED);
@@ -386,6 +418,9 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
 pub struct CheckpointFile {
     pub current: RigCheckpoint,
     pub pending: Option<RecoveryPoint>,
+    /// Startup or setup transitions after the last installed sample.
+    pub starts_without_sample: u32,
+    pub last_start: Option<RecoveryEvent>,
     pub through: u64,
     pub unfinished: Vec<Unfinished>,
     pub tasks: Vec<InterruptedTask>,
@@ -461,9 +496,22 @@ impl Journal {
             Some(point) => last_write(&tx, &point.previous, before)?,
             None => last_write(&tx, &current, before)?,
         };
+        let after = if current.version == 0 && !current.clean {
+            // A first boot can fail before a checkpoint has ever existed.
+            tx.query_row(
+                "SELECT COALESCE(MAX(seq),0) FROM journal WHERE kind='stopping'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?
+        } else {
+            current.through as i64
+        };
+        let (starts_without_sample, last_start) = missed_starts(&tx, after as u64, before)?;
         let truncated = unfinished.len() > MAX_UNFINISHED;
         unfinished.truncate(MAX_UNFINISHED);
         Ok(Some(CheckpointFile {
+            starts_without_sample,
+            last_start,
             current,
             pending,
             through,
@@ -579,7 +627,7 @@ impl Journal {
              AND session=json_extract(current,'$.session') AND json_extract(current,'$.version')=?1
              AND json_extract(current,'$.first_seq') BETWEEN 1 AND json_extract(current,'$.through')
              AND json_extract(current,'$.through') <= (SELECT max(seq) FROM journal)
-             AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='started'
+             AND NOT EXISTS (SELECT 1 FROM journal WHERE kind IN ('started','setup_changed')
                 AND seq>json_extract(r.current,'$.through') LIMIT 1 OFFSET 1)
              AND NOT EXISTS (SELECT 1 FROM journal WHERE seq>json_extract(r.current,'$.through')
                 AND at_ms>?2)
@@ -920,15 +968,20 @@ mod tests {
         let db = Journal::in_memory().unwrap();
         let one = start(&db);
         db.begin_checkpoint(&one).unwrap();
-        let _lost = start(&db);
+        let lost = start(&db);
         assert_eq!(db.cooling_baseline().unwrap(), Some(one.clone()));
         let new = start(&db);
         assert_eq!(db.cooling_baseline().unwrap(), None);
         let origin = db.begin_checkpoint(&new).unwrap().unwrap();
         assert_eq!(origin.previous, one);
         assert_eq!(origin.restarts, 2);
+        assert_eq!(
+            origin.interrupted_start.as_ref().unwrap().seq,
+            lost.first_seq
+        );
         let next = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
         assert_eq!(next.restarts, 3);
+        assert_eq!(next.interrupted_start, origin.interrupted_start);
     }
 
     #[test]

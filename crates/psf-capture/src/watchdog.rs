@@ -154,6 +154,18 @@ pub fn handoff(folder: &Path) -> Result<File> {
     handoff_within(folder, LET_GO)
 }
 
+/// Exclude the daemon and all watches, including a watch waiting for
+/// permission to end tracking, for the duration of a service update.
+pub fn offline(folder: &Path) -> Result<(Claim, File, File)> {
+    let claim = claim(folder)?;
+    let watches = lock_file(folder, "watching.lock")?;
+    if !lock_within(&watches, Duration::ZERO)? {
+        bail!("A watchdog is still protecting the rig");
+    }
+    let control = handoff_within(folder, Duration::ZERO)?;
+    Ok((claim, watches, control))
+}
+
 fn handoff_within(folder: &Path, limit: Duration) -> Result<File> {
     let start = Instant::now();
     let armed = lock_file(folder, "armed.lock")?;
@@ -389,6 +401,10 @@ pub fn log_file(args: &WatchdogArgs) -> Result<File> {
 /// `psf-capture watchdog`: watches the daemon at the other end of standard
 /// input.
 pub fn run(args: &WatchdogArgs) -> Result<()> {
+    let watching = lock_file(&args.data_dir, "watching.lock")?;
+    watching
+        .try_lock_shared()
+        .context("An offline update has the rig")?;
     // Take this before acknowledging the first heartbeat. A replacement
     // cannot win a race with the pipe closing on an emergency stop.
     let armed = lock_file(&args.data_dir, "armed.lock")?;
@@ -831,6 +847,21 @@ mod tests {
             drop(guard);
             assert!(lock_within(&checking, Duration::ZERO).unwrap());
         }
+    }
+
+    #[test]
+    fn maintenance_waits_even_for_a_watch_in_its_tracking_interval() {
+        let data = tempfile::tempdir().unwrap();
+        let watch = lock_file(data.path(), "watching.lock").unwrap();
+        watch.lock_shared().unwrap();
+        assert!(offline(data.path()).is_err());
+        drop(watch);
+        let _updating = offline(data.path()).unwrap();
+        let watch = lock_file(data.path(), "watching.lock").unwrap();
+        assert!(matches!(
+            watch.try_lock_shared(),
+            Err(TryLockError::WouldBlock)
+        ));
     }
 
     #[test]

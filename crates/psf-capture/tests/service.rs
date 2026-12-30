@@ -82,6 +82,72 @@ impl Drop for Installed {
     }
 }
 
+/// Exercise the operating system's round trip with two side-by-side
+/// programs. The staging job has no equipment and a separate journal.
+fn switch_release(folder: &Path, wait_for: Duration) {
+    let data = folder.join("update rig");
+    let log = folder.join("update log");
+    let stage = folder.join("second release");
+    std::fs::create_dir(&stage).unwrap();
+    let installed = Path::new(PROGRAM);
+    let from = installed.parent().unwrap();
+    let program = stage.join(installed.file_name().unwrap());
+    std::fs::copy(installed, &program).unwrap();
+    let worker = format!("regain-device{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(from.join(&worker), stage.join(&worker)).unwrap();
+    let data = data.to_str().unwrap();
+    let change = |binary: &Path, source: &Path, apply: bool, expected: bool| {
+        let mut command = Command::new(binary);
+        command
+            .args(["service", "update", "--from"])
+            .arg(source)
+            .args(["--data-dir", data]);
+        if apply {
+            command.arg("--apply");
+        }
+        let done = command.output().unwrap();
+        assert_eq!(
+            done.status.success(),
+            expected,
+            "{:?}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    };
+    service(&[
+        "install",
+        "--",
+        "--listen",
+        ADDRESS,
+        "--data-dir",
+        data,
+        "--log-file",
+        log.to_str().unwrap(),
+    ]);
+    let serves = || get("/devices").is_some();
+    wait("update test is serving", wait_for, &log, serves);
+    change(&program, from, true, false);
+    service(&["stop"]);
+    assert!(!serves());
+    change(&program, from, false, true);
+    change(&program, from, true, true);
+    change(&program, from, false, false);
+    assert!(!serves());
+    service(&["start"]);
+    wait("second release serves", wait_for, &log, serves);
+    service(&["check", "--data-dir", data, "--json"]);
+    service(&["stop"]);
+    let staged = if cfg!(windows) {
+        stage
+    } else {
+        stage.canonicalize().unwrap()
+    };
+    change(installed, &staged, true, true);
+    assert!(!serves());
+    service(&["start"]);
+    wait("previous release serves", wait_for, &log, serves);
+    service(&["check", "--data-dir", data]);
+}
+
 #[test]
 #[ignore = "it installs the daemon on this computer"]
 fn the_computer_starts_the_daemon_and_starts_it_again() {
@@ -114,6 +180,7 @@ fn the_computer_starts_the_daemon_and_starts_it_again() {
     let long = Duration::from_secs(90);
 
     let installed = Installed;
+    switch_release(folder.path(), long);
     service(&install);
     wait("it serves", long, &log, serves);
     service(&["check", "--data-dir", &paths[0], "--json"]);
@@ -257,5 +324,34 @@ fn bound_service_cannot_initialize_a_missing_or_different_journal() {
                 .current
                 .clean
         );
+    }
+    let baseline = Journal::inspect_checkpoint(&db).unwrap().unwrap().current;
+    let invalid = data.join("unavailable");
+    std::fs::write(&invalid, "not an image directory").unwrap();
+    for count in 1..=2 {
+        let failed = launch(&actual)
+            .arg("--images")
+            .arg(&invalid)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("Could not open the image folder")
+        );
+        let snapshot = Journal::inspect_checkpoint(&db).unwrap().unwrap();
+        assert_eq!(snapshot.starts_without_sample, count);
+        assert_eq!(snapshot.current, baseline);
+        let last = snapshot.last_start.unwrap();
+        assert!(last.seq > baseline.through);
+        let cli = Command::new(PROGRAM)
+            .args(["recovery", "--json", "--data-dir"])
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(cli.status.success());
+        let value: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        assert_eq!(value["starts_without_sample"], count);
+        assert_eq!(value["last_start"]["seq"], last.seq);
+        assert_eq!(value["current"]["at_ms"], baseline.at_ms);
     }
 }
