@@ -151,7 +151,7 @@ impl Worker {
 
     fn start(&self) -> Result<Running> {
         let mut command = Command::new(&self.program);
-        if self.work != Work::Analyse {
+        if cfg!(windows) || self.work != Work::Analyse {
             let cores = std::thread::available_parallelism().map_or(1, usize::from);
             let threads = std::env::var("RAYON_NUM_THREADS")
                 .ok()
@@ -160,14 +160,14 @@ impl Worker {
                 .unwrap_or(cores);
             command.env(
                 "RAYON_NUM_THREADS",
-                interactive_threads(cores, threads).to_string(),
+                worker_threads(self.work, cores, threads).to_string(),
             );
         }
         command
             .args(&self.arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        apart(&mut command, self.work);
+        apart(&mut command);
         let mut child = command.spawn()?;
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(Error::other("the worker has no pipes"));
@@ -181,31 +181,28 @@ impl Worker {
     }
 }
 
-/// Avoid giving any one preview or stack the whole processor on a small
-/// rig. Respect an explicitly smaller Rayon budget.
-fn interactive_threads(cores: usize, requested: usize) -> usize {
-    requested.min((cores / 2).clamp(1, 2)).max(1)
+/// AF, quality checks and pointing wait on measurements. Limit the pool
+/// for each camera while leaving CPU for device, guide and stop commands.
+fn worker_threads(work: Work, cores: usize, requested: usize) -> usize {
+    let cap = match work {
+        Work::Analyse => 4,
+        Work::Preview | Work::Stack => 2,
+    };
+    requested.min((cores / 2).clamp(1, cap)).max(1)
 }
 
-/// Keep Ctrl-C meant for the daemon away from its workers. Windows can
-/// starve below-normal processes while every core has work. Give only
-/// interactive, thread-limited views a normal scheduling opportunity.
-fn apart(command: &mut Command, work: Work) {
+/// Keep Ctrl-C meant for the daemon away from its workers. A below-normal
+/// process on Windows can stall a focus sweep while other cores are busy.
+fn apart(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
-        let priority = match work {
-            Work::Analyse => BELOW_NORMAL_PRIORITY_CLASS,
-            Work::Preview | Work::Stack => NORMAL_PRIORITY_CLASS,
-        };
-        command.creation_flags(CREATE_NO_WINDOW | priority);
+        command.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
     }
     #[cfg(unix)]
     {
-        let _ = work;
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
@@ -564,12 +561,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interactive_views_leave_room_on_small_rigs() {
-        for cores in [1, 2, 3] {
-            assert_eq!(interactive_threads(cores, 8), 1);
+    fn image_workers_leave_room_and_respect_a_smaller_thread_budget() {
+        for work in [Work::Analyse, Work::Stack, Work::Preview] {
+            for cores in [1, 2, 3] {
+                assert_eq!(worker_threads(work, cores, 8), 1);
+            }
+            assert_eq!(worker_threads(work, 32, 1), 1);
+            assert_eq!(worker_threads(work, 4, 4), 2);
+            assert_eq!(
+                worker_threads(work, 32, 32),
+                if work == Work::Analyse { 4 } else { 2 }
+            );
         }
-        assert_eq!(interactive_threads(4, 1), 1);
-        assert_eq!(interactive_threads(32, 32), 2);
     }
 
     #[test]

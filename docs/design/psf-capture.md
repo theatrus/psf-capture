@@ -2802,9 +2802,10 @@ happens in a process of its own, while the camera takes its next frame.
   frame starts a new one. A frame is not tried twice, since it may be the
   cause.
 - **It ends with the daemon**, because its input does. Windows starts
-  background analysis below normal priority. Interactive previews and the
-  stack run at normal priority with at most two processing threads each,
-  or one on rigs with fewer than four logical processors. On Linux each
+  the image workers at normal priority. Focus, pointing and frame quality
+  can all wait for analysis. Each analysis process uses at most four Rayon
+  threads, previews and stacks two each. Each pool also respects half the
+  logical CPUs (at least one) and a lower `RAYON_NUM_THREADS`. On Linux each
   worker increases its nice value by ten before processing frames.
 - **Measured** in a release build, with 61-megapixel frames saved one
   after another: an exposure of no length was done, and saved, every
