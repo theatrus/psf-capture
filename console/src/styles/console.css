@@ -662,6 +662,10 @@ details[open] > summary {
 }
 
 .rig-check { margin-bottom: 1rem; }
+.earth-check { padding-block: .25rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.earth-check > summary { color: var(--color-primary); }
+.earth-check > :is(dl,p,code) { margin: .5rem 0 0; font-size: .86rem; }
+.earth-check > code { display: block; user-select: all; }
 .timing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
 .timings { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .timings .muted, .timing-row small { color: var(--color-text-secondary); font-size: .85rem; }

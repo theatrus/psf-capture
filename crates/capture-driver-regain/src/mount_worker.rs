@@ -106,7 +106,10 @@ impl MountSelection {
         if self.address == Address::Simulation && self.make != MountMake::Skywatcher {
             return SIMULATED_SIDEREAL_TIME;
         }
-        local_sidereal_time(since_1970().as_secs_f64(), self.site.longitude)
+        if self.address == Address::Simulation {
+            return local_sidereal_time(since_1970().as_secs_f64(), self.site.longitude);
+        }
+        capture_astro::local_sidereal(self.site.longitude, capture_device::frame::now_ms()) / 15.0
     }
 }
 

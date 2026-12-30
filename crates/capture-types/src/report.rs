@@ -3,10 +3,45 @@
 use super::{Backend, DeviceClass, DeviceId, NetworkLink, PlanAction, SafetyKind, SafetyPhase};
 use serde::{Deserialize, Serialize};
 
+/// No site coordinates or local paths. Dates are UTC, times Unix ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EarthQuality {
+    Measured,
+    Predicted,
+    Outside,
+    Missing,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EarthSample {
+    pub dut1_seconds: f64,
+    pub x_arcsec: f64,
+    pub y_arcsec: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct EarthReport {
+    pub at_ms: u64,
+    pub quality: EarthQuality,
+    pub sample: Option<EarthSample>,
+    pub first_ms: Option<u64>,
+    pub last_ms: Option<u64>,
+    pub measured_ms: Option<u64>,
+    pub sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RigReport {
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub earth: Option<EarthReport>,
     pub os: String,
     pub arch: String,
     pub at_ms: u64,

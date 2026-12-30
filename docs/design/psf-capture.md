@@ -206,8 +206,9 @@ Shared code:
   in regain and Capture's ASCOM and INDI bridges. Seiza handles the files.
 - **Astronomy.** `capture-astro` builds on `sofars`, which the Director core
   already uses, and reuses the core's visibility, night and Moon code where
-  it applies. Earth-orientation updates are still to come. See
-  [Mount drivers in regain](#mount-drivers-in-regain).
+  it applies. [Earth rotation](../mount-drivers.md#earth-rotation) uses
+  the daily USNO file for UT1 and pole motion. This affects local
+  calculations only. See [Mount drivers in regain](#mount-drivers-in-regain).
 
 ### Devices and drivers
 

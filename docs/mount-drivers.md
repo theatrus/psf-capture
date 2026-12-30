@@ -62,6 +62,40 @@ An acknowledgement alone cannot measure the controller's clock error.
 Self-timed mounts such as 10Micron keep their own site and time. ASCOM
 and INDI also leave these settings to their driver.
 
+## Earth rotation
+
+Check **Setup → Devices → Rig check → Earth rotation** for the data
+loaded when Capture started. **Measured** and **Predicted** refer to
+[Bulletin A](https://maia.usno.navy.mil/products/bulletin-a).
+**UTC estimate** means there is no usable sample at this instant. The
+rig can work offline.
+
+```sh
+psf-capture earth --update
+psf-capture earth --from /media/usb/finals2000A.daily
+psf-capture earth --at 2026-12-30T03:00:00Z --json
+```
+
+Use **one** update method, then restart Capture when the rig is idle.
+Add `--data-dir PATH` for a custom folder. Only `--update` contacts
+[USNO](https://maia.usno.navy.mil/products/daily). For offline transfer
+choose [finals2000A.daily](https://maia.usno.navy.mil/ser7/finals2000A.daily).
+The command without update options inspects the file on disk. Compare
+its SHA-256 with `psf-capture status --json` to check which copy is active.
+
+Capture validates the [daily records](https://maia.usno.navy.mil/ser7/readme.finals2000A),
+rejects gaps and older coverage, and replaces the file only after a
+successful check. It interpolates adjacent UTC days, keeping any leap
+second at the boundary. A prediction at either end makes an interpolated
+value **Predicted**. Outside the covered dates it uses UTC and zero pole
+offsets.
+
+Local sidereal time uses UT1. Geometric sky coordinates include the
+pole offset following the [SOFA astrometry conventions](https://www.iausofa.org/s/sofa_ast_c.pdf).
+A controller's own hour angle stays authoritative where supplied. This
+file never updates controller firmware, its Earth tables or the host
+clock. Use the controller's own updater for a 10Micron.
+
 ## Verify position
 
 **Run → Verify position** opens **Mount**. Stop motion and tracking.

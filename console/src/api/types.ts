@@ -19,7 +19,16 @@ export type Backend = "regain" | "ascom" | "alpaca" | "indi" | "simulator";
  */
 export type NetworkLink = "direct" | "bridge";
 
-export type RigReport = { version: string, os: string, arch: string, at_ms: number, uptime_seconds: number, site_configured: boolean, safety: string, guard: string, uploads_waiting: number, devices: Array<DeviceReport>, sources: Array<SourceReport>, runs: Array<RunReport>, findings: Array<Finding>, };
+export type RigReport = { version: string, earth?: EarthReport, os: string, arch: string, at_ms: number, uptime_seconds: number, site_configured: boolean, safety: string, guard: string, uploads_waiting: number, devices: Array<DeviceReport>, sources: Array<SourceReport>, runs: Array<RunReport>, findings: Array<Finding>, };
+
+export type EarthReport = { at_ms: number, quality: EarthQuality, sample: EarthSample | null, first_ms: number | null, last_ms: number | null, measured_ms: number | null, sha256: string | null, };
+
+/**
+ * No site coordinates or local paths. Dates are UTC, times Unix ms.
+ */
+export type EarthQuality = "measured" | "predicted" | "outside" | "missing" | "invalid";
+
+export type EarthSample = { dut1_seconds: number, x_arcsec: number, y_arcsec: number, };
 
 export type DeviceReport = { id: DeviceId, class: DeviceClass, backend: Backend, network: NetworkLink | null, connection: string, age_ms: number | null, command: string | null, claimed: boolean, motion_blocked: boolean, frame: number | null, };
 

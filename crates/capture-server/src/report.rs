@@ -193,8 +193,10 @@ pub(super) async fn inspect(State(s): State<AppState>) -> ApiResponse<RigReport>
             action_next: run.action_next.map(Into::into),
         });
     }
+    let at_ms = now_ms();
     ok(RigReport {
-        at_ms: now_ms(),
+        at_ms,
+        earth: Some(capture_astro::earth::report(at_ms)),
         version: health.version,
         uptime_seconds: health.uptime_seconds,
         os: std::env::consts::OS.into(),

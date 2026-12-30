@@ -395,6 +395,45 @@ test('save a rig check during an exposure', async ({ page, simulator }) => {
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0);
 });
 
+test('apply an offline Earth bulletin only on the next daemon start', async ({ page, simulator, request }) => {
+  const api = simulator.url + '/api/v1/report';
+  const current = async () => (await (await request.get(api)).json()).data.earth;
+  expect(await current()).toMatchObject({ quality: 'missing', sample: null });
+  const date = Math.floor(Date.now() / 86400000);
+  const records = [-1, 0, 1, 2].map(offset => {
+    const day = date + offset;
+    const ymd = new Date(day * 86400000).toISOString().slice(2, 10).replaceAll('-', '');
+    const flag = offset < 0 ? 'I' : 'P';
+    return ymd + ' ' + (day + 40587) + '.00 ' + flag + '  0.100000 0.000026  0.250000 0.000027  ' + flag + '-0.1000000 0.0000170';
+  });
+  const source = resolve(simulator.directory, 'offline.daily');
+  await writeFile(source, records.join('\n'));
+  const install = spawnSync(captureExecutable(), ['earth', '--from', source, '--data-dir', simulator.directory, '--json'],
+    { encoding: 'utf-8', timeout: 15_000 });
+  expect(install.status, install.stderr).toBe(0);
+  const installed = JSON.parse(install.stdout);
+  expect(installed.quality).toBe('predicted');
+  expect((await current()).quality).toBe('missing');
+
+  await simulator.shutdown();
+  await simulator.start();
+  expect(await current()).toMatchObject({ quality: 'predicted', sha256: installed.sha256, sample: installed.sample });
+  await page.goto(simulator.url + '/#/devices?view=check');
+  const report = page.getByRole('region', { name: 'Rig check' });
+  await report.getByText('Earth rotation · Predicted').click();
+  await expect(report.getByText('-0.100000 s')).toBeVisible();
+  await expect(report.getByText('0.25000″')).toBeVisible();
+  expect(await report.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+
+  await simulator.shutdown();
+  await writeFile(resolve(simulator.directory, 'finals2000A.daily'), 'partial');
+  await simulator.start();
+  expect(await current()).toMatchObject({ quality: 'invalid', sample: null });
+  await page.reload();
+  await report.getByText('Earth rotation · UTC estimate').click();
+  await expect(report.getByText('Invalid file')).toBeVisible();
+});
+
 test('loop unsaved previews while paused and return to the same light', async ({ page, simulator, request }) => {
   const api = simulator.url + '/api/v1';
   const button = (name: string) => page.getByRole('button', { name, exact: true });

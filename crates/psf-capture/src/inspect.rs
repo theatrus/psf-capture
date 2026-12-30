@@ -373,6 +373,9 @@ fn print_report(view: View, r: &RigReport) {
             r.safety,
             r.guard
         );
+        if let Some(earth) = &r.earth {
+            crate::earth::print(earth);
+        }
         for run in &r.runs {
             let kind = if run.plan { "Plan" } else { "Run" };
             let camera = run.camera.as_ref().map_or("", |d| d.0.as_str());

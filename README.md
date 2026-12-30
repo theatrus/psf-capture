@@ -131,6 +131,8 @@ Guard. Capture leaves your plan and timeouts unchanged.
 
 Open **Setup → Devices → Rig check**. Use **Refresh** for a new snapshot
 or **Save JSON** for a bench log. The device cards below stay live.
+Open **Earth rotation** to check coverage or [update the local
+bulletin](docs/mount-drivers.md#earth-rotation).
 **Network** marks a direct TCP connection. **Remote bridge** marks an
 Alpaca or INDI host outside loopback. Verify how the mount, roof and
 safety monitor respond if that link drops.

@@ -1,6 +1,7 @@
 //! `psf-capture`: the daemon and its subcommands.
 
 mod bridge;
+mod earth;
 mod ephemeris;
 mod equipment;
 mod inspect;
@@ -94,6 +95,8 @@ enum Command {
     },
     /// Fetch site-specific positions from NASA/JPL Horizons.
     Ephemeris(ephemeris::Args),
+    /// Inspect, download or import the rig's Earth orientation bulletin.
+    Earth(earth::Args),
     /// Record an active local PHD2 session without issuing guide commands.
     RecordGuide {
         /// A new output folder. The parent must exist.
@@ -846,6 +849,9 @@ async fn run(args: RunArgs, log: Log) -> Result<()> {
     };
     check_listen(listen, &Accounts::load(&folder.join(accounts::FILE))?)?;
     let _claim = watchdog::claim(&folder)?;
+    if let Err(error) = capture_astro::earth::activate(&folder) {
+        tracing::warn!(%error, "check Earth orientation data, using UTC");
+    }
     if let Some(file) = &quit_file {
         // it was for the last daemon
         let _ = std::fs::remove_file(file);
@@ -1057,6 +1063,7 @@ fn main() -> Result<()> {
         // their replies have standard output to themselves
         Command::Worker { .. }
         | Command::Mcp(_)
+        | Command::Earth(_)
         | Command::Ephemeris(_)
         | Command::RecordGuide { .. }
         | Command::ReplayStars { .. }
@@ -1089,6 +1096,7 @@ fn main() -> Result<()> {
         _ => subscriber.with(lines).with(log.clone()).init(),
     }
     match command {
+        Command::Earth(args) => tokio::runtime::Runtime::new()?.block_on(earth::run(args)),
         Command::Ephemeris(args) => {
             tokio::runtime::Runtime::new()?.block_on(ephemeris::fetch(args))
         }

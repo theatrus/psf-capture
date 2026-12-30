@@ -11,6 +11,7 @@
 
 use sofars::astro::{atci13, atic13};
 
+pub mod earth;
 pub mod ephemeris;
 mod names;
 pub mod night;
@@ -71,19 +72,58 @@ pub fn sidereal_zero(hours: f64, at_ms: u64) -> u64 {
     at_ms.saturating_sub((hours / SIDEREAL_RATE * HOUR_MS).round() as u64)
 }
 
-/// Apparent local sidereal time in degrees. Longitude is positive east.
-/// UTC approximates UT1 to within a second.
-pub fn local_sidereal(longitude: f64, at_ms: u64) -> f64 {
+/// Greenwich apparent sidereal time in radians. Only Earth rotation uses
+/// UT1. Precession and nutation use terrestrial time.
+fn greenwich(at_ms: u64, dut1: f64) -> f64 {
     let (whole, part) = date(at_ms);
-    let gst = sofars::erst::gst06a(whole, at_ms as f64 / 86_400_000.0, whole, part);
-    (gst.to_degrees() + longitude).rem_euclid(360.)
+    let rotation = (at_ms as f64 / 1000.0 + dut1) / 86_400.0;
+    sofars::erst::gst06a(whole, rotation, whole, part)
 }
 
-/// Azimuth east of north and geometric altitude in degrees, for an
+/// Apparent local sidereal time in degrees. Longitude is positive east.
+/// Fall back to UTC when the bulletin does not cover this instant.
+pub fn local_sidereal(longitude: f64, at_ms: u64) -> f64 {
+    let dut1 = earth::sample(at_ms).map_or(0., |s| s.dut1_seconds);
+    (greenwich(at_ms, dut1).to_degrees() + longitude).rem_euclid(360.)
+}
+
+/// Azimuth east of north and geometric altitude in degrees for an
 /// apparent equatorial position in hours and degrees.
 pub fn horizontal(site: (f64, f64), ra_hours: f64, dec: f64, at_ms: u64) -> (f64, f64) {
-    let angle = local_sidereal(site.1, at_ms) - ra_hours * 15.;
-    horizontal_at_angle(site.0, angle / 15., dec)
+    geometric(site, ra_hours, dec, at_ms, earth::sample(at_ms))
+}
+
+fn geometric(
+    site: (f64, f64),
+    ra_hours: f64,
+    dec: f64,
+    at_ms: u64,
+    sample: Option<capture_types::EarthSample>,
+) -> (f64, f64) {
+    let Some(s) = sample else {
+        let angle = greenwich(at_ms, 0.).to_degrees() + site.1 - ra_hours * 15.;
+        return horizontal_at_angle(site.0, angle / 15., dec);
+    };
+    let (whole, part) = date(at_ms);
+    let mut view = sofars::astro::IauAstrom::default();
+    // The pair GAST / equinox RA has the same hour angle as ERA / CIRS RA.
+    sofars::astro::apio(
+        sofars::pnp::sp00(whole, part),
+        greenwich(at_ms, s.dut1_seconds),
+        site.1.to_radians(),
+        site.0.to_radians(),
+        0.,
+        (s.x_arcsec / 3600.).to_radians(),
+        (s.y_arcsec / 3600.).to_radians(),
+        0.,
+        0.,
+        &mut view,
+    );
+    // Rotate the given ray. Do not apply observer aberration or
+    // atmospheric bending to a mechanical horizon or clearance check.
+    view.diurab = 0.;
+    let (az, zd, ..) = sofars::astro::atioq((ra_hours * 15.).to_radians(), dec.to_radians(), &view);
+    (az.to_degrees().rem_euclid(360.), 90. - zd.to_degrees())
 }
 
 /// Horizontal position for a mount's own apparent hour angle, in hours.
