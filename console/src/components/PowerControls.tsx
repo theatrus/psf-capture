@@ -70,7 +70,7 @@ export default function PowerControls({ device, locked }: { device: DeviceSummar
   const { devices, director, exposureRuns, guiding, cameraLoops, link, safety, session } = useRig();
   const controls = useMayOperate() && !!session && !session.live;
   const configure = useMayConfigure() && !session?.live;
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   if (device.state?.class !== 'switch') return null;
   const active = exposureRuns.some(r => !runEnded(r.stage) && r.stage.stage !== 'paused')
     || (director?.run && !planEnded(director.run.stage) && director.run.stage.stage !== 'paused');
@@ -81,7 +81,7 @@ export default function PowerControls({ device, locked }: { device: DeviceSummar
     : guiding && !guideEnded(guiding.stage) ? 'Stop guiding'
     : activeLoop(cameraLoops) ? 'Stop loop'
     : devices.some(d => blocked(session, d.reservation)) ? 'Reserved'
-    : locked || busy || devices.some(d => d.running || d.held_by) ? 'Wait for equipment' : null;
+    : checking || locked || busy || devices.some(d => d.running || d.held_by) ? 'Wait for equipment' : null;
   return (
     <div className="power-controls">
       <Outlets key={String(!!hint)} device={device} controls={controls} disabled={!!hint} send={send} />

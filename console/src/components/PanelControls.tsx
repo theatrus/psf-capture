@@ -9,7 +9,7 @@ import CommandError from './CommandError';
 
 export default function PanelControls({ device, locked }: { device: DeviceSummary; locked?: boolean }) {
   const { devices, director, exposureRuns, link } = useRig();
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [level, setLevel] = useState<string | null>(null);
   const state = device.state?.class === 'cover_calibrator' ? device.state : null;
   const active = exposureRuns.some(r => !runEnded(r.stage) && r.stage.stage !== 'paused')
@@ -18,7 +18,7 @@ export default function PanelControls({ device, locked }: { device: DeviceSummar
   const parked = !mount || (mount.connection.state === 'connected' && mount.state?.class === 'mount' &&
     mount.state.parked && !mount.state.tracking && !mount.state.slewing && mount.state.position_state !== 'unknown');
   const pathBusy = devices.some(d => d.class === 'camera' && d.looks_through.includes(device.id) && (d.running || d.held_by));
-  const blocked = locked || active || pathBusy || busy || link !== 'live' || device.connection.state !== 'connected';
+  const blocked = checking || locked || active || pathBusy || busy || link !== 'live' || device.connection.state !== 'connected';
   const cover = state && state.cover !== 'absent';
   const lamp = state && state.lamp !== 'absent';
   const dark = !lamp || state.lamp === 'off';

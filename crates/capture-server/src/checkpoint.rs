@@ -365,7 +365,10 @@ fn checkpoint_now(record: &JournalRecord) -> bool {
         JournalRecord::ExposureRun { run } => {
             run.stage.ended() || matches!(run.stage, capture_types::ExposureStage::Paused { .. })
         }
-        JournalRecord::PlanPaused { .. }
+        JournalRecord::Automation { .. }
+        | JournalRecord::DeviceReserved { .. }
+        | JournalRecord::DeviceReleased { .. }
+        | JournalRecord::PlanPaused { .. }
         | JournalRecord::PlanEnded { .. }
         | JournalRecord::SafetyActed { .. }
         | JournalRecord::RoofChecked { .. } => true,

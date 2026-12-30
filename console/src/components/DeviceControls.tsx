@@ -14,7 +14,7 @@ import { homeBlocked, findingHome } from '../home';
 const parse = (text: string) => (text.trim() === '' || Number.isNaN(Number(text)) ? null : Number(text));
 
 function MountControls({ device, state, showSlew }: { device: DeviceSummary; state: MountState; showSlew: boolean }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [ra, setRa] = useState('');
   const [dec, setDec] = useState('');
   const [raHours, decDegrees] = [parse(ra), parse(dec)];
@@ -24,7 +24,7 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
   const needsTracking = controls?.track_before_slew && !state.tracking;
   const needsHome = homeBlocked(device);
   if (findingHome(device)) return <AbortControl device={device} />;
-  const canSlew = !needsHome && !busy && !state.slewing && !state.parked && !needsTracking &&
+  const canSlew = !checking && !needsHome && !busy && !state.slewing && !state.parked && !needsTracking &&
     raHours !== null && raHours >= 0 && raHours < 24 &&
     decDegrees !== null && decDegrees >= -90 && decDegrees <= 90;
   return (
@@ -32,14 +32,14 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
       {(park || track) && <div className="row">
         {park && <button
           type="button"
-          disabled={busy || needsHome || state.slewing}
+          disabled={busy || needsHome || state.slewing || (checking && state.parked)}
           onClick={() => void send(state.parked ? { command: 'unpark' } : { command: 'park' })}
         >
           {state.parked ? 'Unpark' : 'Park'}
         </button>}
         {track && <button
           type="button"
-          disabled={busy || state.slewing || ((needsHome || state.parked) && !state.tracking)}
+          disabled={busy || (checking && !state.tracking) || state.slewing || ((needsHome || state.parked) && !state.tracking)}
           onClick={() => void send({ command: 'tracking', enabled: !state.tracking })}
         >
           {state.tracking ? 'Stop tracking' : 'Track'}
@@ -79,7 +79,7 @@ function MountControls({ device, state, showSlew }: { device: DeviceSummary; sta
 
 /** Gain, offset and the cooler, for a camera that has them. */
 export function CameraSettings({ device, state }: { device: DeviceSummary; state: CameraState }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [gain, setGain] = useState('');
   const [offset, setOffset] = useState('');
   const [target, setTarget] = useState('');
@@ -119,7 +119,7 @@ export function CameraSettings({ device, state }: { device: DeviceSummary; state
               />
             </label>
           ))}
-          <button type="submit" disabled={busy || wrong || (parse(gain) === null && parse(offset) === null)}>
+          <button type="submit" disabled={checking || busy || wrong || (parse(gain) === null && parse(offset) === null)}>
             Set
           </button>
         </form>
@@ -146,7 +146,7 @@ export function CameraSettings({ device, state }: { device: DeviceSummary; state
           </label>
           <button
             type="submit"
-            disabled={busy || degrees === null || !fits(degrees, cooler.min_c, cooler.max_c)}
+            disabled={checking || busy || degrees === null || !fits(degrees, cooler.min_c, cooler.max_c)}
           >
             Cool
           </button>
@@ -167,20 +167,20 @@ export function CameraSettings({ device, state }: { device: DeviceSummary; state
 const NUDGE = 100;
 
 function FocuserControls({ device, state }: { device: DeviceSummary; state: FocuserState }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [target, setTarget] = useState('');
   const position = parse(target);
   const valid = (to: number) => Number.isInteger(to) && to >= 0 && to <= state.max_position;
   const move = (to: number) => {
-    if (!busy && valid(to)) void send({ command: 'move_focuser', position: to });
+    if (!checking && !busy && valid(to)) void send({ command: 'move_focuser', position: to });
   };
   return (
     <div className="controls">
       <div className="row">
-        <button type="button" disabled={busy || !valid(state.position - NUDGE)} onClick={() => move(state.position - NUDGE)}>
+        <button type="button" disabled={checking || busy || !valid(state.position - NUDGE)} onClick={() => move(state.position - NUDGE)}>
           −{NUDGE}
         </button>
-        <button type="button" disabled={busy || !valid(state.position + NUDGE)} onClick={() => move(state.position + NUDGE)}>
+        <button type="button" disabled={checking || busy || !valid(state.position + NUDGE)} onClick={() => move(state.position + NUDGE)}>
           +{NUDGE}
         </button>
       </div>
@@ -204,7 +204,7 @@ function FocuserControls({ device, state }: { device: DeviceSummary; state: Focu
             onChange={(e) => setTarget(e.target.value)}
           />
         </label>
-        <button type="submit" disabled={busy || position === null || !valid(position)}>
+        <button type="submit" disabled={checking || busy || position === null || !valid(position)}>
           Move
         </button>
       </form>
@@ -216,7 +216,7 @@ function FocuserControls({ device, state }: { device: DeviceSummary; state: Focu
 }
 
 function RotatorControls({ device, state }: { device: DeviceSummary; state: RotatorState }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [target, setTarget] = useState('');
   const degrees = parse(target);
   const { min_degrees: min, max_degrees: max } = state.travel;
@@ -230,7 +230,7 @@ function RotatorControls({ device, state }: { device: DeviceSummary; state: Rota
           <input type="number" inputMode="decimal" step="any" min={min} max={max} value={target}
             onChange={(e) => setTarget(e.target.value)} placeholder={state.degrees.toFixed(2)} />
         </label>
-        <button type="button" disabled={busy || state.moving || !allowed}
+        <button type="button" disabled={checking || busy || state.moving || !allowed}
           onClick={() => allowed && void send({ command: 'rotate', degrees })}>Rotate</button>
         <AbortControl device={device} />
       </div>
@@ -241,7 +241,7 @@ function RotatorControls({ device, state }: { device: DeviceSummary; state: Rota
 }
 
 function FilterControls({ device, state }: { device: DeviceSummary; state: FilterWheelState }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   return (
     <div className="controls">
       <div className="row filters" role="group" aria-label="Filter">
@@ -250,7 +250,7 @@ function FilterControls({ device, state }: { device: DeviceSummary; state: Filte
             key={slot}
             type="button"
             aria-pressed={slot === state.current}
-            disabled={busy}
+            disabled={checking || busy}
             onClick={() => void send({ command: 'select_filter', slot })}
           >
             {name}

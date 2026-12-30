@@ -85,8 +85,10 @@ equipment identities and sky coordinates.
 
 The journal commits commands and receipts independently. A single transaction
 replaces the rig sample when new journal activity is observed, normally
-within a second, and at least every 15 seconds while idle. Pauses, ends
-and selected safety events request an immediate sample. Only a completed
+within a second, and at least every 15 seconds while idle. Pauses, ends,
+equipment holds, reservations and selected safety events request an
+immediate sample. A failed boot before the first sample still counts as a
+restart once the journal records startup. Only a completed
 shutdown with released devices marks a session clean. A restart preserves
 the original evidence until the decision and new baseline commit together.
 Capture retains damaged samples separately and refuses newer formats.
@@ -103,5 +105,5 @@ failed checkpoint with the browser closed.
 Run `python tools/check_restart.py --binary target/debug/psf-capture`
 after building. The test uses a disposable simulator folder and kills the
 daemon twice. It checks receipts, offline inspection, stale decisions,
-manual resume and a backward clock. For a host reboot, use the
+manual resume, a 16-minute gap and a backward clock. For a host reboot, use the
 [attended bench checklist](bench.md#restart).

@@ -16,7 +16,7 @@ export interface CommandFailure {
  * would only wait behind it, and while an operation has it to itself.
  */
 export function useCommand({ id, running, held_by, reservation }: Pick<DeviceSummary, 'id' | 'running' | 'held_by' | 'reservation'>) {
-  const { session } = useRig();
+  const { session, recovery } = useRig();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<CommandFailure | null>(null);
 
@@ -38,5 +38,5 @@ export function useCommand({ id, running, held_by, reservation }: Pick<DeviceSum
     [id],
   );
 
-  return { busy: sending || running !== null || held_by !== null || blocked(session, reservation), failure, send };
+  return { checking: recovery?.phase === 'checking', busy: sending || running !== null || held_by !== null || blocked(session, reservation), failure, send };
 }

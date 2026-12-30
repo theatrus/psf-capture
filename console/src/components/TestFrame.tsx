@@ -9,7 +9,7 @@ import CommandError from './CommandError';
 /** Check framing without changing a draft, switching filters or saving a file. */
 export default function TestFrame({ camera, blocked, onPanel }: { camera: DeviceSummary; blocked: boolean; onPanel: () => void }) {
   const { devices } = useRig();
-  const { busy, failure, send } = useCommand(camera);
+  const { busy, checking, failure, send } = useCommand(camera);
   const wheel = devices.find((d) => d.class === 'filter_wheel' && camera.looks_through.includes(d.id))?.state;
   const filter = wheel?.class === 'filter_wheel' && wheel.current !== null ? wheel.slots[wheel.current] : null;
   const interlock = panelBlock(devices, camera.id);
@@ -22,7 +22,7 @@ export default function TestFrame({ camera, blocked, onPanel }: { camera: Device
         ) : (
           <>
             {filter && <span className="muted">Filter {filter}</span>}
-            {interlock ? <button type="button" onClick={onPanel}>Panel controls</button> : <button type="button" disabled={blocked || busy}
+            {interlock ? <button type="button" onClick={onPanel}>Panel controls</button> : <button type="button" disabled={blocked || busy || checking}
               aria-label="Test frame" aria-description="2 s light on the current filter. Not saved."
               title="2 s preview only"
               onClick={() => void send({ command: 'expose', seconds: 2, image_type: 'light', save: false })}>

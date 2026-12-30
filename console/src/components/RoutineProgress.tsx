@@ -5,7 +5,7 @@ import { cancelRoutine, reviewRoutine, runRoutine } from '../api/client';
 import type { RoutineBook, RoutineRun } from '../api/types';
 import { Remaining } from './TimedControl';
 import { actorName } from '../format';
-import { useMayOperate, useRig } from '../hooks/useRig';
+import { useMayOperate, useRecoveryHold, useRig } from '../hooks/useRig';
 import { useSend } from '../hooks/useSend';
 import { hooks, results, stepText } from '../routines';
 
@@ -82,10 +82,11 @@ export function RoutineStatus({ camera, toolbar }: { camera?: string; toolbar?: 
 export function RunOnce({ book, name, disabled }: { book: RoutineBook; name: string; disabled?: boolean }) {
   const can = useMayOperate();
   const { link } = useRig();
+  const held = useRecoveryHold();
   const { send, sending, error } = useSend();
   if (!can) return null;
   return <>
-    <button type="button" disabled={link !== 'live' || sending || disabled || !name}
+    <button type="button" disabled={link !== 'live' || sending || disabled || !name || held}
       onClick={() => void send(() => runRoutine({ name, revision: book.revision }))}>
       <Play size={15} aria-hidden="true" />Run once
     </button>

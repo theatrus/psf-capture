@@ -9,7 +9,7 @@ export default function RetrySave({ camera, issued, active, reason }: {
   issued: number;
   active: boolean;
 }) {
-  const { busy, failure, send } = useCommand(camera);
+  const { busy, checking, failure, send } = useCommand(camera);
   const { link } = useRig();
   const mayOperate = useMayOperate();
   const saving = camera.running?.command === 'retry_save';
@@ -22,7 +22,7 @@ export default function RetrySave({ camera, issued, active, reason }: {
           {!active && <span>New exposure replaces it.</span>}
         </div>
         {mayOperate && !active && (
-          <button type="button" className="primary" disabled={busy || link !== 'live'}
+          <button type="button" className="primary" disabled={busy || checking || link !== 'live'}
             onClick={() => void send({ command: 'retry_save', issued })}>
             <Save size={16} aria-hidden="true" /> {saving ? 'Saving…' : 'Retry save'}
           </button>

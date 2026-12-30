@@ -131,6 +131,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
         .optional()?;
     let mut incident = None;
     let mut damaged = false;
+    let mut skipped = 0u32;
     if let Some((session, current, prior)) = raw {
         if newer(&current, "/version")
             || prior
@@ -153,6 +154,15 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
             return Err(StoreError::StaleSession);
         }
         let current_point = current_point.filter(|p| p.through <= sample.through);
+        // A boot can stop between 'started' and installing its first
+        // sample. Keep the previous evidence but count those attempts too.
+        if let Some(p) = &current_point {
+            skipped = db.query_row(
+                "SELECT COUNT(*) FROM journal WHERE kind='started' AND seq>?1 AND seq<?2",
+                params![p.through as i64, sample.first_seq as i64],
+                |r| r.get(0),
+            )?;
+        }
         let old = prior
             .as_ref()
             .and_then(|p| serde_json::from_str::<RecoveryPoint>(p).ok())
@@ -218,7 +228,7 @@ fn pending(db: &Connection, sample: &RigCheckpoint) -> Result<Option<RecoveryPoi
     if damaged {
         point.previous.clean = false;
     }
-    point.restarts = point.restarts.saturating_add(1);
+    point.restarts = point.restarts.saturating_add(skipped).saturating_add(1);
     let mut missed = unfinished(db, point.previous.first_seq, sample.first_seq)?;
     point.incomplete |= damaged || missed.len() > MAX_UNFINISHED;
     missed.truncate(MAX_UNFINISHED);
@@ -409,6 +419,10 @@ impl Journal {
             .query_row(
                 "SELECT current FROM rig_checkpoint r WHERE id=1 AND pending IS NULL
              AND session=json_extract(current,'$.session') AND json_extract(current,'$.version')=?1
+             AND json_extract(current,'$.first_seq') BETWEEN 1 AND json_extract(current,'$.through')
+             AND json_extract(current,'$.through') <= (SELECT max(seq) FROM journal)
+             AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='started'
+                AND seq>json_extract(r.current,'$.through') LIMIT 1 OFFSET 1)
              AND NOT EXISTS (SELECT 1 FROM journal WHERE kind='command_issued'
                 AND seq>json_extract(r.current,'$.through')
                 AND json_extract(record,'$.command.command') IN ('cool','cooler_off','power'))",
@@ -547,6 +561,22 @@ mod tests {
         )
         .unwrap();
         assert!(db.cooling_baseline().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_crash_during_driver_startup_counts_even_before_the_first_heartbeat() {
+        let db = Journal::in_memory().unwrap();
+        let one = start(&db);
+        db.begin_checkpoint(&one).unwrap();
+        let _lost = start(&db);
+        assert_eq!(db.cooling_baseline().unwrap(), Some(one.clone()));
+        let new = start(&db);
+        assert_eq!(db.cooling_baseline().unwrap(), None);
+        let origin = db.begin_checkpoint(&new).unwrap().unwrap();
+        assert_eq!(origin.previous, one);
+        assert_eq!(origin.restarts, 2);
+        let next = db.begin_checkpoint(&start(&db)).unwrap().unwrap();
+        assert_eq!(next.restarts, 3);
     }
 
     #[test]

@@ -18,7 +18,7 @@ export default function RunFocus({ camera, run, plan, busy }: {
   plan?: PlanRun;
   busy: boolean;
 }) {
-  const { autofocus, devices, link, session } = useRig();
+  const { autofocus, devices, link, session, recovery } = useRig();
   const mayOperate = useMayOperate();
   const work = plan ?? run;
   const queued = work?.focus_next;
@@ -66,7 +66,7 @@ export default function RunFocus({ camera, run, plan, busy }: {
             <>
               <div className="row focus-actions">
                 {now && (
-                  <button type="button" disabled={busy || sending || pathBlocked(devices, camera.id, session) || !!problem}
+                  <button type="button" disabled={recovery?.phase === 'checking' || busy || sending || pathBlocked(devices, camera.id, session) || !!problem}
                     title="Autofocus on the current filter" onClick={() => void send(() => startAutofocus(request))}>
                     <Focus size={16} /> Focus now
                   </button>

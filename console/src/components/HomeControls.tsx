@@ -31,7 +31,7 @@ const CHECKS: Record<Way, { name: string; check: string; go: string }> = {
 /** Sends a mount home, and has it trusted again once it has lost its
  *  position. */
 export default function HomeControls({ device, state }: { device: DeviceSummary; state: MountState }) {
-  const { busy, failure, send } = useCommand(device);
+  const { busy, failure, send, checking } = useCommand(device);
   const [asked, setAsked] = useState<Way | null>(null);
   const { homing, can_set_home, position_state, slewing } = state;
   const lost = position_state === 'unknown';
@@ -53,7 +53,7 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
           <button
             key={command}
             type="button"
-            disabled={busy || slewing}
+            disabled={checking || busy || slewing}
             aria-expanded={command === 'find_home' && !lost ? undefined : way === command}
             onClick={() => (command === 'find_home' && !lost ? start(command) : setAsked(command))}
           >
@@ -65,7 +65,7 @@ export default function HomeControls({ device, state }: { device: DeviceSummary;
         <div className="home-check" role="group" aria-label={CHECKS[way].name}>
           <p>{CHECKS[way].check}</p>
           <div className="row">
-            <button type="button" className="primary" disabled={busy || slewing} onClick={() => start(way)}>
+            <button type="button" className="primary" disabled={checking || busy || slewing} onClick={() => start(way)}>
               {CHECKS[way].go}
             </button>
             <button type="button" onClick={() => setAsked(null)}>

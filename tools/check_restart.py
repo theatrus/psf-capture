@@ -217,6 +217,28 @@ def test(rig):
         assert rig.points()[1] is None and rig.receipts() == saved
         print("An unchanged rig passed without intervention", flush=True)
 
+    # Age the whole saved observation, keeping the session and equipment
+    # timestamps consistent. An old matching rig still needs review.
+    with closing(sqlite3.connect(rig.journal)) as db:
+        point = rig.points()[0]
+        gap = 16 * 60 * 1000
+        point["started_ms"] -= gap
+        point["at_ms"] -= gap
+        for device in point["devices"]:
+            if device["observed_ms"]:
+                device["observed_ms"] -= gap
+        point["clean"] = False
+        db.execute("UPDATE rig_checkpoint SET current=?", (json.dumps(point),))
+        db.commit()
+    with rig.daemon():
+        old = rig.checked("review")
+        assert "Old checkpoint" in old["notes"] and not old["actions"]
+        assert old["origin"]["previous"]["at_ms"] == point["at_ms"]
+        rig.confirm(old, console=True)
+        assert rig.checked("verified")["accepted"]
+        assert rig.receipts() == saved
+        print("A 16-minute gap needed a fresh decision", flush=True)
+
     # Only modify the stopped, disposable simulator. Test a system clock behind
     # the saved checkpoint without changing the workstation clock.
     with closing(sqlite3.connect(rig.journal)) as db:

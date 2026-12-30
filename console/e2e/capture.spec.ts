@@ -721,6 +721,8 @@ test('hold all runs, interrupt a frame and resume only after release', async ({ 
   expect(await hold()).toEqual(first);
   await expect(button('Resume')).toHaveCount(0);
   await expect(button('Release hold')).toBeInViewport();
+  await expect(page.getByRole('region', { name: 'Restart' })).toContainText('Rig checked');
+  await expect(button('Test frame')).toBeEnabled();
   await page.getByLabel('Seconds', { exact: true }).fill('0.25');
   await button('Test frame').click();
   await expect(page.getByRole('img', { name: /^Frame / })).toBeVisible();
@@ -896,12 +898,26 @@ test('reserve the focuser during a light and release it from Devices', async ({ 
   await button('Reserve').click();
   await expect(button('Resume')).toBeDisabled();
   await expect(button('Release Focuser')).toBeEnabled();
+  const ready = Date.now();
+  await expect.poll(async () =>
+    (await (await request.get(simulator.url + '/api/v1/recovery')).json()).data.checkpoint_at_ms,
+    { timeout: 22000 }).toBeGreaterThanOrEqual(ready);
   await simulator.stop();
   await expect(page.getByText(/Connection lost/)).toBeVisible();
   await simulator.start();
-  await expect(button('Resume')).toBeEnabled();
+  const review = page.getByRole('region', { name: 'Restart' });
+  await expect(review).toContainText('Focus changed');
+  await expect(button('Resume')).toBeDisabled();
   await expect(button('Release Focuser')).toHaveCount(0);
   await expect.poll(held).toBeUndefined();
+  await review.getByRole('button', { name: 'Review' }).click();
+  await expect(review).toContainText('25100 steps');
+  await expect(review).toContainText('25000 steps');
+  await button('+100').click();
+  await expect(page.getByRole('heading', { name: /Simulated focuser · 25100/ })).toBeVisible();
+  await review.getByRole('button', { name: 'Recheck' }).click();
+  await expect(review).toContainText('Rig checked');
+  await expect(button('Resume')).toBeEnabled();
   await expect(now).toHaveText('Paused');
   await button('End run').click();
   await expect(button('Start run')).toBeEnabled();
