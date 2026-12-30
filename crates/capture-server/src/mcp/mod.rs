@@ -1816,6 +1816,25 @@ impl Mcp {
         self.post(&context, "/director/unpair", None).await
     }
 
+    /// Limit Guard uploads in KiB/s, including the current file. Set zero
+    /// for unlimited. Saves the setting on the rig. Requires configure access.
+    #[tool(annotations(destructive_hint = false, idempotent_hint = true))]
+    async fn set_upload_limit(
+        &self,
+        Parameters(limit): Parameters<capture_types::UploadLimit>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        either(
+            self.call(
+                &context,
+                Method::PUT,
+                "/director/upload-limit".into(),
+                Some(json_of(&limit)),
+            )
+            .await,
+        )
+    }
+
     /// Sets what plans need to know of the rig. These are all the settings,
     /// not a change to them: start from the ones in get_plan. Needs the
     /// configure role.

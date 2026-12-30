@@ -167,6 +167,7 @@ fn tool_for(route: &str) -> &'static str {
         "POST /director/pair" => "pair_psf_guard",
         "POST /director/unpair" => "unpair_psf_guard",
         "PUT /director/settings" => "set_plan_settings",
+        "PUT /director/upload-limit" => "set_upload_limit",
         "POST /director/refresh" => "refresh_plan",
         "POST /director/start" => "start_plan",
         "POST /director/nightly" => "schedule_nights",

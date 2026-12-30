@@ -1141,6 +1141,10 @@ rig with it on the Plan page:
   someone stays with the rig, each night anew.
 - The rig tells PSF Guard of each frame, and sends it there once uploads are
   turned on in the rig's setup, under **Plugins**.
+  To leave bandwidth for the rest of the rig, open **Setup → Plan**.
+  Enter a whole number in **Upload limit** (KiB/s) and choose **Set limit**.
+  This paces FITS bytes, including the current transfer. The setting survives
+  a restart. Choose **No limit** to restore the default.
   **History → Guard · Uploaded** shows when Guard confirmed the saved
   light's checksum and byte count. Retries keep the first confirmation time.
   Grading is separate. A rejected light can still have a confirmed upload.

@@ -69,6 +69,7 @@ pub(crate) struct Kept {
     pub(crate) running: Option<Running>,
     /// The frames PSF Guard has yet to get, the oldest first.
     pub(crate) uploads: Vec<Upload>,
+    pub(crate) upload_limit_kib_s: u32,
 }
 
 /// A run of the plan: when it was started, and the frames it took.

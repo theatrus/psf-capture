@@ -17,6 +17,7 @@ import type {
   DeviceSummary,
   DirectorPairing,
   DirectorSettings,
+  UploadLimit,
   DirectorState,
   PlanChange,
   ExposureRequest,
@@ -605,6 +606,13 @@ export const queuePlanFocus = (sweep: AutofocusRequest) =>
   });
 export const removePlanFocus = () => request<DirectorState>('/director/focus', { method: 'DELETE' });
 export const stopPlan = () => request<DirectorState>('/director/stop', { method: 'POST' });
+
+export const setUploadLimit = (limit: UploadLimit) =>
+  request<DirectorState>('/director/upload-limit', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(limit),
+  });
 
 /** Sets what plans need to know of the rig. */
 export const setDirector = (wanted: DirectorSettings) =>

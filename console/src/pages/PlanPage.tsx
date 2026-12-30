@@ -1,7 +1,7 @@
 import { lazy, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import NightlyStarts from '../components/NightlyStarts';
-import { pairDirector, refreshDirector, setDirector, unpairDirector } from '../api/client';
+import { pairDirector, refreshDirector, setDirector, setUploadLimit, unpairDirector } from '../api/client';
 import type { DirectorLink, DirectorPlan, DirectorState, EquipmentReport } from '../api/types';
 import FlipFields from '../components/FlipFields';
 import RunGuideFields from '../components/RunGuideFields';
@@ -81,7 +81,40 @@ function reportText(report: EquipmentReport): { text: string; attention: boolean
   }
 }
 
-function LinkPart({ link }: { link: DirectorLink }) {
+function UploadSpeed({ current = 0 }: { current?: number }) {
+  const [text, setText] = useState(current ? String(current) : '');
+  const { sending, send, error } = useSend();
+  const rate = Number(text);
+  const valid = Number.isInteger(rate) && rate >= 0 && rate <= 0xffff_ffff;
+  const save = (value: number) => {
+    void send(async () => {
+      await setUploadLimit({ kib_per_second: value });
+      setText(value ? String(value) : '');
+    });
+  };
+  return (
+    <form className="upload-speed" aria-label="Upload speed" onSubmit={event => {
+      event.preventDefault();
+      if (valid && rate !== current && !sending) save(rate);
+    }}>
+      <div className="row">
+        <label>Upload limit
+          <span className="upload-rate">
+            <input type="number" inputMode="numeric" min={0} step={1} max={0xffff_ffff}
+              aria-label="Upload limit" aria-describedby="rate-unit" placeholder="Unlimited"
+              value={text} onChange={e => setText(e.target.value)} disabled={sending} />
+            <span id="rate-unit">KiB/s</span>
+          </span>
+        </label>
+        <button type="submit" disabled={!valid || rate === current || sending}>Set limit</button>
+        {current > 0 && <button type="button" disabled={sending} onClick={() => save(0)}>No limit</button>}
+      </div>
+      <Trouble error={error} />
+    </form>
+  );
+}
+
+function LinkPart({ link, limit }: { link: DirectorLink; limit?: number }) {
   const mayOperate = useMayOperate();
   const mayConfigure = useMayConfigure();
   const [asking, setAsking] = useState(false);
@@ -108,6 +141,7 @@ function LinkPart({ link }: { link: DirectorLink }) {
           <dd className={report.attention ? 'attention' : undefined}>{report.text}</dd>
         </div>
       </dl>
+      {mayConfigure && <UploadSpeed key={limit ?? 0} current={limit} />}
       {link.in_the_open && (
         <p className="attention">Unencrypted connection. Use a trusted network.</p>
       )}
@@ -333,7 +367,7 @@ export default function PlanPage() {
           <RunPart director={director} />
           <NightlyStarts key={director.nightly?.id} director={director} />
           {plan ? <Plan plan={plan} /> : <p className="empty">{why ?? 'No plan'}</p>}
-          <LinkPart link={link} />
+          <LinkPart link={link} limit={director.uploads.limit_kib_s} />
           {mayConfigure && <LiveAccessPanel key={link.address} />}
           {mayConfigure && <UploadStorage key={`copies-${link.address}`} director={director} />}
           {mayConfigure && (

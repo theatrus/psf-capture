@@ -2347,6 +2347,28 @@ describe('the console', () => {
     expect(JSON.parse(update![1]!.body as string)).toEqual({ client_id: access.client_id, users: [] });
   });
 
+  it('changes only the Guard transfer limit and clears it without editing the plan', async () => {
+    const user = userEvent.setup();
+    const fetch = stubFetch(role('configure'));
+    open('/plan', []);
+    send({ type: 'director', director: director() });
+    const input = await screen.findByRole('spinbutton', { name: 'Upload limit' });
+    expect(input).toHaveAttribute('placeholder', 'Unlimited');
+    await user.type(input, '0.5');
+    expect(screen.getByRole('button', { name: 'Set limit' })).toBeDisabled();
+    await user.clear(input);
+    await user.type(input, '512');
+    await user.click(screen.getByRole('button', { name: 'Set limit' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/upload-limit', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ kib_per_second: 512 }),
+    }));
+    send({ type: 'director', director: director({ uploads: { ...director().uploads, limit_kib_s: 512 } }) });
+    await user.click(screen.getByRole('button', { name: 'No limit' }));
+    expect(fetch).toHaveBeenLastCalledWith('api/v1/director/upload-limit', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ kib_per_second: 0 }),
+    }));
+  });
+
   it('keeps Guard uploads until a separate confirmation and handles a lost removal reply', async () => {
     const user = userEvent.setup();
     const policy = { keep_days: null as null | number, entries: [] };

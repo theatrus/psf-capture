@@ -378,6 +378,7 @@ dependencies = [
  "capture-session",
  "capture-store",
  "capture-types",
+ "futures-util",
  "psf-guard-director-core",
  "psf-guard-director-ledger",
  "reqwest",

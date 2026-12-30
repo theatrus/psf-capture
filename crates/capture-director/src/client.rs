@@ -560,18 +560,25 @@ impl Client {
         file: &Path,
         name: String,
         sha256: &str,
+        rate: &crate::transfer::Rate,
     ) -> Result<Option<u64>> {
         let unread = |e: std::io::Error| Trouble::Own(format!("The frame cannot be read: {e}"));
         let opened = tokio::fs::File::open(file).await.map_err(unread)?;
         let bytes = opened.metadata().await.map_err(unread)?.len();
         // read as it goes, since a frame can be larger than what is free
-        let part = multipart::Part::stream_with_length(opened, bytes).file_name(name);
+        let pace = crate::transfer::Pacing::default();
+        let body = reqwest::Body::wrap_stream(pace.stream(opened, bytes, rate));
+        let part = multipart::Part::stream_with_length(body, bytes).file_name(name);
         let sent = self
             .call(on, profile, Method::POST, "images")
-            .timeout(UPLOAD)
+            .timeout(crate::transfer::Pacing::maximum(bytes, UPLOAD))
             .header("x-content-sha256", sha256)
             .multipart(multipart::Form::new().part("image", part));
-        let ack: Value = data(sent.send().await.map_err(unreachable)?).await?;
+        let exchange = async { data(sent.send().await.map_err(unreachable)?).await };
+        let ack: Value = pace
+            .during(UPLOAD, exchange)
+            .await
+            .ok_or_else(|| Trouble::Unreachable("Upload timed out".into()))??;
         Self::upload_confirmation(&ack, sha256, bytes)
     }
 

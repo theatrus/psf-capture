@@ -220,11 +220,25 @@ pub enum PlanStep {
     Exposing,
 }
 
+/// Limit the local upload queue without altering a running plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct UploadLimit {
+    /// Binary kilobytes per second. Zero clears the limit.
+    pub kib_per_second: u32,
+}
+
 /// The plan's frames on their way to PSF Guard, counted since the daemon
 /// started, but for those that wait.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameUploads {
+    /// Absent for unlimited delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limit_kib_s: Option<u32>,
     pub waiting: u32,
     pub sent: u32,
     /// Those PSF Guard did not want. They stay on the rig.

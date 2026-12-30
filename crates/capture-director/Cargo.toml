@@ -14,6 +14,7 @@ capture-device.workspace = true
 capture-safety.workspace = true
 capture-session.workspace = true
 capture-types.workspace = true
+futures-util.workspace = true
 psf-guard-director-core.workspace = true
 psf-guard-director-ledger.workspace = true
 reqwest.workspace = true
@@ -22,7 +23,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 tracing.workspace = true
 uuid.workspace = true
 

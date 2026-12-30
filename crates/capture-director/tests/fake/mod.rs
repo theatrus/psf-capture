@@ -71,6 +71,7 @@ pub struct Said {
     /// The names and the contents of those it has.
     pub images: Vec<(String, Vec<u8>)>,
     pub posts: Vec<String>,
+    pub uploads_started: usize,
     pub lose_reply: bool,
     /// The answer to a frame, if it is not to be taken.
     pub refuses: Option<StatusCode>,
@@ -175,6 +176,7 @@ impl Guard {
             takes: true,
             images: Vec::new(),
             posts: Vec::new(),
+            uploads_started: 0,
             lose_reply: false,
             refuses: None,
         }));
@@ -670,6 +672,7 @@ async fn image(
     }
     let part = form.next_field().await.unwrap().unwrap();
     assert_eq!(part.name(), Some("image"));
+    lock(&said).uploads_started += 1;
     let name = part.file_name().unwrap().to_owned();
     let bytes = part.bytes().await.unwrap().to_vec();
     let sha256: String = Sha256::digest(&bytes)

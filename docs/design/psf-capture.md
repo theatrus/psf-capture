@@ -809,7 +809,10 @@ driver frame ─► write file (temp, sync, rename) ─► journal capture + SHA
   zoom. The console can also ask for raw pixels of a region. Seiza has
   the stretch and debayer; the tiling is new.
 - **Uploads** to PSF Guard run from a durable queue with retry and a
-  bandwidth limit. An outage never blocks capture.
+  rig-wide limit in KiB/s. **Plan → Upload limit** takes effect between
+  chunks and persists across boots. The default is unlimited. Only FITS
+  payloads are paced. Intentional delays extend the transfer timeout.
+  Capture continues while transfers wait.
 - **Disk.** Each exposure checks a free-space floor first. The rig keeps
   all local uploads by default. **Plan → Local copies** offers a review of
   older, confirmed Guard lights. Removal needs a separate confirmation.

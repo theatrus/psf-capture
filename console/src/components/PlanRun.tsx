@@ -66,7 +66,7 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
       )}
       {frames && (
         <p className={uploads.problem ? 'attention' : 'muted'}>
-          Uploads · {frames}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
+          Uploads · {frames}{uploads.limit_kib_s && ` · ${uploads.limit_kib_s} KiB/s max`}.{uploads.problem && ` ${uploads.problem.replace(/\.$/, '')}.`}
         </p>
       )}
       {mayOperate && !toolbar && (runs || plan) && (

@@ -765,7 +765,20 @@ def check(tmp, stack, guard, capture, sky, browsers=False, storage=False):
     g, gs, restart_guard, endpoint, images = guard_fixture(tmp, stack, guard)
     c, cs, restart_rig = rig_fixture(tmp, stack, capture, sky, longitude)
     path, goal = activate(g, c, longitude)
+    def limit(value):
+        c("/director/upload-limit", {"kib_per_second": value}, "PUT", console=True)
+        require(c("/director")["uploads"].get("limit_kib_s", 0) == value, "Wrong rate")
+
+    require("limit_kib_s" not in c("/director")["uploads"], "Initial upload limit")
+    limit(1)
     c("/director/start", {"attended": True})
+    pending = until(
+        lambda: c("/director")["uploads"],
+        lambda queue: queue["waiting"] == 3,
+        "Capture stalled behind upload",
+    )
+    require(pending["sent"] == 0, "Limit ignored")
+    limit(0)
     delivered(c, 3)
     progress(g, path, 3, 0, 0)
     first = check_frames(c, g(endpoint), goal, images, 3)
@@ -782,6 +795,7 @@ def check(tmp, stack, guard, capture, sky, browsers=False, storage=False):
             raise AssertionError("Review allowed while paused")
     if browsers:
         check_console(c, started)
+    limit(512)
     change = {"action": "recenter"}
     require(c("/director/action", change)["run"]["action_next"] == change, "Recenter queue")
     [ledger] = (tmp / "capture" / "plans").glob("*.ledger")
@@ -792,7 +806,9 @@ def check(tmp, stack, guard, capture, sky, browsers=False, storage=False):
     gs = restart_guard()
     cs = restart_rig()
     require(check_pause(c) == started, "Different run after restart")
+    require(c("/director")["uploads"].get("limit_kib_s") == 512, "Lost rate after restart")
     recovery = check_restart(c, started, browsers)
+    limit(0)
     require(c("/director")["run"].get("action_next") == change, "Lost queued recenter")
     require(all(f.exists() for f in old_files), "Paused ledger discarded")
     c("/director/refresh", {})

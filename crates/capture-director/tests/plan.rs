@@ -1224,6 +1224,43 @@ async fn a_clock_discrepancy_blocks_plans_until_rechecked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_uploads_leave_capture_free_and_follow_the_rig_limit() {
+    let mut b = Bench::new(all_night(), goals()).await;
+    let set = |kib_per_second| UploadLimit { kib_per_second };
+    assert_eq!(b.director.state().uploads.limit_kib_s, None);
+    b.director.limit_uploads(set(1)).unwrap();
+    b.director.start(ATTENDED).unwrap();
+    b.heard(|s| s.uploads_started > 0).await;
+    let run = b.until(waits_for_judgement).await;
+    assert_eq!(run.taken, 3);
+    let queued = b.director.state().uploads;
+    assert_eq!(queued.limit_kib_s, Some(1));
+    assert_eq!(queued.waiting, 3);
+    assert_eq!(queued.sent, 0);
+    let changed = b.director.limit_uploads(set(0)).unwrap();
+    assert_eq!(changed.uploads.limit_kib_s, None);
+    assert_eq!(changed.run.unwrap().started_at_ms, run.started_at_ms);
+    assert_eq!(b.emptied().await.sent, 3);
+    assert_eq!(b.guard.said().uploads_started, 3);
+    assert_eq!(b.guard.said().images.len(), 3);
+    assert_eq!(
+        b.rig
+            .journal()
+            .recent_of("frame_uploaded", 4)
+            .unwrap()
+            .len(),
+        3
+    );
+    b.director.stop().unwrap();
+    b.until(|r| r.stage.ended()).await;
+    b.director.limit_uploads(set(2048)).unwrap();
+    b.restart(all_night()).await;
+    assert_eq!(b.director.state().uploads.limit_kib_s, Some(2048));
+    b.director.close();
+    b.rig.shutdown(Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unacknowledged_upload_retries_the_same_file() {
     let mut first = goals().remove(0);
     first.requested = 1;

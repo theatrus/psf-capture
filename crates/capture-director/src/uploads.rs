@@ -31,6 +31,23 @@ fn destination(pair: &Pairing, profile: uuid::Uuid) -> UploadDestination {
 }
 
 impl crate::Director {
+    /// A link limit belongs to this rig. It does not alter a grant, change
+    /// the camera recipe or suspend a scheduled night.
+    pub fn limit_uploads(
+        &self,
+        wanted: capture_types::UploadLimit,
+    ) -> Result<capture_types::DirectorState, capture_device::DeviceError> {
+        let mut now = self.shared.lock();
+        let limit = wanted.kib_per_second;
+        now.keep(|k| k.upload_limit_kib_s = limit).map_err(|e| {
+            capture_device::DeviceError::Failed(format!("Cannot save upload limit: {e}"))
+        })?;
+        self.shared.upload_rate.set(limit);
+        drop(now);
+        self.shared.publish();
+        Ok(self.state())
+    }
+
     /// Exact active Guard identity without revealing its URL or credentials.
     pub fn upload_destination(&self) -> Option<UploadDestination> {
         let now = self.shared.lock();
@@ -142,7 +159,14 @@ impl Shared {
             }
             let name = path.file_name().unwrap_or_default();
             let name = name.to_string_lossy().into_owned();
-            let sent = client.upload(&pairing, profile, &path, name, &first.sha256);
+            let sent = client.upload(
+                &pairing,
+                profile,
+                &path,
+                name,
+                &first.sha256,
+                &self.upload_rate,
+            );
             sent.await.map(Ok)
         };
         match sent.await {

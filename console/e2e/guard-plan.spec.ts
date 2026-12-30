@@ -72,6 +72,23 @@ if (url && /^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     const nights = page.getByRole('region', { name: 'Nightly starts' });
     const state = async () => (await (await request.get(api + '/director')).json()).data;
+    const speed = page.getByRole('form', { name: 'Upload speed' });
+    const input = speed.getByRole('spinbutton', { name: 'Upload limit' });
+    await expect(speed).toContainText('KiB/s');
+    await input.fill('512');
+    await button('Set limit').click();
+    await expect.poll(async () => (await state()).uploads.limit_kib_s).toBe(512);
+    await expect(button('No limit')).toBeEnabled();
+    expect(await speed.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    if ((page.viewportSize()?.width ?? 900) < 500) {
+      const [set, clear] = await Promise.all([button('Set limit').boundingBox(), button('No limit').boundingBox()]);
+      expect(Math.abs(set!.width - clear!.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(set!.y - clear!.y)).toBeLessThanOrEqual(1);
+    }
+    await button('No limit').click();
+    await expect.poll(async () => (await state()).uploads.limit_kib_s).toBeUndefined();
+    await expect(input).toHaveValue('');
+    expect(await run()).toEqual(before);
     expect((await state()).nightly).toBeUndefined();
     try {
       await button('Schedule').click();

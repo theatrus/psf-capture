@@ -2326,7 +2326,11 @@ export type PlanStep = "asking" | "unparking" | "centering" | "guiding" | "dithe
  * The plan's frames on their way to PSF Guard, counted since the daemon
  * started, but for those that wait.
  */
-export type FrameUploads = { waiting: number, sent: number,
+export type FrameUploads = {
+/**
+ * Absent for unlimited delivery.
+ */
+limit_kib_s?: number, waiting: number, sent: number,
 /**
  * Those PSF Guard did not want. They stay on the rig.
  */
@@ -2335,6 +2339,15 @@ refused: number,
  * Why they wait. None if they do not, or are being sent.
  */
 problem: string | null, };
+
+/**
+ * Limit the local upload queue without altering a running plan.
+ */
+export type UploadLimit = {
+/**
+ * Binary kilobytes per second. Zero clears the limit.
+ */
+kib_per_second: number, };
 
 /**
  * A pairing with one PSF Guard. The credential is not in it.

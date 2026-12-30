@@ -282,6 +282,7 @@ fn the_consoles_declarations_match_the_types() {
             PlanStage,
             PlanStep,
             FrameUploads,
+            UploadLimit,
             DirectorLink,
             LiveGrant,
             LiveAccess,

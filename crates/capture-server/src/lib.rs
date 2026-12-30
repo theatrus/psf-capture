@@ -99,6 +99,7 @@
 //! | `GET /api/v1/director` | Whether the rig is paired with PSF Guard, and what that plans |
 //! | `POST /api/v1/director/pair` | Pair it, with a code from PSF Guard; needs the configure role |
 //! | `POST /api/v1/director/unpair` | Forget that; needs the configure role |
+//! | `PUT /api/v1/director/upload-limit` | Limit the active queue in KiB/s, zero for unlimited. Configure only |
 //! | `PUT /api/v1/director/settings` | Set what plans need to know of the rig; needs the configure role |
 //! | `POST /api/v1/director/refresh` | Ask PSF Guard for the plan now |
 //! | `POST /api/v1/director/nightly` | Enable, suspend, resume or cancel future dusk starts. Enabling and resuming require Configure |
@@ -551,6 +552,7 @@ fn rig_api(state: &AppState) -> Router<AppState> {
         .route("/director/pair", post(pair_director))
         .route("/director/unpair", post(unpair_director))
         .route("/director/settings", put(set_director))
+        .route("/director/upload-limit", put(limit_uploads))
         .route("/director/refresh", post(refresh_director))
         .route("/director/nightly", post(change_nights))
         .route("/director/start", post(start_plan))
@@ -1531,6 +1533,19 @@ async fn unpair_director(
 ) -> ApiResult<DirectorState> {
     s.access.check(&headers, Role::Configure)?;
     Ok(ok(s.director.unpair().await.map_err(ApiError::Device)?))
+}
+
+async fn limit_uploads(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<capture_types::UploadLimit>, JsonRejection>,
+) -> ApiResult<DirectorState> {
+    s.access.check(&headers, Role::Configure)?;
+    let Json(limit) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(ok(s
+        .director
+        .limit_uploads(limit)
+        .map_err(ApiError::Device)?))
 }
 
 async fn set_director(
@@ -3506,6 +3521,7 @@ mod tests {
             ("POST", "/director/pair"),
             ("POST", "/director/unpair"),
             ("PUT", "/director/settings"),
+            ("PUT", "/director/upload-limit"),
             ("POST", "/director/refresh"),
             ("POST", "/director/nightly"),
             ("POST", "/director/start"),
@@ -3633,6 +3649,7 @@ mod tests {
                 ("POST", "/safety/open/check"),
                 ("POST", "/safety/open"),
                 ("GET", "/storage"),
+                ("PUT", "/director/upload-limit"),
                 ("POST", "/storage"),
                 ("GET", "/setup/profiles"),
                 ("PUT", "/setup/profiles"),
@@ -3726,6 +3743,7 @@ mod tests {
                 ("POST", "/director/pair"),
                 ("POST", "/director/unpair"),
                 ("PUT", "/director/settings"),
+                ("PUT", "/director/upload-limit"),
                 ("PUT", "/safety/settings"),
                 ("POST", "/safety/test"),
             ] {

@@ -50,6 +50,7 @@ mod plan;
 mod recipe;
 mod report;
 mod session;
+mod transfer;
 mod uploads;
 mod work;
 
@@ -131,6 +132,7 @@ struct Shared {
     changed: Notify,
     /// Another frame waits to be sent.
     sends: Notify,
+    upload_rate: transfer::Rate,
     closing: watch::Sender<bool>,
     policy_timers: Mutex<Vec<policy::Timer>>,
 }
@@ -240,6 +242,8 @@ impl Shared {
             no_plan: now.no_plan.clone(),
             run: now.run.clone(),
             uploads: FrameUploads {
+                limit_kib_s: (now.kept.upload_limit_kib_s != 0)
+                    .then_some(now.kept.upload_limit_kib_s),
                 waiting: u32::try_from(now.kept.uploads.len()).unwrap_or(u32::MAX),
                 ..now.uploads.clone()
             },
@@ -1013,6 +1017,7 @@ impl Director {
                 wake: Notify::new(),
                 changed: Notify::new(),
                 sends: Notify::new(),
+                upload_rate: transfer::Rate::default(),
                 closing: watch::Sender::new(false),
                 policy_timers: Mutex::default(),
             }),
@@ -1040,6 +1045,7 @@ impl Director {
         {
             let mut now = self.shared.lock();
             let site = now.site;
+            self.shared.upload_rate.set(kept.upload_limit_kib_s);
             *now = Now::new(Some(folder), kept);
             now.site = site;
         }
