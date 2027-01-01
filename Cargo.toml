@@ -72,7 +72,7 @@ tomoshibi-runtime = { git = "https://github.com/theatrus/tomoshibi", rev = "0c36
 tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 
 # PSF Guard's plans, in its own types. Not published, so pinned to a revision.
-psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "142254ee10b36d854b20b451ec7cae758ffb8f40" }
+psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "ccf6f308f6bfa544e4d7a773809445723d99d0d9" }
 # Same revision, with one-decision target deferral. See integrations/director-ledger.
 psf-guard-director-ledger = { path = "integrations/director-ledger" }
 
@@ -96,12 +96,12 @@ dirs = "7"
 # Match Guard's locked Seiza packages (tools/check_seiza.py).
 # The frame previews: N.I.N.A.'s auto-stretch, and a JPEG encoder.
 seiza-stretch = "=0.9.1"
-seiza-stacking = { version = "=0.87.0", default-features = false }
+seiza-stacking = { version = "=0.88.0", default-features = false }
 # Star measurement: Hocus Focus's detector. 0.8 can find defocused stars.
 seiza-stars = "=0.8.0"
 # Image files: Seiza's FITS writer at the version PSF Guard uses, SOFA's
 # astronomy for the header's J2000 coordinates, and the free space.
-seiza = "=0.73.3"
+seiza = "=0.73.4"
 seiza-fits = "=0.15.1"
 seiza-image-io = "=0.20.0"
 seiza-xisf = "=0.16.0"
