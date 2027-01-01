@@ -6,6 +6,7 @@
 
 use crate::client::Issued;
 use psf_guard_director_core::Goal;
+use psf_guard_director_core::moon::{light::MoonlightResponse, rule::MoonlightRule};
 use psf_guard_director_core::program::{Recipe, Target};
 use psf_guard_director_core::windows::{Interval, MeridianOverride};
 use std::cmp::Reverse;
@@ -67,6 +68,15 @@ fn asked<'a>(
         }
         let recipe = Recipe {
             id: String::new(),
+            // PSF Guard measures the response again as frames arrive, and
+            // the next work uses it. Only another limit is another wish.
+            moonlight: recipe.moonlight.map(|rule| MoonlightRule {
+                response: MoonlightResponse {
+                    moonlight: 0.0,
+                    sky: 0.0,
+                },
+                ..rule
+            }),
             ..recipe.clone()
         };
         let clipped = goal.eligible_windows.iter().map(|w| Interval {
@@ -258,6 +268,21 @@ mod tests {
         let judged = plan(&[goal("a", 5, 7, 0), goal("b", 3, 2, 0)]);
         assert_eq!(compare(&work, &judged, &[("a", 10)]), Change::More);
         assert_eq!(compare(&work, &judged, &[("a", 9)]), Change::More);
+    }
+
+    #[test]
+    fn a_new_measurement_of_moonlight_is_no_change_and_a_new_limit_is() {
+        let with = |moonlight: f64, limit: f64| {
+            let mut plan = plan(&[goal("a", 5, 0, 0)]);
+            plan["program"]["recipes"][0]["moonlight"] =
+                json!({ "response": { "moonlight": moonlight, "sky": 0.9 }, "limit": limit });
+            plan
+        };
+        let work = with(1.2, 3.0);
+        assert_eq!(compare(&work, &with(1.3, 3.0), &[]), Change::Same);
+        assert_eq!(compare(&work, &with(1.2, 2.0), &[]), Change::Other);
+        let none = plan(&[goal("a", 5, 0, 0)]);
+        assert_eq!(compare(&work, &none, &[]), Change::Other);
     }
 
     #[test]

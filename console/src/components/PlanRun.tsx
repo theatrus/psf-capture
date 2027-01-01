@@ -50,6 +50,12 @@ export function RunPart({ director, toolbar = false }: { director: DirectorState
               </dd>
             </div>
           )}
+          {run.choice && (
+            <div>
+              <dt>Why</dt>
+              <dd>{run.choice}</dd>
+            </div>
+          )}
           {run.frame?.settings && (
             <div>
               <dt>Camera</dt>

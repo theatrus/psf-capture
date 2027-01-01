@@ -1157,7 +1157,7 @@ PSF Capture runs a Director program with the crates PSF Guard already has.
 
 | Piece | Today | In PSF Capture |
 |---|---|---|
-| `psf-guard-director-core` | Decides Acquire, Continue, Wait, Check in, Stop or Complete, each with a reason. Issues preparation as data: Unpark, Center (with rotation), Before target, Dither, Switch filter, Set readout mode. Holds the night's recovery state machine, dispatch checks, visibility and Moon rules. | Linked directly. Each issued preparation maps to one PSF Capture operation, and the operation's outcome maps to the core's Succeeded, Failed or Uncertain. |
+| `psf-guard-director-core` | Decides Acquire, Continue, Wait, Check in, Stop or Complete, each with a reason. Issues preparation as data: Unpark, Center (with rotation), Before target, Dither, Switch filter, Set readout mode. Holds the night's recovery state machine, dispatch checks, visibility, Moon rules and moonlight limits. | Linked directly. Each issued preparation maps to one PSF Capture operation, and the operation's outcome maps to the core's Succeeded, Failed or Uncertain. |
 | `psf-guard-director-ledger` | The durable execution store: reservations, capture receipts, preparation records, the per-rig night store. | Linked directly. It is the record of what the program has spent. |
 | `psf-guard-director-runtime`, `director-ffi` | The sidecar and its named-pipe protocol for the C# plugin; a test fixture. | Not used. There is no process boundary to cross. |
 | HTTP wire types | Private structs inside the PSF Guard server. | **PSF Guard work:** move them to a crate both programs build. |

@@ -46,7 +46,7 @@ goal count. A successful upload alone cannot establish either outcome.
 
 ## Test a Guard server
 
-The pinned [Guard planner](https://github.com/theatrus/psf-guard/blob/c6259517469a74be75f67a84f6141b2e4f74d030/crates/director/planner/src/program.rs#L1372)
+At the patch's version, the [Guard planner](https://github.com/theatrus/psf-guard/blob/c6259517469a74be75f67a84f6141b2e4f74d030/crates/director/planner/src/program.rs#L1372)
 subtracts accepted lights from all reported saves. A rejected light can
 therefore keep a goal pending. Capture waits for Guard to request work.
 

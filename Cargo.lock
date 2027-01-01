@@ -3485,7 +3485,7 @@ dependencies = [
 [[package]]
 name = "psf-guard-director-core"
 version = "0.3.0"
-source = "git+https://github.com/theatrus/psf-guard?rev=c6259517469a74be75f67a84f6141b2e4f74d030#c6259517469a74be75f67a84f6141b2e4f74d030"
+source = "git+https://github.com/theatrus/psf-guard?rev=4ac86b91fbd55905bf7a59cd059bcea66e7af0ec#4ac86b91fbd55905bf7a59cd059bcea66e7af0ec"
 dependencies = [
  "chrono",
  "serde",
@@ -4226,9 +4226,9 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.73.3"
+version = "0.73.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "131bb39a0e0a5a018e4e2cb96b12e63a5a309ee5fcbfe9b4bbd78695b47946d0"
+checksum = "4b8b1579b3d9b54e836f81f7e5844e037f33d57c6838144d28b9cc24013a9f5c"
 dependencies = [
  "directories",
  "healpix",
@@ -4316,9 +4316,9 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.87.0"
+version = "0.88.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4059844e16be348585675b9d859f909fb1cb34252e46c0fa71846c46ded5a70"
+checksum = "1dc8d9d2a75177728b122730844f4414aac4a3cb8fec93fef4ab085bfc55df6e"
 dependencies = [
  "fs2",
  "libc",

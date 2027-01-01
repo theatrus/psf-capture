@@ -82,6 +82,11 @@ pub struct PlanRun {
     pub taken: u32,
     /// The frame it is about to take, or takes.
     pub frame: Option<PlanFrame>,
+    /// Why the planner takes that frame and not one through another filter,
+    /// when moonlight decides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub choice: Option<String>,
     /// Run only once, on the filter of the next managed light.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

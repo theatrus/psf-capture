@@ -2260,6 +2260,17 @@ describe('the console', () => {
   });
   const role = (role: Session['role']) => ({ accounts: false, name: null, role });
 
+  it('explains a choice that moonlight decided', async () => {
+    open('/plan', [camera(null)]);
+    const report = (choice?: string) => send({ type: 'director', director: director({
+      run: { started_at_ms: 1, taken: 1, stage: { stage: 'working', step: 'exposing' }, frame: null, choice },
+    }) });
+    report('Moonlight costs 5.1× for OIII now, over its limit of 3.0×. Taking Ha at 2.8×');
+    expect(await screen.findByText(/^Moonlight costs 5\.1× for OIII now/)).toBeInTheDocument();
+    report();
+    expect(screen.queryByText('Why')).toBeNull();
+  });
+
   it('searches plan alerts and opens the correct camera history', async () => {
     stubDaemon(role('view'));
     open('/journal?view=alerts', [camera(null), camera(null, 'main')]);

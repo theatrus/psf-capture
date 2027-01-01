@@ -31,8 +31,9 @@ const LONGEST: usize = 1_000;
 const PROFILE: &str = "x-psf-director-profile";
 const CAPABILITIES: &str = "x-psf-guard-plugin-capabilities";
 /// What a plan may use that not every program can do: a project's own times
-/// around the meridian, and targets that move among the stars.
-const ABLE_TO: &str = "director_project_meridian_v1,director_comet_tracks_v1";
+/// around the meridian, targets that move among the stars, and limits on
+/// what moonlight may cost.
+const ABLE_TO: &str = "director_project_meridian_v1,director_comet_tracks_v1,director_moonlight_v1";
 /// What PSF Guard calls this program.
 const NAME: &str = "PSF Capture";
 /// What a pairing code starts with, and how many digits follow.

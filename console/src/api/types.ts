@@ -2351,6 +2351,11 @@ taken: number,
  */
 frame: PlanFrame | null,
 /**
+ * Why the planner takes that frame and not one through another filter,
+ * when moonlight decides it.
+ */
+choice?: string,
+/**
  * Run only once, on the filter of the next managed light.
  */
 focus_next?: AutofocusRequest,

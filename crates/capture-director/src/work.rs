@@ -8,7 +8,7 @@
 
 use crate::client::{Issued, Limits};
 use capture_types::{DeviceId, JournalEntry, JournalRecord};
-use psf_guard_director_core::geometry::{Constraints, GoalLimits, RigConstraints};
+use psf_guard_director_core::geometry::{Constraints, GoalLimits, MoonlightCost, RigConstraints};
 use psf_guard_director_core::night::planning_orientation;
 use psf_guard_director_core::preparation::{Command, Completion, Estimates, Next, Outcome};
 use psf_guard_director_core::program::{BoundProgram, LocalState, ResolvedGoal};
@@ -278,6 +278,12 @@ impl Work {
         Ok(self
             .ledger()
             .evaluate_except(state, &self.constraints, deferred)?)
+    }
+
+    /// What moonlight costs the goals the last [`Self::next`] chose from.
+    pub(crate) fn moonlight_costs(&self, now_ms: u64, dawn_ms: u64) -> Result<Vec<MoonlightCost>> {
+        let state = self.state(now_ms, dawn_ms);
+        Ok(self.ledger().moonlight_costs(state)?)
     }
 
     /// Begins to get ready for a frame. False if the planner would rather
