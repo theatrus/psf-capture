@@ -72,7 +72,7 @@ tomoshibi-runtime = { git = "https://github.com/theatrus/tomoshibi", rev = "0c36
 tomoshibi-synth = { git = "https://github.com/theatrus/tomoshibi", rev = "0c361f0cf285d3939f00d429ce4ad242ffc57b46" }
 
 # PSF Guard's plans, in its own types. Not published, so pinned to a revision.
-psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "ccf6f308f6bfa544e4d7a773809445723d99d0d9" }
+psf-guard-director-core = { git = "https://github.com/theatrus/psf-guard", rev = "4ac86b91fbd55905bf7a59cd059bcea66e7af0ec" }
 # Same revision, with one-decision target deferral. See integrations/director-ledger.
 psf-guard-director-ledger = { path = "integrations/director-ledger" }
 

@@ -1,6 +1,6 @@
 # Director ledger
 
-This is the [PSF Guard Director ledger](https://github.com/theatrus/psf-guard/tree/ccf6f308f6bfa544e4d7a773809445723d99d0d9/crates/director/ledger)
+This is the [PSF Guard Director ledger](https://github.com/theatrus/psf-guard/tree/4ac86b91fbd55905bf7a59cd059bcea66e7af0ec/crates/director/ledger)
 at the same Apache-2.0 revision as Capture's Director core. The core stays
 pinned in the workspace. Capture's manifest points this crate at that core.
 

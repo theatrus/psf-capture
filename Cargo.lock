@@ -3485,7 +3485,7 @@ dependencies = [
 [[package]]
 name = "psf-guard-director-core"
 version = "0.3.0"
-source = "git+https://github.com/theatrus/psf-guard?rev=ccf6f308f6bfa544e4d7a773809445723d99d0d9#ccf6f308f6bfa544e4d7a773809445723d99d0d9"
+source = "git+https://github.com/theatrus/psf-guard?rev=4ac86b91fbd55905bf7a59cd059bcea66e7af0ec#4ac86b91fbd55905bf7a59cd059bcea66e7af0ec"
 dependencies = [
  "chrono",
  "serde",
