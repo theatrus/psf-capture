@@ -154,7 +154,9 @@ fn why(reason: &str) -> String {
         "future_window" => "The plan's targets are not up yet",
         "assignment_not_started" => "The plan has not begun yet",
         "observing_night_window_too_short" => "No frame of the plan ends before dawn",
-        "moon_avoidance" => "The Moon is too close to what is left of the plan",
+        "moon_avoidance" => {
+            "The Moon is too bright for what is left of the plan, or too close to it"
+        }
         "no_authorized_feasible_work" => "Nothing in the plan can be taken for now",
         other => return format!("The planner waits: {other}"),
     }
@@ -416,6 +418,7 @@ impl Session {
                 reason: reason.clone(),
             };
             run.frame = None;
+            run.choice = None;
         });
         self.shared.record(JournalRecord::PlanPaused { reason });
         loop {
@@ -618,6 +621,13 @@ impl Session {
             };
             self.shared.action_note(PlanAction::SkipTarget, note);
         }
+        let goal = match &next {
+            Decision::Acquire { goal_id, .. } => Some(goal_id.as_str()),
+            _ => None,
+        };
+        let choice = self.moonlight(&work, goal, (now, dawn));
+        let shown = choice.clone().filter(|_| goal.is_some());
+        self.shared.change_run(|run| run.choice = shown);
         let reason = match next {
             Decision::Acquire { goal_id, .. } => {
                 if !self.supported(&work)? || !self.visit(&work, &goal_id, skip).await? {
@@ -647,10 +657,23 @@ impl Session {
         let message = if skip.is_some() {
             "No alternate target".into()
         } else {
-            why(&reason)
+            choice.unwrap_or_else(|| why(&reason))
         };
         self.idle(message, None).await?;
         Ok(None)
+    }
+
+    /// Why moonlight decides what is taken now, or that nothing is. The
+    /// decision stands without it.
+    fn moonlight(&self, work: &Work, goal: Option<&str>, at: (u64, u64)) -> Option<String> {
+        let costs = work.moonlight_costs(at.0, at.1).unwrap_or_else(|e| {
+            tracing::debug!(error = %e, "what moonlight costs is not known");
+            Vec::new()
+        });
+        crate::moonlight::reason(&costs, goal, |id| match work.goal(id) {
+            Ok(goal) => self.shared.filter_name(&goal.recipe.filter_id),
+            Err(_) => id.to_owned(),
+        })
     }
 
     /// Lets the mount stand still, for as long as there is nothing to take.

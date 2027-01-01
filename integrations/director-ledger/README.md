@@ -1,6 +1,6 @@
 # Director ledger
 
-This is the [PSF Guard Director ledger](https://github.com/theatrus/psf-guard/tree/c6259517469a74be75f67a84f6141b2e4f74d030/crates/director/ledger)
+This is the [PSF Guard Director ledger](https://github.com/theatrus/psf-guard/tree/142254ee10b36d854b20b451ec7cae758ffb8f40/crates/director/ledger)
 at the same Apache-2.0 revision as Capture's Director core. The core stays
 pinned in the workspace. Capture's manifest points this crate at that core.
 
@@ -19,6 +19,9 @@ same projection. The assignment, constraints, saved counts, reservations,
 events and on-disk schema stay unchanged. The unmodified Director core still
 checks every decision. See `geometry.rs` and `preparation/capture_dispatch.rs`
 for the two additional call sites.
+
+`Ledger::moonlight_costs` leaves out the deferred goals too, so it explains
+the choice that was made.
 
 When the upstream ledger supports per-decision deferral, switch the
 workspace dependency back to the pinned repository and remove this copy.

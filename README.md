@@ -1177,6 +1177,14 @@ rig with it on the Plan page:
 - If Guard goes offline, Capture can use its current assignment until it
   expires, up to a day. Frames and receipts wait locally. After handing
   back an assignment, Capture waits for Guard to confirm new work.
+- Set a **Moonlight limit** on an exposure template in PSF Guard to skip a
+  filter while moonlight costs it too much exposure time. Capture checks the
+  cost again before each light. On a rig with a limit, goals of equal
+  priority take turns by moonlight: the filter it harms most goes first under
+  a dark sky, and the filter it harms least while the Moon is up. **Run**
+  explains the choice, for example “Moonlight costs 5.1× for OIII now, over
+  its limit of 3.0×. Taking Ha at 2.8×”. The costs are predicted from
+  the rig's own earlier frames. They reject no light.
 - What fails is tried again until dawn, since clouds pass. The mount stands
   still while it waits for a minute or more.
 - **Pause** finishes the current light and opens **Manual**. Take a test

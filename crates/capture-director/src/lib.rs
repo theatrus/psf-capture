@@ -42,6 +42,7 @@ mod guard;
 mod intervention;
 mod kept;
 mod live;
+mod moonlight;
 mod nightly;
 mod policy;
 use capture_astro::night;
@@ -686,6 +687,7 @@ impl Shared {
         let Some(run) = now.run.as_mut() else { return };
         (run.stage, run.frame, run.focus_next) = (stage, None, None);
         run.action_next = None;
+        run.choice = None;
         run.policy_holds.clear();
         run.target = None;
         run.cloud = None;
@@ -812,6 +814,7 @@ impl Shared {
                 action_next: running.action_next,
                 taken: running.taken,
                 frame: None,
+                choice: None,
             });
         }
     }
@@ -1178,6 +1181,7 @@ impl Director {
                 },
                 taken: 0,
                 frame: None,
+                choice: None,
                 focus_next: None,
                 target: None,
                 action_next: None,
